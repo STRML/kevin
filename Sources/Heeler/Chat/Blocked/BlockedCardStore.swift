@@ -142,6 +142,9 @@ struct BlockedCard: Equatable, Sendable {
 final class BlockedCardStore {
     struct Timing: Sendable {
         var watchInterval: Duration = .seconds(1)
+        /// Fast poll cadence right after an answer is written while waiting
+        /// for the prompt to vanish from the terminal screen.
+        var deliveryPollInterval: Duration = .milliseconds(100)
         /// Between reads while an action checks its steps and effect.
         var pollInterval: Duration = .milliseconds(150)
         var expectationWindow: Duration = .milliseconds(1_500)
@@ -804,6 +807,16 @@ final class BlockedCardStore {
         watchSleep?.cancel()
     }
 
+    private var isAwaitingSentDeliveryClear: Bool {
+        guard let receipt = delivery else { return false }
+        return receipt.phase == .sent && !receipt.awaitingReconnect
+    }
+
+    private func wakeWatchForDelivery() {
+        claudeReadRequested = true
+        watchSleep?.cancel()
+    }
+
     func cmuxConnectionChanged(_ connected: Bool) {
         guard (checksCmuxClaude || io.writeAnswer != nil), cmuxConnected != connected else { return }
         cmuxConnected = connected
@@ -908,8 +921,10 @@ final class BlockedCardStore {
                 guard !Task.isCancelled, let receipt, self?.isCurrent(receipt) == true, receipt.phase == .sent else { return }
                 receipt.phase = .notDelivered
             }
+            wakeWatchForDelivery()
+        } else {
+            requestClaudeRead()
         }
-        requestClaudeRead()
     }
 
     private func isCurrent(_ receipt: AnswerDelivery) -> Bool {
@@ -926,6 +941,7 @@ final class BlockedCardStore {
         claudeDialogWatch?.forgetOccupant()
         clear()
         quietSince = clock.now()
+        if activity == .blocked { answerHandedTurnBack = true }
     }
 
     private func closeHeadsUp() {
@@ -1396,6 +1412,9 @@ final class BlockedCardStore {
     }
 
     private var currentWatchInterval: Duration {
+        if isAwaitingSentDeliveryClear {
+            return timing.deliveryPollInterval
+        }
         if let watch = claudeDialogWatch {
             if claudeReadRequested, progress != .acting {
                 return probePace.delayUntilNextAttempt(at: clock.now(), whileReading: timing.watchInterval)
@@ -1460,14 +1479,17 @@ final class BlockedCardStore {
     func refresh() async {
         guard progress != .acting, readsScreen else { return }
         let watchID = claudeDialogWatch?.id
-        if checksCmuxClaude {
+        let awaitingDelivery = isAwaitingSentDeliveryClear
+        if checksCmuxClaude, !awaitingDelivery {
             let now = clock.now()
             guard let watch = claudeDialogWatch, (claudeReadRequested || now >= watch.nextRead),
                   probePace.begin(at: now) else { return }
             // Consume the wake at admission so another request received during I/O survives.
             claudeReadRequested = false
+        } else if checksCmuxClaude {
+            claudeReadRequested = false
         }
-        defer { if checksCmuxClaude { probePace.finish() } }
+        defer { if checksCmuxClaude, !awaitingDelivery { probePace.finish() } }
         limitFirstUnknownRead()
         let observation = await observe()
         // Whatever it found, or if it failed, the read decided: a card it
@@ -1483,7 +1505,7 @@ final class BlockedCardStore {
             guard let observation, claudeDialogWatch?.displayed == claudeDialogSample(observation) else { return }
         }
         guard let observation else {
-            if activity == .blocked, content == .none, !isQuiet {
+            if activity == .blocked, content == .none, !isQuiet, !answerHandedTurnBack {
                 let note = whyBlocked(on: nil)
                 if note != unreadableNote { unreadableNote = note }
                 content = .unreadable
@@ -2066,10 +2088,15 @@ final class BlockedCardStore {
             receipt.fingerprint = fingerprint
             finishWrite(receipt, succeeded: true)
             progress = .unconfirmed
-            // One read can already carry the closing frame. The watcher handles later frames.
+            // One read can already carry the closing frame. Otherwise wake the
+            // watcher so its fast delivery poll clears the card as soon as the
+            // prompt leaves the screen.
             if let observation = await observe(), delivery === receipt, !holdsDelivery(on: observation) {
                 sampleClaudeDialog(observation)
                 present(observation)
+            }
+            if delivery === receipt {
+                wakeWatchForDelivery()
             }
             return delivery !== receipt
         }
@@ -2105,8 +2132,8 @@ final class BlockedCardStore {
             answeredCalls.insert(id)
         }
         present(confirmed)
+        if content == .none { answerHandedTurnBack = true }
         if plan.focusesComposer {
-            if content == .none { answerHandedTurnBack = true }
             composerFocusRequest += 1
         }
         return true
@@ -2425,7 +2452,7 @@ final class BlockedCardStore {
         case .unrecognized(let excerpt):
             next = .generic(excerpt)
         case .none:
-            next = observation.activity == .blocked && !isQuiet ? .unreadable : .none
+            next = observation.activity == .blocked && !isQuiet && !answerHandedTurnBack ? .unreadable : .none
         }
         let note = next == .unreadable ? terminalNote ?? whyBlocked(on: observation.screen, showsDialog: observation.result.dialog != nil) : nil
         if note != unreadableNote { unreadableNote = note }

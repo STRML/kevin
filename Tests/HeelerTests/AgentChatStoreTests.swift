@@ -5589,6 +5589,88 @@ struct AgentChatStoreTests {
         #expect(Self.ids(store) == NumberedChatReducer.ids(0..<3))
     }
 
+    @Test func confirmSessionBeforeSendWaitsThroughTransientReconnectAndSucceeds() async throws {
+        actor EvidenceBox {
+            var shouldFail = true
+            var attempts = 0
+            let sessionID: String
+
+            init(sessionID: String) {
+                self.sessionID = sessionID
+            }
+
+            func allow() {
+                shouldFail = false
+            }
+
+            func check() throws -> ChatSessionEvidence {
+                attempts += 1
+                if shouldFail { throw TransportError.channelFailed(detail: "reconnecting") }
+                return .bound(sessionID: sessionID, transcriptRoot: "/home/dev/.claude", directory: "/home/dev/proj")
+            }
+        }
+
+        let files = VirtualHostFiles()
+        await files.write(NumberedChatReducer.lines(0..<3), at: Self.path(Self.first))
+        let evidence = EvidenceBox(sessionID: Self.first)
+        await evidence.allow()
+        let agent = Self.agent(session: nil, program: .claude)
+        let store = AgentChatStore(
+            agentID: ConsoleAgent.ID(hostID: Self.host, paneID: agent.paneID),
+            agent: agent,
+            program: .claude,
+            source: AgentChatSource(
+                hostID: Self.host,
+                socketLocation: .defaultSession,
+                files: files.hostFiles(),
+                agentInfo: { agent },
+                cache: VolatileChatTranscriptCache(),
+                adapter: NumberedChatReducer.adapter(),
+                sessionEvidence: { try await evidence.check() },
+                coreScope: "core-1"),
+            timing: AgentChatStore.Timing(
+                activeInterval: .milliseconds(5),
+                idleInterval: .milliseconds(5),
+                sendConfirmReconnectWait: .seconds(2),
+                sendConfirmRetryInterval: .milliseconds(30)))
+        defer { store.end() }
+
+        await store.step()
+        #expect(store.conversation.phase == .following(path: Self.path(Self.first)))
+
+        // Simulate a brief 5G dropout right as the user hits Send.
+        store.hostConnectionChanged(false)
+        let reconnectTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            store.hostConnectionChanged(true)
+        }
+        let reason = await store.confirmSessionBeforeSend()
+        await reconnectTask.value
+        #expect(reason == nil)
+
+        // If the Host stays offline past the wait budget, return the clear reconnect message.
+        let offlineStore = AgentChatStore(
+            agentID: ConsoleAgent.ID(hostID: Self.host, paneID: agent.paneID),
+            agent: agent,
+            program: .claude,
+            source: AgentChatSource(
+                hostID: Self.host,
+                socketLocation: .defaultSession,
+                files: files.hostFiles(),
+                agentInfo: { agent },
+                cache: VolatileChatTranscriptCache(),
+                adapter: NumberedChatReducer.adapter(),
+                sessionEvidence: { try await evidence.check() },
+                coreScope: "core-1"),
+            timing: AgentChatStore.Timing(
+                sendConfirmReconnectWait: .milliseconds(60),
+                sendConfirmRetryInterval: .milliseconds(20)))
+        defer { offlineStore.end() }
+
+        offlineStore.hostConnectionChanged(false)
+        #expect(await offlineStore.confirmSessionBeforeSend() == AgentChatStore.reconnectingSessionReason(.claude))
+    }
+
     @Test func sessionFileClientPoolRetiresCondemnedClientOnConcurrentTimeoutAndStatus4() async throws {
         func failure(_ error: any Error) -> (TransportError, Bool)? {
             HeelerSSHTransport.hostFileFailure(for: error).map { ($0.error, $0.retiresChannel) }

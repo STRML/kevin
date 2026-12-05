@@ -1206,6 +1206,9 @@ struct TerminalAgentSwitcherRow: View {
     var switchKeyboard: (() -> Void)?
     /// Optional Hide Composer / Show Composer.
     var modeControl: TerminalAgentSwitcherModeControl?
+    /// When provided, replaces the horizontal scrolling agent chips with the
+    /// unified bottom control bar (back, title menu, Next queue, usage, surface switch, More).
+    var bottomBar: AgentBottomControlBarModel? = nil
     var minimumHeight: CGFloat = 0
     var pullKeyboard: (() -> Void)?
     /// Matches `UIPasteControl`'s fixed glyph size in the row below. The
@@ -1225,9 +1228,17 @@ struct TerminalAgentSwitcherRow: View {
         return max(minimumHeight, TerminalAgentSwitcherBar.preferredHeight(for: traits))
     }
 
+    private var trailingButtonWidth: CGFloat {
+        bottomBar == nil ? 44 : 38
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
+            if let bottomBar {
+                AgentBottomControlBar(model: bottomBar, switcher: switcher)
+            } else {
+                StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
+            }
             Rectangle()
                 .fill(Color(uiColor: .separator))
                 .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
@@ -1260,12 +1271,12 @@ struct TerminalAgentSwitcherRow: View {
             systemImage: isKeyboardUp
                 ? "keyboard.chevron.compact.down" : "keyboard",
             pointSize: Self.glyphPointSize,
-            horizontalOffset: -Self.groupedGlyphOffset,
+            horizontalOffset: bottomBar == nil ? -Self.groupedGlyphOffset : 0,
             accessibilityLabel: isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"),
             action: toggleKeyboard)
         .accessibilityIdentifier("switcher.keyboard")
         .modifier(KeyboardPull(action: pullKeyboard))
-        .padding(.trailing, 8)
+        .padding(.trailing, bottomBar == nil ? 8 : 4)
     }
 
     @ViewBuilder
@@ -1275,7 +1286,7 @@ struct TerminalAgentSwitcherRow: View {
             trailingIconButton(
                 systemImage: systemImage,
                 pointSize: Self.composerGlyphPointSize,
-                horizontalOffset: Self.groupedGlyphOffset,
+                horizontalOffset: bottomBar == nil ? Self.groupedGlyphOffset : 0,
                 accessibilityLabel: accessibilityLabel,
                 accessibilityHint: accessibilityHint,
                 action: action)
@@ -1292,17 +1303,18 @@ struct TerminalAgentSwitcherRow: View {
         action: @escaping () -> Void
     ) -> some View {
         let targetHeight = max(44, rowHeight)
+        let width = trailingButtonWidth
         let button = Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: pointSize))
                 .foregroundStyle(Color(uiColor: .label))
                 .frame(width: Self.glyphSlotSize, height: Self.glyphSlotSize)
                 .offset(x: horizontalOffset)
-                .frame(width: 44, height: rowHeight)
+                .frame(width: width, height: rowHeight)
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.plain)
-        .frame(width: 44, height: targetHeight)
+        .frame(width: width, height: targetHeight)
         .contentShape(Rectangle())
         .padding(.vertical, (rowHeight - targetHeight) / 2)
         .accessibilityLabel(accessibilityLabel)

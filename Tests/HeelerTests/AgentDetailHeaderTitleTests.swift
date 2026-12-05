@@ -851,4 +851,29 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentDetailHeader.backHeaderTop(portraitCoverHeaderFrame: nil, outputTop: 59, barRow: bar) == 16)
         #expect(AgentDetailHeader.backHeaderTop(portraitCoverHeaderFrame: nil, outputTop: 59, barRow: nil) == 63)
     }
+
+    @MainActor @Test func bottomControlBarAdaptsUsageDisplayAcrossWidths() {
+        let summary = AgentHeaderUsageSummary(
+            rows: [
+                .init(
+                    id: "claude",
+                    title: "Claude Code",
+                    program: "claude",
+                    windows: [
+                        .init(id: "fiveHour", shortLabel: "5h", usedPercent: 34, resetsAt: nil, isExpired: false),
+                        .init(id: "sevenDay", shortLabel: "7d", usedPercent: 61, resetsAt: nil, isExpired: false),
+                    ],
+                    primaryUsedPercent: 61)
+            ],
+            badgeText: "5h 34% · 7d 61%",
+            pressureLevel: .normal)
+
+        #expect(AgentBottomControlBar.usageDisplay(for: 360, summary: summary) == .hidden)
+        #expect(AgentBottomControlBar.usageDisplay(for: 419, summary: summary) == .hidden)
+        #expect(AgentBottomControlBar.usageDisplay(for: 420, summary: summary) == .primaryWindow)
+        #expect(AgentBottomControlBar.usageBadgeText(for: summary, mode: .primaryWindow) == "5h 34%")
+        #expect(AgentBottomControlBar.usageDisplay(for: 520, summary: summary) == .full)
+        #expect(AgentBottomControlBar.usageBadgeText(for: summary, mode: .full) == "5h 34% · 7d 61%")
+        #expect(AgentBottomControlBar.usageDisplay(for: 620, summary: nil) == .hidden)
+    }
 }

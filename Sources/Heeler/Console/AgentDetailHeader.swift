@@ -688,6 +688,7 @@ struct AgentDetailHeaderTrailingControls: View {
 /// the horizontal custom capsule applies its own frame and plain style.
 private struct AgentDetailSurfaceButton: View {
     let control: AgentDetailSurfaceSwitch
+    var pointSize: CGFloat = 17
 
     var body: some View {
         let target = control.other
@@ -697,7 +698,7 @@ private struct AgentDetailSurfaceButton: View {
             Label {
                 Text(target.showTitle)
             } icon: {
-                AgentDetailSurfaceGlyph(glyph: target.showGlyph)
+                AgentDetailSurfaceGlyph(glyph: target.showGlyph, pointSize: pointSize)
             }
             .labelStyle(.iconOnly)
         }
@@ -710,17 +711,18 @@ private struct AgentDetailSurfaceButton: View {
 /// the native vertical toolbar item.
 private struct AgentDetailSurfaceGlyph: View {
     let glyph: AgentGlyph
+    var pointSize: CGFloat = 17
 
     @ViewBuilder
     var body: some View {
         switch glyph {
         case .symbol(let name):
             Image(systemName: name)
-                .font(AgentDetailHeaderTrailingControls.glyphFont)
+                .font(.system(size: pointSize))
         case .codeBubble:
             // Flattened because a native toolbar extracts a Label's symbol
             // representation and would discard an overlay on an SF Symbol.
-            Image(uiImage: CodeBubbleGlyph.image(pointSize: 17))
+            Image(uiImage: CodeBubbleGlyph.image(pointSize: pointSize))
         }
     }
 }
@@ -773,6 +775,7 @@ private struct AgentDetailHeaderMenuItems: View {
     var foldedSurfaceSwitch: AgentDetailSurfaceSwitch? = nil
     var usageSummary: AgentHeaderUsageSummary? = nil
     var onRefreshUsage: (@MainActor () -> Void)? = nil
+    var showsHeaderExpansionToggle: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -800,15 +803,17 @@ private struct AgentDetailHeaderMenuItems: View {
                 }
             }
         }
-        Button(
-            isExpanded ? "Collapse" : "Expand",
-            // A window's top bar, which is what this shows and hides: put
-            // away while it is out, filled in while it is folded.
-            systemImage: isExpanded
-                ? "menubar.arrow.up.rectangle" : "inset.filled.topthird.rectangle"
-        ) {
-            withAnimation(reduceMotion ? nil : .snappy) {
-                isExpanded.toggle()
+        if showsHeaderExpansionToggle {
+            Button(
+                isExpanded ? "Collapse" : "Expand",
+                // A window's top bar, which is what this shows and hides: put
+                // away while it is out, filled in while it is folded.
+                systemImage: isExpanded
+                    ? "menubar.arrow.up.rectangle" : "inset.filled.topthird.rectangle"
+            ) {
+                withAnimation(reduceMotion ? nil : .snappy) {
+                    isExpanded.toggle()
+                }
             }
         }
     }
@@ -1391,9 +1396,10 @@ private struct AgentDetailNavigationChromeModifier: ViewModifier {
     let usageSummary: AgentHeaderUsageSummary?
     let onRefreshUsage: (@MainActor () -> Void)?
     let onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)?
+    let hidesTopDetailBar: Bool
 
     func body(content: Content) -> some View {
-        content
+        let base = content
             .onWindowControlsHeightChange { windowControlsHeight = $0 }
             .background {
                 // Keyboard geometry and the status bar inset follow this view's
@@ -1431,20 +1437,27 @@ private struct AgentDetailNavigationChromeModifier: ViewModifier {
             // and the content unobscured while still applying status-bar contrast.
             .toolbarBackground(Color.clear, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar(portraitCoverHeaderFrame == nil ? .visible : .hidden, for: .navigationBar)
-            .detailHeaderBarControls(
-                controlPlacement,
-                palette: palette,
-                isExpanded: $isHeaderExpanded,
-                actions: actions,
-                surfaceSwitch: surfaceSwitch,
-                onBack: onBack,
-                details: details,
-                attentionCount: attentionCount,
-                usageSummary: usageSummary,
-                onRefreshUsage: onRefreshUsage,
-                onNextPillMaxXChange: onNextPillMaxXChange)
-            .prioritizesVerticalDetailToolbar()
+
+        if hidesTopDetailBar {
+            base
+                .toolbar(.hidden, for: .navigationBar)
+        } else {
+            base
+                .toolbar(portraitCoverHeaderFrame == nil ? .visible : .hidden, for: .navigationBar)
+                .detailHeaderBarControls(
+                    controlPlacement,
+                    palette: palette,
+                    isExpanded: $isHeaderExpanded,
+                    actions: actions,
+                    surfaceSwitch: surfaceSwitch,
+                    onBack: onBack,
+                    details: details,
+                    attentionCount: attentionCount,
+                    usageSummary: usageSummary,
+                    onRefreshUsage: onRefreshUsage,
+                    onNextPillMaxXChange: onNextPillMaxXChange)
+                .prioritizesVerticalDetailToolbar()
+        }
     }
 }
 
@@ -1484,7 +1497,8 @@ extension View {
         attentionCount: Int,
         usageSummary: AgentHeaderUsageSummary? = nil,
         onRefreshUsage: (@MainActor () -> Void)? = nil,
-        onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)? = nil
+        onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)? = nil,
+        hidesTopDetailBar: Bool = false
     ) -> some View {
         modifier(AgentDetailNavigationChromeModifier(
             keyboardInset: keyboardInset,
@@ -1505,7 +1519,8 @@ extension View {
             attentionCount: attentionCount,
             usageSummary: usageSummary,
             onRefreshUsage: onRefreshUsage,
-            onNextPillMaxXChange: onNextPillMaxXChange))
+            onNextPillMaxXChange: onNextPillMaxXChange,
+            hidesTopDetailBar: hidesTopDetailBar))
     }
 
     /// Puts the actions in their native toolbar. On a vertical bar the system
@@ -1867,6 +1882,8 @@ final class ActionQueueNextProvider {
 /// Action Queue, navigating directly to that agent without backing out to the list.
 struct ActionQueueNextPill: View {
     var usesHeaderGlass: Bool = true
+    var isCompact: Bool = false
+    var pillHeight: CGFloat? = nil
     var overrideNextAgent: ConsoleAgent? = nil
     var overrideCount: Int? = nil
     var overrideAction: (@MainActor () -> Void)? = nil
@@ -1887,6 +1904,7 @@ struct ActionQueueNextPill: View {
             let isUrgent = next.agent.status == .blocked || next.agent.status == .error
             let dotColor = Color(uiColor: isUrgent ? AgentStatusPalette.redInk : AgentStatusPalette.greenInk)
             let washColor = Color(uiColor: isUrgent ? AgentStatusPalette.red : AgentStatusPalette.green)
+            let resolvedHeight = pillHeight ?? (usesHeaderGlass ? AgentDetailHeader.controlSize : 32)
             let button = Button {
                 if let overrideAction {
                     overrideAction()
@@ -1894,21 +1912,25 @@ struct ActionQueueNextPill: View {
                     provider?.onNavigate(next.id)
                 }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: isCompact ? 4 : 5) {
                     Circle()
                         .fill(dotColor)
                         .frame(width: 7, height: 7)
                         .accessibilityHidden(true)
-                    Text(String(localized: "Next (\(remainingCount))"))
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    Text(isCompact
+                         ? String(localized: "Next \(remainingCount)")
+                         : String(localized: "Next (\(remainingCount))"))
+                        .font(.system(size: isCompact ? 12 : 13, weight: .semibold).monospacedDigit())
                         .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
+                    if !isCompact {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: usesHeaderGlass ? AgentDetailHeader.controlSize : 32)
+                .padding(.horizontal, isCompact ? 9 : 12)
+                .frame(height: resolvedHeight)
                 .contentShape(.capsule)
             }
             .buttonStyle(.plain)
@@ -1921,7 +1943,8 @@ struct ActionQueueNextPill: View {
                 if usesHeaderGlass {
                     button.headerGlass(in: .capsule)
                 } else {
-                    button.background(washColor.opacity(0.16), in: Capsule())
+                    button.background(washColor.opacity(0.18), in: Capsule())
+                        .overlay(Capsule().strokeBorder(dotColor.opacity(0.28), lineWidth: 0.75))
                 }
             }
             .onGeometryChange(for: CGFloat?.self) { proxy in
@@ -1936,6 +1959,374 @@ struct ActionQueueNextPill: View {
                 .frame(width: 0, height: 0)
                 .onAppear { onFrameMaxXChange?(nil) }
         }
+    }
+}
+
+/// Model backing the unified all-bottom control bar (`AgentBottomControlBar`)
+/// that replaces the top floating header and horizontal agent chip scroller on
+/// Agent Chat and Agent Terminal surfaces.
+@MainActor
+struct AgentBottomControlBarModel {
+    let palette: TerminalThemePalette
+    let status: AgentStatus
+    let title: AgentDetailHeaderTitle
+    var connectionStatusTitle: String? = nil
+    var catchUp: ChatCatchUp.Presentation = .none
+    var sessionSettings: AgentSessionSettings? = nil
+    var sessionControls: AgentSessionControls? = nil
+    var onBack: (() -> Void)? = nil
+    var onRevealSidebar: (() -> Void)? = nil
+    var attentionCount: Int = 0
+    var actions: [AgentDetailHeaderAction] = []
+    var surfaceSwitch: AgentDetailSurfaceSwitch? = nil
+    var usageSummary: AgentHeaderUsageSummary? = nil
+    var onRefreshUsage: (@MainActor () -> Void)? = nil
+}
+
+/// All-bottom agent control bar living in the former quick-switcher row:
+/// `[<]` back/sidebar, flexible `[● Title ▾]` menu (details, usage, model/effort,
+/// switch agent), Action Queue `Next` pill, opportunistic Usage badge on wide
+/// widths, and `[Chat/Term | •••]` shared capsule.
+struct AgentBottomControlBar: View {
+    let model: AgentBottomControlBarModel
+    let switcher: TerminalAgentSwitcher
+
+    enum UsageDisplay: Equatable {
+        case hidden
+        case primaryWindow
+        case full
+    }
+
+    static let controlHeight: CGFloat = 32
+    static let compactNextWidthThreshold: CGFloat = 380
+    static let inlineModelWidthThreshold: CGFloat = 440
+    static let compactUsageWidthThreshold: CGFloat = 420
+    static let fullUsageWidthThreshold: CGFloat = 520
+    static let compactBackBadgeThreshold: CGFloat = 290
+
+    static func usageDisplay(for width: CGFloat, summary: AgentHeaderUsageSummary?) -> UsageDisplay {
+        guard width >= compactUsageWidthThreshold,
+              let badge = summary?.badgeText, !badge.isEmpty
+        else { return .hidden }
+        return width >= fullUsageWidthThreshold ? .full : .primaryWindow
+    }
+
+    static func usageBadgeText(for summary: AgentHeaderUsageSummary, mode: UsageDisplay) -> String? {
+        switch mode {
+        case .hidden:
+            return nil
+        case .full:
+            return summary.badgeText
+        case .primaryWindow:
+            if let badge = summary.badgeText {
+                return badge.split(separator: "·", maxSplits: 1).first?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? badge
+            }
+            return nil
+        }
+    }
+
+    @State private var barWidth: CGFloat = 0
+    @Environment(\.displayScale) private var displayScale
+
+    private var hairline: CGFloat { 1 / max(displayScale, 1) }
+
+    private var details: [AgentDetailHeaderDetails.Line] {
+        AgentDetailHeaderDetails.lines(title: model.title, settings: model.sessionSettings)
+    }
+
+    private var controls: AgentSessionControls? {
+        model.sessionControls.flatMap { $0.modelChoices.isEmpty ? nil : $0 }
+    }
+
+    private var showsInlineModel: Bool {
+        barWidth >= Self.inlineModelWidthThreshold && model.connectionStatusTitle == nil
+    }
+
+    private var inlineModelTitle: String? {
+        guard showsInlineModel,
+              let raw = model.sessionSettings?.model, !raw.isEmpty
+        else { return nil }
+        return AgentSessionSettings.modelTitle(raw)
+    }
+
+    private var usageDisplayMode: UsageDisplay {
+        Self.usageDisplay(for: barWidth, summary: model.usageSummary)
+    }
+
+    private var showsBackBadge: Bool {
+        barWidth == 0 || barWidth >= Self.compactBackBadgeThreshold
+    }
+
+    private var isCompactNextPill: Bool {
+        barWidth > 0 && barWidth < Self.compactNextWidthThreshold
+    }
+
+    private var pillFill: Color {
+        Color(uiColor: .secondarySystemFill)
+    }
+
+    private var pillBorder: Color {
+        Color(uiColor: .separator).opacity(0.45)
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            leadingNavigationButton
+            titlePillMenu
+                .layoutPriority(1)
+            ActionQueueNextPill(
+                usesHeaderGlass: false,
+                isCompact: isCompactNextPill,
+                pillHeight: Self.controlHeight)
+            if let summary = model.usageSummary,
+               let badgeText = Self.usageBadgeText(for: summary, mode: usageDisplayMode)
+            {
+                bottomUsageBadge(summary: summary, text: badgeText)
+            }
+            trailingActionCapsule
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(width - barWidth) > 0.5 { barWidth = width }
+        }
+    }
+
+    @ViewBuilder
+    private var leadingNavigationButton: some View {
+        if let onBack = model.onBack {
+            let badge = showsBackBadge ? AgentDetailHeaderAttention.badge(model.attentionCount) : nil
+            Button(action: onBack) {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 14, weight: .semibold))
+                    if let badge {
+                        Text(verbatim: badge)
+                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.background)
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 18, minHeight: 18)
+                            .background(Capsule().fill(.primary))
+                    }
+                }
+                .foregroundStyle(Color(uiColor: .label))
+                .padding(.horizontal, badge == nil ? 0 : 8)
+                .frame(minWidth: Self.controlHeight)
+                .frame(height: Self.controlHeight)
+                .background(pillFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(pillBorder, lineWidth: hairline))
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Back")
+            .accessibilityValue(AgentDetailHeaderAttention.spokenValue(model.attentionCount) ?? "")
+            .accessibilityIdentifier("agent.header.back")
+        } else if let onRevealSidebar = model.onRevealSidebar {
+            Button(action: onRevealSidebar) {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color(uiColor: .label))
+                    .frame(width: Self.controlHeight, height: Self.controlHeight)
+                    .background(pillFill, in: Circle())
+                    .overlay(Circle().strokeBorder(pillBorder, lineWidth: hairline))
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Show Sidebar")
+            .accessibilityIdentifier("agent.header.sidebar")
+        }
+    }
+
+    private var titlePillMenu: some View {
+        let primary = model.connectionStatusTitle ?? model.title.title
+        let lines = details
+        let spokenStatus: String? = switch model.catchUp {
+        case .updating where model.connectionStatusTitle == nil: String(localized: "Updating…")
+        case .upToDate where model.connectionStatusTitle == nil: String(localized: "Up to date")
+        default: nil
+        }
+        let spokenValue = ([primary, spokenStatus].compactMap { $0 } + lines.map(\.text)).joined(separator: ", ")
+        let label: LocalizedStringKey = controls == nil ? "Agent details" : "Agent settings"
+
+        return Menu {
+            if !lines.isEmpty {
+                Section(model.title.title) {
+                    AgentDetailHeaderDetailItems(lines: lines)
+                }
+            }
+            if let usageSummary = model.usageSummary {
+                AgentHeaderUsageMenuSection(summary: usageSummary, onRefresh: model.onRefreshUsage)
+            }
+            if let controls {
+                AgentHeaderModelMenu(
+                    controls: controls,
+                    settings: model.sessionSettings,
+                    isRecovering: model.connectionStatusTitle != nil)
+            }
+            if switcher.items.count > 1 {
+                Menu("Switch Agent", systemImage: "rectangle.stack") {
+                    ForEach(switcher.items, id: \.id) { item in
+                        Button {
+                            switcher.onSelect(item.id)
+                        } label: {
+                            Label {
+                                Text(verbatim: item.qualifier.map { "\(item.title) · \($0)" } ?? item.title)
+                            } icon: {
+                                Image(systemName: item.id == switcher.selectedID ? "checkmark" : "circle.fill")
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                titleStatusIndicator
+                Text(verbatim: primary)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: .label))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let inlineModel = inlineModelTitle {
+                    Text(verbatim: "· \(inlineModel)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .frame(height: Self.controlHeight)
+            .background(pillFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: hairline))
+            .contentShape(.capsule)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .menuOrder(.fixed)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .accessibilityLabel(label)
+        .accessibilityValue(Text(verbatim: spokenValue))
+        .accessibilityHint("Shows folder, model, usage and agent switcher for \(model.title.title)")
+        .accessibilityIdentifier("agent-header-model")
+    }
+
+    @ViewBuilder
+    private var titleStatusIndicator: some View {
+        if model.connectionStatusTitle != nil || model.catchUp == .updating {
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 12, height: 12)
+                .accessibilityHidden(true)
+        } else if model.catchUp == .upToDate {
+            Image(systemName: "checkmark")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(model.palette.success)
+                .accessibilityHidden(true)
+        } else {
+            Circle()
+                .fill(Color(uiColor: model.status.inkUIColor))
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func bottomUsageBadge(summary: AgentHeaderUsageSummary, text: String) -> some View {
+        let tintColor: Color = switch summary.pressureLevel {
+        case .normal: model.palette.success
+        case .elevated: Color(uiColor: .systemOrange)
+        case .high: Color(uiColor: .systemRed)
+        }
+        return Menu {
+            AgentHeaderUsageMenuContent(summary: summary, onRefresh: model.onRefreshUsage)
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(tintColor)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(verbatim: text)
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(summary.pressureLevel == .normal ? Color(uiColor: .label) : tintColor)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: Self.controlHeight)
+            .background(pillFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: hairline))
+            .contentShape(.capsule)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Subscription usage")
+        .accessibilityValue(Text(verbatim: text))
+        .accessibilityIdentifier("agent.header.usage")
+    }
+
+    @ViewBuilder
+    private var trailingActionCapsule: some View {
+        if let surfaceSwitch = model.surfaceSwitch {
+            HStack(spacing: 0) {
+                AgentDetailSurfaceButton(control: surfaceSwitch, pointSize: 14)
+                    .foregroundStyle(Color(uiColor: .label))
+                    .frame(width: 32, height: Self.controlHeight)
+                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                Rectangle()
+                    .fill(Color(uiColor: .separator))
+                    .frame(width: hairline, height: 14)
+                moreMenuButton(width: 32)
+            }
+            .padding(.horizontal, 2)
+            .fixedSize()
+            .background(pillFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: hairline))
+        } else {
+            moreMenuButton(width: Self.controlHeight)
+                .background(pillFill, in: Circle())
+                .overlay(Circle().strokeBorder(pillBorder, lineWidth: hairline))
+        }
+    }
+
+    private func moreMenuButton(width: CGFloat) -> some View {
+        Menu {
+            AgentDetailHeaderMenuItems(
+                actions: model.actions,
+                isExpanded: .constant(true),
+                details: details,
+                modelMenu: controls.map {
+                    AgentHeaderModelMenu(
+                        controls: $0,
+                        settings: model.sessionSettings,
+                        isRecovering: model.connectionStatusTitle != nil)
+                },
+                usageSummary: model.usageSummary,
+                onRefreshUsage: model.onRefreshUsage,
+                showsHeaderExpansionToggle: false)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color(uiColor: .label))
+                .frame(width: width, height: Self.controlHeight)
+                .contentShape(.rect)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("agent.header.more")
     }
 }
 

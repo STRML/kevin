@@ -1115,7 +1115,7 @@ struct AgentTerminalView: View {
             colorScheme: terminal.themes.selection(for: themeAppearance)
                 .chromeColorScheme(for: themeAppearance),
             edge: sizeNoticeEdge,
-            top: max(backHeaderTop + AgentDetailHeader.controlSize, terminalTopInset) + 8 - terminalTopInset,
+            top: 8,
             bottom: 8, isHidden: isHeaderDrawerOpen))
         // Above alternateScreenBottomRegion; only the buttons take hits —
         // see MessageJumpChromeContainer.
@@ -1132,17 +1132,9 @@ struct AgentTerminalView: View {
         // Workspace's terminals.
         .overlay {
             if let workspaceDrawer {
-                let drawer = keyboardCarryingDrawer(workspaceDrawer).palette(themePalette)
+                keyboardCarryingDrawer(workspaceDrawer).palette(themePalette)
                     .clearing([messageJumpFrame, attachLinksFrame].compactMap { $0.map { $0.minY...$0.maxY } })
-                // The back header's menu stands in for the edge handle
-                // while the header is out; folded, the handle comes back.
-                if isBackHeaderExpanded {
-                    drawer.openedFromHeader(
-                        $isHeaderDrawerOpen,
-                        panelTop: backHeaderTop + AgentDetailHeader.controlSize + 8)
-                } else {
-                    drawer
-                }
+                    .openedFromHeader($isHeaderDrawerOpen, panelTop: terminalTopInset + 8)
             }
         }
         .coordinateSpace(.named(Self.surfaceSpace))
@@ -1209,34 +1201,6 @@ struct AgentTerminalView: View {
                 palette: themePalette)
         }
         .padding(.top, terminalTopInset)
-        .overlay(alignment: .top) {
-            ZStack(alignment: .top) {
-                if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
-                    AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)
-                }
-                AgentDetailHeader(
-                    palette: themePalette,
-                    isExpanded: $isBackHeaderExpanded,
-                    onBack: showsBackButton && !usesVerticalToolbar ? { dismiss() } : nil,
-                    actions: backHeaderActions,
-                    surfaceSwitch: chatSurfaceSwitch,
-                    title: AgentDetailHeaderTitle(agent),
-                    connectionStatusTitle: connectionRecoveryTitle,
-                    attentionCount: console.attentionCount(excluding: agent.id),
-                    controlPlacement: headerControlPlacement,
-                    leadingAccessoryMaxX: nextPillMaxX,
-                    usageSummary: headerUsageSummary,
-                    onRefreshUsage: refreshHeaderUsage)
-                .environment(
-                    \.colorScheme,
-                    terminal.themes.selection(for: themeAppearance).chromeColorScheme(for: themeAppearance))
-                .padding(.horizontal, portraitCoverHeaderFrame == nil ? 12 : 0)
-                .padding(.top, backHeaderTop)
-                .onChange(of: isBackHeaderExpanded) { _, expanded in
-                    if !expanded { isHeaderDrawerOpen = false }
-                }
-            }
-        }
         .agentDetailNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,
@@ -1260,7 +1224,8 @@ struct AgentTerminalView: View {
             onRefreshUsage: refreshHeaderUsage,
             onNextPillMaxXChange: { maxX in
                 if nextPillMaxX != maxX { nextPillMaxX = maxX }
-            })
+            },
+            hidesTopDetailBar: true)
     }
 
     private var headerControlPlacement: AgentDetailHeaderControlPlacement {
@@ -1268,7 +1233,26 @@ struct AgentTerminalView: View {
     }
 
     private var terminalTopInset: CGFloat {
-        max(statusBarInset, topChromeInset, windowControlsHeight)
+        max(statusBarInset, windowControlsHeight)
+    }
+
+    private var bottomBarModel: AgentBottomControlBarModel {
+        let onBackAction: (() -> Void)? = showsBackButton ? { dismiss() } : nil
+        let onRevealAction: (() -> Void)? = showsBackButton ? nil : revealDetailSidebar.map { reveal in
+            { reveal() }
+        }
+        return AgentBottomControlBarModel(
+            palette: themePalette,
+            status: agent.agent.status,
+            title: AgentDetailHeaderTitle(agent),
+            connectionStatusTitle: connectionRecoveryTitle,
+            onBack: onBackAction,
+            onRevealSidebar: onRevealAction,
+            attentionCount: console.attentionCount(excluding: agent.id),
+            actions: backHeaderActions,
+            surfaceSwitch: chatSurfaceSwitch,
+            usageSummary: headerUsageSummary,
+            onRefreshUsage: refreshHeaderUsage)
     }
 
     private var backHeaderTop: CGFloat {
@@ -1414,7 +1398,8 @@ struct AgentTerminalView: View {
                     chromeColorScheme: terminal.themes.selection(for: themeAppearance)
                         .chromeColorScheme(for: themeAppearance),
                     isKeyboardUp: directSwitcherKeyboardIsUp,
-                    isToolsKeyboardPresented: usesDirectToolsKeyboard),
+                    isToolsKeyboardPresented: usesDirectToolsKeyboard,
+                    bottomBar: bottomBarModel),
                 interactions: .init(
                     switcher: agentSwitcher,
                     actions: composerActions(anchorsClose: true),
@@ -1476,6 +1461,7 @@ struct AgentTerminalView: View {
             chromeColorScheme: terminal.themes.selection(for: themeAppearance)
                 .chromeColorScheme(for: themeAppearance),
             switcher: agentSwitcher,
+            bottomBarProvider: { bottomBarModel },
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,

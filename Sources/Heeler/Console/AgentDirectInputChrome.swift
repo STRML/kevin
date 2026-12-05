@@ -15,6 +15,7 @@ struct AgentDirectInputChromeContext {
         /// Ghostty first-responder / tools intent for the switcher toggle glyph.
         let isKeyboardUp: Bool
         let isToolsKeyboardPresented: Bool
+        var bottomBar: AgentBottomControlBarModel? = nil
     }
 
     struct Interactions {
@@ -77,6 +78,7 @@ struct AgentDirectInputChrome: View {
                     toggleKeyboard: interactions.toggleKeyboard,
                     isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
                     switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
+                    bottomBar: presentation.bottomBar,
                     minimumHeight: AgentDisplayDensity.controlHeight)
             }
         }

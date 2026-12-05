@@ -192,6 +192,11 @@ final class AgentChatStore {
         /// before standing in for a missing parent `SYSTEM_MESSAGE`.
         var agySubagentIdleSettle: TimeInterval = 5
         var backgroundWorkStaleness = ChatBackgroundWork.Staleness()
+        /// How long `confirmSessionBeforeSend` waits for a transient Host
+        /// reconnect before refusing a Send.
+        var sendConfirmReconnectWait: Duration = .seconds(6)
+        /// Delay between retries while a newly reconnected Host snapshot settles.
+        var sendConfirmRetryInterval: Duration = .milliseconds(300)
     }
 
     /// A message in Chat's Composer, as the store matches it against the
@@ -770,6 +775,7 @@ final class AgentChatStore {
     /// What the Console last said of the Host's connection. A saved
     /// conversation keeps following offline, but its outputs cannot be read.
     @ObservationIgnored private var isHostConnected = true
+    @ObservationIgnored private var hostReconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The latest read for each row, kept so tests can wait for them.
     @ObservationIgnored private var outputReads: [ChatEntryID: Task<Void, Never>] = [:]
     /// What each listed Workflow's journal showed, by the Workflow's id.
@@ -1021,6 +1027,7 @@ final class AgentChatStore {
     /// The app went to the background; Chat keeps its place.
     func suspend() {
         isSuspended = true
+        resumeHostReconnectWaiters()
         stopLoop()
         blocked.suspend()
     }
@@ -1040,6 +1047,7 @@ final class AgentChatStore {
     /// The Agent or its Host is gone.
     func end() {
         hasEnded = true
+        resumeHostReconnectWaiters()
         viewers.removeAll()
         isVisible = false
         DiagnosticsBreadcrumbs.clearChat(owner: "\(agentID)")
@@ -1298,6 +1306,7 @@ final class AgentChatStore {
             if isWatchingWhileHidden { stopLoop() }
             return
         }
+        resumeHostReconnectWaiters()
         if isVisible { updateCatchUp { $0.linkUp() } }
         // Whatever happened meanwhile sent no event this Chat saw, and opens
         // that failed while offline backed off against no Host rather than a
@@ -2975,17 +2984,90 @@ final class AgentChatStore {
     /// then compares the terminal title with the conversation's. Returns
     /// why the message would land outside the conversation Chat shows, or
     /// nil to go on.
+    private func resumeHostReconnectWaiters() {
+        guard !hostReconnectWaiters.isEmpty else { return }
+        let waiters = hostReconnectWaiters
+        hostReconnectWaiters.removeAll()
+        for continuation in waiters.values {
+            continuation.resume()
+        }
+    }
+
+    private func awaitHostReconnect(until deadline: ContinuousClock.Instant) async -> Bool {
+        if isHostConnected { return true }
+        guard !isSuspended, !Task.isCancelled else { return false }
+        let remaining = deadline - ContinuousClock.now
+        guard remaining > .zero else { return false }
+        let id = UUID()
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: remaining)
+            if let continuation = self?.hostReconnectWaiters.removeValue(forKey: id) {
+                continuation.resume()
+            }
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if isHostConnected || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    hostReconnectWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if let continuation = self?.hostReconnectWaiters.removeValue(forKey: id) {
+                    continuation.resume()
+                }
+            }
+        }
+        timeoutTask.cancel()
+        return isHostConnected
+    }
+
     func confirmSessionBeforeSend() async -> String? {
         if let sessionEvidence = source.sessionEvidence {
             return await confirmBindingBeforeSend(sessionEvidence)
         }
         guard program.confirmsSessionBeforeSend else { return nil }
         let shown = followed
-        let recordRevision = sessionRecordRevision
-        // A newer Console record during the read may have moved Chat too.
-        guard let fresh = try? await source.agentInfo(), !Task.isCancelled,
-            recordRevision == sessionRecordRevision
-        else { return Self.uncheckedSessionReason(program) }
+        let deadline = ContinuousClock.now + timing.sendConfirmReconnectWait
+        var waitedForReconnect = false
+        var revisionRetries = 0
+        var resolvedFresh: Agent?
+        while !Task.isCancelled {
+            if !isHostConnected {
+                waitedForReconnect = true
+                guard await awaitHostReconnect(until: deadline) else {
+                    return Self.reconnectingSessionReason(program)
+                }
+            }
+            let recordRevision = sessionRecordRevision
+            if let fresh = try? await source.agentInfo() {
+                guard !Task.isCancelled else { return Self.uncheckedSessionReason(program) }
+                if recordRevision == sessionRecordRevision {
+                    resolvedFresh = fresh
+                    break
+                }
+                revisionRetries += 1
+                if revisionRetries <= 2 { continue }
+                return Self.uncheckedSessionReason(program)
+            }
+            guard !Task.isCancelled else { return Self.uncheckedSessionReason(program) }
+            if (!isHostConnected || waitedForReconnect), !isSuspended, ContinuousClock.now < deadline {
+                waitedForReconnect = true
+                if isHostConnected {
+                    let remaining = deadline - ContinuousClock.now
+                    try? await Task.sleep(for: min(timing.sendConfirmRetryInterval, remaining))
+                }
+                continue
+            }
+            return Self.uncheckedSessionReason(program)
+        }
+        guard let fresh = resolvedFresh, !Task.isCancelled else {
+            return waitedForReconnect && !isHostConnected
+                ? Self.reconnectingSessionReason(program)
+                : Self.uncheckedSessionReason(program)
+        }
         let before = resolution
         adoptRecord(fresh)
         if resolution != before { wake() }
@@ -3049,10 +3131,44 @@ final class AgentChatStore {
         let shown = followed
         // Read before the check: the Send emptying the draft must not end it.
         let movedUnseen = movedSinceDraft
-        let recordRevision = sessionRecordRevision
-        guard let (evidence, target) = try? await readEvidence(sessionEvidence), !Task.isCancelled,
-            recordRevision == sessionRecordRevision
-        else { return Self.uncheckedSessionReason(program) }
+        let deadline = ContinuousClock.now + timing.sendConfirmReconnectWait
+        var waitedForReconnect = false
+        var revisionRetries = 0
+        var resolved: (ChatSessionEvidence, DroidDialogTarget?)?
+        while !Task.isCancelled {
+            if !isHostConnected {
+                waitedForReconnect = true
+                guard await awaitHostReconnect(until: deadline) else {
+                    return Self.reconnectingSessionReason(program)
+                }
+            }
+            let recordRevision = sessionRecordRevision
+            if let result = try? await readEvidence(sessionEvidence) {
+                guard !Task.isCancelled else { return Self.uncheckedSessionReason(program) }
+                if recordRevision == sessionRecordRevision {
+                    resolved = result
+                    break
+                }
+                revisionRetries += 1
+                if revisionRetries <= 2 { continue }
+                return Self.uncheckedSessionReason(program)
+            }
+            guard !Task.isCancelled else { return Self.uncheckedSessionReason(program) }
+            if (!isHostConnected || waitedForReconnect), !isSuspended, ContinuousClock.now < deadline {
+                waitedForReconnect = true
+                if isHostConnected {
+                    let remaining = deadline - ContinuousClock.now
+                    try? await Task.sleep(for: min(timing.sendConfirmRetryInterval, remaining))
+                }
+                continue
+            }
+            return Self.uncheckedSessionReason(program)
+        }
+        guard let (evidence, target) = resolved, !Task.isCancelled else {
+            return waitedForReconnect && !isHostConnected
+                ? Self.reconnectingSessionReason(program)
+                : Self.uncheckedSessionReason(program)
+        }
         let before = resolution
         adoptEvidence(evidence, droid: target)
         if resolution != before { wake() }
@@ -3121,6 +3237,11 @@ final class AgentChatStore {
     /// couldn't be read, or there is no Chat to check with.
     static func uncheckedSessionReason(_ program: ChatProgram) -> String {
         String(localized: "Kevin couldn't check which conversation \(program.chatName) shows, so it sent nothing. Try again.")
+    }
+
+    /// Why a send that waited out a transient disconnect still sent nothing.
+    static func reconnectingSessionReason(_ program: ChatProgram) -> String {
+        String(localized: "Still reconnecting to the Host, so Kevin sent nothing. Try again once connected.")
     }
 
     /// Why a send that nothing on the Host could place sent nothing.

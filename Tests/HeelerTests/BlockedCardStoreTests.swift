@@ -73,10 +73,14 @@ struct BlockedCardStoreTests {
                     return await authorized(screen)
                 }
             }
-            store = BlockedCardStore(program: .claude, io: io, clock: .init(now: clock.clock.now, sleep: { duration in
-                if manuallyTimed || duration >= .seconds(1) { try await clock.parkedSleep(for: duration) }
-                else { try await clock.clock.sleep(duration) }
-            }))
+            store = BlockedCardStore(
+                program: .claude,
+                io: io,
+                timing: BlockedCardStore.Timing(deliveryPollInterval: .seconds(1)),
+                clock: .init(now: clock.clock.now, sleep: { duration in
+                    if manuallyTimed || duration >= .seconds(1) { try await clock.parkedSleep(for: duration) }
+                    else { try await clock.clock.sleep(duration) }
+                }))
             let poll = self.poll
             store.captureSessionCheck = { ("script", { true }) }
             store.readRexRequests = { [poll] }
@@ -1306,6 +1310,112 @@ struct BlockedCardStoreTests {
         store.update(activity: .working)
         store.update(activity: .blocked)
         #expect(store.replacesComposer)
+    }
+
+    @Test func anApprovalReleasesComposerImmediatelyWhileHerdrStillReportsBlocked() async throws {
+        let prompt = try ScreenFixture.screen("claude-02-c1-bash-blocked")
+        let cleared = try ScreenFixture.screen("claude-29-c3-after-immediate")
+        let pane = FakePane(prompt)
+        await pane.react(to: ["1"], with: cleared)
+        let store = Self.store(.claude, pane: pane)
+        store.update(activity: .blocked)
+        await store.refresh()
+        #expect(store.replacesComposer)
+
+        await store.perform(.choose(ordinal: 1))
+
+        #expect(store.content == .none)
+        #expect(!store.replacesComposer)
+        #expect(store.composerFocusRequest == 0)
+
+        // Stay released even if herdr keeps reporting Blocked past quiet window.
+        await store.refresh()
+        #expect(store.content == .none)
+        #expect(!store.replacesComposer)
+
+        // A follow-up prompt still surfaces immediately.
+        await pane.show(prompt)
+        await store.refresh()
+        #expect(store.replacesComposer)
+    }
+
+    @Test func sentDeliveryPollsAtFastCadenceAndClearsWithoutWaitingForWatchInterval() async throws {
+        actor DelayedClearPane {
+            let connection = UUID()
+            let prompt: ANSIScreen
+            let cleared: ANSIScreen
+            var sequence = 1
+            var writes = 0
+            var postWriteReads = 0
+
+            init(prompt: ANSIScreen, cleared: ANSIScreen) {
+                self.prompt = prompt
+                self.cleared = cleared
+            }
+
+            func read() -> ANSIScreen {
+                sequence += 1
+                var screen: ANSIScreen
+                if writes > 0 {
+                    postWriteReads += 1
+                    // First immediate 0 ms read still shows the prompt; the fast poll clears it.
+                    screen = postWriteReads >= 2 ? cleared : prompt
+                } else {
+                    screen = prompt
+                }
+                screen.cmuxFrame = CmuxAnswerFence(
+                    connection: connection, pane: "pane", attachment: 1, sequence: sequence)
+                return screen
+            }
+
+            func recordWrite() -> CmuxAnswerFence {
+                writes += 1
+                sequence += 1
+                return CmuxAnswerFence(
+                    connection: connection, pane: "pane", attachment: 1, sequence: sequence)
+            }
+        }
+
+        let prompt = try ScreenFixture.screen("agy-41-ask-question-single-120x40")
+        let cleared = ScreenFixture.synthetic(["Ready", "> "])
+        let pane = DelayedClearPane(prompt: prompt, cleared: cleared)
+        var io = BlockedScreenIO(
+            readScreen: { await pane.read() },
+            sendKeys: { _ in },
+            paste: { _ in })
+        io.writeAnswer = { _, _, _ in
+            await pane.recordWrite()
+        }
+        let store = BlockedCardStore(
+            program: .agy,
+            io: io,
+            timing: BlockedCardStore.Timing(
+                watchInterval: .seconds(10),
+                deliveryPollInterval: .milliseconds(25),
+                grace: .zero))
+        defer { store.end() }
+
+        store.update(activity: .blocked)
+        store.show()
+        // Wait for initial watch read to surface the prompt.
+        for _ in 0..<100 where store.content == .none {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard case .card = store.content else {
+            Issue.record("Expected prompt card before acting, got \(store.content)")
+            return
+        }
+
+        let started = ContinuousClock.now
+        await store.perform(.choose(ordinal: 1))
+        for _ in 0..<100 where store.replacesComposer {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let elapsed = ContinuousClock.now - started
+
+        #expect(!store.replacesComposer)
+        #expect(store.content == .none)
+        #expect(elapsed < .seconds(2))
     }
 
     @Test func answersTheTranscriptCantShowAreKeptOnceTheyTakeEffect() async throws {

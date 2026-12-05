@@ -256,6 +256,10 @@ struct AgentComposerView<InputReplacement: View>: View {
     /// Optional lazy switcher reader so `chatDisplayAgents` churn across other
     /// Agents redraws only `TerminalAgentSwitcherRow` instead of `AgentComposerView`.
     var switcherProvider: (@MainActor () -> TerminalAgentSwitcher)? = nil
+    /// Optional unified all-bottom control bar replacing the horizontal agent chips.
+    var bottomBar: AgentBottomControlBarModel? = nil
+    /// Optional lazy reader isolating bottom-bar state observation to `ComposerSwitcherSlot`.
+    var bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)? = nil
     let keyboardHandoff: TerminalKeyboardHandoff
     /// False for the placeholder Agent detail builds before its retained
     /// terminal is prepared: that instance is torn down a moment later, and
@@ -353,6 +357,7 @@ struct AgentComposerView<InputReplacement: View>: View {
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
             ComposerSwitcherSlot(
                 fallback: switcher, provider: switcherProvider,
+                bottomBarFallback: bottomBar, bottomBarProvider: bottomBarProvider,
                 isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
                 isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
                 isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
@@ -1035,6 +1040,8 @@ extension AgentComposerView where InputReplacement == EmptyView {
         chromeColorScheme: ColorScheme,
         switcher: TerminalAgentSwitcher,
         switcherProvider: (@MainActor () -> TerminalAgentSwitcher)? = nil,
+        bottomBar: AgentBottomControlBarModel? = nil,
+        bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)? = nil,
         keyboardHandoff: TerminalKeyboardHandoff,
         inheritsKeyboardHandoff: Bool = true,
         keyboardHeight: CGFloat,
@@ -1072,6 +1079,8 @@ extension AgentComposerView where InputReplacement == EmptyView {
             chromeColorScheme: chromeColorScheme,
             switcher: switcher,
             switcherProvider: switcherProvider,
+            bottomBar: bottomBar,
+            bottomBarProvider: bottomBarProvider,
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: keyboardHeight,
@@ -1129,6 +1138,8 @@ private struct ComposerStatusChromeSlot: View {
 private struct ComposerSwitcherSlot: View {
     let fallback: TerminalAgentSwitcher
     let provider: (@MainActor () -> TerminalAgentSwitcher)?
+    let bottomBarFallback: AgentBottomControlBarModel?
+    let bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)?
     let isInputFocused: Bool
     let keyboardHandoff: TerminalKeyboardHandoff
     let isKeyboardUp: Bool
@@ -1157,6 +1168,7 @@ private struct ComposerSwitcherSlot: View {
             isToolsKeyboardPresented: isToolsKeyboardPresented,
             switchKeyboard: switchKeyboard,
             modeControl: modeControl,
+            bottomBar: bottomBarProvider?() ?? bottomBarFallback,
             minimumHeight: minimumHeight)
     }
 }

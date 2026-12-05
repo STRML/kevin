@@ -105,6 +105,7 @@ struct AgentChatSurfaceView: View {
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     @AppStorage(ChatTextSettings.useTerminalFontKey) private var useTerminalFont = false
     @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.themeAppearance) private var themeAppearance
     /// The terminal's theme for this appearance, which Chat wears too.
@@ -457,16 +458,8 @@ struct AgentChatSurfaceView: View {
         .overlay(alignment: .bottom) { floatingTimelineControls }
         .overlay {
             if let workspaceDrawer {
-                let drawer = keyboardCarryingDrawer(workspaceDrawer).palette(themePalette)
-                // The back header's menu stands in for the edge handle
-                // while the header is out; folded, the handle comes back.
-                if isBackHeaderExpanded {
-                    drawer.openedFromHeader(
-                        $isHeaderDrawerOpen,
-                        panelTop: backHeaderTop + AgentDetailHeader.controlSize + 8)
-                } else {
-                    drawer
-                }
+                keyboardCarryingDrawer(workspaceDrawer).palette(themePalette)
+                    .openedFromHeader($isHeaderDrawerOpen, panelTop: topInset + 8)
             }
         }
         // Above the staging bar, which stays next to the Composer it feeds.
@@ -501,6 +494,17 @@ struct AgentChatSurfaceView: View {
                     .keyboardLiftPadding(
                         keyboardInset, restingInset: composerKeyboardLayout.contentInset,
                         isEnabled: composerKeyboardPresentation != .tools)
+            } else {
+                AgentBottomControlBar(model: bottomBarModel, switcher: agentSwitcher)
+                    .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: AgentDisplayDensity.controlHeight)
+                    .background(alignment: .top) {
+                        Rectangle()
+                            .fill(Color(uiColor: .separator))
+                            .frame(height: 1 / max(displayScale, 1))
+                    }
+                    .background(ThemeVeil.strip.ignoresSafeArea(edges: .bottom))
             }
         }
         // The Composer's fold and the condensed background work change the
@@ -537,39 +541,6 @@ struct AgentChatSurfaceView: View {
             }
         }
         .padding(.top, topInset)
-        .overlay(alignment: .top) {
-            ZStack(alignment: .top) {
-                AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
-                KeyedContent(key: headerChromeKey) {
-                    AgentDetailHeader(
-                        palette: themePalette,
-                        isExpanded: $isBackHeaderExpanded,
-                        onBack: showsBackButton && !usesVerticalToolbar ? { dismiss() } : nil,
-                        actions: backHeaderActions,
-                        surfaceSwitch: terminalSurfaceSwitch,
-                        title: AgentDetailHeaderTitle(agent),
-                        connectionStatusTitle: headerStatus.recoveryTitle,
-                        catchUp: headerStatus.catchUp,
-                        sessionSettings: sessionSettings,
-                        sessionControls: sessionControls,
-                        attentionCount: console.attentionCount(excluding: agent.id),
-                        controlPlacement: headerControlPlacement,
-                        leadingAccessoryMaxX: nextPillMaxX,
-                        usageSummary: headerUsageSummary,
-                        onRefreshUsage: refreshHeaderUsage)
-                }
-                .equatable()
-                .padding(.horizontal, portraitCoverHeaderFrame == nil ? 12 : 0)
-                .padding(.top, backHeaderTop)
-                .onChange(of: isBackHeaderExpanded) { _, expanded in
-                    if !expanded {
-                        isHeaderDrawerOpen = false
-                    } else if (sessionSettings?.model ?? "").isEmpty {
-                        Task { await readSessionSettingsFromScreen() }
-                    }
-                }
-            }
-        }
         .agentDetailNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,
@@ -590,7 +561,8 @@ struct AgentChatSurfaceView: View {
             onRefreshUsage: refreshHeaderUsage,
             onNextPillMaxXChange: { maxX in
                 if nextPillMaxX != maxX { nextPillMaxX = maxX }
-            })
+            },
+            hidesTopDetailBar: true)
     }
 
     /// The trajectory and scroll-to-latest controls float over the timeline without reserving a row.
@@ -660,7 +632,7 @@ struct AgentChatSurfaceView: View {
                 }
                 .padding(.top, headerObstruction + bannerHeight)
             }
-            ChatScrollEdgeEffect(height: topInset + headerObstruction, solid: topInset)
+            ChatScrollEdgeEffect(height: topInset + 10, solid: topInset)
                 .padding(.top, -topInset)
             banners
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
@@ -694,11 +666,8 @@ struct AgentChatSurfaceView: View {
         }
     }
 
-    /// The back header's band over the conversation's top edge. Level with
-    /// the bar, the header can sit wholly above that edge.
-    private var headerObstruction: CGFloat {
-        max(0, AgentDetailHeader.contentClearance(top: backHeaderTop) - topInset)
-    }
+    /// Controls moved to the bottom bar, so the top edge carries no header obstruction.
+    private var headerObstruction: CGFloat { 0 }
 
     @ViewBuilder
     private var placeholder: some View {
@@ -1347,6 +1316,7 @@ struct AgentChatSurfaceView: View {
                     console.togglePin(hostID: id.hostID, paneID: id.paneID)
                 }),
             switcherProvider: { agentSwitcher },
+            bottomBarProvider: { bottomBarModel },
             keyboardHandoff: keyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,
             hasSoftwareKeyboard: keyboardInset.height > 0,
@@ -2261,7 +2231,29 @@ struct AgentChatSurfaceView: View {
     }
 
     private var topInset: CGFloat {
-        max(statusBarInset, topChromeInset, windowControlsHeight)
+        max(statusBarInset, windowControlsHeight)
+    }
+
+    private var bottomBarModel: AgentBottomControlBarModel {
+        let onBackAction: (() -> Void)? = showsBackButton ? { dismiss() } : nil
+        let onRevealAction: (() -> Void)? = showsBackButton ? nil : revealDetailSidebar.map { reveal in
+            { reveal() }
+        }
+        return AgentBottomControlBarModel(
+            palette: themePalette,
+            status: composerStatus,
+            title: AgentDetailHeaderTitle(agent),
+            connectionStatusTitle: headerStatus.recoveryTitle,
+            catchUp: headerStatus.catchUp,
+            sessionSettings: sessionSettings,
+            sessionControls: sessionControls,
+            onBack: onBackAction,
+            onRevealSidebar: onRevealAction,
+            attentionCount: console.attentionCount(excluding: agent.id),
+            actions: backHeaderActions,
+            surfaceSwitch: terminalSurfaceSwitch,
+            usageSummary: headerUsageSummary,
+            onRefreshUsage: refreshHeaderUsage)
     }
 
     /// At the same height as the terminal's, so swapping surfaces leaves
