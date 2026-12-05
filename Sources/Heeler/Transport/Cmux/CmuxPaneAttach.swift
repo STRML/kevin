@@ -118,6 +118,7 @@ final class CmuxPaneAttach {
     private var clearing: Task<Void, Never>?
     private let now: @MainActor () -> ContinuousClock.Instant
     private var wheel: CmuxWheel
+    private var lastNativeScrollOlder: Bool?
     private var isScrolling = false
     private var scrollWake: Task<Void, Never>?
     private var inFlight: (id: Int, withdrawal: CmuxCancellation)?
@@ -353,6 +354,10 @@ final class CmuxPaneAttach {
 
     func requestNativeScroll(older: Bool, lines: Int = 1) {
         guard !closed, lines > 0, lastGrid?.takesWheel == true, let shown else { return }
+        if let previousOlder = lastNativeScrollOlder, previousOlder != older {
+            forgetWheel()
+        }
+        lastNativeScrollOlder = older
         prediction?.reset()
         let col = max(0, shown.grid.columns / 2)
         let row = max(0, shown.grid.rows / 2)
@@ -365,6 +370,7 @@ final class CmuxPaneAttach {
 
     func beginNativeScrollDrag() {
         guard !closed else { return }
+        lastNativeScrollOlder = nil
         forgetWheel()
     }
 

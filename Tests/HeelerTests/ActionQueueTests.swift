@@ -556,4 +556,51 @@ struct ActionQueueTests {
         #expect(console.actionQueueBadgeCount == 1)
         #expect(console.nextActionQueueAgent(excluding: blockedID) == nil)
     }
+
+    @Test func unreadIdleAgentsEnterActionQueueAndClearOnDismiss() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let unread = UnreadAgentsStore(defaults: defaults)
+        let now = Date(timeIntervalSince1970: 2_000)
+        let finishedAt = Date(timeIntervalSince1970: 1_520)
+        let store = ActionQueueStore(unread: unread, now: { now })
+
+        let unreadIdle = makeAgent(paneID: "p-idle-unread", kind: "agy", status: .idle)
+        let readIdle = makeAgent(paneID: "p-idle-read", kind: "agy", status: .idle)
+        let blocked = makeAgent(paneID: "p-blocked", kind: "agy", status: .blocked)
+
+        // Simulate working -> idle transition on unreadIdle so it holds the blue unread dot.
+        unread.observe(observations: [
+            unreadIdle.id: .init(status: .working),
+            readIdle.id: .init(status: .idle),
+            blocked.id: .init(status: .blocked),
+        ])
+        unread.observe(observations: [
+            unreadIdle.id: .init(status: .idle, activityAt: Int64(finishedAt.timeIntervalSince1970 * 1000), hasAssistantSummary: true),
+            readIdle.id: .init(status: .idle),
+            blocked.id: .init(status: .blocked),
+        ])
+
+        store.sync(
+            agents: [unreadIdle, readIdle, blocked],
+            activityDates: [unreadIdle.id: finishedAt],
+            messageSummaries: [unreadIdle.id: "Build finished cleanly"])
+
+        #expect(store.items.map(\.id) == [blocked.id, unreadIdle.id])
+        #expect(store.badgeCount == 2)
+        #expect(store.item(for: unreadIdle.id)?.kind == .done)
+        #expect(store.item(for: unreadIdle.id)?.waitingSince == finishedAt)
+        #expect(store.item(for: readIdle.id) == nil)
+
+        // Marking a read idle agent unread dynamically surfaces it in the queue without a new sync.
+        unread.markUnread(readIdle.id)
+        #expect(store.badgeCount == 3)
+        #expect(store.item(for: readIdle.id)?.kind == .done)
+
+        // Batch dismiss clears both idle/done items while preserving the active blocked prompt.
+        store.dismissAllDismissable()
+        #expect(store.items.map(\.id) == [blocked.id])
+        #expect(store.badgeCount == 1)
+    }
 }

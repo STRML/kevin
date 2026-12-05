@@ -23,6 +23,7 @@ struct ConsoleView: View {
     @AppStorage("console.last-list-tab") var lastListTab: ConsoleTab = .agents
     @State var listTab: ConsoleTab? = nil
     @State var isSettingsTabSelected = false
+    @State var isQueueTabSelected = false
     @State var isUsageTabSelected = false
     @State var isSwarmsTabSelected = false
     @State var isGitHubTabSelected = false
@@ -39,11 +40,17 @@ struct ConsoleView: View {
     @State var isShowingUsageListMenu = false
     @State var usageListMenuTitleFrame: CGRect? = nil
     @State var isShowingHostsSheet = false
+    @State var isShowingUsageSheet = false
+    @State var isShowingGitHubSheet = false
     @State var isShowingSettingsSheet = false
     @State var pendingSettingsHost: (id: Host.ID, opensHostHelper: Bool)? = nil
     @State var opensHostsAfterSettings = false
-    /// Hosts opened from Settings' row on an iPad, where closing it shows Settings again.
+    @State var opensUsageAfterSettings = false
+    @State var opensGitHubAfterSettings = false
+    /// Hosts/Usage/GitHub opened from Settings' row on an iPad, where closing it shows Settings again.
     @State var returnsToSettingsFromHosts = false
+    @State var returnsToSettingsFromUsage = false
+    @State var returnsToSettingsFromGitHub = false
     @State var isShowingListMenu = false
     @State var listMenuTitleFrame: CGRect? = nil
     @State var isStartingTerminal = false
@@ -275,6 +282,18 @@ struct ConsoleView: View {
             Tab(ConsoleTab.agents.title, systemImage: "sparkles", value: ConsoleTab.agents) {
                 splitView(for: usesSidebarNavigation ? shownListTab : .agents)
             }
+            Tab(ConsoleTab.queue.title, systemImage: ConsoleTab.queue.symbol, value: ConsoleTab.queue) {
+                ActionQueueTabView(
+                    store: console.actionQueue,
+                    hostFilter: hostFilter,
+                    onOpenTriage: { isShowingActionQueueTriage = true },
+                    onOpenChat: { openAgentInChat($0) },
+                    onOpenTerminal: { openAgentInTerminal($0) },
+                    onDismiss: { dismissActionQueueItem($0) },
+                    onDismissAllRead: { dismissAllActionQueueReadItems() },
+                    tabMenu: usesSidebarNavigation || movesTabsForTyping ? AnyView(tabMenu(for: .queue)) : nil,
+                    hidesTabBar: movesTabsForTyping || usesSidebarNavigation)
+            }
             .badge(console.actionQueueBadgeCount)
             Tab(value: ConsoleTab.terminals) {
                 if !usesSidebarNavigation {
@@ -286,15 +305,6 @@ struct ConsoleView: View {
                 Label(ConsoleTab.terminals.title, systemImage: "terminal")
                     .environment(\.symbolVariants, .none)
             }
-            Tab(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol, value: ConsoleTab.github) {
-                MainActorContent { gitHubTab() }
-            }
-            .hidden(!tabVisibility.isShown(.github))
-            Tab(ConsoleTab.usage.title, systemImage: "chart.bar.xaxis", value: ConsoleTab.usage) {
-                MainActorContent { usageTab() }
-                    .toolbarVisibility(movesTabsForTyping || usesSidebarNavigation ? .hidden : .automatic, for: .tabBar)
-            }
-            .hidden(!tabVisibility.isShown(.usage))
             Tab(ConsoleTab.swarms.title, systemImage: ConsoleTab.swarms.symbol, value: ConsoleTab.swarms) {
                 SwarmsTabView(
                     console: console, terminal: terminal, isSelected: currentTab == .swarms,
@@ -328,9 +338,8 @@ struct ConsoleView: View {
         Binding(
             get: {
                 if isSettingsTabSelected { return .settings }
-                if isUsageTabSelected, tabVisibility.isShown(.usage) { return .usage }
+                if isQueueTabSelected { return .queue }
                 if isSwarmsTabSelected, tabVisibility.isShown(.swarms) { return .swarms }
-                if isGitHubTabSelected, tabVisibility.isShown(.github) { return .github }
                 return shownListTab
             },
             set: { requested in
@@ -340,13 +349,22 @@ struct ConsoleView: View {
                     isShowingHostsSheet = true
                     if usesSidebarNavigation { return }
                 }
+                if destination.opensUsage {
+                    isShowingUsageSheet = true
+                    if usesSidebarNavigation { return }
+                }
+                if destination.opensGitHub {
+                    isShowingGitHubSheet = true
+                    if usesSidebarNavigation { return }
+                }
                 let tab = destination.tab
                 let leavingList = shownListTab
                 if tab != currentTab { focusedSearch = nil }
                 isSettingsTabSelected = tab == .settings
-                isUsageTabSelected = tab == .usage
+                isQueueTabSelected = tab == .queue
+                isUsageTabSelected = false
                 isSwarmsTabSelected = tab == .swarms
-                isGitHubTabSelected = tab == .github
+                isGitHubTabSelected = false
                 guard tab.isList else { return }
                 if tab != leavingList, horizontalSizeClass == .regular {
                     swapListSelection(from: leavingList, to: tab)
@@ -406,10 +424,38 @@ struct ConsoleView: View {
         isShowingHostsSheet = false
     }
 
+    func closeUsageSheet() {
+        returnsToSettingsFromUsage = false
+        isShowingUsageSheet = false
+    }
+
+    func closeGitHubSheet() {
+        returnsToSettingsFromGitHub = false
+        isShowingGitHubSheet = false
+    }
+
     /// Hosts opens over Settings, which stays the tab behind it.
     func showHosts() {
         if !usesSidebarNavigation { selectedTab.wrappedValue = .settings }
         isShowingHostsSheet = true
+    }
+
+    /// Usage opens as a sheet over Settings when enabled.
+    func showUsage() {
+        guard console.isUsageEnabled else { return }
+        closeHostsSheet()
+        closeGitHubSheet()
+        if !usesSidebarNavigation { selectedTab.wrappedValue = .settings }
+        isShowingUsageSheet = true
+    }
+
+    /// GitHub opens as a sheet over Settings when enabled.
+    func showGitHub() {
+        guard console.isGitHubEnabled else { return }
+        closeHostsSheet()
+        closeUsageSheet()
+        if !usesSidebarNavigation { selectedTab.wrappedValue = .settings }
+        isShowingGitHubSheet = true
     }
 
     func showSettings() {
@@ -449,14 +495,15 @@ struct ConsoleView: View {
     func bringAgentForward(parking parked: ParkedSelection?) {
         let ownsPresentation = startAgentRequest != nil || isStartingTerminal
             || connectionDetailRequest != nil || isShowingHostIssues
-            || isShowingHostsSheet || isShowingSettingsSheet
-            || isShowingActionQueueTriage
+            || isShowingHostsSheet || isShowingUsageSheet || isShowingGitHubSheet
+            || isShowingSettingsSheet || isShowingActionQueueTriage
         if isPresentingOverConsole, !ownsPresentation {
             if isSettingsTabSelected { settingsTabGeneration += 1 }
         }
         showAgentsList(parking: parked)
         selectedTerminal = nil
         isSettingsTabSelected = false
+        isQueueTabSelected = false
         isUsageTabSelected = false
         isSwarmsTabSelected = false
         isGitHubTabSelected = false
@@ -466,6 +513,8 @@ struct ConsoleView: View {
         isShowingHostIssues = false
         isShowingActionQueueTriage = false
         closeHostsSheet()
+        closeUsageSheet()
+        closeGitHubSheet()
         pendingSettingsHost = nil
         isShowingSettingsSheet = false
     }
@@ -607,8 +656,8 @@ struct ConsoleView: View {
                     isSearchFocused: focusedSearch != nil,
                     isCovered: startAgentRequest != nil || isStartingTerminal
                         || connectionDetailRequest != nil || isShowingHostIssues
-                        || isShowingHostsSheet || isShowingSettingsSheet
-                        || isShowingActionQueueTriage
+                        || isShowingHostsSheet || isShowingUsageSheet || isShowingGitHubSheet
+                        || isShowingSettingsSheet || isShowingActionQueueTriage
                         || isPresentingOverConsole,
                     inputMode: inputMode.mode,
                     navigationAnchor: agentsListAnchor,
@@ -762,6 +811,12 @@ struct ConsoleView: View {
     func dismissActionQueueItem(_ id: ConsoleAgent.ID) {
         withAnimation(reduceMotion ? nil : .snappy) {
             console.dismissActionQueueItem(id)
+        }
+    }
+
+    func dismissAllActionQueueReadItems() {
+        withAnimation(reduceMotion ? nil : .snappy) {
+            console.actionQueue.dismissAllDismissable(filteredByHostIDs: hostFilter)
         }
     }
 

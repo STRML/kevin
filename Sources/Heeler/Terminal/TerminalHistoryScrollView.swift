@@ -29,6 +29,11 @@ final class NativeTerminalScrollView: UIScrollView {
 final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     static let rowsPerTile = 16
     private static let remoteScrollCooldown: CFTimeInterval = 0.065
+    private static let remoteSyncFollowUpDelay: Duration = .milliseconds(85)
+    private static let remoteSyncDeadbandRows = 2
+    private static let remoteSyncRowsPerTick = 3
+    private static let remoteSyncMaxTicks = 4
+    private static let maxStalledRemoteSyncs = 6
 
     private(set) var store = TerminalRowStore()
     let scrollView = NativeTerminalScrollView()
@@ -54,12 +59,17 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private var pendingLiveGrid: CmuxGrid?
     private var lastRenderScale: CGFloat = 0
     private var isAdjustingOffset = false
+    private var isUserDragging = false
     private var lastRemoteScrollAt: CFTimeInterval = 0
     private var lastViewingHistory = false
+    private var remoteSyncTask: Task<Void, Never>?
+    private var consecutiveStalledSyncs = 0
+    private var lastSyncedWindowStart: Int?
+    private var lastSyncedBodyCount: Int?
     private nonisolated(unsafe) var memoryWarningObserver: (any NSObjectProtocol)?
 
     /// Called when `.alternate` mode needs older (`true`) or newer (`false`) rows from the Mac.
-    var onRequestRemoteScroll: ((_ older: Bool) -> Void)?
+    var onRequestRemoteScroll: ((_ older: Bool, _ lines: Int) -> Void)?
     /// Called when the user starts a vertical drag on the history scroll view.
     var onDragBegan: (() -> Void)?
     /// Called just before a deferred live grid is flushed into `store` so metrics stay current.
@@ -134,6 +144,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     deinit {
+        remoteSyncTask?.cancel()
         if let memoryWarningObserver {
             NotificationCenter.default.removeObserver(memoryWarningObserver)
         }
@@ -253,6 +264,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
 
         let previousOffsetY = scrollView.contentOffset.y
+        let previousMaxOffsetY = maxOffsetY
+        let wasAtPhoneBottom = previousOffsetY >= previousMaxOffsetY - 1.0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutScrollGeometry(keepPinnedToBottom: false)
@@ -267,7 +280,10 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 scrollView.contentOffset = CGPoint(x: 0, y: nextY)
                 isAdjustingOffset = false
             }
-        } else if update.reset || (wasAtBottom && !scrollView.isDragging && !scrollView.isDecelerating) {
+        } else if update.reset
+            || ((wasAtBottom || (wasAtPhoneBottom && update.appendedBottomRows > 0))
+                && !isUserDragging && !scrollView.isDragging && !scrollView.isDecelerating)
+        {
             setContentOffsetSilently(CGPoint(x: 0, y: maxOffsetY))
         }
         CATransaction.commit()
@@ -276,20 +292,27 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         if !isHidden {
             renderVisibleTiles()
             renderPinnedStripsIfNeeded(force: update.pinnedBandsChanged || update.reset)
+            syncRemoteScrollIfNeeded()
+        } else if store.distanceFromLiveBottom > 0 {
+            syncRemoteScrollIfNeeded()
         }
     }
 
     func scrollToLiveBottom(animated: Bool = false) {
         flushPendingLiveGridIfNeeded()
         guard !store.isEmpty else { return }
-        if store.distanceFromLiveBottom > 0 {
-            onRequestRemoteScroll?(false)
+        if !scrollView.isDragging {
+            isUserDragging = false
         }
+        consecutiveStalledSyncs = 0
         if animated {
             scrollView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: true)
         } else {
             setContentOffsetSilently(CGPoint(x: 0, y: maxOffsetY))
             updateVisibility()
+        }
+        if store.distanceFromLiveBottom > 0 {
+            syncRemoteScrollIfNeeded()
         }
     }
 
@@ -302,6 +325,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func reset() {
+        cancelRemoteSync()
+        isUserDragging = false
         pendingLiveGrid = nil
         store.reset()
         purgeTiles()
@@ -314,6 +339,14 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         isHidden = true
         setContentOffsetSilently(.zero)
         notifyViewingHistoryIfChanged()
+    }
+
+    func cancelRemoteSync() {
+        remoteSyncTask?.cancel()
+        remoteSyncTask = nil
+        consecutiveStalledSyncs = 0
+        lastSyncedWindowStart = nil
+        lastSyncedBodyCount = nil
     }
 
     func purgeTiles() {
@@ -330,6 +363,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         flushPendingLiveGridIfNeeded()
         guard !store.isEmpty else { return }
+        remoteSyncTask?.cancel()
+        remoteSyncTask = nil
+        lastRemoteScrollAt = 0
+        isUserDragging = true
+        consecutiveStalledSyncs = 0
         onDragBegan?()
         showOverlay()
     }
@@ -345,21 +383,29 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             renderVisibleTiles()
         }
 
-        maybePrefetchAlternateRows()
+        syncRemoteScrollIfNeeded()
         updateVisibility()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        isUserDragging = false
         if !decelerate {
+            consecutiveStalledSyncs = 0
+            syncRemoteScrollIfNeeded()
             updateVisibility()
         }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        isUserDragging = false
+        consecutiveStalledSyncs = 0
+        syncRemoteScrollIfNeeded()
         updateVisibility()
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        consecutiveStalledSyncs = 0
+        syncRemoteScrollIfNeeded()
         updateVisibility()
     }
 
@@ -432,11 +478,13 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     private func updateVisibility() {
         let atLiveBottom = !store.isEmpty
+            && !isUserDragging
             && !scrollView.isDragging
             && !scrollView.isDecelerating
             && store.distanceFromLiveBottom == 0
             && scrollView.contentOffset.y >= maxOffsetY - 1.0
         if atLiveBottom {
+            cancelRemoteSync()
             if !isHidden {
                 isHidden = true
                 purgeTiles()
@@ -452,22 +500,99 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         onViewingHistoryChanged?(current)
     }
 
-    private func maybePrefetchAlternateRows() {
-        guard store.mode == .alternate else { return }
-        let now = CACurrentMediaTime()
-        guard now - lastRemoteScrollAt >= Self.remoteScrollCooldown else { return }
+    /// Keeps the remote alternate-screen terminal synchronized with the phone's
+    /// scroll offset in both directions and drives catch-up ticks after momentum
+    /// settles so the Mac never stays stranded above the live bottom edge.
+    func syncRemoteScrollIfNeeded() {
+        guard store.mode == .alternate, !store.isEmpty, cellSize.height > 0 else {
+            cancelRemoteSync()
+            return
+        }
 
+        if store.liveWindowStart != lastSyncedWindowStart || store.bodyRows.count != lastSyncedBodyCount {
+            consecutiveStalledSyncs = 0
+        }
+
+        let rowH = cellSize.height
         let y = scrollView.contentOffset.y
         let bodyH = scrollView.bounds.height
         let maxY = maxOffsetY
-        let topThreshold = maxY > 0 ? min(bodyH * 0.45, cellSize.height * 8) : -(cellSize.height * 0.35)
+        let maxTopRow = max(0, store.bodyRows.count - store.visibleBodyRowCount)
+        let clampedY = min(max(0, y), maxY)
+        let targetTopRow = min(maxTopRow, max(0, Int(round(clampedY / rowH))))
+        let atPhoneBottom = y >= maxY - max(1.0, rowH * 0.5)
+        let isActivelyMoving = isUserDragging || scrollView.isDragging || scrollView.isDecelerating
+        let topThreshold = maxY > 0 ? min(bodyH * 0.45, rowH * 8) : -(rowH * 0.35)
 
-        if y <= topThreshold {
-            lastRemoteScrollAt = now
-            onRequestRemoteScroll?(true)
-        } else if y >= maxY - cellSize.height * 2, store.distanceFromLiveBottom > 0 {
-            lastRemoteScrollAt = now
-            onRequestRemoteScroll?(false)
+        let desired: (older: Bool, lines: Int)?
+        if (isActivelyMoving || y < 0), y <= topThreshold {
+            desired = (older: true, lines: 1)
+        } else if atPhoneBottom, store.distanceFromLiveBottom > 0 {
+            let ticks = min(
+                Self.remoteSyncMaxTicks,
+                max(1, (store.distanceFromLiveBottom + Self.remoteSyncRowsPerTick - 1) / Self.remoteSyncRowsPerTick))
+            desired = (older: false, lines: ticks)
+        } else {
+            let rowError = targetTopRow - store.liveWindowStart
+            if rowError > Self.remoteSyncDeadbandRows {
+                let ticks = min(Self.remoteSyncMaxTicks, max(1, rowError / Self.remoteSyncRowsPerTick))
+                desired = (older: false, lines: ticks)
+            } else if rowError < -Self.remoteSyncDeadbandRows {
+                let ticks = min(Self.remoteSyncMaxTicks, max(1, (-rowError) / Self.remoteSyncRowsPerTick))
+                desired = (older: true, lines: ticks)
+            } else {
+                desired = nil
+            }
+        }
+
+        guard let request = desired else {
+            remoteSyncTask?.cancel()
+            remoteSyncTask = nil
+            consecutiveStalledSyncs = 0
+            return
+        }
+
+        if !isActivelyMoving,
+           lastSyncedWindowStart == store.liveWindowStart,
+           lastSyncedBodyCount == store.bodyRows.count,
+           consecutiveStalledSyncs >= Self.maxStalledRemoteSyncs
+        {
+            remoteSyncTask?.cancel()
+            remoteSyncTask = nil
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        let elapsed = now - lastRemoteScrollAt
+        if elapsed < Self.remoteScrollCooldown {
+            let remainingMs = max(10, Int(ceil((Self.remoteScrollCooldown - elapsed) * 1000)))
+            scheduleRemoteSyncFollowUp(after: .milliseconds(remainingMs))
+            return
+        }
+
+        lastRemoteScrollAt = now
+        if !isActivelyMoving {
+            if lastSyncedWindowStart == store.liveWindowStart, lastSyncedBodyCount == store.bodyRows.count {
+                consecutiveStalledSyncs += 1
+            } else {
+                consecutiveStalledSyncs = 0
+            }
+        } else {
+            consecutiveStalledSyncs = 0
+        }
+        lastSyncedWindowStart = store.liveWindowStart
+        lastSyncedBodyCount = store.bodyRows.count
+        onRequestRemoteScroll?(request.older, request.lines)
+        scheduleRemoteSyncFollowUp(after: Self.remoteSyncFollowUpDelay)
+    }
+
+    private func scheduleRemoteSyncFollowUp(after delay: Duration) {
+        remoteSyncTask?.cancel()
+        remoteSyncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.remoteSyncTask = nil
+            self.syncRemoteScrollIfNeeded()
         }
     }
 

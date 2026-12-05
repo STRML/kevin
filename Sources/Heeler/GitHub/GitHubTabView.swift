@@ -26,12 +26,18 @@ struct GitHubTabView: View {
     let write: GitHubWriteLink
     /// The Console's menu of every tab, for a keyboard that covers the tab bar.
     var tabMenu: AnyView? = nil
+    /// Closes GitHub when presented as a sheet from Settings.
+    var onDone: (@MainActor () -> Void)? = nil
 
     var body: some View {
         NavigationStack(path: $path) {
             GitHubListScreen(store: store, terminals: terminals, selection: nil)
                 .toolbar {
-                    if let tabMenu {
+                    if let onDone {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done", action: onDone)
+                        }
+                    } else if let tabMenu {
                         ToolbarItem(placement: .topBarLeading) { tabMenu }
                     }
                 }

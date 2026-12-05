@@ -189,7 +189,7 @@ struct TerminalNativeScrollTests {
             theme: .default)
 
         var requestedDirections: [Bool] = []
-        host.onRequestRemoteScroll = { older in requestedDirections.append(older) }
+        host.onRequestRemoteScroll = { older, _ in requestedDirections.append(older) }
 
         let footer = ["────────────", "> prompt"]
         let body0 = (10..<28).map { "alt row \($0)" }
@@ -872,5 +872,82 @@ struct TerminalNativeScrollTests {
         let bodyTexts = store.bodyRows.map(\.plainText)
         #expect(!bodyTexts.contains(where: { $0.contains("5/6 steps") }))
         #expect(!bodyTexts.contains(where: { $0.contains("↓ ") }))
+    }
+
+    @Test("Alternate-screen remote terminal follows phone scroll down and catches up to live bottom")
+    func alternateScreenRemoteTerminalFollowsPhoneScrollDownAndCatchesUpToLiveBottom() async {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let transcript = (0..<90).map { "line \($0) payload text" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 48,
+                rows: Array(transcript[top..<bottom]) + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        var remoteScrollUp = 0
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        // Start at live bottom, then scroll up 30 rows so Mac and phone are both at the top of the 30-row history.
+        host.ingest(frame(scrollUp: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        for step in stride(from: 3, through: 30, by: 3) {
+            remoteScrollUp = step
+            host.ingest(frame(scrollUp: remoteScrollUp))
+            host.scrollView.contentOffset = .zero
+        }
+        #expect(host.store.distanceFromLiveBottom == 30)
+        #expect(host.store.liveWindowStart == 0)
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+
+        // Scroll partway down (row 15 of 30) on the phone.
+        requests.removeAll()
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: 15 * 16)
+        host.scrollViewDidScroll(host.scrollView)
+        // Must immediately ask Mac to scroll down mid-canvas (not only at the bottom edge).
+        #expect(requests.last?.older == false)
+        #expect((requests.last?.lines ?? 0) >= 1)
+
+        // Now jump all the way to the bottom on the phone and simulate Mac catching up in 6-row chunks
+        // driven automatically by incoming frames / catch-up ticks without further user dragging!
+        host.onRequestRemoteScroll = { [weak host] older, lines in
+            requests.append((older, lines))
+            guard !older, remoteScrollUp > 0 else { return }
+            remoteScrollUp = max(0, remoteScrollUp - lines * 3)
+            Task { @MainActor in
+                host?.ingest(frame(scrollUp: remoteScrollUp))
+            }
+        }
+        host.scrollView.contentOffset = CGPoint(x: 0, y: host.maxOffsetY)
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while (host.store.distanceFromLiveBottom > 0 || !host.isHidden), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(remoteScrollUp == 0)
+        #expect(host.store.distanceFromLiveBottom == 0)
+        #expect(host.isHidden)
+        #expect(!host.isViewingHistory)
     }
 }

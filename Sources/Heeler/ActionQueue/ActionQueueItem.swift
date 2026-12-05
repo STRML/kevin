@@ -25,6 +25,19 @@ enum ActionQueueKind: Int, Hashable, Sendable, Comparable {
         }
     }
 
+    /// Maps an agent's live status plus unread state to a queue tier.
+    /// Agents that finished a turn and settled to `.idle` while still unread
+    /// (blue dot) surface in the `.done` review tier until opened or dismissed.
+    init?(status: AgentStatus, isUnread: Bool) {
+        if let direct = Self(status: status) {
+            self = direct
+        } else if status == .idle, isUnread {
+            self = .done
+        } else {
+            return nil
+        }
+    }
+
     var badgeTitle: String {
         switch self {
         case .blocked:

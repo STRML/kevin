@@ -261,10 +261,38 @@ extension ConsoleView {
                         .modifier(ConsoleSheetPresentationModifier(presentation: presentation))
                 }
             }
+            .sheet(isPresented: $isShowingUsageSheet, onDismiss: {
+                if returnsToSettingsFromUsage {
+                    returnsToSettingsFromUsage = false
+                    isShowingSettingsSheet = true
+                }
+            }) {
+                ConsoleSheetContent(sheetPresentation) { presentation in
+                    MainActorContent { usageTab(onDone: { isShowingUsageSheet = false }) }
+                        .modifier(ConsoleSheetPresentationModifier(presentation: presentation))
+                }
+            }
+            .sheet(isPresented: $isShowingGitHubSheet, onDismiss: {
+                if returnsToSettingsFromGitHub {
+                    returnsToSettingsFromGitHub = false
+                    isShowingSettingsSheet = true
+                }
+            }) {
+                ConsoleSheetContent(sheetPresentation) { presentation in
+                    MainActorContent { gitHubTab(onDone: { isShowingGitHubSheet = false }) }
+                        .modifier(ConsoleSheetPresentationModifier(presentation: presentation))
+                }
+            }
             .sheet(isPresented: $isShowingSettingsSheet, onDismiss: {
                 if opensHostsAfterSettings {
                     opensHostsAfterSettings = false
                     showHosts()
+                } else if opensUsageAfterSettings {
+                    opensUsageAfterSettings = false
+                    showUsage()
+                } else if opensGitHubAfterSettings {
+                    opensGitHubAfterSettings = false
+                    showGitHub()
                 }
                 guard let pending = pendingSettingsHost else { return }
                 pendingSettingsHost = nil
@@ -280,7 +308,8 @@ extension ConsoleView {
     var isConsoleSheetUp: Bool {
         titleRename != nil || movePaneRequest != nil || handOffRequest != nil || gitHubSendRequest != nil
             || startAgentRequest != nil || isStartingTerminal || connectionDetailRequest != nil
-            || isShowingHostIssues || isShowingHostsSheet || isShowingSettingsSheet
+            || isShowingHostIssues || isShowingHostsSheet || isShowingUsageSheet
+            || isShowingGitHubSheet || isShowingSettingsSheet
     }
 
     var sheetPresentation: ConsoleSheetPresentation {
@@ -401,6 +430,26 @@ extension ConsoleView {
             isShowingSettingsSheet = false
         } else {
             showHosts()
+        }
+    }
+
+    func openUsageFromSettings() {
+        if isShowingSettingsSheet {
+            opensUsageAfterSettings = true
+            returnsToSettingsFromUsage = true
+            isShowingSettingsSheet = false
+        } else {
+            showUsage()
+        }
+    }
+
+    func openGitHubFromSettings() {
+        if isShowingSettingsSheet {
+            opensGitHubAfterSettings = true
+            returnsToSettingsFromGitHub = true
+            isShowingSettingsSheet = false
+        } else {
+            showGitHub()
         }
     }
 

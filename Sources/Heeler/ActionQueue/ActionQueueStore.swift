@@ -85,22 +85,25 @@ final class ActionQueueStore {
     /// Unified Action Queue sorted by priority:
     /// Tier 0: `.blocked` (oldest waiting first)
     /// Tier 1: `.error` (newest first)
-    /// Tier 2: unacknowledged `.done` (newest first)
+    /// Tier 2: unacknowledged `.done` or unread `.idle` turns (newest first)
     var items: [ActionQueueItem] {
         _ = unread?.revision
         let built = attentionAgents.compactMap { agent -> ActionQueueItem? in
-            guard let kind = ActionQueueKind(status: agent.agent.status) else { return nil }
-            switch kind {
-            case .blocked:
-                break
-            case .error, .done:
-                if let unread {
-                    guard unread.isUnread(agent.id) else { return nil }
-                } else if locallyDismissed.contains(agent.id) {
+            let kind: ActionQueueKind
+            if let unread {
+                let isUnread = unread.isUnread(agent.id)
+                guard let resolved = ActionQueueKind(status: agent.agent.status, isUnread: isUnread) else {
                     return nil
                 }
+                if resolved != .blocked, !isUnread { return nil }
+                kind = resolved
+            } else {
+                guard let resolved = ActionQueueKind(status: agent.agent.status) else { return nil }
+                if resolved != .blocked, locallyDismissed.contains(agent.id) { return nil }
+                kind = resolved
             }
-            let since = waitingSince[agent.id] ?? now()
+            let fallbackTimestamp = kind == .blocked ? now() : (lastActivityByAgent[agent.id] ?? now())
+            let since = waitingSince[agent.id] ?? fallbackTimestamp
             let title = AgentTerminalView.displayTitle(for: agent)
             let harness = AgentKindMark(kind: agent.agent.kind).label
             let workspace = agent.workspaceContext ?? agent.hostName
@@ -158,26 +161,30 @@ final class ActionQueueStore {
         var nextKinds: [ConsoleAgent.ID: ActionQueueKind] = [:]
 
         for agent in agents {
-            guard let kind = ActionQueueKind(status: agent.agent.status) else { continue }
+            let status = agent.agent.status
+            let isCandidate = status == .blocked || status == .error || status == .done || status == .idle
+            guard isCandidate else { continue }
             nextAttention.append(agent)
             activeIDs.insert(agent.id)
-            nextKinds[agent.id] = kind
 
+            let kind: ActionQueueKind?
             let isActiveInQueue: Bool
-            switch kind {
-            case .blocked:
-                isActiveInQueue = true
-            case .error, .done:
-                if let unread {
-                    isActiveInQueue = unread.isUnread(agent.id)
-                } else {
-                    isActiveInQueue = !locallyDismissed.contains(agent.id)
-                }
+            if let unread {
+                let isUnread = unread.isUnread(agent.id)
+                kind = ActionQueueKind(status: status, isUnread: isUnread)
+                isActiveInQueue = kind == .blocked || (kind != nil && isUnread)
+            } else {
+                kind = ActionQueueKind(status: status)
+                isActiveInQueue = kind == .blocked || (kind != nil && !locallyDismissed.contains(agent.id))
             }
 
-            if isActiveInQueue {
+            if let kind {
+                nextKinds[agent.id] = kind
+            }
+
+            if isActiveInQueue, let kind {
                 if trackedKind[agent.id] != kind || waitingSince[agent.id] == nil {
-                    waitingSince[agent.id] = currentTime
+                    waitingSince[agent.id] = kind == .blocked ? currentTime : (activityDates[agent.id] ?? currentTime)
                     if kind == .blocked {
                         prompts[agent.id] = nil
                         executions[agent.id] = nil
@@ -218,7 +225,7 @@ final class ActionQueueStore {
         }
     }
 
-    /// Marks an item read / dismissed, clearing `.done` and `.error` from the queue and badge.
+    /// Marks an item read / dismissed, clearing `.done` (including unread `.idle`) and `.error` from the queue and badge.
     /// Active `.blocked` prompts cannot be dismissed without answering them.
     func dismiss(_ id: ConsoleAgent.ID) {
         guard trackedKind[id] != .blocked else { return }
@@ -228,6 +235,13 @@ final class ActionQueueStore {
             locallyDismissed.insert(id)
         }
         waitingSince[id] = nil
+    }
+
+    /// Marks every non-blocked item currently visible in the queue as read.
+    func dismissAllDismissable(filteredByHostIDs hostFilter: Set<Host.ID> = []) {
+        for item in items(filteredByHostIDs: hostFilter) where item.kind != .blocked {
+            dismiss(item.id)
+        }
     }
 
     /// Clears a standalone local dismissal (e.g. if an agent transitions back to working and returns).

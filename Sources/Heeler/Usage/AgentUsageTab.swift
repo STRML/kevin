@@ -9,6 +9,8 @@ struct AgentUsageTabView: View {
     @Binding var limitsRequested: Bool
     /// The Console's menu of every tab, for a keyboard that covers the tab bar.
     var tabMenu: AnyView? = nil
+    /// Closes Usage when presented as a sheet from Settings.
+    var onDone: (@MainActor () -> Void)? = nil
 
     var body: some View {
         NavigationStack {
@@ -16,7 +18,11 @@ struct AgentUsageTabView: View {
                 entries: entries, scopeHostID: $scopeHostID, metric: $metric, limitsRequested: $limitsRequested)
                 .navigationTitle("Usage")
                 .toolbar {
-                    if let tabMenu {
+                    if let onDone {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done", action: onDone)
+                        }
+                    } else if let tabMenu {
                         ToolbarItem(placement: .topBarLeading) { tabMenu }
                     }
                     ToolbarItem(placement: .topBarTrailing) {

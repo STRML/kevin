@@ -75,6 +75,10 @@ struct SettingsView: View {
     var openHostHelper: (@MainActor (Host.ID) -> Void)? = nil
     /// Opens Hosts, which sit under Settings; nil leaves the row out.
     var openHosts: (@MainActor () -> Void)? = nil
+    /// Opens Usage, which sits under Settings when enabled; nil leaves the row out.
+    var openUsage: (@MainActor () -> Void)? = nil
+    /// Opens GitHub, which sits under Settings when enabled; nil leaves the row out.
+    var openGitHub: (@MainActor () -> Void)? = nil
     /// What waits under Hosts, as Host updates do.
     var hostsBadge: Text? = nil
     /// Closes Settings where it is presented as a sheet, as on iPad; nil
@@ -165,29 +169,61 @@ struct SettingsView: View {
 
     private var form: some View {
         Form {
-            if let openHosts {
+            if openHosts != nil || (openUsage != nil && console.isUsageEnabled) || (openGitHub != nil && console.isGitHubEnabled) {
                 Section {
-                    Button(action: openHosts) {
-                        HStack {
-                            Label(ConsoleTab.hosts.title, systemImage: ConsoleTab.hosts.symbol)
-                            Spacer(minLength: 0)
-                            if let hostsBadge {
-                                hostsBadge
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5)
-                                    .frame(minWidth: 16, minHeight: 16)
-                                    .background(.red, in: Capsule())
+                    if let openHosts {
+                        Button(action: openHosts) {
+                            HStack {
+                                Label(ConsoleTab.hosts.title, systemImage: ConsoleTab.hosts.symbol)
+                                Spacer(minLength: 0)
+                                if let hostsBadge {
+                                    hostsBadge
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 5)
+                                        .frame(minWidth: 16, minHeight: 16)
+                                        .background(.red, in: Capsule())
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
+                            .contentShape(.rect)
                         }
-                        .contentShape(.rect)
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("settings.hosts")
                     }
-                    .foregroundStyle(.primary)
-                    .accessibilityIdentifier("settings.hosts")
+                    if let openUsage, console.isUsageEnabled {
+                        Button(action: openUsage) {
+                            HStack {
+                                Label(ConsoleTab.usage.title, systemImage: ConsoleTab.usage.symbol)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("settings.openUsage")
+                    }
+                    if let openGitHub, console.isGitHubEnabled {
+                        Button(action: openGitHub) {
+                            HStack {
+                                Label(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("settings.openGitHub")
+                    }
                 }
             }
 

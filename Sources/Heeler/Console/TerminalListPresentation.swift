@@ -1,12 +1,13 @@
 import Foundation
 import Observation
 
-/// The Console's bottom tabs (#316). Hosts is Host management, the screen
-/// the toolbar's Hosts button used to present, and Settings the sheet its
-/// gear used to. Agents and Terminals each search their own list. With both
-/// GitHub and Usage on, Settings opens from the Hosts tab instead (ADR 0065).
+/// The Console's bottom tabs (#316). Agents, Queue, Terminals, optional Swarms,
+/// and Settings keep the compact iPhone tab bar at five slots maximum so UIKit
+/// never collapses tabs into a system More overflow. Hosts, Usage, and GitHub
+/// open from the top of Settings (and from the Console tabs menu).
 enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     case agents
+    case queue
     case terminals
     case github
     case usage
@@ -19,6 +20,7 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .agents: String(localized: "Agents")
+        case .queue: String(localized: "Queue")
         case .terminals: String(localized: "Terminals")
         case .github: String(localized: "GitHub")
         case .usage: String(localized: "Usage")
@@ -31,14 +33,15 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     /// The GitHub tab's symbol, wherever the tab is named.
     static let gitHubSymbol = "arrow.triangle.pull"
 
-    /// Agents and Terminals are the lists the Console reopens on; GitHub,
-    /// Usage and Settings sit on top of the remembered one.
+    /// Agents and Terminals are the lists the Console reopens on; Queue, Swarms,
+    /// and Settings sit on top of the remembered one.
     var isList: Bool { self == .agents || self == .terminals }
 
     /// The tab's symbol in the sidebar's menu and the compact list's tab menu.
     var symbol: String {
         switch self {
         case .agents: "sparkles"
+        case .queue: "tray.full"
         case .terminals: "terminal"
         case .github: Self.gitHubSymbol
         case .usage: "chart.bar.xaxis"
@@ -51,7 +54,8 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
 
 /// Which tabs are on offer. The tab bar and every sidebar list derive from
 /// `ConsoleTab.shown(_:)`, so a tab added here and to `isShown` appears in all
-/// of them. Hosts is no tab: it opens from a row at the top of Settings.
+/// of them. Hosts, Usage, and GitHub are not bottom tabs: they open from rows
+/// at the top of Settings (and from the tabs menu).
 struct ConsoleTabVisibility: Equatable, Sendable {
     var isGitHubEnabled: Bool
     var isUsageEnabled: Bool
@@ -60,20 +64,20 @@ struct ConsoleTabVisibility: Equatable, Sendable {
 
     func isShown(_ tab: ConsoleTab) -> Bool {
         switch tab {
-        case .agents, .terminals, .settings: true
-        case .github: isGitHubEnabled
-        case .usage: isUsageEnabled
+        case .agents, .queue, .terminals, .settings: true
         case .swarms: isSwarmsShown
-        case .hosts: false
+        case .hosts, .usage, .github: false
         }
     }
 }
 
-/// Where a request for a tab lands: the tab to show, and whether Hosts opens
-/// over it.
+/// Where a request for a tab lands: the tab to show, and whether Hosts, Usage,
+/// or GitHub opens over it.
 struct ConsoleTabDestination: Equatable, Sendable {
     let tab: ConsoleTab
     let opensHosts: Bool
+    var opensUsage: Bool = false
+    var opensGitHub: Bool = false
 }
 
 extension ConsoleTab {
@@ -82,14 +86,25 @@ extension ConsoleTab {
         allCases.filter(visibility.isShown)
     }
 
-    /// Where a request for `requested` lands. A tab that is off, GitHub or
-    /// Usage, lands on `fallback`. Hosts, which an older build or a saved
-    /// selection may still name, lands on Settings with Hosts open.
+    /// Where a request for `requested` lands. Hosts, Usage, and GitHub open
+    /// as sheets over Settings when enabled (or land on `fallback` if disabled).
     static func destination(
         of requested: ConsoleTab, visibility: ConsoleTabVisibility, fallback: ConsoleTab
     ) -> ConsoleTabDestination {
-        if requested == .hosts { return ConsoleTabDestination(tab: .settings, opensHosts: true) }
-        return ConsoleTabDestination(tab: visibility.isShown(requested) ? requested : fallback, opensHosts: false)
+        switch requested {
+        case .hosts:
+            return ConsoleTabDestination(tab: .settings, opensHosts: true)
+        case .usage:
+            return visibility.isUsageEnabled
+                ? ConsoleTabDestination(tab: .settings, opensHosts: false, opensUsage: true)
+                : ConsoleTabDestination(tab: fallback, opensHosts: false)
+        case .github:
+            return visibility.isGitHubEnabled
+                ? ConsoleTabDestination(tab: .settings, opensHosts: false, opensGitHub: true)
+                : ConsoleTabDestination(tab: fallback, opensHosts: false)
+        default:
+            return ConsoleTabDestination(tab: visibility.isShown(requested) ? requested : fallback, opensHosts: false)
+        }
     }
 
     /// What saved tab names, newest first, bring back. Only a list is ever the

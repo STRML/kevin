@@ -3913,9 +3913,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         historyScrollView.onWillFlushPendingGrid = { [weak self] in
             self?.syncHistoryScrollMetrics()
         }
-        historyScrollView.onRequestRemoteScroll = { [weak self] older in
+        historyScrollView.onRequestRemoteScroll = { [weak self] older, lines in
             guard let self, self.isRemoteScrollEnabled else { return }
-            self.inputController?.liveCmuxPane?.requestNativeScroll(older: older, lines: 1)
+            self.inputController?.liveCmuxPane?.requestNativeScroll(older: older, lines: lines)
             self.onTouchScroll?(older)
         }
         addSubview(historyScrollView)
@@ -3989,6 +3989,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     func pauseOffscreenResources() {
         observedCmuxPane?.onGridReceived = nil
         observedCmuxPane = nil
+        historyScrollView.cancelRemoteSync()
         historyScrollView.purgeTiles()
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()

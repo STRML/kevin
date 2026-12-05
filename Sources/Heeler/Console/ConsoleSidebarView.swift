@@ -37,6 +37,8 @@ extension ConsoleView {
             onHostAdded: { openHostFromSettings($0) },
             openHostHelper: { openHostFromSettings($0, opensHostHelper: true) },
             openHosts: { openHostsFromSettings() },
+            openUsage: { openUsageFromSettings() },
+            openGitHub: { openGitHubFromSettings() },
             hostsBadge: hostUpdatesBadge,
             onDone: onDone)
     }
@@ -50,10 +52,10 @@ extension ConsoleView {
         }
     }
 
-    /// The sidebar menu's badge: Action Queue items wait under Agents, Host updates under Settings, bells under Swarms.
+    /// The sidebar menu's badge: Action Queue items wait under Queue, Host updates under Settings, bells under Swarms.
     func tabBadge(_ tab: ConsoleTab) -> Text? {
         switch tab {
-        case .agents:
+        case .queue:
             console.actionQueueBadgeCount > 0 ? Text(console.actionQueueBadgeCount, format: .number) : nil
         case .settings: hostUpdatesBadge
         case .swarms: console.swarmTab.unseenBells > 0 ? Text(console.swarmTab.unseenBells, format: .number) : nil
@@ -62,8 +64,12 @@ extension ConsoleView {
     }
 
     @ViewBuilder
-    func gitHubTab() -> some View {
-        if usesSidebarNavigation {
+    func gitHubTab(onDone: (@MainActor () -> Void)? = nil) -> some View {
+        if onDone != nil {
+            GitHubTabView(
+                store: console.gitHub, path: gitHubPath, terminals: gitHubTerminals, send: gitHubSend,
+                write: gitHubWrite, onDone: onDone)
+        } else if usesSidebarNavigation {
             let shown = gitHubShownSelection
             NavigationSplitView {
                 GitHubListScreen(store: console.gitHub, terminals: gitHubTerminals, selection: gitHubSelectionID)
@@ -150,6 +156,7 @@ extension ConsoleView {
     }
 
     func leaveGitHub() {
+        closeGitHubSheet()
         if isGitHubTabSelected { selectedTab.wrappedValue = shownListTab }
         isShowingGitHubListMenu = false
         gitHubSelection = nil
@@ -172,15 +179,19 @@ extension ConsoleView {
             set: { usageScopeHostID = $0 })
     }
 
-    func usageTab() -> some View {
-        usageTabContent()
+    func usageTab(onDone: (@MainActor () -> Void)? = nil) -> some View {
+        usageTabContent(onDone: onDone)
             .environment(\.hostAccounts, HostAccountsProvider { [console] in console.hostAccountsStore(for: $0) })
             .environment(\.usageConsole, console)
     }
 
     @ViewBuilder
-    func usageTabContent() -> some View {
-        if usesSidebarNavigation {
+    func usageTabContent(onDone: (@MainActor () -> Void)? = nil) -> some View {
+        if let onDone {
+            AgentUsageTabView(
+                entries: usageEntries, scopeHostID: usageScope, metric: $usageMetric,
+                limitsRequested: $usageLimitsRequested, onDone: onDone)
+        } else if usesSidebarNavigation {
             NavigationSplitView {
                 AgentUsageSidebar(entries: usageEntries, scopeHostID: usageScope, metric: usageMetric)
                     .modifier(SidebarListChrome(
@@ -213,7 +224,8 @@ extension ConsoleView {
     func openUsage(for hostID: Host.ID) {
         usageScopeHostID = hostID
         closeHostsSheet()
-        selectedTab.wrappedValue = .usage
+        isShowingSettingsSheet = false
+        showUsage()
     }
 
     func openUsage(_ link: UsageWidgetLink.Target) {
@@ -222,11 +234,12 @@ extension ConsoleView {
         usageScopeHostID = hostID
         closeHostsSheet()
         isShowingSettingsSheet = false
-        selectedTab.wrappedValue = .usage
         usageLimitsRequested = link.showsLimits && hostID != nil
+        showUsage()
     }
 
     func leaveUsage() {
+        closeUsageSheet()
         if isUsageTabSelected { selectedTab.wrappedValue = shownListTab }
         usageScopeHostID = nil
         usageShowsLimits = false
@@ -426,7 +439,7 @@ extension ConsoleView {
                     focus: $focusedSearch, tab: .terminals,
                     prompt: "Search Terminals", showsField: !usesSidebarNavigation))
             }
-        case .github, .usage, .swarms, .hosts, .settings:
+        case .queue, .github, .usage, .swarms, .hosts, .settings:
             EmptyView()
         }
     }
@@ -555,6 +568,12 @@ extension ConsoleView {
             ToolbarItem(placement: .topBarLeading) {
                 ConsoleTabsMenu(control: tabsControl(selecting: tab)) {
                     Button("Hosts", systemImage: ConsoleTab.hosts.symbol, action: showHosts)
+                    if console.isUsageEnabled {
+                        Button(ConsoleTab.usage.title, systemImage: ConsoleTab.usage.symbol, action: showUsage)
+                    }
+                    if console.isGitHubEnabled {
+                        Button(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol, action: showGitHub)
+                    }
                 }
             }
         } else if usesSidebarNavigation {

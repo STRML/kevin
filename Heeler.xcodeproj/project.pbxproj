@@ -981,6 +981,7 @@
 		A05A668E7E64B95E8DC5C1B1 /* TerminalWidthFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8B9C8E047B88527BF6F9C1F /* TerminalWidthFit.swift */; };
 		A06B9A3967332AA58B5360D8 /* HostServerSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6646F403621D3FCFB1D9CC5 /* HostServerSwitch.swift */; };
 		A0C46C80A5F21BBA5734553E /* HostFilesBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538EF1BF9A911DD58B830911 /* HostFilesBrowser.swift */; };
+		A13073CC032FFA22858E849E /* ActionQueueTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C734316D9ED8D3A933CB710 /* ActionQueueTabView.swift */; };
 		A18C9003C43D27A58C8F47B9 /* HerdrCoreComposerStop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8605CA8535D417168E314D87 /* HerdrCoreComposerStop.swift */; };
 		A194C27FBF0EF6641215D33A /* PreflightReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 151586845D0A1EE54968B536 /* PreflightReportTests.swift */; };
 		A1AE17CBFFD5FD877FD717EA /* SwarmTerminalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03B2F3C5802B0FBC0DB2EDC3 /* SwarmTerminalStore.swift */; };
@@ -2380,6 +2381,7 @@
 		7C3C7B94577B96CE8B76F3BB /* HostLiveActivityCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostLiveActivityCoordinator.swift; sourceTree = "<group>"; };
 		7C428E134CD3CB4BC6DA7797 /* ChatSwarmTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSwarmTimeline.swift; sourceTree = "<group>"; };
 		7C5FB265AFF6961CD0A3C1D9 /* ClaudeProjectKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeProjectKey.swift; sourceTree = "<group>"; };
+		7C734316D9ED8D3A933CB710 /* ActionQueueTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActionQueueTabView.swift; sourceTree = "<group>"; };
 		7CCE32D8F2A1A12B183B3DA5 /* TerminalKeysKeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalKeysKeyboardTests.swift; sourceTree = "<group>"; };
 		7CF0F9F0EDF8757DC1D275D2 /* TerminalKeyboardInset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalKeyboardInset.swift; sourceTree = "<group>"; };
 		7CF27665178A19C6409D66FC /* ChatTerminalBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTerminalBlock.swift; sourceTree = "<group>"; };
@@ -4475,6 +4477,7 @@
 				60FE06B6094A6BDA20E34D54 /* ActionQueueDeckView.swift */,
 				32750220AD4BAB55630A82C5 /* ActionQueueItem.swift */,
 				AE39287DD4B226B3F5EC438C /* ActionQueueStore.swift */,
+				7C734316D9ED8D3A933CB710 /* ActionQueueTabView.swift */,
 				910087D84A9F17C2DC0AEAB7 /* ActionQueueTriageSheet.swift */,
 			);
 			path = ActionQueue;
@@ -5721,6 +5724,7 @@
 				46E680ABEAE5B439EABF6455 /* ActionQueueDeckView.swift in Sources */,
 				59C191F273B8B14AD2426FF6 /* ActionQueueItem.swift in Sources */,
 				08FA413BE89DA63FD7E8CFA0 /* ActionQueueStore.swift in Sources */,
+				A13073CC032FFA22858E849E /* ActionQueueTabView.swift in Sources */,
 				E24E7D7B8325DC06E19EF5F8 /* ActionQueueTriageSheet.swift in Sources */,
 				3340DE7901442FF554DEF9D7 /* AgentAccountKinds.swift in Sources */,
 				25BB985078F03303607B97D0 /* AgentActionMenuContent.swift in Sources */,
