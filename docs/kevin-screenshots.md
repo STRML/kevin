@@ -6,12 +6,14 @@ Dark-mode screenshots for `README.md` live under `docs/screenshots/` and are cap
 
 | File | Source scene (`studio-shots.py`) | Device & posture | What it shows |
 | --- | --- | --- | --- |
-| `docs/screenshots/duo-cover-agents.png` | `agents-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`, `466x678` pt) | Compact 3-line Agents list sorted by recency |
-| `docs/screenshots/duo-cover-chat.png` | `chat-question-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Native Chat timeline, question card, and composer |
-| `docs/screenshots/duo-cover-swarms-hive.png` | `swarms-hive-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Swarms native hexagon hive view |
-| `docs/screenshots/duo-cover-swarms-board.png` | `swarms-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Swarms live Board terminal and board quick keys |
-| `docs/screenshots/duo-cover-terminal-keys.png` | `terminal-keys-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Agent Terminal with tools keyboard and switcher |
-| `docs/screenshots/wide-split-agents.png` | `agents-ipad-landscape.png` | iPad landscape | Split-view Agent Console + Chat/Terminal |
+| `docs/screenshots/duo-cover-agents.png` | `agents-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`, `466x678` pt) | Inline `Needs You` triage card, compact 3-line Agents list, and `Queue` tab badge |
+| `docs/screenshots/duo-cover-queue.png` | `queue-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Dedicated Action Queue tab with Waiting for Input inline approval and Ready to Review |
+| `docs/screenshots/duo-cover-chat.png` | `chat-question-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Native Chat timeline with `Next (N)` pill, syntax-highlighted Swift code, and question card |
+| `docs/screenshots/swarms-rooms.png` | `swarms-picker-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Swarms room list with online, working, blocked, and stalled states |
+| `docs/screenshots/duo-cover-terminal-keys.png` | `terminal-keys-iphone-duo-outer-portrait.png` | iPhone Duo cover (`1398x2034`) | Agent Terminal with `Next (N)` pill, tools keyboard, and bottom switcher |
+| `docs/screenshots/wide-split-chat.png` | `chat-heads-up-ipad-landscape.png` | iPad landscape | Wide split view showing Needs You sidebar, running subagents, and Heads up bar |
+| `docs/screenshots/wide-split-chat-question.png` | `chat-question-ipad-landscape.png` | iPad landscape | Wide split view showing Needs You sidebar, syntax-highlighted code, and question card |
+| `docs/screenshots/wide-split-terminal.png` | `terminal-keys-ipad-landscape.png` | iPad landscape | Wide split view showing Needs You sidebar, live Ghostty terminal, and tools keyboard |
 | `docs/screenshots/duo-inner-wide.png` | Manual `--display=primary-1` or device shot | iPhone Duo unfolded (`2853x2007`) | Inner display split-view layout |
 
 ## Capture on build host

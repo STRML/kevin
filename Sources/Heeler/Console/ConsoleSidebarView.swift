@@ -334,6 +334,7 @@ extension ConsoleView {
                                 }
                             }
                     }
+                    .toolbarVisibility(hidesTabBar ? .hidden : .automatic, for: .tabBar)
                     .onDisappear { detailColumnDidDisappear(in: tab) }
                 }
             }

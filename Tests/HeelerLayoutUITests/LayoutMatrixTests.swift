@@ -138,6 +138,14 @@ final class LayoutMatrixTests: XCTestCase {
         }
     }
 
+    func testCaptureQueue() throws {
+        try launch("queue")
+        try tab("Queue")
+        try both("queue") {
+            try ready(element("action-queue.tab"), "Action Queue tab")
+        }
+    }
+
     func testCapturePortraitTerminalAndSwitcher() throws { try terminalAndSwitcher(.portrait, "portrait") }
     func testCaptureLandscapeTerminalAndSwitcher() throws { try terminalAndSwitcher(.landscapeLeft, "landscape") }
 
@@ -624,6 +632,7 @@ final class LayoutMatrixTests: XCTestCase {
         let keyboard = ["switcher.keyboard", "switcher.keyboard-menu"]
         switch scene {
         case "agents": return [["console.sidebar-lists", "console.tab-menu", "native-tab.agents"]]
+        case "queue": return [["action-queue.tab.triage"]]
         case "terminal-down", "terminal-native", "terminal-keys": return header + [keyboard]
         case "switcher": return [["agent.header.more"], keyboard]
         case "chat-heads-up": return header + [["chat.heads-up.1"], ["chat.heads-up.2"], ["chat.heads-up.0"]]

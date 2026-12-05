@@ -155,11 +155,13 @@ copy_shot() {
 }
 
 copy_shot "agents-iphone-duo-outer-portrait.png" "duo-cover-agents.png"
+copy_shot "queue-iphone-duo-outer-portrait.png" "duo-cover-queue.png"
 copy_shot "chat-question-iphone-duo-outer-portrait.png" "duo-cover-chat.png"
-copy_shot "swarms-hive-iphone-duo-outer-portrait.png" "duo-cover-swarms-hive.png"
-copy_shot "swarms-iphone-duo-outer-portrait.png" "duo-cover-swarms-board.png"
+copy_shot "swarms-picker-iphone-duo-outer-portrait.png" "swarms-rooms.png"
 copy_shot "terminal-keys-iphone-duo-outer-portrait.png" "duo-cover-terminal-keys.png"
-copy_shot "agents-ipad-landscape.png" "wide-split-agents.png"
+copy_shot "chat-heads-up-ipad-landscape.png" "wide-split-chat.png"
+copy_shot "chat-question-ipad-landscape.png" "wide-split-chat-question.png"
+copy_shot "terminal-keys-ipad-landscape.png" "wide-split-terminal.png"
 
 if [ -n "$DUO_INNER_PNG" ]; then
   if [ ! -f "$DUO_INNER_PNG" ]; then

@@ -85,6 +85,11 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
             // Hidden now, it never adds it.
             applyVisibility()
             applyChromeScheme()
+            if request.hidesBar {
+                // UIKit's tab bar controller can restore tabBar visibility on
+                // the next run-loop turn after a tab switch or fold transition.
+                DispatchQueue.main.async { [weak self] in self?.applyVisibility() }
+            }
             // The floating bar is regular width's; a compact bar sits at the
             // bottom, outside the safe area in question.
             guard !hasSettledSafeArea, traitCollection.horizontalSizeClass == .regular
@@ -98,20 +103,27 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         func applyRequest() {
             applyVisibility()
             applyChromeScheme()
+            if request.hidesBar, window != nil {
+                DispatchQueue.main.async { [weak self] in self?.applyVisibility() }
+            }
         }
 
         /// Without animation either way: hidden at once for the reasons
         /// above, and shown as SwiftUI shows it.
         private func applyVisibility() {
-            guard window != nil, let controller = tabBarController,
-                controller.isTabBarHidden != request.hidesBar
-            else { return }
-            controller.setTabBarHidden(request.hidesBar, animated: false)
+            guard window != nil, let controller = tabBarController else { return }
+            if controller.isTabBarHidden != request.hidesBar {
+                controller.setTabBarHidden(request.hidesBar, animated: false)
+            }
+            if request.hidesBar, !controller.tabBar.isHidden {
+                controller.tabBar.isHidden = true
+            }
         }
 
-        /// The bar's views can be rebuilt by a rotation or size change.
+        /// The bar's views can be rebuilt by a rotation, fold, or tab switch.
         override func layoutSubviews() {
             super.layoutSubviews()
+            applyVisibility()
             applyChromeScheme()
         }
 
