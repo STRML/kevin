@@ -226,8 +226,13 @@ struct QuestionFormDraft: Equatable {
     }
 
     mutating func type(_ text: String) {
-        texts[page] = text
-        if !text.trimmingCharacters(in: .whitespaces).isEmpty { skipped.remove(page) }
+        type(text, at: page)
+    }
+
+    mutating func type(_ text: String, at index: Int) {
+        guard texts.indices.contains(index) else { return }
+        texts[index] = text
+        if !text.trimmingCharacters(in: .whitespaces).isEmpty { skipped.remove(index) }
     }
 
     /// Skips the page shown, not the one on screen, and moves on as a

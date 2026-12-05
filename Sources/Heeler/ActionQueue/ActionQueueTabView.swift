@@ -9,6 +9,7 @@ struct ActionQueueTabView: View {
     let store: ActionQueueStore
     let hostFilter: Set<Host.ID>
     let onOpenTriage: @MainActor () -> Void
+    let onOpenAgent: @MainActor (ConsoleAgent.ID) -> Void
     let onOpenChat: @MainActor (ConsoleAgent.ID) -> Void
     let onOpenTerminal: @MainActor (ConsoleAgent.ID) -> Void
     let onDismiss: @MainActor (ConsoleAgent.ID) -> Void
@@ -181,6 +182,7 @@ struct ActionQueueTabView: View {
                                 await store.enrich(agentID: item.id, force: true)
                             }
                         },
+                        onOpenAgent: { onOpenAgent(item.id) },
                         onOpenChat: { onOpenChat(item.id) },
                         onOpenTerminal: { onOpenTerminal(item.id) },
                         onDismiss: { onDismiss(item.id) }
@@ -195,6 +197,7 @@ private struct ActionQueueTabCard: View {
     let item: ActionQueueItem
     let onPerformChoice: @MainActor (ActionQueueChoice) -> Void
     let onRefreshPrompt: @MainActor () -> Void
+    let onOpenAgent: @MainActor () -> Void
     let onOpenChat: @MainActor () -> Void
     let onOpenTerminal: @MainActor () -> Void
     let onDismiss: @MainActor () -> Void
@@ -206,7 +209,7 @@ private struct ActionQueueTabCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button(action: onOpenChat) {
+            Button(action: onOpenAgent) {
                 VStack(alignment: .leading, spacing: 6) {
                     headerLine
                     if let title = item.promptTitle, !title.isEmpty {
@@ -377,7 +380,7 @@ private struct ActionQueueTabCard: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    Button(action: onOpenChat) {
+                    Button(action: onOpenAgent) {
                         Text("Open")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)

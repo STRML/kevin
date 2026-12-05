@@ -422,7 +422,7 @@ private struct ChatPendingBubble: View {
 @MainActor
 private enum ChatReasoningMarkdownCache {
     private static var entries: [String: [ChatMarkdownBlock]] = [:]
-    private static let maximumEntries = 48
+    private static let maximumEntries = 256
 
     static func blocks(for source: String) -> [ChatMarkdownBlock] {
         if let cached = entries[source] { return cached }

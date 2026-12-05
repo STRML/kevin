@@ -118,6 +118,12 @@ struct ChatRow: Identifiable, Sendable {
     /// Pre-built inline file diffs (up to `ChatFileChanges.rowLimits`) keyed
     /// by recorded file path, computed off `@MainActor` in `ChatRowBuilder`.
     var precomputedInlineDiffs: [String: ChatFileDiff] = [:]
+    /// Pre-counted structural line minimums for height estimation, computed off
+    /// `@MainActor` in `ChatRowBuilder` so layout never scans UTF-8 bytes on the
+    /// main thread.
+    var precomputedMinimumLines: Int? = nil
+    /// Pre-computed displayed UTF-8 byte count for user bubbles.
+    var precomputedUserDisplayedBytes: Int? = nil
 
     var seed: ChatRowSeed {
         switch content {
@@ -153,32 +159,33 @@ struct ChatRow: Identifiable, Sendable {
         case .assistant(let source, let blocks):
             return ChatRowExtent(
                 textBytes: source.utf8.count, blocks: blocks.count, chrome: topSpacing,
-                minimumLines: Self.minimumLines(in: blocks))
+                minimumLines: precomputedMinimumLines ?? Self.minimumLines(in: blocks))
         case .plan(let plan, let blocks):
             // The card's padding and its title line.
             return ChatRowExtent(
                 textBytes: plan.text.utf8.count, blocks: blocks.count, chrome: topSpacing + 56, inset: 24,
-                minimumLines: Self.minimumLines(in: blocks))
+                minimumLines: precomputedMinimumLines ?? Self.minimumLines(in: blocks))
         case .user(let message):
             let chipChrome: CGFloat =
                 (message.imageCount > 0 || !message.attachmentLabels.isEmpty) ? 22 : 0
             if message.command == nil {
                 // The bubble's padding, and the room it leaves at the leading edge.
                 return ChatRowExtent(
-                    textBytes: ChatImageLink.displayedByteCount(of: message.text, imagePaths: message.imagePaths),
+                    textBytes: precomputedUserDisplayedBytes
+                        ?? ChatImageLink.displayedByteCount(of: message.text, imagePaths: message.imagePaths),
                     blocks: 1, chrome: topSpacing + 2 * density.bubbleVertical + chipChrome, inset: 48 + 2 * density.bubbleHorizontal,
-                    minimumLines: Self.explicitNewlineLines(in: message.text))
+                    minimumLines: precomputedMinimumLines ?? Self.explicitNewlineLines(in: message.text))
             } else {
                 let text = message.displayText
                 return ChatRowExtent(
                     textBytes: text.utf8.count, blocks: 1, chrome: topSpacing + 2 * density.bubbleVertical + chipChrome, inset: 48 + 2 * density.bubbleHorizontal,
-                    minimumLines: Self.explicitNewlineLines(in: text))
+                    minimumLines: precomputedMinimumLines ?? Self.explicitNewlineLines(in: text))
             }
         case .pending(let echo):
             let statusChrome: CGFloat = echo.state == .sent ? 0 : 22
             return ChatRowExtent(
                 textBytes: echo.text.utf8.count, blocks: 1, chrome: topSpacing + 2 * density.bubbleVertical + statusChrome, inset: 48 + 2 * density.bubbleHorizontal,
-                minimumLines: Self.explicitNewlineLines(in: echo.text))
+                minimumLines: precomputedMinimumLines ?? Self.explicitNewlineLines(in: echo.text))
         case .tool(let tool):
             let inlineFileRows: Int
             if let changes = tool.fileChanges, !tool.showsDiffAsOutput {
@@ -220,6 +227,27 @@ struct ChatRow: Identifiable, Sendable {
         default:
             return nil
         }
+    }
+
+    static func computeMinimumLines(for content: Content) -> Int? {
+        switch content {
+        case .assistant(_, let blocks), .plan(_, let blocks):
+            return minimumLines(in: blocks)
+        case .user(let message):
+            return explicitNewlineLines(in: message.command == nil ? message.text : message.displayText)
+        case .pending(let echo):
+            return explicitNewlineLines(in: echo.text)
+        default:
+            return nil
+        }
+    }
+
+    static func computeUserDisplayedBytes(for content: Content, markedText: AttributedString?) -> Int? {
+        guard case .user(let message) = content, message.command == nil else { return nil }
+        if let markedText {
+            return String(markedText.characters).utf8.count
+        }
+        return ChatImageLink.displayedByteCount(of: message.text, imagePaths: message.imagePaths)
     }
 
     private static func minimumLines(in blocks: [ChatMarkdownBlock]) -> Int {

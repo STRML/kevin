@@ -371,7 +371,11 @@ struct AgySwarmSnapshot: Equatable, Sendable {
     let id: String
     var title: String
     var head: Int
-    var members: [Member]
+    var members: [Member] {
+        didSet {
+            cachedHoldsActivePace = Self.computeHoldsActivePace(isLive: isLive, members: members)
+        }
+    }
     var messages: [BoardMessage] {
         didSet {
             rebuildBoardIndex()
@@ -383,7 +387,12 @@ struct AgySwarmSnapshot: Equatable, Sendable {
     var channels: [Channel]
     var systemAlerts: [SystemAlert]
     var overview: NarratorOverview?
-    var isLive: Bool
+    var isLive: Bool {
+        didSet {
+            cachedHoldsActivePace = Self.computeHoldsActivePace(isLive: isLive, members: members)
+        }
+    }
+    private var cachedHoldsActivePace: Bool
 
     init(
         id: String,
@@ -412,6 +421,15 @@ struct AgySwarmSnapshot: Equatable, Sendable {
         self.systemAlerts = systemAlerts
         self.overview = overview
         self.isLive = isLive
+        self.cachedHoldsActivePace = Self.computeHoldsActivePace(isLive: isLive, members: members)
+    }
+
+    private static func computeHoldsActivePace(isLive: Bool, members: [Member]) -> Bool {
+        guard isLive else { return false }
+        for member in members where member.status == .working && !member.isStuck && !member.isCoordinator && !member.isRoleWorker {
+            return true
+        }
+        return false
     }
 
     private mutating func rebuildBoardIndex() {
@@ -474,7 +492,7 @@ struct AgySwarmSnapshot: Equatable, Sendable {
     /// Antigravity CLI Agent's displayed status to Working while task workers
     /// actively run.
     var holdsActivePace: Bool {
-        isLive && activeTaskWorkers.contains { !$0.isStuck }
+        cachedHoldsActivePace
     }
 
     var latestPost: BoardMessage? {
@@ -628,17 +646,38 @@ enum AgySwarmParser {
     }
 
     static func isRoleWorkerName(_ name: String) -> Bool {
-        name.wholeMatch(of: #/^(?:narrator|monitor)(?:-\d+)?$/#) != nil
+        roleWorkerBaseName(name) != nil
     }
 
     static func effectiveRole(name: String, storedRole: String) -> String {
         if !storedRole.isEmpty, storedRole != "worker" {
             return storedRole
         }
-        if let match = name.wholeMatch(of: #/^(narrator|monitor)(?:-\d+)?$/#) {
-            return String(match.1)
+        if let base = roleWorkerBaseName(name) {
+            return base
         }
         return storedRole.isEmpty ? "worker" : storedRole
+    }
+
+    /// Zero-allocation matcher equivalent to `^(narrator|monitor)(?:-\d+)?$`.
+    /// Avoids Swift's runtime `_RegexParser` overhead on main-thread hot paths.
+    private static func roleWorkerBaseName(_ name: String) -> String? {
+        let base: String
+        let remainder: Substring
+        if name.hasPrefix("narrator") {
+            base = "narrator"
+            remainder = name.dropFirst(8)
+        } else if name.hasPrefix("monitor") {
+            base = "monitor"
+            remainder = name.dropFirst(7)
+        } else {
+            return nil
+        }
+        if remainder.isEmpty { return base }
+        guard remainder.first == "-" else { return nil }
+        let digits = remainder.dropFirst()
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else { return nil }
+        return base
     }
 
     private struct LenientInt: Decodable {

@@ -1098,16 +1098,54 @@ struct ChatRecordedPrompt: Equatable, Sendable {
         self.hasUnresolvedImagePlaceholders = hasUnresolvedImagePlaceholders
     }
 
+    /// Zero-allocation UTF-8 scanner matching `\[Image #([0-9]+)\]`.
+    static func imagePlaceholderMatches(in text: String) -> [(range: Range<String.Index>, number: Int?)] {
+        let utf8 = text.utf8
+        guard utf8.count >= 10 else { return [] }
+        let prefix: [UInt8] = [0x5B, 0x49, 0x6D, 0x61, 0x67, 0x65, 0x20, 0x23] // "[Image #"
+        var results: [(Range<String.Index>, Int?)] = []
+        var idx = utf8.startIndex
+        let end = utf8.endIndex
+        while idx < end {
+            if utf8[idx] == 0x5B { // '['
+                var cursor = idx
+                var matchedPrefix = true
+                for byte in prefix {
+                    guard cursor < end, utf8[cursor] == byte else {
+                        matchedPrefix = false
+                        break
+                    }
+                    cursor = utf8.index(after: cursor)
+                }
+                if matchedPrefix {
+                    let digitStart = cursor
+                    while cursor < end, utf8[cursor] >= 0x30 && utf8[cursor] <= 0x39 {
+                        cursor = utf8.index(after: cursor)
+                    }
+                    if cursor > digitStart, cursor < end, utf8[cursor] == 0x5D { // ']'
+                        let matchEnd = utf8.index(after: cursor)
+                        let number = Int(text[digitStart..<cursor])
+                        results.append((idx..<matchEnd, number))
+                        idx = matchEnd
+                        continue
+                    }
+                }
+            }
+            idx = utf8.index(after: idx)
+        }
+        return results
+    }
+
     /// Whether `text` is one `[Image #N]` placeholder and nothing else.
     static func isImagePlaceholder(_ text: String) -> Bool {
-        guard let pattern = try? Regex(#"\[Image #[0-9]+\]"#) else { return false }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: pattern) != nil
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = imagePlaceholderMatches(in: trimmed)
+        return matches.count == 1 && matches[0].range == trimmed.startIndex..<trimmed.endIndex
     }
 
     /// Whether `text` contains at least one `[Image #N]` placeholder.
     static func containsImagePlaceholder(_ text: String) -> Bool {
-        guard let pattern = try? Regex(#"\[Image #[0-9]+\]"#) else { return false }
-        return text.contains(pattern)
+        !imagePlaceholderMatches(in: text).isEmpty
     }
 
     /// The path a sent text names when it is exactly one path, the way
@@ -1196,8 +1234,7 @@ struct ChatRecordedPrompt: Equatable, Sendable {
     /// plus the image by Claude Code and Codex alike. Unchanged unless each
     /// placeholder has exactly one path.
     static func replacingImagePlaceholders(in text: String, with paths: [String]) -> String {
-        guard let pattern = try? Regex(#"\[Image #[0-9]+\]"#) else { return text }
-        let placeholders = text.ranges(of: pattern)
+        let placeholders = imagePlaceholderMatches(in: text).map(\.range)
         guard !placeholders.isEmpty, placeholders.count == paths.count else { return text }
         var result = ""
         var cursor = text.startIndex

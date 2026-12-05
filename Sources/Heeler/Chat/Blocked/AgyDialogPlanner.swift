@@ -59,7 +59,7 @@ struct AgyDialogPlanner {
             return try amend(ordinal, note: note)
         case .respond, .approvePlan:
             throw .unsupported(String(localized: "Antigravity CLI takes a note only with a command's Yes or No."))
-        case .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
+        case .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The permission has no such action."))
         }
     }
@@ -121,6 +121,12 @@ struct AgyDialogPlanner {
         case .dismiss, .skipQuestion:
             try answerFieldClosed()
             return Self.plan([.keys(["esc"])] + nextPage())
+        case .previousQuestion:
+            guard let page = dialog.questionPage, page.index > 1 else {
+                throw .unsupported(String(localized: "Already on the first question."))
+            }
+            try answerFieldClosed()
+            return Self.plan([.keys(["left"]), .expect(.page("Question \(page.index - 1)/\(page.count)"))])
         case .amend, .approvePlan, .expandQuestions, .focus, .openNote:
             throw .unsupported(String(localized: "The question has no such action."))
         }
@@ -247,7 +253,7 @@ struct AgyDialogPlanner {
             builder.keys("enter")
             return Self.plan(builder.steps)
         case .dismiss, .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion,
-            .focus, .openNote:
+            .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The trust prompt has no such action."))
         }
     }

@@ -10,15 +10,22 @@ import CoreGraphics
 /// short conversation rests on the composer instead of hanging under the
 /// navigation bar.
 ///
-/// Positions are content coordinates and include `topPadding`. Prefix sums
-/// answer every position in constant time and every search in logarithmic
-/// time; a new height rebuilds only the sums below its row.
+/// Positions are content coordinates and include `topPadding`. A Fenwick tree
+/// (Binary Indexed Tree) answers prefix positions, range queries, and point
+/// height updates in O(log N) time.
 struct ChatTimelineGeometry: Sendable, Equatable {
     /// Row heights in display order. Never negative.
     private(set) var heights: [CGFloat]
-    /// `offsets[i]` is the combined height of the rows above row `i`. It has
-    /// one more entry than `heights`, so its last entry is the rows' total.
-    private var offsets: [CGFloat]
+    /// 1-indexed Fenwick tree over fixed-point quantized row heights (`fixedScale` units/pt).
+    /// Integer addition is associative and monotonic, eliminating floating-point drift and
+    /// 1-ULP inversions across power-of-2 Fenwick boundaries even for 1/3 pt heights.
+    private var bit: [Int64]
+    /// Largest power of two <= `heights.count` for O(log N) binary lifting.
+    private var highestPowerOfTwo: Int
+    /// Exact for 1/2, 1/3, 1/4, 1/6, 0.1, 0.01 pt with ~1.67e-10 pt precision (max ~1.5e9 pt).
+    private static let fixedScale: CGFloat = 6_000_000_000
+    /// The rows' combined height, without `topPadding`.
+    var contentHeight: CGFloat { prefixSum(count) }
     /// The height rows can show in: the viewport less its top and bottom
     /// insets. It decides `topPadding` and nothing else.
     var visibleHeight: CGFloat
@@ -28,15 +35,19 @@ struct ChatTimelineGeometry: Sendable, Equatable {
 
     init(heights: [CGFloat] = [], visibleHeight: CGFloat = 0) {
         self.heights = heights.map(Self.sanitized)
-        offsets = []
+        self.bit = []
+        self.highestPowerOfTwo = 0
         self.visibleHeight = visibleHeight
-        rebuildOffsets(from: 0)
+        rebuildTree()
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.heights == rhs.heights
+            && lhs.visibleHeight == rhs.visibleHeight
+            && lhs.minimumTopPadding == rhs.minimumTopPadding
     }
 
     var count: Int { heights.count }
-
-    /// The rows' combined height, without `topPadding`.
-    var contentHeight: CGFloat { offsets.last ?? 0 }
 
     /// Space above the first row that rests short content at the bottom of
     /// the visible area. Zero once the rows fill it.
@@ -55,7 +66,8 @@ struct ChatTimelineGeometry: Sendable, Equatable {
     /// the last row, where an appended row would start; indices outside
     /// `0...count` are clamped to it.
     func minY(at index: Int) -> CGFloat {
-        topPadding + offsets[min(max(index, 0), count)]
+        let clamped = min(max(index, 0), count)
+        return topPadding + prefixSum(clamped)
     }
 
     /// The bottom edge of row `index`, clamped like `minY(at:)`. It reads the
@@ -63,7 +75,7 @@ struct ChatTimelineGeometry: Sendable, Equatable {
     /// `maxY` past it, even for heights like 1/3 pt that do not add exactly.
     func maxY(at index: Int) -> CGFloat {
         guard heights.indices.contains(index) else { return minY(at: index) }
-        return topPadding + offsets[index + 1]
+        return topPadding + prefixSum(index + 1)
     }
 
     /// The row whose span `minY ..< maxY` contains `y`, or nil when `y` lies
@@ -149,7 +161,37 @@ struct ChatTimelineGeometry: Sendable, Equatable {
     /// Replaces every row height, as when the rows themselves change.
     mutating func setHeights(_ heights: [CGFloat]) {
         self.heights = heights.map(Self.sanitized)
-        rebuildOffsets(from: 0)
+        rebuildTree()
+    }
+
+    /// Appends new tail row heights in O(K log N) without rebuilding the prefix.
+    mutating func appendHeights(_ extra: [CGFloat]) {
+        guard !extra.isEmpty else { return }
+        let oldCount = heights.count
+        let newCount = oldCount + extra.count
+        heights.reserveCapacity(newCount)
+        bit.reserveCapacity(newCount + 1)
+        for raw in extra {
+            let h = Self.sanitized(raw)
+            let units = Self.toUnits(h)
+            heights.append(h)
+            let i = heights.count
+            let lowbit = i & -i
+            if lowbit == 1 {
+                bit.append(units)
+            } else {
+                // bit[i] covers (i - lowbit + 1)...i: sum its left subtrees in O(log N)
+                var sum = units
+                var child = i - 1
+                let stop = i - lowbit
+                while child > stop {
+                    sum &+= bit[child]
+                    child -= child & -child
+                }
+                bit.append(sum)
+            }
+        }
+        highestPowerOfTwo = Self.floorPowerOfTwo(newCount)
     }
 
     /// Records row `index`'s new height and returns how much `totalHeight`
@@ -160,59 +202,100 @@ struct ChatTimelineGeometry: Sendable, Equatable {
     mutating func setHeight(_ height: CGFloat, at index: Int) -> CGFloat {
         guard heights.indices.contains(index) else { return 0 }
         let height = Self.sanitized(height)
-        guard height != heights[index] else { return 0 }
+        let oldHeight = heights[index]
+        guard height != oldHeight else { return 0 }
         let previousTotal = totalHeight
+        let deltaUnits = Self.toUnits(height) &- Self.toUnits(oldHeight)
         heights[index] = height
-        rebuildOffsets(from: index)
+        if deltaUnits != 0 {
+            var i = index + 1
+            let n = heights.count
+            while i <= n {
+                bit[i] &+= deltaUnits
+                i += i & -i
+            }
+        }
         return totalHeight - previousTotal
     }
 
-    /// Rebuilds the sums below row `index` from the heights rather than
-    /// shifting them by the difference, so repeated changes never accumulate
-    /// rounding error.
-    private mutating func rebuildOffsets(from index: Int) {
-        var start = index
-        if offsets.count != heights.count + 1 {
-            offsets = Array(repeating: 0, count: heights.count + 1)
-            start = 0
+    /// Linear O(N) Fenwick tree build with exact integer sums from `heights`.
+    private mutating func rebuildTree() {
+        let n = heights.count
+        bit = Array(repeating: 0, count: n + 1)
+        for index in 0..<n {
+            let i = index + 1
+            bit[i] &+= Self.toUnits(heights[index])
+            let parent = i + (i & -i)
+            if parent <= n {
+                bit[parent] &+= bit[i]
+            }
         }
-        var running = offsets[start]
-        for row in start..<heights.count {
-            running += heights[row]
-            offsets[row + 1] = running
+        highestPowerOfTwo = Self.floorPowerOfTwo(n)
+    }
+
+    private func prefixUnits(_ prefixCount: Int) -> Int64 {
+        var i = min(max(prefixCount, 0), count)
+        var sum: Int64 = 0
+        while i > 0 {
+            sum &+= bit[i]
+            i -= i & -i
         }
+        return sum
+    }
+
+    private func prefixSum(_ prefixCount: Int) -> CGFloat {
+        let clamped = min(max(prefixCount, 0), count)
+        if clamped == 0 { return 0 }
+        return CGFloat(prefixUnits(clamped)) / Self.fixedScale
+    }
+
+    private static func toUnits(_ height: CGFloat) -> Int64 {
+        Int64((min(height, 1e8) * fixedScale).rounded())
+    }
+
+    private static func floorPowerOfTwo(_ n: Int) -> Int {
+        guard n > 0 else { return 0 }
+        return 1 << (Int.bitWidth - 1 - n.leadingZeroBitCount)
     }
 
     /// The first row whose bottom edge lies below `y`, or `count`.
     private func firstRow(endingBelow y: CGFloat) -> Int {
         let padding = topPadding
-        var low = 0
-        var high = count
-        while low < high {
-            let middle = (low + high) / 2
-            if padding + offsets[middle + 1] > y {
-                high = middle
-            } else {
-                low = middle + 1
+        if padding > y { return 0 }
+        let n = count
+        if n == 0 { return 0 }
+        var pos = 0
+        var sum: Int64 = 0
+        var step = highestPowerOfTwo
+        while step > 0 {
+            let next = pos + step
+            if next <= n, padding + CGFloat(sum &+ bit[next]) / Self.fixedScale <= y {
+                pos = next
+                sum &+= bit[next]
             }
+            step >>= 1
         }
-        return low
+        return pos
     }
 
     /// The first row whose top edge lies at or below `y`, or `count`.
     private func firstRow(startingAtOrBelow y: CGFloat) -> Int {
         let padding = topPadding
-        var low = 0
-        var high = count
-        while low < high {
-            let middle = (low + high) / 2
-            if padding + offsets[middle] >= y {
-                high = middle
-            } else {
-                low = middle + 1
+        if padding >= y { return 0 }
+        let n = count
+        if n == 0 { return 0 }
+        var pos = 0
+        var sum: Int64 = 0
+        var step = highestPowerOfTwo
+        while step > 0 {
+            let next = pos + step
+            if next <= n, padding + CGFloat(sum &+ bit[next]) / Self.fixedScale < y {
+                pos = next
+                sum &+= bit[next]
             }
+            step >>= 1
         }
-        return low
+        return min(n, pos + 1)
     }
 
     /// Heights come from Auto Layout; anything negative or not finite would

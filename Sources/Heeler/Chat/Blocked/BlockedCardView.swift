@@ -169,6 +169,16 @@ private struct BlockedDialogCard: View {
             // keyboard it raises.
             textEntry
                 .disabled(!isReady)
+            if dialog.kind == .agyQuestion, let page = dialog.questionPage, page.index > 1 {
+                Button {
+                    perform(.previousQuestion)
+                } label: {
+                    Label("Back", systemImage: "chevron.backward")
+                }
+                .buttonStyle(BlockedButtonStyle(isCompact: true))
+                .disabled(!isReady || dialog.answersHeld || dialog.hasTypedText || dialog.focus.feedbackOrdinal != nil)
+                .accessibilityIdentifier("chat.blocked.question.back")
+            }
             // Above Stop, under any field: what Stop does.
             if [.ompQuestion, .ompQuestionReview].contains(dialog.kind) {
                 Text("Stop cancels the question and ends Oh My Pi's turn.")

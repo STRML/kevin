@@ -23,6 +23,7 @@
 		028382018C6BEC8780CD3597 /* ClaudeCodeHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFC9F2432433142FC0AC6463 /* ClaudeCodeHooks.swift */; };
 		0286F429449EFBCEA3F56FE1 /* RexControlWebSocketLiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31EF2244FB7D39DA6BF6CFBC /* RexControlWebSocketLiveTests.swift */; };
 		0347DAEBB66BE1B440FE8E3C /* KevindSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24DB96996D212D7175476C7B /* KevindSession.swift */; };
+		039520A3AA333C4C4FAA564A /* LongChatAmbitionPerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F48A426E3BD78BFF2A38528B /* LongChatAmbitionPerfTests.swift */; };
 		03970FA28B8C09C524AF435E /* NotificationPrivacyCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943C187E6425414801A4734E /* NotificationPrivacyCopyTests.swift */; };
 		03A4895D457152CA4D31FC5A /* WorktreeDetailStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 442A5127B47FF6FF8840B0B9 /* WorktreeDetailStoreTests.swift */; };
 		03B7A48FBBDFC7CE35F1A00B /* CmuxWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 348740E2CDD018612CA89FC5 /* CmuxWire.swift */; };
@@ -3100,6 +3101,7 @@
 		F44A3F64F55A47D8586C9C2C /* MacOSProcessTable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacOSProcessTable.swift; sourceTree = "<group>"; };
 		F44E8A7E5D2D96096928B69C /* WeakNetworkProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeakNetworkProxy.swift; sourceTree = "<group>"; };
 		F4616CECA2722086A6B8B490 /* ComposerAttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerAttachmentTests.swift; sourceTree = "<group>"; };
+		F48A426E3BD78BFF2A38528B /* LongChatAmbitionPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LongChatAmbitionPerfTests.swift; sourceTree = "<group>"; };
 		F4926339DC2CC7D0D6B58069 /* Notices */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Notices; path = Sources/Heeler/Resources/Notices; sourceTree = SOURCE_ROOT; };
 		F4A38EA0E0EA6F0382E91E5E /* ChatHostFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatHostFiles.swift; sourceTree = "<group>"; };
 		F4ABB6F8C8FE6655D524EAE2 /* HostConnectionTone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostConnectionTone.swift; sourceTree = "<group>"; };
@@ -3619,6 +3621,7 @@
 				086AC9EF34094AD6B995CC24 /* LocalizationBundleTests.swift */,
 				F77D8DE6E2447D9702BCBA4F /* LocalizedPhrasingTests.swift */,
 				E4EEFA2D98EF9924DD8A6719 /* LocalNetworkDiscoveryTests.swift */,
+				F48A426E3BD78BFF2A38528B /* LongChatAmbitionPerfTests.swift */,
 				57F16E07E567548DAD7F2A9A /* MessageJumpControlTests.swift */,
 				5DD0B30510BC7D4BF50312AF /* NewHostSetupGuideTests.swift */,
 				E8B67EDFEDB54762ABF50834 /* NewHostWizardTests.swift */,
@@ -6978,6 +6981,7 @@
 				C9F1C6CFE1F09E58CD9B3948 /* LocalSSHTestEnvironment.swift in Sources */,
 				9C2DDF0F05F30E8E9FA39607 /* LocalizationBundleTests.swift in Sources */,
 				B338A9A2D09F6A486D0F9177 /* LocalizedPhrasingTests.swift in Sources */,
+				039520A3AA333C4C4FAA564A /* LongChatAmbitionPerfTests.swift in Sources */,
 				55E28DF2528DB6DC449D940E /* MacOSProcessTable.swift in Sources */,
 				213C03CB4F5F472E2251349D /* ManualClock.swift in Sources */,
 				237011C7C496B88BB774D525 /* MessageJumpControlTests.swift in Sources */,

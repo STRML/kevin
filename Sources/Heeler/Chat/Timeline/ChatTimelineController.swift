@@ -198,6 +198,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// The rows the list shows: built rows a fold leaves out of view are
     /// absent, and fold and group headers are present.
     private var rowsByID: [ChatRowID: ChatRow] = [:]
+    /// Cached shown row order matching `dataSource.snapshot().itemIdentifiers`,
+    /// avoiding O(N) UIKit snapshot array copies on every streaming tick.
+    private var shownIDs: [ChatRowID] = []
     /// Each folded row, by the shown header that holds it.
     private var owners: [ChatRowID: ChatRowID] = [:]
     private var trajectories: [ChatTimelineProjection.Trajectory] = []
@@ -409,7 +412,17 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             guard let self else { return false }
             return latch.isFollowing && !isJumpAnimating
         }
-        layout.itemIDs = { [weak self] in self?.dataSource?.snapshot().itemIdentifiers ?? [] }
+        layout.itemIDs = { [weak self] in self?.shownIDs ?? [] }
+        layout.rowRevision = { [weak self] id in
+            guard let self, let row = rowsByID[id] else { return nil }
+            var key = Hasher()
+            key.combine(row.revision)
+            key.combine(disclosures[id] ?? 0)
+            key.combine(row.topSpacing)
+            key.combine(row.followsToolRow)
+            key.combine(row.isNested)
+            return key.finalize()
+        }
         layout.rowInfo = { [weak self] id in
             guard let self, let row = rowsByID[id] else { return nil }
             // What is open, and where the row sits, make a different
@@ -510,7 +523,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         projectionCache.removeAll()
-        ChatMarkdownRenderCache.shared.removeAll()
         isHoldingTopJump = false
         cancelTopJumpHoldLoad()
         pendingTopJumpLoad = nil
@@ -592,11 +604,32 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         defer { PerfTrace.end(span) }
         PerfTrace.count("chat.apply.rows", state.rows.count)
         let previous = applied
-        let oldRows = rowsByID
+        let sameGeneration = previous?.generation == state.generation
+        let oldRows: [ChatRowID: ChatRow] = sameGeneration ? rowsByID : [:]
         applied = state
-        allRows = Dictionary(state.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if sameGeneration, let previous, state.rows.count >= previous.rows.count,
+            state.rows.first?.id == previous.rows.first?.id,
+            state.rows.count == allRows.count
+        {
+            var matchedAll = true
+            for row in state.rows {
+                if let existing = allRows[row.id] {
+                    if existing.revision != row.revision || existing.topSpacing != row.topSpacing {
+                        allRows[row.id] = row
+                    }
+                } else {
+                    matchedAll = false
+                    break
+                }
+            }
+            if !matchedAll {
+                allRows = Dictionary(state.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+        } else {
+            allRows = Dictionary(state.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
 
-        guard let previous, previous.generation == state.generation else {
+        guard let previous, sameGeneration else {
             projectionCache.removeAll()
             expanded = []
             expandedFiles = [:]
@@ -677,32 +710,38 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             case .liveTurn, .entry, .pending, .olderHistory: false
             }
         }
-        let previousShownIDs = dataSource.snapshot().itemIdentifiers
-        var snapshot = projectedSnapshotPreservingReader(
+        let previousShownIDs = shownIDs
+        let projectionResult = projectedRowsPreservingReader(
             anchor: anchor,
             oldRows: oldRows,
             previousOpenLiveGroups: previousOpenLiveGroups)
-        let changed = PerfTrace.span("chat.apply.changed") { changedRows(since: oldRows, in: snapshot) }
+        let sameStructure = projectionResult.sameStructure
+        let changed = PerfTrace.span("chat.apply.changed") { projectionResult.changed }
         PerfTrace.count("chat.apply.changed-rows", changed.count)
         // The layout still holds the shown rows' last heights.
         let heightsBefore = rowHeights(changed)
-        let sameStructure = snapshot.itemIdentifiers == previousShownIDs
         // A row expanded while it ran may have output now, and one a fold
         // gave back may never have read it. The request waits for this
         // update to finish, since it changes what the list is built from.
-        let wanting = (changed + revealedRows(since: oldRows, in: snapshot)).filter { wantsOutput($0, retrying: false) }
+        let revealed = sameStructure ? [] : projectionResult.shownIDs.filter { oldRows[$0] == nil }
+        let wanting = (changed + revealed).filter { wantsOutput($0, retrying: false) }
         if !wanting.isEmpty {
             Task { @MainActor [weak self] in
                 for id in wanting { self?.requestOutput(id) }
             }
         }
         if !sameStructure || !changed.isEmpty {
+            var snapshot: NSDiffableDataSourceSnapshot<Int, ChatRowID>
             if sameStructure {
                 var reconfigured = dataSource.snapshot()
                 reconfigured.reconfigureItems(changed)
                 snapshot = reconfigured
             } else {
-                snapshot.reconfigureItems(changed)
+                var fresh = NSDiffableDataSourceSnapshot<Int, ChatRowID>()
+                fresh.appendSections([0])
+                fresh.appendItems(projectionResult.shownIDs)
+                fresh.reconfigureItems(changed)
+                snapshot = fresh
             }
             let changesOnlyBelowViewport =
                 sameStructure && !latch.isFollowing
@@ -735,11 +774,13 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
                     isUpdatingRows = false
                     layout.updateAnchor = nil
                     PerfTrace.span("chat.apply.layout") { collectionView.layoutIfNeeded() }
+                    let beforeRestoreY = collectionView.contentOffset.y
                     restore(anchor)
+                    let restoreMoved = abs(collectionView.contentOffset.y - beforeRestoreY) > 0.5
                     // Going back to the reader's row can show rows above it that
                     // nobody measured yet. One that measures off its guess moves
                     // everything under it, so the row goes back once they have.
-                    if !changesOnlyBelowViewport {
+                    if !changesOnlyBelowViewport, (!sameStructure || restoreMoved) {
                         PerfTrace.span("chat.apply.layout") { collectionView.layoutIfNeeded() }
                         restore(anchor)
                     }
@@ -779,7 +820,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         if olderPull.phase == .requested, olderRequestHasShown || !Self.offersOlderHistory(state) {
             olderPull.phase = .idle
         }
-        forgetMeasurements()
+        if !sameStructure || state.rows.count < previous.rows.count {
+            forgetMeasurements()
+        }
         reportFirstLayoutIfReady()
         requestOlderIfShort()
         noteCollapseAvailability()
@@ -844,11 +887,17 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// Folds the applied rows as the open headers say, while keeping a live
     /// turn or live tool group open when the reader is actively reading inside
     /// it (`!latch.isFollowing`) as it settles.
-    private func projectedSnapshotPreservingReader(
+    private struct ProjectionApplyResult {
+        let shownIDs: [ChatRowID]
+        let sameStructure: Bool
+        let changed: [ChatRowID]
+    }
+
+    private func projectedRowsPreservingReader(
         anchor: ScrollAnchor,
         oldRows: [ChatRowID: ChatRow],
         previousOpenLiveGroups: [ChatEntryID]
-    ) -> NSDiffableDataSourceSnapshot<Int, ChatRowID> {
+    ) -> ProjectionApplyResult {
         let span = PerfTrace.begin("chat.apply.project")
         defer { PerfTrace.end(span) }
         var anchoredIDs: [ChatRowID] = []
@@ -866,10 +915,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             open: &openHeaders,
             isFollowing: latch.isFollowing,
             anchoredIDs: anchoredIDs,
-            previouslyShown: Set(oldRows.keys),
+            previouslyShown: latch.isFollowing ? [] : Set(oldRows.keys),
             previousOpenLiveGroups: previousOpenLiveGroups,
             cache: projectionCache)
-        return applyProjectionOutput(output)
+        return updateProjectedState(output, oldRows: oldRows)
     }
 
     /// Folds the applied rows as the open headers say, and makes the
@@ -880,19 +929,64 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         let output = ChatTimelineProjection.project(
             applied?.rows ?? [], turns: applied?.turns ?? [], precedingTurnEnd: applied?.precedingTurnEnd,
             signals: applied?.signals ?? ChatTurnSignals(), open: openHeaders, cache: projectionCache)
-        return applyProjectionOutput(output)
+        let result = updateProjectedState(output, oldRows: [:])
+        var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRowID>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(result.shownIDs)
+        return snapshot
     }
 
-    private func applyProjectionOutput(
-        _ output: ChatTimelineProjection.Output
-    ) -> NSDiffableDataSourceSnapshot<Int, ChatRowID> {
-        rowsByID = Dictionary(output.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    private func updateProjectedState(
+        _ output: ChatTimelineProjection.Output,
+        oldRows: [ChatRowID: ChatRow]
+    ) -> ProjectionApplyResult {
+        let previousShownIDs = shownIDs
+        let previousTrajectoryCount = trajectories.count
+        let nextIDs = uniqueIDs(output.rows)
+        let sameStructure = nextIDs == previousShownIDs
+        shownIDs = nextIDs
+
+        var changed: [ChatRowID] = []
+        if sameStructure {
+            for row in output.rows {
+                if let old = oldRows[row.id] {
+                    if old.revision != row.revision || old.placement != row.placement {
+                        rowsByID[row.id] = row
+                        changed.append(row.id)
+                    }
+                } else {
+                    rowsByID[row.id] = row
+                }
+            }
+        } else {
+            var nextRowsByID: [ChatRowID: ChatRow] = [:]
+            nextRowsByID.reserveCapacity(output.rows.count)
+            for row in output.rows {
+                if nextRowsByID[row.id] == nil {
+                    nextRowsByID[row.id] = row
+                    if let old = oldRows[row.id], old.revision != row.revision || old.placement != row.placement {
+                        changed.append(row.id)
+                    }
+                }
+            }
+            rowsByID = nextRowsByID
+        }
+
         owners = output.owners
-        projectionCache.prune(keeping: Set(allRows.keys))
+        if projectionCache.count > output.trajectories.count + 32 {
+            projectionCache.prune(keeping: Set(allRows.keys))
+        }
         trajectories = output.trajectories
-        trajectoryByRow = [:]
-        for (index, trajectory) in trajectories.enumerated() {
-            for id in trajectory.shownIDs { trajectoryByRow[id] = index }
+        if sameStructure, trajectories.count == previousTrajectoryCount, !trajectories.isEmpty {
+            let lastIdx = trajectories.count - 1
+            for id in trajectories[lastIdx].shownIDs {
+                trajectoryByRow[id] = lastIdx
+            }
+        } else {
+            trajectoryByRow = Dictionary(minimumCapacity: nextIDs.count)
+            for (index, trajectory) in trajectories.enumerated() {
+                for id in trajectory.shownIDs { trajectoryByRow[id] = index }
+            }
         }
         if let id = disclosureAnchor, rowsByID[id] == nil {
             disclosureAnchor = owners[id]
@@ -900,10 +994,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         if let id = activeMessageJumpTarget, rowsByID[id] == nil {
             activeMessageJumpTarget = owners[id]
         }
-        var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRowID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(uniqueIDs(output.rows))
-        return snapshot
+        return ProjectionApplyResult(shownIDs: nextIDs, sameStructure: sameStructure, changed: changed)
     }
 
     /// Shown rows whose content, place or style changed.

@@ -91,6 +91,7 @@ extension ConsoleView {
                                 store: console.actionQueue,
                                 items: deckItems,
                                 onOpenTriage: { isShowingActionQueueTriage = true },
+                                onOpenAgent: { openAgentFromQueue($0) },
                                 onOpenChat: { openAgentInChat($0) },
                                 onOpenTerminal: { openAgentInTerminal($0) },
                                 onDismiss: { dismissActionQueueItem($0) }

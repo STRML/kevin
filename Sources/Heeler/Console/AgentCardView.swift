@@ -243,8 +243,9 @@ struct AgentCardView: View {
         }
     }
 
-    /// Line 2 of the compact default row: `<workspace> · <repo>/<folder> · <host>` + `<lines> <status>`,
-    /// rendered in a single layout pass with priority-based truncation so the Agents list stays smooth.
+    /// Line 2 of the compact default row: `<workspace> · <repo>/<folder> · <host>` + `<lines> <status>`.
+    /// Line counts (`+N -M`) always yield first before workspace, repo, folder, host, or status badge
+    /// truncate on narrow widths (such as the split sidebar).
     @ViewBuilder
     private var compactMetadataLine: some View {
         let segments = AgentCardMetadataSegments.resolve(
@@ -252,11 +253,40 @@ struct AgentCardView: View {
         let hasLines = showsTotals
         let hasTrailing = hasLines || showsCompactStatusBadge
         if segments.hasLeftContent || hasTrailing {
-            compactMetadataVariant(
-                segments: segments,
-                showsFolder: segments.folder != nil,
-                showsLines: hasLines,
-                truncatesLeft: true)
+            Group {
+                if hasLines && segments.hasLeftContent {
+                    ViewThatFits(in: .horizontal) {
+                        compactMetadataVariant(
+                            segments: segments,
+                            showsFolder: segments.folder != nil,
+                            showsLines: true,
+                            truncatesLeft: false)
+                        compactMetadataVariant(
+                            segments: segments,
+                            showsFolder: segments.folder != nil,
+                            showsLines: false,
+                            truncatesLeft: false)
+                        if segments.folder != nil {
+                            compactMetadataVariant(
+                                segments: segments,
+                                showsFolder: false,
+                                showsLines: false,
+                                truncatesLeft: false)
+                        }
+                        compactMetadataVariant(
+                            segments: segments,
+                            showsFolder: segments.folder != nil,
+                            showsLines: false,
+                            truncatesLeft: true)
+                    }
+                } else {
+                    compactMetadataVariant(
+                        segments: segments,
+                        showsFolder: segments.folder != nil,
+                        showsLines: hasLines,
+                        truncatesLeft: true)
+                }
+            }
             .lineLimit(1)
         }
     }
@@ -490,9 +520,9 @@ struct AgentCardView: View {
         ForEach(Array(entries.enumerated()), id: \.offset) { @Sendable index, entry in
             let followsText = index > 0 && entries[index - 1].isText && entry.isText
             let priority: Double = switch entry {
-            case .fields: 0
+            case .fields, .changes: 0
             case .host: isOwnLine ? 0 : 1
-            case .statusBadge, .changes: 1
+            case .statusBadge: 1
             }
             MainActorContent {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {

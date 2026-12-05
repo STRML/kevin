@@ -129,9 +129,14 @@ struct QuestionFormCard: View {
             // `Write-in...` goes with the checks. Claude's page for a
             // question with previews has no row to type into.
             if !question.hasPreviews, !question.isMultiSelect || form.writesInWithSelection {
+                let targetPage = page
                 BlockedTextField(
                     placeholder: String(localized: "Type your own answer"),
-                    text: Binding(get: { draft.text }, set: { draft.type($0) }), isFocused: $isTextFocused)
+                    text: Binding(
+                        get: { draft.texts.indices.contains(targetPage) ? draft.texts[targetPage] : "" },
+                        set: { draft.type($0, at: targetPage) }),
+                    isFocused: $isTextFocused)
+                .id(targetPage)
             }
             HStack(spacing: 8) {
                 if page > 0 {

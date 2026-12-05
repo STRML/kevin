@@ -287,6 +287,7 @@ struct ConsoleView: View {
                     store: console.actionQueue,
                     hostFilter: hostFilter,
                     onOpenTriage: { isShowingActionQueueTriage = true },
+                    onOpenAgent: { openAgentFromQueue($0) },
                     onOpenChat: { openAgentInChat($0) },
                     onOpenTerminal: { openAgentInTerminal($0) },
                     onDismiss: { dismissActionQueueItem($0) },
@@ -792,6 +793,14 @@ struct ConsoleView: View {
             selectedTerminal = nil
             notificationRouter.path = [id]
         }
+    }
+
+    /// Opens an agent from "Needs You" / Queue while preserving the user's
+    /// current detail surface mode (Terminal or Chat).
+    func openAgentFromQueue(_ id: ConsoleAgent.ID) {
+        isShowingActionQueueTriage = false
+        selectAgent(id)
+        detailDidOpenFromSidebar()
     }
 
     func openAgentInChat(_ id: ConsoleAgent.ID) {

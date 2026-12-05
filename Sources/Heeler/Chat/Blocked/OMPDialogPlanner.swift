@@ -51,7 +51,7 @@ struct OMPDialogPlanner {
             return Self.deny
         case .amend, .respond, .approvePlan:
             throw .unsupported(String(localized: "Oh My Pi takes no note with an approval."))
-        case .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
+        case .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The approval has no such action."))
         }
     }
@@ -147,7 +147,7 @@ struct OMPDialogPlanner {
             return DialogActionPlan(steps: builder.steps, confirmation: .stepsChecked)
         case .amend:
             throw Self.typedAnswer
-        case .dismiss, .approvePlan, .expandQuestions, .skipQuestion, .focus:
+        case .dismiss, .approvePlan, .expandQuestions, .skipQuestion, .previousQuestion, .focus:
             throw .unsupported(String(localized: "The question has no such action."))
         }
     }
@@ -199,7 +199,7 @@ struct OMPDialogPlanner {
         case .focus(let ordinal):
             guard dialog.option(ordinal) != nil else { throw .noSuchOption(ordinal) }
             return DialogActionPlan(steps: [.keys(["esc"]), .expect(.notesClosed)], confirmation: .stepsChecked)
-        case .dismiss, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .openNote:
+        case .dismiss, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .openNote:
             throw .unsupported(String(localized: "Save or close Oh My Pi's note editor before answering."))
         }
     }
@@ -226,7 +226,7 @@ struct OMPDialogPlanner {
             }
             try builder.move(to: ordinal, axis: .horizontal)
             return DialogActionPlan(steps: builder.steps, confirmation: .stepsChecked)
-        case .dismiss, .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .openNote:
+        case .dismiss, .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .openNote:
             throw .unsupported(String(localized: "The question has no such action."))
         }
     }
@@ -257,7 +257,7 @@ struct OMPDialogPlanner {
             builder.keys("enter")
             builder.append(pageTurn())
             return DialogActionPlan(steps: builder.steps, confirmation: confirmation)
-        case .dismiss, .amend, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
+        case .dismiss, .amend, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The question has no such action."))
         }
     }

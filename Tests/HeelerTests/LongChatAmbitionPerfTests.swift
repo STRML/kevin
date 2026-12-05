@@ -1,0 +1,240 @@
+import CoreGraphics
+import Foundation
+import Testing
+import UIKit
+
+@testable import Heeler
+
+/// Production-sized /ambition 10x benchmark suite covering the exact hot paths
+/// that drive long-chat CPU/hangs on device:
+/// 1. AgySwarmSnapshot.holdsActivePace / isRoleWorkerName (0x8BADF00D watchdog killer)
+/// 2. ChatTimelineProjection.project across 250 settled turns (>160 LRU thrash cliff)
+/// 3. ChatTimelineLayout.prepare + ChatTimelineGeometry self-sizing at 4,000 rows
+/// 4. ChatRowBuilder streaming edits at 4,000 entries
+/// 5. ChatTimelineInput equality at 4,000 entries when entriesRevision increments
+/// 6. BlockedCardStore.update(transcript:) at 4,000 entries
+@MainActor
+@Suite("Long chat ambition perf", .serialized)
+struct LongChatAmbitionPerfTests {
+    private static func elapsedMs(_ start: ContinuousClock.Instant) -> Double {
+        let d = ContinuousClock.now - start
+        return Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000
+    }
+
+    private static func makeLongEntries(turns: Int) -> ([ChatEntry], [ChatTurn]) {
+        var entries: [ChatEntry] = []
+        var chatTurns: [ChatTurn] = []
+        entries.reserveCapacity(turns * 4)
+        chatTurns.reserveCapacity(turns)
+        var offset: UInt64 = 0
+        for turn in 0..<turns {
+            let userID = ChatEntryID("u-\(turn)")
+            let toolID = ChatEntryID("t-\(turn)")
+            let reasonID = ChatEntryID("r-\(turn)")
+            let answerID = ChatEntryID("a-\(turn)")
+            let startDate = Date(timeIntervalSince1970: 1_700_000_000 + Double(turn * 30))
+            let endDate = startDate.addingTimeInterval(12)
+
+            entries.append(ChatEntry(
+                id: userID, sourceOffset: offset,
+                content: .user(ChatUserMessage(text: "Turn \(turn): investigate performance and inspect line 1\nline 2\nline 3"))))
+            offset += 100
+
+            entries.append(ChatEntry(
+                id: reasonID, sourceOffset: offset,
+                content: .reasoning(ChatReasoning(text: "Checking turn \(turn) state before running command."))))
+            offset += 100
+
+            entries.append(ChatEntry(
+                id: toolID, sourceOffset: offset,
+                content: .tool(ChatToolActivity(
+                    kind: .command, name: "Bash", title: "run step \(turn)",
+                    status: .succeeded, callID: "call-\(turn)",
+                    preview: ChatToolPreview(text: "ok line 1\nok line 2\nok line 3", isTruncated: false)))))
+            offset += 100
+
+            entries.append(ChatEntry(
+                id: answerID, sourceOffset: offset,
+                content: .assistant(ChatAssistantMessage(
+                    text: SwarmPerfFixture.body(bytes: 2_400, seed: turn + 1, citing: nil)))))
+            offset += 100
+
+            chatTurns.append(ChatTurn(
+                firstEntryID: userID, startedAt: startDate, endedAt: endDate, ending: .completed))
+        }
+        return (entries, chatTurns)
+    }
+
+    @Test func swarmActivePaceChecksOn20MemberSwarm() {
+        let members: [AgySwarmSnapshot.Member] = (0..<20).map { i in
+            let name = i == 0 ? "coordinator" : (i == 1 ? "narrator" : (i == 2 ? "monitor-1" : "worker-\(i)"))
+            let role = i == 0 ? "coordinator" : "worker"
+            return AgySwarmSnapshot.Member(
+                name: name, conversationID: "conv-\(i)", role: role, model: "gemini-3-pro",
+                workspaceMode: "inherit", wakeMode: "auto",
+                status: i % 3 == 0 ? .working : .waiting,
+                isKilled: false, isStuck: false, steps: 10, posts: 2, unread: 0,
+                lastReadSeq: 1, lastPostSeq: 1, activity: "working", failure: nil, channels: [])
+        }
+        let snapshot = AgySwarmSnapshot(
+            id: "swarm-1", title: "Perf", head: 10, members: members,
+            messages: [], boardRevision: 1, channels: [], systemAlerts: [], overview: nil, isLive: true)
+
+        var activeCount = 0
+        let start = ContinuousClock.now
+        for _ in 0..<250 {
+            if snapshot.holdsActivePace { activeCount += 1 }
+        }
+        let ms = Self.elapsedMs(start)
+        print("TIMING ambition.swarmActivePace250x20 ms=\(String(format: "%.3f", ms)) active=\(activeCount)")
+        #expect(activeCount == 250)
+        #expect(ms < 10.0, "holdsActivePace regressed: \(ms) ms (was 126.5 ms before regex removal)")
+    }
+
+    @Test func projectionAcross250SettledTurnsAndStreamingTail() async {
+        let (entries, turns) = Self.makeLongEntries(turns: 250)
+        let builder = ChatRowBuilder()
+        var rows = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 1))
+        let cache = ChatTimelineProjection.Cache()
+        let signals = ChatTurnSignals(activity: .working)
+
+        // Warm one pass.
+        _ = ChatTimelineProjection.project(rows, turns: turns, signals: signals, open: [], cache: cache)
+
+        let lastIndex = rows.count - 1
+        var totalMs = 0.0
+        for tick in 0..<10 {
+            let old = rows[lastIndex]
+            let newText = SwarmPerfFixture.body(bytes: 2_400 + tick * 120, seed: 999 + tick, citing: nil)
+            rows[lastIndex] = ChatRow(
+                id: old.id,
+                content: .assistant(source: newText, blocks: ChatMarkdown.blocks(from: newText)),
+                revision: old.revision + 1,
+                topSpacing: old.topSpacing)
+
+            let start = ContinuousClock.now
+            let projected = ChatTimelineProjection.project(rows, turns: turns, signals: signals, open: [], cache: cache)
+            totalMs += Self.elapsedMs(start)
+            #expect(!projected.rows.isEmpty)
+        }
+        let meanMs = totalMs / 10.0
+        print("TIMING ambition.projection250Turns meanMs=\(String(format: "%.3f", meanMs)) totalMs=\(String(format: "%.3f", totalMs))")
+        #expect(meanMs < 3.0, "250-turn projection regressed: \(meanMs) ms (was 6.98 ms before prefix cache)")
+    }
+
+    @Test func layoutPrepareAndGeometrySelfSizingAt4000Rows() async {
+        let (entries, _) = Self.makeLongEntries(turns: 1_000) // 4,000 rows
+        let builder = ChatRowBuilder()
+        let rows = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 1))
+        let rowsByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+
+        let layout = ChatTimelineLayout()
+        var currentIDs = rows.map(\.id)
+        layout.itemIDs = { currentIDs }
+        layout.rowRevision = { id in
+            guard let row = rowsByID[id] else { return nil }
+            var key = Hasher()
+            key.combine(row.revision)
+            key.combine(row.topSpacing)
+            return key.finalize()
+        }
+        layout.rowInfo = { id in
+            guard let row = rowsByID[id] else { return nil }
+            var key = Hasher()
+            key.combine(row.revision)
+            key.combine(row.topSpacing)
+            return (row.seed, row.extent(in: .comfortable, percent: 100), key.finalize())
+        }
+
+        let collectionView = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), collectionViewLayout: layout)
+        layout.prepare()
+
+        // Seed measured heights for all 4,000 rows (simulating a long scrolled chat).
+        let traits = collectionView.traitCollection
+        let category = "\(traits[ChatReadingTrait.self])|\(traits.preferredContentSizeCategory.rawValue)|\(traits.chatFont.rawValue)|\(traits[ChatPercentTrait.self])|\(traits[ChatDensityTrait.self].rawValue)"
+        var seeded: [ChatRowID: ChatMeasuredHeight] = [:]
+        seeded.reserveCapacity(rows.count)
+        for row in rows {
+            var key = Hasher()
+            key.combine(row.revision)
+            key.combine(row.topSpacing)
+            seeded[row.id] = ChatMeasuredHeight(height: 64, width: 390, contentSizeCategory: category, revision: key.finalize())
+        }
+        let seedStart = ContinuousClock.now
+        layout.seedMeasurements(seeded)
+        let seedMs = Self.elapsedMs(seedStart)
+
+        // Append 1 new tail row across 10 ticks and measure prepare().
+        var prepareTotalMs = 0.0
+        for tick in 0..<10 {
+            let newID = ChatRowID.entry(ChatEntryID("tail-\(tick)"))
+            currentIDs.append(newID)
+            let start = ContinuousClock.now
+            layout.prepare()
+            prepareTotalMs += Self.elapsedMs(start)
+        }
+        let prepareMeanMs = prepareTotalMs / 10.0
+
+        // Measure 100 self-size updates near the top/middle of a 4,000-row geometry.
+        var geometry = ChatTimelineGeometry(heights: Array(repeating: 64, count: 4_000), visibleHeight: 800)
+        let geoStart = ContinuousClock.now
+        for i in 0..<100 {
+            geometry.setHeight(CGFloat(72 + (i % 40)), at: i * 10)
+            _ = geometry.minY(at: 3_500)
+            _ = geometry.indices(from: CGFloat(i * 600), to: CGFloat(i * 600 + 800))
+        }
+        let geoMs = Self.elapsedMs(geoStart)
+
+        print("TIMING ambition.layout4k seedMs=\(String(format: "%.3f", seedMs)) prepareMeanMs=\(String(format: "%.3f", prepareMeanMs)) geo100Ms=\(String(format: "%.3f", geoMs))")
+        #expect(geometry.count == 4_000)
+        #expect(seedMs < 25.0, "seedMeasurements regressed: \(seedMs) ms (was 608.8 ms)")
+        #expect(prepareMeanMs < 5.0, "prepare() tail append regressed: \(prepareMeanMs) ms (was 28.3 ms)")
+        #expect(geoMs < 2.0, "Fenwick geometry self-size regressed: \(geoMs) ms (was 17.1 ms)")
+    }
+
+    @Test func builderStreamEditAndInputCompareAndBlockedUpdateAt4000Entries() async {
+        var (entries, _) = Self.makeLongEntries(turns: 1_000) // 4,000 entries
+        let builder = ChatRowBuilder()
+        _ = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 1))
+
+        let last = entries.count - 1
+        var editTotalMs = 0.0
+        var compareTotalMs = 0.0
+        var prevInput = ChatTimelineInput(entries: entries, entriesRevision: 1)
+
+        for edit in 0..<20 {
+            let nextText = SwarmPerfFixture.body(bytes: 2_400 + (edit + 1) * 180, seed: 50_000 + edit, citing: nil)
+            entries[last] = ChatEntry(
+                id: entries[last].id, sourceOffset: entries[last].sourceOffset,
+                content: .assistant(ChatAssistantMessage(text: nextText)))
+            let nextInput = ChatTimelineInput(entries: entries, entriesRevision: 2 + edit)
+
+            let cmpStart = ContinuousClock.now
+            let equal = (prevInput == nextInput)
+            compareTotalMs += Self.elapsedMs(cmpStart)
+            #expect(!equal)
+            prevInput = nextInput
+
+            let buildStart = ContinuousClock.now
+            let built = await builder.rows(for: nextInput)
+            editTotalMs += Self.elapsedMs(buildStart)
+            #expect(built.count == 4_000)
+        }
+
+        let blocked = BlockedCardStore(program: .agy, io: .unavailable)
+        let transcript = ChatTranscript(entries: entries)
+        let blockedStart = ContinuousClock.now
+        for tick in 0..<20 {
+            blocked.update(transcript: transcript, recordEnd: UInt64(400_000 + tick * 100))
+        }
+        let blockedMs = Self.elapsedMs(blockedStart)
+
+        let compareMeanMs = compareTotalMs / 20.0
+        print(
+            "TIMING ambition.stream4k builderMeanMs=\(String(format: "%.3f", editTotalMs / 20.0)) "
+                + "compareMeanMs=\(String(format: "%.3f", compareMeanMs)) "
+                + "blocked20Ms=\(String(format: "%.3f", blockedMs))")
+        #expect(compareMeanMs < 0.25, "ChatTimelineInput.== regressed: \(compareMeanMs) ms (was 1.60 ms)")
+        #expect(blockedMs < 8.0, "BlockedCardStore.update regressed: \(blockedMs) ms (was 19.3 ms)")
+    }
+}

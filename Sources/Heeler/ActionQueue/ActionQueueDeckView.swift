@@ -8,6 +8,7 @@ struct ActionQueueDeckView: View {
     let store: ActionQueueStore
     let items: [ActionQueueItem]
     let onOpenTriage: @MainActor () -> Void
+    let onOpenAgent: @MainActor (ConsoleAgent.ID) -> Void
     let onOpenChat: @MainActor (ConsoleAgent.ID) -> Void
     let onOpenTerminal: @MainActor (ConsoleAgent.ID) -> Void
     let onDismiss: @MainActor (ConsoleAgent.ID) -> Void
@@ -50,6 +51,7 @@ struct ActionQueueDeckView: View {
                                 _ = await store.performChoice(choice, for: item.id)
                             }
                         },
+                        onOpenAgent: { onOpenAgent(item.id) },
                         onOpenChat: { onOpenChat(item.id) },
                         onOpenTerminal: { onOpenTerminal(item.id) },
                         onDismiss: { onDismiss(item.id) }
@@ -127,6 +129,7 @@ struct ActionQueueDeckView: View {
 private struct ActionQueueDeckCard: View {
     let item: ActionQueueItem
     let onPerformChoice: @MainActor (ActionQueueChoice) -> Void
+    let onOpenAgent: @MainActor () -> Void
     let onOpenChat: @MainActor () -> Void
     let onOpenTerminal: @MainActor () -> Void
     let onDismiss: @MainActor () -> Void
@@ -136,7 +139,7 @@ private struct ActionQueueDeckCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button(action: onOpenChat) {
+            Button(action: onOpenAgent) {
                 VStack(alignment: .leading, spacing: 4) {
                     topLine
                     Text(verbatim: item.summaryText)
@@ -210,7 +213,7 @@ private struct ActionQueueDeckCard: View {
             blockedActionRow
         case .error, .done:
             HStack(spacing: 8) {
-                Button(action: onOpenChat) {
+                Button(action: onOpenAgent) {
                     Text("Open")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -276,7 +279,7 @@ private struct ActionQueueDeckCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Button("Open", action: onOpenChat)
+                    Button("Open", action: onOpenAgent)
                         .font(.caption.weight(.semibold))
                         .buttonStyle(.plain)
                         .foregroundStyle(Color.accentColor)

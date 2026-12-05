@@ -451,6 +451,14 @@ final class BlockedCardStore {
     @ObservationIgnored private var resolvedToolUseIDs: Set<String> = []
     /// Calls the transcript shows past their approval: running or resolved.
     @ObservationIgnored private var startedToolUseIDs: Set<String> = []
+    /// Incremental transcript scan state so 1 Hz updates on long chats do not
+    /// re-scan thousands of settled entries on `@MainActor`.
+    @ObservationIgnored private var scannedTranscriptCount = 0
+    @ObservationIgnored private var scannedFirstEntryID: ChatEntryID?
+    @ObservationIgnored private var scannedLastEntryID: ChatEntryID?
+    @ObservationIgnored private var scannedOpenToolIndices: [Int] = []
+    @ObservationIgnored private var scannedResolvedToolIDs: Set<String> = []
+    @ObservationIgnored private var scannedStartedToolIDs: Set<String> = []
     /// The calls that waited for approval when an action's keys went out,
     /// on Grok Build only those the card could be answering (see
     /// `waitingCalls(answering:)`).
@@ -578,35 +586,125 @@ final class BlockedCardStore {
             requestClaudeRead()
         }
         if openCalls != waiting { consecutiveCleanIdleReads = 0 }
-        if let lastUserIndex = transcript.entries.lastIndex(where: {
-            if case .user = $0.content { return true }
-            return false
-        }) {
-            latestTurnOpenCallIDs = Set(transcript.entries[lastUserIndex...].map(\.id))
-        } else {
-            latestTurnOpenCallIDs = Set(transcript.entries.map(\.id))
+        let entries = transcript.entries
+        let canScanIncrementally =
+            scannedTranscriptCount > 0
+            && entries.count >= scannedTranscriptCount
+            && entries.first?.id == scannedFirstEntryID
+            && (scannedTranscriptCount == 0 || entries[scannedTranscriptCount - 1].id == scannedLastEntryID)
+
+        if !canScanIncrementally
+            || entries.count != scannedTranscriptCount
+            || entries.last?.id != scannedLastEntryID
+        {
+            if let lastUserIndex = entries.lastIndex(where: {
+                if case .user = $0.content { return true }
+                return false
+            }) {
+                latestTurnOpenCallIDs = Set(entries[lastUserIndex...].map(\.id))
+            } else {
+                latestTurnOpenCallIDs = Set(entries.map(\.id))
+            }
         }
         answeredCalls.formIntersection(openCalls)
         shownDialogs = shownDialogs.filter { openCalls.contains($0.key) }
         if !program.offersKeysWhenBlockedWithoutDialog { latestFailure = Self.latestFailure(in: transcript) }
-        var resolved: Set<String> = []
-        var started: Set<String> = []
-        for entry in transcript.entries {
-            switch entry.content {
-            case .tool(let tool):
-                if let id = tool.callID, !Self.isOpen(tool.status) { resolved.insert(id) }
-                if let id = tool.callID, tool.status != .awaitingApproval { started.insert(id) }
-            case .plan(let plan):
-                if let id = plan.callID, !Self.isOpen(plan.status) { resolved.insert(id) }
-            default:
-                break
+
+        if canScanIncrementally {
+            var stillOpen: [Int] = []
+            for index in scannedOpenToolIndices where index < entries.count {
+                let entry = entries[index]
+                switch entry.content {
+                case .tool(let tool):
+                    if let id = tool.callID {
+                        if !Self.isOpen(tool.status) { scannedResolvedToolIDs.insert(id) }
+                        if tool.status != .awaitingApproval { scannedStartedToolIDs.insert(id) }
+                        if Self.isOpen(tool.status) || tool.status == .awaitingApproval {
+                            stillOpen.append(index)
+                        }
+                    }
+                case .plan(let plan):
+                    if let id = plan.callID {
+                        if !Self.isOpen(plan.status) {
+                            scannedResolvedToolIDs.insert(id)
+                        } else {
+                            stillOpen.append(index)
+                        }
+                    }
+                default:
+                    break
+                }
             }
+            for index in scannedTranscriptCount..<entries.count {
+                let entry = entries[index]
+                switch entry.content {
+                case .tool(let tool):
+                    if let id = tool.callID {
+                        if !Self.isOpen(tool.status) { scannedResolvedToolIDs.insert(id) }
+                        if tool.status != .awaitingApproval { scannedStartedToolIDs.insert(id) }
+                        if Self.isOpen(tool.status) || tool.status == .awaitingApproval {
+                            stillOpen.append(index)
+                        }
+                    }
+                case .plan(let plan):
+                    if let id = plan.callID {
+                        if !Self.isOpen(plan.status) {
+                            scannedResolvedToolIDs.insert(id)
+                        } else {
+                            stillOpen.append(index)
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+            scannedOpenToolIndices = stillOpen
+            scannedTranscriptCount = entries.count
+            scannedLastEntryID = entries.last?.id
+        } else {
+            var resolvedAll: Set<String> = []
+            var startedAll: Set<String> = []
+            var openIndices: [Int] = []
+            for (index, entry) in entries.enumerated() {
+                switch entry.content {
+                case .tool(let tool):
+                    if let id = tool.callID {
+                        if !Self.isOpen(tool.status) { resolvedAll.insert(id) }
+                        if tool.status != .awaitingApproval { startedAll.insert(id) }
+                        if Self.isOpen(tool.status) || tool.status == .awaitingApproval {
+                            openIndices.append(index)
+                        }
+                    }
+                case .plan(let plan):
+                    if let id = plan.callID {
+                        if !Self.isOpen(plan.status) {
+                            resolvedAll.insert(id)
+                        } else {
+                            openIndices.append(index)
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+            scannedResolvedToolIDs = resolvedAll
+            scannedStartedToolIDs = startedAll
+            scannedOpenToolIndices = openIndices
+            scannedTranscriptCount = entries.count
+            scannedFirstEntryID = entries.first?.id
+            scannedLastEntryID = entries.last?.id
         }
+
         // A request is open whatever its row says: Antigravity CLI offers
         // every call without a result, and an idle agy's command row reads
         // `no result` while its dialog may still be on screen.
-        resolved.subtract(openCalls)
-        startedToolUseIDs = started
+        let resolved: Set<String>
+        if openCalls.isEmpty {
+            resolved = scannedResolvedToolIDs
+        } else {
+            resolved = scannedResolvedToolIDs.subtracting(openCalls)
+        }
+        startedToolUseIDs = scannedStartedToolIDs
         releaseIfAWaitingCallStarted()
         // Two identical dialogs in a row look unchanged on screen, so an
         // answer that showed no effect took once a call that waited
@@ -1098,7 +1196,7 @@ final class BlockedCardStore {
                 return
             }
             history.record(.stopped, forCall: id)
-        case .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
+        case .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .focus, .openNote:
             break
         }
     }
@@ -1551,7 +1649,7 @@ final class BlockedCardStore {
             return (ordinals.isEmpty && !hasText) ? .unknown : .answer
         case .skipQuestion:
             return .answer
-        case .expandQuestions, .focus, .openNote:
+        case .expandQuestions, .previousQuestion, .focus, .openNote:
             return .unknown
         }
     }

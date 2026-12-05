@@ -1681,7 +1681,9 @@ final class ConsoleStore {
     /// Agent and its Host entry last. Nil when the Host is not in the
     /// catalog or the program has no transcript adapter.
     func chatStore(for agent: ConsoleAgent, program: ChatProgram) -> AgentChatStore? {
-        prioritizeColdOpen(for: agent.id)
+        if prioritizedColdOpenAgentID != agent.id {
+            prioritizeColdOpen(for: agent.id)
+        }
         let capabilities = capabilities(for: agent.hostID)
         let savedChat = isSavedChat(agent.id)
         let checksAntigravity = program == .agy && capabilities.requiresBoundAntigravity
@@ -1689,7 +1691,6 @@ final class ConsoleStore {
            antigravityChat(for: agent.id) == .checking, let existing = chatStores[agent.id], existing.program == program
         {
             touchChatStore(agent.id)
-            pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
             return existing
         }
         guard savedChat
@@ -1697,7 +1698,6 @@ final class ConsoleStore {
         else { return nil }
         if let existing = chatStores[agent.id], existing.program == program {
             touchChatStore(agent.id)
-            pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
             return existing
         }
         guard let hostProjection = projections[agent.hostID], let adapter = chatAdapter(program) else {

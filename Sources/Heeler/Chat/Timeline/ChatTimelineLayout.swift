@@ -18,6 +18,9 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     /// in order; read from the data source so the two can never disagree.
     var itemIDs: () -> [ChatRowID] = { [] }
     var rowInfo: (ChatRowID) -> (seed: ChatRowSeed, extent: ChatRowExtent?, revision: Int)? = { _ in nil }
+    /// Lightweight O(1) revision lookup used before falling back to `rowInfo` so
+    /// cached height lookups and self-size recording never compute `ChatRow.extent`.
+    var rowRevision: ((ChatRowID) -> Int?)? = nil
     var isFollowing: () -> Bool = { true }
     /// The row the reader explicitly opened, including when its top is
     /// partially clipped. Its own growth must extend downward.
@@ -52,10 +55,11 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     private var ids: [ChatRowID] = []
     private var indexByID: [ChatRowID: Int] = [:]
     private var measured: [ChatRowID: ChatMeasuredHeight] = [:]
-    private var measuredOrder: [ChatRowID] = []
+    private var measuredStamps: [ChatRowID: UInt64] = [:]
+    private var nextMeasuredStamp: UInt64 = 0
     private let maximumMeasuredEntries: Int
 
-    init(maximumMeasuredEntries: Int = 1_200) {
+    init(maximumMeasuredEntries: Int = 8_000) {
         self.maximumMeasuredEntries = max(1, maximumMeasuredEntries)
         super.init()
     }
@@ -100,6 +104,8 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     /// Seeds row measurements remembered from an earlier mount of the same
     /// conversation so the initial layout pass uses measured heights.
     func seedMeasurements(_ saved: [ChatRowID: ChatMeasuredHeight]) {
+        measured.reserveCapacity(min(maximumMeasuredEntries, measured.count + saved.count))
+        measuredStamps.reserveCapacity(min(maximumMeasuredEntries, measuredStamps.count + saved.count))
         for (id, entry) in saved where measured[id] == nil {
             measured[id] = entry
             touchMeasuredOrder(id)
@@ -110,8 +116,10 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     /// Drops measurements for rows no longer shown, so the cache follows the
     /// conversation instead of growing with it.
     func forgetMeasurements(keeping kept: Set<ChatRowID>) {
-        measured = measured.filter { kept.contains($0.key) }
-        measuredOrder.removeAll { measured[$0] == nil }
+        if measured.count > kept.count || measured.keys.contains(where: { !kept.contains($0) }) {
+            measured = measured.filter { kept.contains($0.key) }
+            measuredStamps = measuredStamps.filter { measured[$0.key] != nil }
+        }
         evictMeasuredOverflow()
         onForgetMeasurements?(kept)
     }
@@ -128,7 +136,22 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         let percent = traits[ChatPercentTrait.self]
         let reading = traits[ChatReadingTrait.self]
         let category = "\(reading)|\(traits.preferredContentSizeCategory.rawValue)|\(traits.chatFont.rawValue)|\(percent)|\(traits[ChatDensityTrait.self].rawValue)"
-        if ids != self.ids || width != self.width || category != contentSizeCategory {
+        let metricsUnchanged = width == self.width && category == contentSizeCategory
+        if metricsUnchanged, ids.count > self.ids.count, !self.ids.isEmpty,
+            ids.prefix(self.ids.count).elementsEqual(self.ids)
+        {
+            // Fast path: pure tail append at unchanged width/traits -> O(delta * log M).
+            let oldCount = self.ids.count
+            self.ids = ids
+            var extraHeights: [CGFloat] = []
+            extraHeights.reserveCapacity(ids.count - oldCount)
+            for index in oldCount..<ids.count {
+                let id = ids[index]
+                indexByID[id] = index
+                extraHeights.append(estimatedHeight(for: id))
+            }
+            geometry.appendHeights(extraHeights)
+        } else if ids != self.ids || !metricsUnchanged {
             self.ids = ids
             self.width = width
             contentSizeCategory = category
@@ -261,9 +284,11 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     }
 
     private func record(_ height: CGFloat, at index: Int) {
-        guard let id = id(at: index), let info = rowInfo(id) else { return }
+        guard let id = id(at: index),
+              let revision = rowRevision?(id) ?? rowInfo(id)?.revision
+        else { return }
         let entry = ChatMeasuredHeight(
-            height: height, width: width, contentSizeCategory: contentSizeCategory, revision: info.revision)
+            height: height, width: width, contentSizeCategory: contentSizeCategory, revision: revision)
         measured[id] = entry
         touchMeasuredOrder(id)
         evictMeasuredOverflow()
@@ -271,20 +296,25 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     }
 
     private func touchMeasuredOrder(_ id: ChatRowID) {
-        if measuredOrder.last == id { return }
-        measuredOrder.removeAll { $0 == id }
-        measuredOrder.append(id)
+        nextMeasuredStamp &+= 1
+        measuredStamps[id] = nextMeasuredStamp
     }
 
     private func evictMeasuredOverflow() {
-        while measured.count > maximumMeasuredEntries, !measuredOrder.isEmpty {
-            let oldest = measuredOrder.removeFirst()
-            measured.removeValue(forKey: oldest)
+        guard measured.count > maximumMeasuredEntries else { return }
+        let excess = measured.count - maximumMeasuredEntries
+        let ordered = measuredStamps.sorted { $0.value < $1.value }
+        for (id, _) in ordered.prefix(excess) {
+            measured.removeValue(forKey: id)
+            measuredStamps.removeValue(forKey: id)
         }
     }
 
     private func estimatedHeight(for id: ChatRowID) -> CGFloat {
         if let height = held[id] { return height }
+        if let cached = measured[id], cached.height.isFinite, cached.height > 0 {
+            return cached.height
+        }
         guard let info = rowInfo(id) else { return ChatRowSeed.system.height }
         return ChatHeightEstimate(
             cached: measured[id], seed: info.seed, extent: info.extent,

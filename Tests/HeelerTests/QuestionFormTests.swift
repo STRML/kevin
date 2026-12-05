@@ -169,6 +169,43 @@ struct QuestionFormTests {
         #expect(first.answers == [.option(0), .option(1)])
     }
 
+    @Test func agyPreviousQuestionNavigatesBackAndDraftTextStaysPinnedToItsPage() throws {
+        let first = try Self.dialog("agy-44-ask-question-multi-120x40")
+        let second = try Self.dialog("agy-45-ask-question-multi-q2-120x40")
+
+        // Question 1/2 cannot go back further.
+        #expect(throws: DialogPlanError.self) {
+            try DialogActionPlanner.plan(.previousQuestion, for: first)
+        }
+        // Question 2/2 sends Left Arrow and expects Question 1/2 on screen.
+        let backPlan = try DialogActionPlanner.plan(.previousQuestion, for: second)
+        #expect(backPlan.steps == [.keys(["left"]), .expect(.page("Question 1/2"))])
+
+        // Multi-question dialogs do not allow blind 1-tap inline answering from the Action Queue.
+        let queueSnap = ActionQueuePromptExtractor.snapshot(from: first, canWriteInline: true, readAt: .now)
+        if case .dialog(_, _, _, let choices, _, _, _, let reason) = queueSnap.state {
+            #expect(choices.isEmpty)
+            #expect(reason?.contains("1 of 2") == true)
+        } else {
+            Issue.record("Expected dialog snapshot, got \(queueSnap.state)")
+        }
+
+        // Going back to question 1 and editing via pinned page text never leaks into question 2.
+        let form = try #require(QuestionForm(card: try Self.card("agy-44-ask-question-multi-120x40", Self.agyRequest)))
+        var draft = QuestionFormDraft(form: form)
+        draft.choose(1)
+        #expect(draft.page == 1)
+        draft.go(to: 0)
+        draft.type("Green", at: 0)
+        draft.go(to: 1)
+        // Simulate a late UITextField flush from page 0 arriving after page changed to 1.
+        draft.type("Green", at: 0)
+        #expect(draft.answer(at: 0) == .text("Green"))
+        #expect(draft.answer(at: 1) == nil)
+        draft.choose(0)
+        #expect(draft.answers == [.text("Green"), .option(0)])
+    }
+
     @Test func theReviewMustListTheAnswersGiven() throws {
         let form = try #require(QuestionForm(card: try Self.card("claude-08-c4-auq-q1", Self.claudeRequest)))
         let review = try Self.dialog("claude-14-c4-review")

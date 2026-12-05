@@ -30,6 +30,8 @@ enum DialogAction: Sendable, Hashable {
     case expandQuestions
     /// Codex: skips the asynchronous question on screen.
     case skipQuestion
+    /// Antigravity CLI: steps back to the previous question page (`← Back`).
+    case previousQuestion
     /// Claude's question with previews: moves the focus to an answer
     /// without giving it, so the box draws that answer's preview.
     case focus(ordinal: Int)

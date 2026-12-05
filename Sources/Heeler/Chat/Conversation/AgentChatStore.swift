@@ -3804,7 +3804,7 @@ final class AgentChatStore {
                 message.imagePaths.isEmpty
             else { continue }
             let sourceText = message.command?.arguments ?? message.text
-            let placeholderCount = sourceText.matches(of: #/\[Image #[0-9]+\]/#).count
+            let placeholderCount = ChatRecordedPrompt.imagePlaceholderMatches(in: sourceText).count
             guard placeholderCount == paths.count else { continue }
             message.imagePaths = paths
             if message.imageCount < paths.count {

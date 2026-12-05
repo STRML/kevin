@@ -389,6 +389,10 @@ enum ActionQueuePromptExtractor {
             requiresTerminalReason = String(localized: "Text is already typed in this prompt. Finish it in Terminal.")
         } else if dialog.isMultiSelect {
             requiresTerminalReason = String(localized: "Multi-select prompt. Open Chat to choose options.")
+        } else if let page = dialog.questionPage, page.count > 1 {
+            requiresTerminalReason = String(localized: "Question \(page.index) of \(page.count). Open Chat to answer all questions.")
+        } else if dialog.subject.questionHeaders.count > 1 {
+            requiresTerminalReason = String(localized: "Multi-question prompt. Open Chat to answer all questions.")
         }
 
         var choices: [ActionQueueChoice] = []

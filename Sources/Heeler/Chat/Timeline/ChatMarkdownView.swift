@@ -8,8 +8,8 @@ import UIKit
 @MainActor
 final class ChatMarkdownRenderCache {
     static let shared = ChatMarkdownRenderCache()
-    static let defaultMaximumEntries = 200
-    static let maximumCachedCharacters = 16 * 1_024
+    static let defaultMaximumEntries = 1_000
+    static let maximumCachedCharacters = 48 * 1_024
 
     enum Mode: Hashable {
         case text(inlineCode: Font?, tint: Color, opensImages: Bool, enablesFileLinks: Bool)

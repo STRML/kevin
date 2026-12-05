@@ -205,8 +205,8 @@ enum ChatImageLink {
         imagePaths: [String] = [],
         stagedImagePaths: [String] = []
     ) -> AttributedString {
-        let placeholderMatches = text.matches(of: #/\[Image #([0-9]+)\]/#)
-        let highestPlaceholder = placeholderMatches.compactMap { Int($0.output.1) }.max() ?? 0
+        let placeholderMatches = ChatRecordedPrompt.imagePlaceholderMatches(in: text)
+        let highestPlaceholder = placeholderMatches.compactMap(\.number).max() ?? 0
         var numbering = StagedNumbering(
             startingAfter: highestPlaceholder,
             knownStagedPaths: Set(stagedImagePaths.filter { !$0.isEmpty }))
@@ -228,7 +228,7 @@ enum ChatImageLink {
                 to: &result)
             var piece = AttributedString(String(text[range]))
             piece[PathAttribute.self] = path
-            if numbering.isStaged(path), let number = Int(match.output.1) {
+            if numbering.isStaged(path), let number = match.number {
                 piece[TitleAttribute.self] = stagedImageLabel(number: number)
             }
             result.append(piece)
@@ -453,14 +453,8 @@ enum ChatImageLink {
             }
         }
         if text.contains(":\\") {
-            let windowsImagePattern =
-                #/[A-Za-z]:\\(?:[^\\\r\n"'<>|*?]+\\)*herdr-core\\(?:[^\\\r\n"'<>|*?]+\\)*files\\[^\\\r\n\s"'<>|*?]+\\image[^\\\r\n\s"'<>|*?]*\.(?:avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)/#
-                .ignoresCase()
-            let windowsVideoPattern =
-                #/[A-Za-z]:\\(?:[^\\\r\n"'<>|*?]+\\)*herdr-core\\(?:[^\\\r\n"'<>|*?]+\\)*files\\[^\\\r\n\s"'<>|*?]+\\[^\\\r\n\s"'<>|*?]+\.(?:mp4|m4v|mov)/#
-                .ignoresCase()
-            for range in text.matches(of: windowsImagePattern).map(\.range)
-                + text.matches(of: windowsVideoPattern).map(\.range)
+            for range in text.matches(of: Self.windowsImagePattern).map(\.range)
+                + text.matches(of: Self.windowsVideoPattern).map(\.range)
             {
                 let validStart =
                     range.lowerBound == text.startIndex
@@ -477,7 +471,12 @@ enum ChatImageLink {
         return accepted.sorted { $0.lowerBound < $1.lowerBound }
     }
 
-    // MARK: Matching
+    private nonisolated(unsafe) static let windowsImagePattern =
+        #/[A-Za-z]:\\(?:[^\\\r\n"'<>|*?]+\\)*herdr-core\\(?:[^\\\r\n"'<>|*?]+\\)*files\\[^\\\r\n\s"'<>|*?]+\\image[^\\\r\n\s"'<>|*?]*\.(?:avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)/#
+        .ignoresCase()
+    private nonisolated(unsafe) static let windowsVideoPattern =
+        #/[A-Za-z]:\\(?:[^\\\r\n"'<>|*?]+\\)*herdr-core\\(?:[^\\\r\n"'<>|*?]+\\)*files\\[^\\\r\n\s"'<>|*?]+\\[^\\\r\n\s"'<>|*?]+\.(?:mp4|m4v|mov)/#
+        .ignoresCase()
 
     /// Code-like characters; any of them makes a written value no path.
     private static let rootedExclusions = CharacterSet(charactersIn: "*?\"'`<>|$\\")

@@ -53,11 +53,29 @@ enum ChatTimelineProjection {
             let trajectory: Trajectory
         }
 
-        private var entries: [ChatRowID: (key: Key, entry: Entry)] = [:]
-        private var accessOrder: [ChatRowID] = []
-        private let maximumEntries: Int
+        struct SettledPrefix {
+            let inputIDs: [ChatRowID]
+            let inputRevisions: [Int]
+            let turns: [ChatTurn]
+            let precedingTurnEnd: ChatTurnEnd?
+            let foldsFinishedTurns: Bool
+            let isLive: Bool
+            let olderAwaitsUser: Bool
+            let hasOlder: Bool
+            let open: Set<ChatRowID>
+            let outputRows: [ChatRow]
+            let owners: [ChatRowID: ChatRowID]
+            let trajectories: [Trajectory]
+            let nextSegmentStartIndex: Int
+        }
 
-        init(maximumEntries: Int = 160) {
+        private var entries: [ChatRowID: (key: Key, entry: Entry)] = [:]
+        private var stamps: [ChatRowID: UInt64] = [:]
+        private var nextStamp: UInt64 = 0
+        private let maximumEntries: Int
+        var settledPrefix: SettledPrefix?
+
+        init(maximumEntries: Int = 2_000) {
             self.maximumEntries = max(1, maximumEntries)
         }
 
@@ -77,25 +95,31 @@ enum ChatTimelineProjection {
 
         func prune(keeping activeIDs: Set<ChatRowID>) {
             guard !entries.isEmpty else { return }
-            entries = entries.filter { activeIDs.contains($0.key) }
-            accessOrder.removeAll { entries[$0] == nil }
+            if entries.count > activeIDs.count || entries.keys.contains(where: { !activeIDs.contains($0) }) {
+                entries = entries.filter { activeIDs.contains($0.key) }
+                stamps = stamps.filter { entries[$0.key] != nil }
+            }
         }
 
         func removeAll() {
             entries.removeAll()
-            accessOrder.removeAll()
+            stamps.removeAll()
+            nextStamp = 0
+            settledPrefix = nil
         }
 
         private func touch(_ id: ChatRowID) {
-            if accessOrder.last == id { return }
-            accessOrder.removeAll { $0 == id }
-            accessOrder.append(id)
+            nextStamp &+= 1
+            stamps[id] = nextStamp
         }
 
         private func evictIfNeeded() {
-            while entries.count > maximumEntries, let oldest = accessOrder.first {
-                accessOrder.removeFirst()
-                entries.removeValue(forKey: oldest)
+            guard entries.count > maximumEntries else { return }
+            let excess = entries.count - maximumEntries
+            let ordered = stamps.sorted { $0.value < $1.value }
+            for (id, _) in ordered.prefix(excess) {
+                entries.removeValue(forKey: id)
+                stamps.removeValue(forKey: id)
             }
         }
     }
@@ -135,14 +159,30 @@ enum ChatTimelineProjection {
         _ rows: [ChatRow], turns: [ChatTurn], precedingTurnEnd: ChatTurnEnd? = nil, signals: ChatTurnSignals,
         open: Set<ChatRowID>, cache: Cache? = nil
     ) -> Output {
+        if let cache, let prefix = cache.settledPrefix,
+            prefix.isLive == signals.isLive,
+            prefix.foldsFinishedTurns == signals.foldsFinishedTurns,
+            prefix.olderAwaitsUser == signals.olderAwaitsUser,
+            prefix.precedingTurnEnd == precedingTurnEnd,
+            prefix.open == open,
+            prefix.nextSegmentStartIndex <= rows.count,
+            prefix.turns.count <= turns.count,
+            matchesSettledPrefix(prefix, rows: rows, turns: turns)
+        {
+            return projectFromSettledPrefix(
+                prefix, rows: rows, turns: turns, precedingTurnEnd: precedingTurnEnd,
+                signals: signals, open: open, cache: cache)
+        }
+
         var output = Output(rows: [], owners: [:])
         output.rows.reserveCapacity(rows.count)
         var segments: [Segment] = []
+        var segmentStartInputIndices: [Int] = []
         var pending: [ChatRow] = []
         var hasOlder = false
         let records = Dictionary(turns.map { (ChatRowID.entry($0.firstEntryID), $0) }, uniquingKeysWith: { _, last in last })
-        for var row in rows {
-            if !signals.isLive { row = lastSeen(row) }
+        for (rowIndex, rawRow) in rows.enumerated() {
+            let row = signals.isLive ? rawRow : lastSeen(rawRow)
             if case .olderHistory(let older) = row.content {
                 hasOlder = older != .reachedStart
                 output.rows.append(row)
@@ -156,20 +196,39 @@ enum ChatTimelineProjection {
             } else if let record = records[row.id] {
                 let isHead = holdsHead(row)
                 segments.append(Segment(head: isHead ? row : nil, body: isHead ? [] : [row], record: record))
+                segmentStartInputIndices.append(rowIndex)
             } else if turns.isEmpty, case .user(let message) = row.content, message.delivery == .direct {
                 // Without the program's turns, a prompt opens one, unless it
                 // joined the running turn or still waits for it.
                 segments.append(Segment(head: row))
+                segmentStartInputIndices.append(rowIndex)
             } else if segments.isEmpty {
                 // Rows above the first loaded opener belong to a turn whose
                 // start is further up. The end the loaded lines record for
                 // it counts once earlier messages wait for the user.
                 segments.append(Segment(body: [row], precedingEnd: signals.olderAwaitsUser ? precedingTurnEnd : nil))
+                segmentStartInputIndices.append(rowIndex)
             } else {
                 segments[segments.count - 1].body.append(row)
             }
         }
+        var prefixSnapshotRowCount: Int?
+        var prefixSnapshotOwners: [ChatRowID: ChatRowID]?
+        var prefixSnapshotTrajectories: [Trajectory]?
+        var prefixTurnCount = 0
         for index in segments.indices {
+            if index == segments.count - 1, segments.count >= 2, cache != nil {
+                prefixSnapshotRowCount = output.rows.count
+                prefixSnapshotOwners = output.owners
+                prefixSnapshotTrajectories = output.trajectories
+                if let lastRecord = segments[index].record,
+                    let turnIdx = turns.lastIndex(where: { $0.firstEntryID == lastRecord.firstEntryID })
+                {
+                    prefixTurnCount = turnIdx
+                } else {
+                    prefixTurnCount = turns.count
+                }
+            }
             let segment = segments[index]
             let phase = index == segments.count - 1 ? newestPhase(of: segment, signals: signals) : .settled
             // Rows of a turn whose start is still to load show as they
@@ -233,6 +292,168 @@ enum ChatTimelineProjection {
         }
         output.rows.append(contentsOf: pending)
         applyAdjacency(to: &output.rows)
+        if let cache,
+            pending.isEmpty,
+            let prefixRowCount = prefixSnapshotRowCount,
+            let prefixOwners = prefixSnapshotOwners,
+            let prefixTrajectories = prefixSnapshotTrajectories,
+            let lastStart = segmentStartInputIndices.last,
+            lastStart > 0
+        {
+            var inputIDs: [ChatRowID] = []
+            var inputRevisions: [Int] = []
+            inputIDs.reserveCapacity(lastStart)
+            inputRevisions.reserveCapacity(lastStart)
+            for i in 0..<lastStart {
+                inputIDs.append(rows[i].id)
+                inputRevisions.append(rows[i].revision)
+            }
+            cache.settledPrefix = Cache.SettledPrefix(
+                inputIDs: inputIDs,
+                inputRevisions: inputRevisions,
+                turns: Array(turns.prefix(prefixTurnCount)),
+                precedingTurnEnd: precedingTurnEnd,
+                foldsFinishedTurns: signals.foldsFinishedTurns,
+                isLive: signals.isLive,
+                olderAwaitsUser: signals.olderAwaitsUser,
+                hasOlder: hasOlder,
+                open: open,
+                outputRows: Array(output.rows.prefix(prefixRowCount)),
+                owners: prefixOwners,
+                trajectories: prefixTrajectories,
+                nextSegmentStartIndex: lastStart)
+        }
+        return output
+    }
+
+    private static func matchesSettledPrefix(
+        _ prefix: Cache.SettledPrefix, rows: [ChatRow], turns: [ChatTurn]
+    ) -> Bool {
+        let count = prefix.nextSegmentStartIndex
+        guard count == prefix.inputIDs.count, count <= rows.count else { return false }
+        for i in 0..<prefix.turns.count {
+            if turns[i] != prefix.turns[i] { return false }
+        }
+        // Check ends first for quick rejection, then full settled prefix.
+        if count > 0 {
+            let last = count - 1
+            if rows[last].id != prefix.inputIDs[last] || rows[last].revision != prefix.inputRevisions[last] {
+                return false
+            }
+        }
+        for i in 0..<count {
+            if rows[i].id != prefix.inputIDs[i] || rows[i].revision != prefix.inputRevisions[i] {
+                return false
+            }
+        }
+        // Verify tail does not start with a pending row before the next turn or drop olderHistory state.
+        if count < rows.count, case .olderHistory = rows[count].content { return false }
+        return true
+    }
+
+    private static func projectFromSettledPrefix(
+        _ prefix: Cache.SettledPrefix,
+        rows: [ChatRow],
+        turns: [ChatTurn],
+        precedingTurnEnd: ChatTurnEnd?,
+        signals: ChatTurnSignals,
+        open: Set<ChatRowID>,
+        cache: Cache
+    ) -> Output {
+        var output = Output(
+            rows: prefix.outputRows,
+            owners: prefix.owners,
+            trajectories: prefix.trajectories)
+        let tailTurns = turns[prefix.turns.count...]
+        let tailRecords = Dictionary(
+            tailTurns.map { (ChatRowID.entry($0.firstEntryID), $0) },
+            uniquingKeysWith: { _, last in last })
+        var segments: [Segment] = []
+        var pending: [ChatRow] = []
+        var segmentStartInputIndices: [Int] = []
+        for rowIndex in prefix.nextSegmentStartIndex..<rows.count {
+            let rawRow = rows[rowIndex]
+            let row = signals.isLive ? rawRow : lastSeen(rawRow)
+            if case .pending = row.content {
+                pending.append(row)
+            } else if let record = tailRecords[row.id] {
+                let isHead = holdsHead(row)
+                segments.append(Segment(head: isHead ? row : nil, body: isHead ? [] : [row], record: record))
+                segmentStartInputIndices.append(rowIndex)
+            } else if turns.isEmpty, case .user(let message) = row.content, message.delivery == .direct {
+                segments.append(Segment(head: row))
+                segmentStartInputIndices.append(rowIndex)
+            } else if segments.isEmpty {
+                segments.append(Segment(body: [row]))
+                segmentStartInputIndices.append(rowIndex)
+            } else {
+                segments[segments.count - 1].body.append(row)
+            }
+        }
+        let adjacencyStart = max(0, output.rows.count)
+        var newPrefixRowCount: Int?
+        var newPrefixOwners: [ChatRowID: ChatRowID]?
+        var newPrefixTrajectories: [Trajectory]?
+        var newPrefixTurnCount = prefix.turns.count
+        for index in segments.indices {
+            if segments.count >= 2, index == segments.count - 1 {
+                newPrefixRowCount = output.rows.count
+                newPrefixOwners = output.owners
+                newPrefixTrajectories = output.trajectories
+                if let lastRecord = segments[index].record,
+                    let turnIdx = turns.lastIndex(where: { $0.firstEntryID == lastRecord.firstEntryID })
+                {
+                    newPrefixTurnCount = turnIdx
+                } else {
+                    newPrefixTurnCount = turns.count
+                }
+            }
+            let segment = segments[index]
+            let phase = index == segments.count - 1 ? newestPhase(of: segment, signals: signals) : .settled
+            let first = output.rows.count
+            emit(segment, phase: phase, folds: true, signals: signals, open: open, into: &output)
+            let shown = output.rows[first...]
+            var members = Set(segment.body.map(\.id))
+            if let head = segment.head { members.insert(head.id) }
+            members.formUnion(shown.map(\.id))
+            output.trajectories.append(Trajectory(
+                rowIDs: members, shownIDs: shown.map(\.id),
+                turnHeader: shown.first(where: {
+                    if case .turnHeader(let header) = $0.content { return header.isFoldable }
+                    return false
+                })?.id))
+        }
+        output.rows.append(contentsOf: pending)
+        applyAdjacency(to: &output.rows, from: adjacencyStart)
+        if let rowCount = newPrefixRowCount,
+            let owners = newPrefixOwners,
+            let trajectories = newPrefixTrajectories,
+            let lastStart = segmentStartInputIndices.last,
+            lastStart > prefix.nextSegmentStartIndex
+        {
+            var inputIDs = prefix.inputIDs
+            var inputRevisions = prefix.inputRevisions
+            inputIDs.reserveCapacity(lastStart)
+            inputRevisions.reserveCapacity(lastStart)
+            for i in prefix.nextSegmentStartIndex..<lastStart {
+                inputIDs.append(rows[i].id)
+                inputRevisions.append(rows[i].revision)
+            }
+            cache.settledPrefix = Cache.SettledPrefix(
+                inputIDs: inputIDs,
+                inputRevisions: inputRevisions,
+                turns: Array(turns.prefix(newPrefixTurnCount)),
+                precedingTurnEnd: precedingTurnEnd,
+                foldsFinishedTurns: signals.foldsFinishedTurns,
+                isLive: signals.isLive,
+                olderAwaitsUser: signals.olderAwaitsUser,
+                hasOlder: prefix.hasOlder,
+                open: open,
+                outputRows: Array(output.rows.prefix(rowCount)),
+                owners: owners,
+                trajectories: trajectories,
+                nextSegmentStartIndex: lastStart)
+        }
         return output
     }
 
@@ -240,8 +461,10 @@ enum ChatTimelineProjection {
     /// folding and filtering are done, and notes whether that row is a tool
     /// row, whose own room stands for part of the gap. Every row is set, so
     /// nothing stale survives a fold.
-    static func applyAdjacency(to rows: inout [ChatRow]) {
-        for index in rows.indices {
+    static func applyAdjacency(to rows: inout [ChatRow], from startIndex: Int = 0) {
+        let lower = max(0, startIndex)
+        guard lower < rows.count else { return }
+        for index in lower..<rows.count {
             let previous = index > 0 ? rows[index - 1].content : nil
             rows[index].topSpacing = ChatRowBuilder.spacing(before: rows[index].content, after: previous)
             rows[index].followsToolRow = previous?.toolRowKind

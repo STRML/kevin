@@ -28,6 +28,9 @@ struct ChatTimelineInput: Equatable, Sendable {
         if let lRev = lhs.entriesRevision, let rRev = rhs.entriesRevision, lRev == rRev {
             return true
         }
+        if lhs.entries.last != rhs.entries.last {
+            return false
+        }
         return lhs.entries == rhs.entries
     }
 }
@@ -60,6 +63,7 @@ actor ChatRowBuilder {
     private var cachedEntriesRevision: Int?
     private var cachedEntryCount = 0
     private var cachedHasOlderRow = false
+    private var cachedEntries: [ChatEntry] = []
     private var cachedEntryRows: [ChatRow] = []
     private var lastRevision = 0
 
@@ -84,6 +88,16 @@ actor ChatRowBuilder {
             hasOlderRow == cachedHasOlderRow
         {
             rows.append(contentsOf: cachedEntryRows)
+        } else if hasOlderRow == cachedHasOlderRow,
+            !cachedEntries.isEmpty,
+            input.entries.count >= cachedEntries.count,
+            cachedEntries.count == cachedEntryRows.count,
+            let fastRows = tryTailFastPath(
+                entries: input.entries,
+                olderContent: rows.last?.content,
+                revision: input.entriesRevision)
+        {
+            rows.append(contentsOf: fastRows)
         } else {
             var entryRows: [ChatRow] = []
             entryRows.reserveCapacity(input.entries.count)
@@ -118,6 +132,7 @@ actor ChatRowBuilder {
             cachedEntriesRevision = input.entriesRevision
             cachedEntryCount = input.entries.count
             cachedHasOlderRow = hasOlderRow
+            cachedEntries = input.entries
             cachedEntryRows = entryRows
             rows.append(contentsOf: entryRows)
         }
@@ -152,6 +167,77 @@ actor ChatRowBuilder {
         return rows
     }
 
+    /// Fast path for streaming tail edits and small tail appends: avoids full
+    /// `Set`/`Dictionary` rebuilds and `parseMissingMarkdown` passes when the
+    /// settled prefix of `cachedEntries` is unchanged.
+    private func tryTailFastPath(
+        entries: [ChatEntry],
+        olderContent: ChatRow.Content?,
+        revision: Int?
+    ) -> [ChatRow]? {
+        let oldCount = cachedEntries.count
+        var diffStart = 0
+        while diffStart < oldCount {
+            if entries[diffStart].id != cachedEntries[diffStart].id
+                || entries[diffStart].content != cachedEntries[diffStart].content
+            {
+                break
+            }
+            diffStart += 1
+        }
+        let changedTailCount = entries.count - diffStart
+        guard changedTailCount < Self.parallelParseThreshold else { return nil }
+        // Require any overwritten positions to keep the same IDs so `entryMemos`
+        // cannot accumulate orphaned entries or miss duplicates.
+        for index in diffStart..<oldCount {
+            if entries[index].id != cachedEntries[index].id {
+                return nil
+            }
+        }
+        // Reject duplicate newly appended IDs by falling back to the full path.
+        if entries.count > oldCount {
+            var appendedIDs: Set<ChatRowID> = []
+            for index in oldCount..<entries.count {
+                let id = ChatRowID.entry(entries[index].id)
+                if entryMemos[id] != nil || !appendedIDs.insert(id).inserted {
+                    return nil
+                }
+            }
+        }
+        if diffStart == entries.count {
+            cachedEntriesRevision = revision
+            return cachedEntryRows
+        }
+
+        var entryRows = cachedEntryRows
+        var previousContent: ChatRow.Content? = diffStart > 0 ? entryRows[diffStart - 1].content : olderContent
+        for index in diffStart..<entries.count {
+            let entry = entries[index]
+            let id = ChatRowID.entry(entry.id)
+            let source = Source.entry(entry.content)
+            let spacing = Self.spacing(before: source, after: previousContent)
+            let existing = entryMemos[id]
+            let memo: Memo
+            if let existing, existing.topSpacing == spacing, existing.source == source {
+                memo = existing
+            } else {
+                memo = buildMemo(id: id, source: source, spacing: spacing, existing: existing, parsed: nil)
+                entryMemos[id] = memo
+            }
+            if index < entryRows.count {
+                entryRows[index] = memo.row
+            } else {
+                entryRows.append(memo.row)
+            }
+            previousContent = memo.row.content
+        }
+        cachedEntriesRevision = revision
+        cachedEntryCount = entries.count
+        cachedEntries = entries
+        cachedEntryRows = entryRows
+        return entryRows
+    }
+
     func reset() {
         entryMemos = [:]
         pendingMemos = [:]
@@ -159,6 +245,7 @@ actor ChatRowBuilder {
         cachedEntriesRevision = nil
         cachedEntryCount = 0
         cachedHasOlderRow = false
+        cachedEntries = []
         cachedEntryRows = []
     }
 
@@ -209,14 +296,20 @@ actor ChatRowBuilder {
         let markedText: AttributedString?
         let messageImages: [ChatImageLink.Reference]
         let inlineDiffs: [String: ChatFileDiff]
+        let minimumLines: Int?
+        let userDisplayedBytes: Int?
         if let existing, existing.source == source {
             markedText = existing.row.precomputedMarkedText
             messageImages = existing.row.precomputedMessageImages ?? []
             inlineDiffs = existing.row.precomputedInlineDiffs
+            minimumLines = existing.row.precomputedMinimumLines
+            userDisplayedBytes = existing.row.precomputedUserDisplayedBytes
         } else {
             markedText = ChatRow.computeMarkedText(for: builtContent)
             messageImages = ChatRow.computeMessageImages(for: builtContent, markedText: markedText)
             inlineDiffs = ChatRow.computeInlineDiffs(for: builtContent)
+            minimumLines = ChatRow.computeMinimumLines(for: builtContent)
+            userDisplayedBytes = ChatRow.computeUserDisplayedBytes(for: builtContent, markedText: markedText)
         }
         let builtRow = ChatRow(
             id: id,
@@ -225,7 +318,9 @@ actor ChatRowBuilder {
             topSpacing: spacing,
             precomputedMarkedText: markedText,
             precomputedMessageImages: messageImages,
-            precomputedInlineDiffs: inlineDiffs)
+            precomputedInlineDiffs: inlineDiffs,
+            precomputedMinimumLines: minimumLines,
+            precomputedUserDisplayedBytes: userDisplayedBytes)
         return Memo(
             source: source, topSpacing: spacing, revision: lastRevision,
             blocks: blocks, row: builtRow)

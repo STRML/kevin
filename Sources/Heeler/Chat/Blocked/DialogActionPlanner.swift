@@ -230,7 +230,7 @@ private struct ClaudeDialogPlanner {
             try focus(ordinal)
         case .expandQuestions, .skipQuestion:
             throw .unsupported(String(localized: "Only Codex queues questions."))
-        case .openNote:
+        case .openNote, .previousQuestion:
             throw .unsupported(String(localized: "The question has no such action."))
         }
     }
@@ -481,7 +481,7 @@ private struct CodexDialogPlanner {
         case .amend, .respond, .approvePlan:
             throw .unsupported(
                 String(localized: "Codex ignores text on approvals; decline, then tell Codex in the composer."))
-        case .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
+        case .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The approval has no such action."))
         }
     }
@@ -532,7 +532,7 @@ private struct CodexDialogPlanner {
             }
             return DialogActionPlan(
                 steps: [.keys(["esc"])], confirmation: .fingerprintChangeOrUnblocked, focusesComposer: true)
-        case .amend, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
+        case .amend, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The question has no such action."))
         }
     }
@@ -545,7 +545,7 @@ private struct CodexDialogPlanner {
             DialogActionPlan(steps: [.keys(["shift+left"])], confirmation: .fingerprintChange)
         case .dismiss:
             DialogActionPlan(steps: [.keys(["esc"])], confirmation: .fingerprintChangeOrUnblocked, focusesComposer: true)
-        case .choose, .amend, .respond, .approvePlan, .submitSelection, .skipQuestion, .focus, .openNote:
+        case .choose, .amend, .respond, .approvePlan, .submitSelection, .skipQuestion, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "Open the questions first."))
         }
     }
@@ -564,7 +564,7 @@ private struct CodexDialogPlanner {
             return DialogActionPlan(steps: builder.steps, confirmation: .queuedNotice(dialog.title))
         case .skipQuestion:
             return DialogActionPlan(steps: [.keys(["ctrl+]"])], confirmation: .fingerprintChangeOrUnblocked)
-        case .dismiss, .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .focus, .openNote:
+        case .dismiss, .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "Codex offers only an answer or a skip here."))
         }
     }
@@ -583,7 +583,7 @@ private struct CodexDialogPlanner {
             return DialogActionPlan(steps: builder.steps, confirmation: .fingerprintChange)
         case .dismiss:
             return DialogActionPlan(steps: [.keys(["esc"])], confirmation: .fingerprintChange)
-        case .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
+        case .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The trust screen has no such action."))
         }
     }

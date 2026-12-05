@@ -261,7 +261,9 @@ struct AgyBackgroundWorkFollower: Sendable {
         let rawConv = String(taskID[..<slash])
         let taskName = String(taskID[taskID.index(after: slash)...])
         guard let convID = ConversationReference.canonicalUUID(rawConv),
-            taskName.wholeMatch(of: #/task-\d+/#) != nil
+            taskName.hasPrefix("task-"),
+            taskName.utf8.count > 5,
+            taskName.utf8.dropFirst(5).allSatisfy({ $0 >= 0x30 && $0 <= 0x39 })
         else { return nil }
         let path = RemoteFilePath.join(
             AgyTranscriptLocator.folder(in: root, id: convID), ".system_generated", "tasks", "\(taskName).log")
