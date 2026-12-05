@@ -413,6 +413,46 @@ struct AgentNotificationRendererTests {
         #expect(fallback.categoryIdentifier.isEmpty && fallback.threadIdentifier.isEmpty)
     }
 
+    @Test func permissionCategoryExposesAuthenticatedAllowOnceAndDestructiveDenyActions() {
+        let permissionCategory = AgentNotificationRenderer.permissionCategory
+        #expect(permissionCategory.identifier == "kevin.agent-permission")
+        #expect(permissionCategory.actions.map(\.identifier) == [
+            "kevin.action.approve",
+            "kevin.action.deny",
+        ])
+
+        let approve = permissionCategory.actions[0]
+        #expect(approve.title == "Allow once")
+        #expect(approve.options == [.authenticationRequired])
+
+        let deny = permissionCategory.actions[1]
+        #expect(deny.title == "Deny")
+        #expect(deny.options == [.authenticationRequired, .destructive])
+
+        #expect(AgentNotificationRenderer.allCategories.contains(AgentNotificationRenderer.category))
+        #expect(AgentNotificationRenderer.allCategories.contains(permissionCategory))
+    }
+
+    @Test func assignsPermissionCategoryOnlyToAuthenticatedPermissionDetails() throws {
+        let (permission, _) = try render(["k": "permission", "head": "Bash", "text": "rm -rf /tmp/demo"])
+        #expect(permission.categoryIdentifier == AgentNotificationRenderer.permissionCategory.identifier)
+
+        let (question, _) = try render(["k": "question", "head": "DB", "text": "Pick one", "opts": ["SQLite", "Postgres"]])
+        #expect(question.categoryIdentifier == AgentNotificationRenderer.category.identifier)
+
+        let (plan, _) = try render(["k": "plan", "head": "Plan", "text": "Proceed?"])
+        #expect(plan.categoryIdentifier == AgentNotificationRenderer.category.identifier)
+
+        let (done, _) = try render(["k": "done", "head": "Done", "text": "Tests passed"], status: "done")
+        #expect(done.categoryIdentifier == AgentNotificationRenderer.category.identifier)
+
+        let (error, _) = try render(["k": "error", "head": "Error", "text": "Build failed"], status: "error")
+        #expect(error.categoryIdentifier == AgentNotificationRenderer.category.identifier)
+
+        let (plainBlocked, _) = try render(nil, status: "blocked")
+        #expect(plainBlocked.categoryIdentifier == AgentNotificationRenderer.category.identifier)
+    }
+
     /// The content iOS builds from the relay's alert push, before the
     /// extension runs.
     private static func relayWrap(envelope: String) -> UNNotificationContent {

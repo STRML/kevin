@@ -504,7 +504,14 @@ struct TerminalRowStore: Sendable {
                             if lastRowIdx < lastLiveRows.count,
                                bodyRows[idx].plainText == lastLiveRows[lastRowIdx].plainText
                             {
-                                bodyRows.remove(at: idx)
+                                let oldText = lastLiveRows[lastRowIdx].plainText
+                                let newText = lastRowIdx < live.count ? live[lastRowIdx].plainText : ""
+                                let wasChrome = oldText == newText
+                                    || Self.isTransientScrollIndicator(oldText)
+                                    || Self.isLiveSpinnerStatusRow(oldText)
+                                if wasChrome {
+                                    bodyRows.remove(at: idx)
+                                }
                             }
                             idx -= 1
                             lastRowIdx -= 1
@@ -841,6 +848,20 @@ struct TerminalRowStore: Sendable {
             {
                 newBottom = max(newBottom, count - r)
             }
+            // Absorb dynamic Braille-spinner status rows sitting directly above the pinned
+            // bottom chrome (e.g. `⠏ 5/6 steps · Running command... 8s     ↓ 51 lines` whose
+            // spinner, timer, and `↓ NN lines` counter mutate on every scroll frame). Leave
+            // standalone `↓ NN lines` overlays in the body so overlap healing preserves the
+            // underlying transcript row without shifting `pinnedBottomRows.count`.
+            while newBottom < count - scrollBottomLimit {
+                let r = count - newBottom - 1
+                guard r >= scrollBottomLimit else { break }
+                if isLiveSpinnerStatusRow(old[r]) || isLiveSpinnerStatusRow(new[r]) {
+                    newBottom += 1
+                } else {
+                    break
+                }
+            }
         }
 
         let bands: TerminalPinnedBands
@@ -877,20 +898,49 @@ struct TerminalRowStore: Sendable {
         return seen.filter { !repeated.contains($0.key) }
     }
 
-    /// Detects ephemeral TUI scroll-position badges painted inside the scrolling region
-    /// (e.g. `↓ 56 lines`, `↑ 12 lines`, `↓ 1 line`, `↓ 3 more lines`, `↓ Scroll to bottom`).
+    private static func isScrollBadgePhrase(_ phrase: Substring) -> Bool {
+        guard !phrase.isEmpty, phrase.count <= 48 else { return false }
+        guard phrase.hasPrefix("↓") || phrase.hasPrefix("↑") else { return false }
+        let rest = phrase.dropFirst().trimmingCharacters(in: .whitespaces).lowercased()
+        guard !rest.isEmpty else { return false }
+        return rest.contains("line") || rest.contains("scroll") || rest.contains("more")
+            || rest.contains("below") || rest.contains("above") || rest.contains("bottom")
+    }
+
+    /// Detects ephemeral TUI scroll-position badges painted inside or right above the footer,
+    /// including both standalone badges (`↓ 56 lines`, `↑ 12 lines`, `↓ Scroll to bottom`) and
+    /// composite status+scroll rows (`⠏ 5/6 steps · Running command... 8s          ↓ 51 lines`).
     static func isTransientScrollIndicator(_ plainText: String) -> Bool {
         let trimmed = plainText.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed.count <= 48 else { return false }
-        guard trimmed.hasPrefix("↓") || trimmed.hasPrefix("↑") else { return false }
-        let rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces).lowercased()
-        guard !rest.isEmpty else { return false }
-        if rest.contains("line") || rest.contains("scroll") || rest.contains("more")
-            || rest.contains("below") || rest.contains("above") || rest.contains("bottom")
-        {
+        guard !trimmed.isEmpty else { return false }
+        if isScrollBadgePhrase(trimmed[...]) {
             return true
         }
+        var searchEnd = trimmed.endIndex
+        while let arrowIdx = trimmed[..<searchEnd].lastIndex(where: { $0 == "↓" || $0 == "↑" }) {
+            let suffix = trimmed[arrowIdx...]
+            if isScrollBadgePhrase(suffix) {
+                let before = trimmed[..<arrowIdx]
+                if before.hasSuffix("  ") {
+                    return true
+                }
+                if before.hasSuffix(" ") {
+                    let afterArrow = suffix.dropFirst().trimmingCharacters(in: .whitespaces)
+                    if afterArrow.first?.isNumber == true {
+                        return true
+                    }
+                }
+            }
+            searchEnd = arrowIdx
+        }
         return false
+    }
+
+    /// Detects a live in-progress Braille spinner status bar (e.g. `⠋ 5/6 steps · Running command... 8s`).
+    private static func isLiveSpinnerStatusRow(_ plainText: String) -> Bool {
+        let trimmed = plainText.trimmingCharacters(in: .whitespaces)
+        guard let scalar = trimmed.unicodeScalars.first else { return false }
+        return (0x2800...0x28FF).contains(scalar.value)
     }
 
     /// Anchors `newBody` directly against already-stored `bodyRows` around `anchor`, returning

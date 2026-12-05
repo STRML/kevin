@@ -103,7 +103,9 @@ struct AgyToolCall: Sendable {
     /// stand in for the Blocked herdr misses. A command agy runs without
     /// asking still writes its call first, but herdr reports it working.
     /// The tools that need no answer are written with their results.
-    static let userGatedTools: Set<String> = editTools.union(writeTools).union(["run_command", "ask_question"])
+    static let userGatedTools: Set<String> = editTools.union(writeTools).union([
+        "run_command", "ask_question", "call_mcp_tool",
+    ])
 
     /// Native Swarm coordination tools (agy 1.5.9).
     static let swarmTools: Set<String> = ["swarm", "post_message", "read_board", "swarm_wait"]
@@ -582,6 +584,9 @@ struct AgyToolCall: Sendable {
             subtitle = nil
         case "generate_image":
             title = string("Prompt")
+        case "call_mcp_tool":
+            let parts = [string("ServerName"), string("ToolName")].compactMap { $0 }
+            title = parts.isEmpty ? Self.firstString(in: args) : parts.joined(separator: " / ")
         default:
             title = filePath ?? Self.firstString(in: args)
         }

@@ -69,7 +69,7 @@ struct AgyDialogPlanner {
     /// declines and sends the note at once. A field already open on the row
     /// skips the Tab.
     private func amend(_ ordinal: Int, note: String) throws(DialogPlanError) -> DialogActionPlan {
-        guard dialog.kind == .agyCommand else {
+        guard dialog.kind == .agyCommand, dialog.subject.toolName == nil else {
             throw .unsupported(String(localized: "Antigravity CLI takes a note only with a command's Yes or No."))
         }
         guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }

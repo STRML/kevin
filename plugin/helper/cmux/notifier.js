@@ -3,6 +3,7 @@
 // envelope says what the Agent asks or said, unless the owner turns that off.
 
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { createNotifier } from "../notifications/notifier.js";
@@ -50,7 +51,7 @@ function detailMemory() {
 
 export const wantsCmuxFollower = (directory) => registeredSessions(directory).includes(CMUX_SESSION);
 
-export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
+export function cmuxNotifier({ directory, home = homedir(), log, retryTimers, sendAlert }) {
   const remembered = detailMemory();
   return createNotifier({
     directory,
@@ -66,12 +67,12 @@ export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
       if (pane.kind === null) return null;
       const status = turns.agentStatus;
       const wanted = status === "idle" ? "done" : status;
-      const decision = [pane.surface, pane.session?.id, wanted, turns.episode, turns.turn, pane.notice?.id].join(" ");
+      const decision = [pane.surface, pane.session?.id, wanted, turns.episode, turns.turn, pane.notice?.id, pane.agyPrompt?.key].join(" ");
       const wantsText = includesText(directory);
       const label = tmuxKindLabel(pane.kind);
       const project = pane.cwd === null ? null : basename(pane.cwd);
       const name = wantsText ? cmuxAlertName({ title: pane.title, label, folder: project }) : null;
-      const look = () => cmuxDetail({ status: wanted, pane, notice: pane.notice, feed: pane.feed, current: pane.current });
+      const look = () => cmuxDetail({ status: wanted, pane, notice: pane.notice, feed: pane.feed, current: pane.current, home });
       return {
         kind: pane.kind,
         status,

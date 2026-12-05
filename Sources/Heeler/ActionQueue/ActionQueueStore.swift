@@ -1,0 +1,654 @@
+import Foundation
+import Observation
+import UIKit
+
+/// Dependencies that connect `ActionQueueStore` to live host screen reads and key delivery.
+/// All closures are injectable for deterministic unit testing.
+struct ActionQueueIO: Sendable {
+    var readScreen: @MainActor @Sendable (ConsoleAgent) async throws -> ANSIScreen
+    var sendKeys: @MainActor @Sendable ([String], ConsoleAgent) async throws -> Void
+    var paste: @MainActor @Sendable (String, ConsoleAgent) async throws -> Void
+    var existingBlockedCard: @MainActor @Sendable (ConsoleAgent.ID) -> BlockedCard?
+    var existingGenericExcerpt: @MainActor @Sendable (ConsoleAgent.ID) -> GenericDialogExcerpt?
+    var recordAnswer: @MainActor @Sendable (BlockedAnswerKind, ConsoleAgent) async -> Void
+    var isHostReadyForInput: @MainActor @Sendable (Host.ID) -> Bool
+    var canWriteInline: @MainActor @Sendable (ConsoleAgent) -> Bool
+    var playSuccessHaptic: @MainActor @Sendable () -> Void
+
+    static let unavailable = ActionQueueIO(
+        readScreen: { _ in throw TransportError.hostFeatureUnavailable(feature: String(localized: "Action Queue")) },
+        sendKeys: { _, _ in throw TransportError.hostFeatureUnavailable(feature: String(localized: "Action Queue")) },
+        paste: { _, _ in throw TransportError.hostFeatureUnavailable(feature: String(localized: "Action Queue")) },
+        existingBlockedCard: { _ in nil },
+        existingGenericExcerpt: { _ in nil },
+        recordAnswer: { _, _ in },
+        isHostReadyForInput: { _ in false },
+        canWriteInline: { _ in false },
+        playSuccessHaptic: {}
+    )
+}
+
+/// First-class store for Kevin's unified Action Queue ("Needs You"):
+/// surfaces `.blocked` prompts (oldest first), `.error` items (newest first),
+/// and unacknowledged `.done` turns, with on-demand live-screen enrichment
+/// and verified inline answering (never blind keystrokes).
+@MainActor
+@Observable
+final class ActionQueueStore {
+    struct Timing: Sendable {
+        /// Minimum time between automatic on-demand screen reads per agent.
+        var promptRefreshThrottle: Duration = .seconds(15)
+        /// Maximum time to wait for a single live screen read.
+        var screenReadTimeout: Duration = .seconds(3)
+        /// Polling interval and window when checking intermediate `DialogExpectation` steps.
+        var stepPollInterval: Duration = .milliseconds(150)
+        var stepExpectationWindow: Duration = .milliseconds(1_500)
+        /// Settlement delay after sending keys before reporting completion.
+        var postSendCheckDelay: Duration = .milliseconds(150)
+    }
+
+    @ObservationIgnored var io: ActionQueueIO
+    @ObservationIgnored private let unread: UnreadAgentsStore?
+    @ObservationIgnored private let clock: BlockedCardClock
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let timing: Timing
+
+    /// Live attention-eligible agents from the latest Console sync (`.blocked`, `.error`, `.done`).
+    private var attentionAgents: [ConsoleAgent] = []
+    /// Tracks when each agent entered its current queue tier for stable oldest-first blocked sorting and age labels.
+    private(set) var waitingSince: [ConsoleAgent.ID: Date] = [:]
+    @ObservationIgnored private var trackedKind: [ConsoleAgent.ID: ActionQueueKind] = [:]
+    private var lastActivityByAgent: [ConsoleAgent.ID: Date] = [:]
+    private var fallbackSummaries: [ConsoleAgent.ID: String] = [:]
+    private var prompts: [ConsoleAgent.ID: ActionQueuePromptSnapshot] = [:]
+    private var executions: [ConsoleAgent.ID: ActionQueueExecutionState] = [:]
+    /// Used when `unread` is nil (e.g. standalone unit tests) so dismiss still works.
+    private var locallyDismissed: Set<ConsoleAgent.ID> = []
+    @ObservationIgnored private var lastReadMonotonic: [ConsoleAgent.ID: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var inFlightReads: Set<ConsoleAgent.ID> = []
+    @ObservationIgnored private var inFlightExecutions: Set<ConsoleAgent.ID> = []
+
+    init(
+        unread: UnreadAgentsStore? = nil,
+        io: ActionQueueIO = .unavailable,
+        timing: Timing = Timing(),
+        clock: BlockedCardClock = .live,
+        now: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.unread = unread
+        self.io = io
+        self.timing = timing
+        self.clock = clock
+        self.now = now
+    }
+
+    /// Unified Action Queue sorted by priority:
+    /// Tier 0: `.blocked` (oldest waiting first)
+    /// Tier 1: `.error` (newest first)
+    /// Tier 2: unacknowledged `.done` (newest first)
+    var items: [ActionQueueItem] {
+        _ = unread?.revision
+        let built = attentionAgents.compactMap { agent -> ActionQueueItem? in
+            guard let kind = ActionQueueKind(status: agent.agent.status) else { return nil }
+            switch kind {
+            case .blocked:
+                break
+            case .error, .done:
+                if let unread {
+                    guard unread.isUnread(agent.id) else { return nil }
+                } else if locallyDismissed.contains(agent.id) {
+                    return nil
+                }
+            }
+            let since = waitingSince[agent.id] ?? now()
+            let title = AgentTerminalView.displayTitle(for: agent)
+            let harness = AgentKindMark(kind: agent.agent.kind).label
+            let workspace = agent.workspaceContext ?? agent.hostName
+            return ActionQueueItem(
+                agent: agent,
+                kind: kind,
+                waitingSince: since,
+                lastActivityAt: lastActivityByAgent[agent.id],
+                displayTitle: title,
+                harnessLabel: harness,
+                workspaceSubtitle: workspace,
+                fallbackSummary: fallbackSummaries[agent.id],
+                prompt: prompts[agent.id] ?? .idle,
+                execution: executions[agent.id] ?? .idle)
+        }
+        return Self.sortItems(built)
+    }
+
+    /// Total actionable count for the Agents tab badge and sidebar badge.
+    var badgeCount: Int {
+        items.count
+    }
+
+    /// Lookup helper for a single item currently in the Action Queue.
+    func item(for id: ConsoleAgent.ID) -> ActionQueueItem? {
+        items.first { $0.id == id }
+    }
+
+    /// Items narrowed to an optional host filter (empty set means all hosts).
+    func items(filteredByHostIDs hostFilter: Set<Host.ID>) -> [ActionQueueItem] {
+        guard !hostFilter.isEmpty else { return items }
+        return items.filter { hostFilter.contains($0.agent.hostID) }
+    }
+
+    /// Highest-priority agent in the Action Queue other than `open` (prefers `.blocked` oldest-first).
+    func nextAgent(excluding open: ConsoleAgent.ID) -> ConsoleAgent? {
+        items.first(where: { $0.id != open })?.agent
+    }
+
+    /// Count of actionable items other than `open`.
+    func count(excluding open: ConsoleAgent.ID) -> Int {
+        items.count { $0.id != open }
+    }
+
+    /// Reconciles live Console agents into the Action Queue, preserving `waitingSince` timestamps
+    /// and cached prompt state for agents remaining in the same tier.
+    func sync(
+        agents: [ConsoleAgent],
+        activityDates: [ConsoleAgent.ID: Date] = [:],
+        messageSummaries: [ConsoleAgent.ID: String] = [:]
+    ) {
+        let currentTime = now()
+        var nextAttention: [ConsoleAgent] = []
+        var activeIDs: Set<ConsoleAgent.ID> = []
+        var nextKinds: [ConsoleAgent.ID: ActionQueueKind] = [:]
+
+        for agent in agents {
+            guard let kind = ActionQueueKind(status: agent.agent.status) else { continue }
+            nextAttention.append(agent)
+            activeIDs.insert(agent.id)
+            nextKinds[agent.id] = kind
+
+            let isActiveInQueue: Bool
+            switch kind {
+            case .blocked:
+                isActiveInQueue = true
+            case .error, .done:
+                if let unread {
+                    isActiveInQueue = unread.isUnread(agent.id)
+                } else {
+                    isActiveInQueue = !locallyDismissed.contains(agent.id)
+                }
+            }
+
+            if isActiveInQueue {
+                if trackedKind[agent.id] != kind || waitingSince[agent.id] == nil {
+                    waitingSince[agent.id] = currentTime
+                    if kind == .blocked {
+                        prompts[agent.id] = nil
+                        executions[agent.id] = nil
+                        lastReadMonotonic[agent.id] = nil
+                    }
+                }
+            } else {
+                waitingSince[agent.id] = nil
+            }
+
+            if kind == .blocked, prompts[agent.id] == nil {
+                seedPromptFromExistingChatIfAvailable(for: agent, at: currentTime)
+            }
+        }
+
+        // Prune departed agents and agents that left attention states.
+        for id in Array(waitingSince.keys) where !activeIDs.contains(id) {
+            waitingSince[id] = nil
+        }
+        for id in Array(prompts.keys) where nextKinds[id] != .blocked {
+            prompts[id] = nil
+            lastReadMonotonic[id] = nil
+        }
+        for id in Array(executions.keys) where nextKinds[id] != .blocked {
+            executions[id] = nil
+        }
+        locallyDismissed = locallyDismissed.intersection(activeIDs)
+
+        trackedKind = nextKinds
+        if lastActivityByAgent != activityDates {
+            lastActivityByAgent = activityDates
+        }
+        if fallbackSummaries != messageSummaries {
+            fallbackSummaries = messageSummaries
+        }
+        if attentionAgents != nextAttention {
+            attentionAgents = nextAttention
+        }
+    }
+
+    /// Marks an item read / dismissed, clearing `.done` and `.error` from the queue and badge.
+    /// Active `.blocked` prompts cannot be dismissed without answering them.
+    func dismiss(_ id: ConsoleAgent.ID) {
+        guard trackedKind[id] != .blocked else { return }
+        if let unread {
+            unread.markRead(id)
+        } else {
+            locallyDismissed.insert(id)
+        }
+        waitingSince[id] = nil
+    }
+
+    /// Clears a standalone local dismissal (e.g. if an agent transitions back to working and returns).
+    func clearLocalDismissal(_ id: ConsoleAgent.ID) {
+        locallyDismissed.remove(id)
+    }
+
+    /// Enriches the visible blocked items on demand (cached and throttled, never a tight polling loop).
+    func enrichVisible(ids: [ConsoleAgent.ID], force: Bool = false) async {
+        for id in ids {
+            guard !Task.isCancelled else { return }
+            await enrich(agentID: id, force: force)
+        }
+    }
+
+    /// Reads and parses the live screen for one blocked agent on demand.
+    func enrich(agentID: ConsoleAgent.ID, force: Bool = false) async {
+        guard let agent = attentionAgents.first(where: { $0.id == agentID }),
+            agent.agent.status == .blocked
+        else { return }
+        guard !inFlightReads.contains(agentID), !inFlightExecutions.contains(agentID) else { return }
+
+        if !force, seedPromptFromExistingChatIfAvailable(for: agent, at: now()) {
+            return
+        }
+
+        let monoNow = clock.now()
+        if !force, let last = lastReadMonotonic[agentID], monoNow - last < timing.promptRefreshThrottle {
+            if let existing = prompts[agentID], existing.state != .idle {
+                return
+            }
+        }
+
+        guard let program = ChatProgram(rawValue: agent.agent.kind), Self.supportsDialogParsing(program) else {
+            prompts[agentID] = ActionQueuePromptSnapshot(
+                state: .needsTerminal(reason: String(localized: "Open Terminal to view and answer this prompt.")),
+                readAt: now())
+            lastReadMonotonic[agentID] = monoNow
+            return
+        }
+
+        guard io.isHostReadyForInput(agent.hostID) else {
+            prompts[agentID] = ActionQueuePromptSnapshot(
+                state: .failed(String(localized: "Host is reconnecting. Open Terminal once connected.")),
+                readAt: now())
+            lastReadMonotonic[agentID] = monoNow
+            return
+        }
+
+        inFlightReads.insert(agentID)
+        defer { inFlightReads.remove(agentID) }
+
+        if prompts[agentID] == nil || prompts[agentID]?.state == .idle || force {
+            prompts[agentID] = ActionQueuePromptSnapshot(state: .loading, readAt: prompts[agentID]?.readAt)
+        }
+
+        do {
+            let screen = try await readScreenBounded(for: agent)
+            guard !Task.isCancelled else { return }
+            let parsed = BlockedDialogParser.parse(screen, program: program)
+            let canWrite = io.canWriteInline(agent)
+            prompts[agentID] = ActionQueuePromptExtractor.snapshot(
+                from: parsed,
+                screen: screen,
+                program: program,
+                canWriteInline: canWrite,
+                readAt: now())
+            lastReadMonotonic[agentID] = clock.now()
+        } catch {
+            guard !Task.isCancelled else { return }
+            prompts[agentID] = ActionQueuePromptSnapshot(
+                state: .failed(String(localized: "Could not read live screen. Open Chat or Terminal.")),
+                readAt: now())
+            lastReadMonotonic[agentID] = clock.now()
+        }
+    }
+
+    /// Executes a verified inline choice for a blocked item.
+    /// Always re-reads and re-parses the live screen immediately before sending any keys,
+    /// refuses if the prompt changed, and never sends blind keystrokes.
+    @discardableResult
+    func performChoice(_ choice: ActionQueueChoice, for agentID: ConsoleAgent.ID) async -> Bool {
+        guard !inFlightExecutions.contains(agentID) else { return false }
+        guard let agent = attentionAgents.first(where: { $0.id == agentID }),
+            agent.agent.status == .blocked,
+            let program = ChatProgram(rawValue: agent.agent.kind)
+        else {
+            executions[agentID] = .failed(BlockedCardStore.changedMessage)
+            return false
+        }
+
+        guard io.isHostReadyForInput(agent.hostID) else {
+            executions[agentID] = .failed(String(localized: "The Host is not ready. Open Terminal once connected."))
+            return false
+        }
+
+        guard io.canWriteInline(agent) else {
+            executions[agentID] = .failed(String(localized: "Open Chat or Terminal to answer this prompt."))
+            return false
+        }
+
+        let expectedFingerprint: DialogFingerprint
+        switch prompts[agentID]?.state {
+        case .dialog(_, _, _, _, let fingerprint, let promptProgram, _, nil) where promptProgram == program:
+            expectedFingerprint = fingerprint
+        case .generic(_, _, _, let fingerprint, let promptProgram) where promptProgram == program:
+            expectedFingerprint = fingerprint
+        default:
+            executions[agentID] = .failed(String(localized: "Refresh the prompt or open Chat to answer."))
+            return false
+        }
+
+        inFlightExecutions.insert(agentID)
+        defer { inFlightExecutions.remove(agentID) }
+        executions[agentID] = .sending(choiceID: choice.id)
+
+        // Step 1: Mandatory live screen re-read and re-parse before sending any keys.
+        let freshScreen: ANSIScreen
+        do {
+            freshScreen = try await readScreenBounded(for: agent)
+        } catch {
+            executions[agentID] = .failed(String(localized: "Could not verify the live screen, so nothing was sent."))
+            return false
+        }
+
+        if freshScreen.cmuxDialogRead?.showsLiveRows == false {
+            let reason = String(localized: "Terminal view is scrolled away from the live prompt. Open Terminal to answer.")
+            prompts[agentID] = ActionQueuePromptSnapshot(state: .needsTerminal(reason: reason), readAt: now())
+            executions[agentID] = .failed(reason)
+            return false
+        }
+
+        let freshResult = BlockedDialogParser.parse(freshScreen, program: program)
+        guard let freshFingerprint = freshResult.fingerprint,
+            freshFingerprint.matches(expectedFingerprint)
+        else {
+            prompts[agentID] = ActionQueuePromptExtractor.snapshot(
+                from: freshResult,
+                screen: freshScreen,
+                program: program,
+                canWriteInline: io.canWriteInline(agent),
+                readAt: now())
+            lastReadMonotonic[agentID] = clock.now()
+            executions[agentID] = .failed(BlockedCardStore.changedMessage)
+            return false
+        }
+
+        // Step 2: Plan verified keystrokes via DialogActionPlanner.
+        let plan: DialogActionPlan
+        let answerKind: BlockedAnswerKind
+        do {
+            switch freshResult {
+            case .dialog(let freshDialog):
+                guard let ordinal = choice.ordinal,
+                    let liveOption = freshDialog.option(ordinal),
+                    liveOption.role == choice.role,
+                    DialogRowScanner.comparable(liveOption.label) == DialogRowScanner.comparable(choice.label)
+                else {
+                    executions[agentID] = .failed(BlockedCardStore.changedMessage)
+                    return false
+                }
+                let action = DialogAction.choose(ordinal: ordinal)
+                plan = try DialogActionPlanner.plan(action, for: freshDialog)
+                answerKind = BlockedCardStore.answerKind(action, on: freshDialog, plan: plan)
+            case .unrecognized(let freshExcerpt):
+                guard let number = choice.number,
+                    freshExcerpt.numbered[number] != nil
+                else {
+                    executions[agentID] = .failed(BlockedCardStore.changedMessage)
+                    return false
+                }
+                plan = try DialogActionPlanner.plan(number: number, for: freshExcerpt, program: program)
+                answerKind = choice.isDestructive ? .decline : .answer
+            case .none:
+                executions[agentID] = .failed(BlockedCardStore.changedMessage)
+                return false
+            }
+        } catch let planError {
+            executions[agentID] = .failed(planError.message)
+            return false
+        }
+
+        // Step 3: Execute steps with expectation verification.
+        let sent = await executePlan(plan, fingerprint: freshFingerprint, program: program, agent: agent)
+        guard sent else { return false }
+
+        await io.recordAnswer(answerKind, agent)
+        io.playSuccessHaptic()
+        executions[agentID] = .sent(label: choice.label)
+        return true
+    }
+
+    /// Handles a lock-screen Approve ("Allow once") or Deny push notification action.
+    /// Reads and parses the live screen, verifies a matching permission dialog and safe option
+    /// (never "Always allow" / persistent approval), sends verified keys, and returns whether it succeeded.
+    @discardableResult
+    func performPermissionAction(
+        _ action: AgentNotificationPermissionAction,
+        for agent: ConsoleAgent
+    ) async -> Bool {
+        let agentID = agent.id
+        guard !inFlightExecutions.contains(agentID) else { return false }
+        guard io.isHostReadyForInput(agent.hostID),
+            io.canWriteInline(agent),
+            let program = ChatProgram(rawValue: agent.agent.kind),
+            Self.supportsDialogParsing(program)
+        else { return false }
+
+        inFlightExecutions.insert(agentID)
+        defer { inFlightExecutions.remove(agentID) }
+
+        let screen: ANSIScreen
+        do {
+            screen = try await readScreenBounded(for: agent)
+        } catch {
+            return false
+        }
+
+        guard screen.cmuxDialogRead?.showsLiveRows != false else { return false }
+
+        let parsed = BlockedDialogParser.parse(screen, program: program)
+        guard case .dialog(let dialog) = parsed,
+            ActionQueuePromptExtractor.permissionDialogKinds.contains(dialog.kind),
+            !dialog.answersHeld,
+            !dialog.hasTypedText
+        else { return false }
+
+        let dialogAction: DialogAction
+        let answerKind: BlockedAnswerKind
+        switch action {
+        case .approve:
+            // Strictly pick the first single-use `.approve` option, never `.approvePersistent` or `.approveModeSwitch`.
+            guard let approveOption = dialog.options.first(where: { $0.role == .approve }) else {
+                return false
+            }
+            dialogAction = .choose(ordinal: approveOption.ordinal)
+            answerKind = .answer
+        case .deny:
+            if let declineOption = dialog.options.first(where: { $0.role == .decline }) {
+                dialogAction = .choose(ordinal: declineOption.ordinal)
+            } else if dialog.kind == .ompApproval {
+                dialogAction = .dismiss
+            } else {
+                return false
+            }
+            answerKind = .decline
+        }
+
+        let plan: DialogActionPlan
+        do {
+            plan = try DialogActionPlanner.plan(dialogAction, for: dialog)
+        } catch {
+            return false
+        }
+
+        let sent = await executePlan(plan, fingerprint: dialog.fingerprint, program: program, agent: agent)
+        guard sent else { return false }
+        await io.recordAnswer(answerKind, agent)
+        return true
+    }
+
+    // MARK: - Helpers
+
+    @discardableResult
+    private func seedPromptFromExistingChatIfAvailable(for agent: ConsoleAgent, at date: Date) -> Bool {
+        let canWrite = io.canWriteInline(agent)
+        if let card = io.existingBlockedCard(agent.id) {
+            prompts[agent.id] = ActionQueuePromptExtractor.snapshot(
+                from: card.dialog,
+                canWriteInline: canWrite,
+                readAt: date)
+            lastReadMonotonic[agent.id] = clock.now()
+            return true
+        }
+        if let excerpt = io.existingGenericExcerpt(agent.id),
+            let program = ChatProgram(rawValue: agent.agent.kind)
+        {
+            let lines = excerpt.displayLines ?? excerpt.rows.map(\.trimmedText)
+            let excerptText = lines
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            var choices: [ActionQueueChoice] = []
+            if canWrite {
+                for number in excerpt.numbered.keys.sorted() {
+                    guard let label = excerpt.numbered[number],
+                        (try? DialogActionPlanner.plan(number: number, for: excerpt, program: program)) != nil
+                    else { continue }
+                    let (cleanLabel, shortcut) = DialogRowScanner.splitShortcut(label)
+                    let role = DialogRowScanner.permissionRole(for: cleanLabel, shortcut: shortcut) ?? .answer
+                    choices.append(ActionQueueChoice(
+                        id: "num-\(number)",
+                        label: cleanLabel.isEmpty ? label : cleanLabel,
+                        detail: nil,
+                        role: role,
+                        ordinal: nil,
+                        number: number))
+                }
+            }
+            if !choices.isEmpty {
+                prompts[agent.id] = ActionQueuePromptSnapshot(
+                    state: .generic(
+                        title: String(localized: "Prompt waiting"),
+                        excerptText: excerptText,
+                        choices: choices,
+                        fingerprint: excerpt.fingerprint,
+                        program: program),
+                    readAt: date)
+                lastReadMonotonic[agent.id] = clock.now()
+                return true
+            }
+        }
+        return false
+    }
+
+    private func executePlan(
+        _ plan: DialogActionPlan,
+        fingerprint: DialogFingerprint,
+        program: ChatProgram,
+        agent: ConsoleAgent
+    ) async -> Bool {
+        for step in plan.steps {
+            do {
+                switch step {
+                case .keys(let keys):
+                    try await io.sendKeys(keys, agent)
+                case .paste(let text):
+                    try await io.paste(text, agent)
+                case .expect(let expectation):
+                    let met = await waitForExpectation(
+                        expectation,
+                        fingerprint: fingerprint,
+                        program: program,
+                        agent: agent)
+                    guard met else {
+                        executions[agent.id] = .failed(
+                            String(localized: "The prompt did not respond as expected. Open Terminal to finish."))
+                        return false
+                    }
+                }
+            } catch {
+                executions[agent.id] = .failed(
+                    String(localized: "Could not deliver keys to the Agent. Open Terminal to check."))
+                return false
+            }
+        }
+        if timing.postSendCheckDelay > .zero {
+            try? await clock.sleep(timing.postSendCheckDelay)
+        }
+        return true
+    }
+
+    private func waitForExpectation(
+        _ expectation: DialogExpectation,
+        fingerprint: DialogFingerprint,
+        program: ChatProgram,
+        agent: ConsoleAgent
+    ) async -> Bool {
+        let deadline = clock.now() + timing.stepExpectationWindow
+        while true {
+            if let screen = try? await readScreenBounded(for: agent) {
+                let observation = DialogObservation(screen: screen, program: program, activity: .blocked)
+                if expectation.isMet(by: observation, fingerprint: fingerprint) {
+                    return true
+                }
+            }
+            if clock.now() >= deadline || Task.isCancelled {
+                return false
+            }
+            try? await clock.sleep(timing.stepPollInterval)
+        }
+    }
+
+    private func readScreenBounded(for agent: ConsoleAgent) async throws -> ANSIScreen {
+        let readScreen = io.readScreen
+        return try await AsyncDeadline.run(for: timing.screenReadTimeout) {
+            try await readScreen(agent)
+        }
+    }
+
+    private static func supportsDialogParsing(_ program: ChatProgram) -> Bool {
+        switch program {
+        case .claude, .codex, .omp, .grok, .opencode, .agy, .droid, .devin:
+            true
+        case .pi, .amp:
+            false
+        }
+    }
+
+    /// Priority ordering:
+    /// Tier 0: `.blocked` (oldest waiting first)
+    /// Tier 1: `.error` (newest first)
+    /// Tier 2: `.done` (newest first)
+    static func sortItems(_ items: [ActionQueueItem]) -> [ActionQueueItem] {
+        items.sorted { lhs, rhs in
+            if lhs.kind != rhs.kind {
+                return lhs.kind < rhs.kind
+            }
+            switch lhs.kind {
+            case .blocked:
+                if lhs.waitingSince != rhs.waitingSince {
+                    return lhs.waitingSince < rhs.waitingSince
+                }
+            case .error, .done:
+                if lhs.sortTimestamp != rhs.sortTimestamp {
+                    return lhs.sortTimestamp > rhs.sortTimestamp
+                }
+            }
+            if lhs.agent.hostName != rhs.agent.hostName {
+                return lhs.agent.hostName < rhs.agent.hostName
+            }
+            if lhs.agent.hostID != rhs.agent.hostID {
+                return lhs.agent.hostID.uuidString < rhs.agent.hostID.uuidString
+            }
+            return lhs.agent.agent.paneID < rhs.agent.agent.paneID
+        }
+    }
+
+    @MainActor
+    static func triggerSuccessHaptic() {
+        let generator = UINotificationFeedbackGenerator()
+        generator.notificationOccurred(.success)
+    }
+}

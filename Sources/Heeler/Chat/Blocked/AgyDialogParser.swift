@@ -44,13 +44,22 @@ enum AgyDialogParser {
                 rows, from: nil, String(localized: "Kevin can't find the top of Antigravity CLI's dialog."))
         }
         let parsed: BlockedDialog?
-        switch frame.title {
-        case "Command": parsed = command(frame, rows)
-        case "Pending edit": parsed = fileChange(frame, rows, kind: .agyFileEdit)
-        case "Create file": parsed = fileChange(frame, rows, kind: .agyFileCreate)
-        case "Question": parsed = question(frame, rows)
-        case trustTitle: parsed = trust(frame, rows)
-        default: parsed = nil
+        if frame.title == "Pending edit" {
+            parsed = fileChange(frame, rows, kind: .agyFileEdit)
+        } else if frame.title == "Create file" {
+            parsed = fileChange(frame, rows, kind: .agyFileCreate)
+        } else if frame.title == "Question" {
+            parsed = question(frame, rows)
+        } else if frame.title == trustTitle {
+            parsed = trust(frame, rows)
+        } else if Self.isCommandTitle(frame.title) {
+            parsed = command(frame, rows)
+        } else if Self.isMCPTitle(frame.title) {
+            parsed = mcpTool(frame, rows)
+        } else if Self.isPlanTitle(frame.title) {
+            parsed = planApproval(frame, rows)
+        } else {
+            parsed = nil
         }
         if let parsed { return .dialog(parsed) }
         return unrecognized(rows, from: frame.titleRow, unknownReason)
@@ -64,69 +73,194 @@ enum AgyDialogParser {
 
     // MARK: Permissions
 
+    private static func isCommandTitle(_ title: String) -> Bool {
+        let folded = title.lowercased()
+        return folded == "command" || folded.hasPrefix("command ") || folded.hasPrefix("command:")
+            || folded.contains("sandbox")
+    }
+
+    private static func isMCPTitle(_ title: String) -> Bool {
+        let folded = title.lowercased()
+        return folded == "mcp" || folded.contains("mcp") || folded == "tool" || folded == "tool call"
+            || folded == "tool permission" || folded == "call_mcp_tool"
+    }
+
+    private static func isPlanTitle(_ title: String) -> Bool {
+        let folded = title.lowercased()
+        return folded == "plan" || folded == "approve plan" || folded == "plan approval"
+            || folded == "implementation plan" || folded == "review plan"
+    }
+
+    private static func isCommandHeader(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        return (lowered.hasPrefix("requesting permission") && lowered.hasSuffix(":"))
+            || lowered == "command:" || lowered == "outside sandbox:"
+    }
+
+    private static func isFileChangeHint(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        return lowered.hasPrefix(autoApproveHint)
+            || lowered.hasPrefix("f full diff")
+            || lowered.hasPrefix("press f ")
+            || lowered.hasPrefix("f to ")
+    }
+
+    /// Reads the contiguous non-blank question block right above `firstOption`
+    /// when its joined text ends with `?`.
+    private static func questionBlock(
+        in rows: [ScreenRow], from start: Int, before firstOption: Int
+    ) -> (start: Int, text: String)? {
+        var end = firstOption - 1
+        while end >= start, rows[end].isBlank { end -= 1 }
+        guard end >= start else { return nil }
+        var top = end
+        while top > start, !rows[top - 1].isBlank, !isCommandHeader(rows[top - 1].trimmedText) {
+            top -= 1
+        }
+        let text = rows[top...end].map(\.trimmedText).filter { !$0.isEmpty }.joined(separator: " ")
+        guard text.hasSuffix("?") else { return nil }
+        return (top, text)
+    }
+
     /// `Requesting permission for:`, the command on rows indented three
-    /// cells, `Run this command?`, then four options: run once, two rules
-    /// for commands that start the same way (one for the conversation, one
-    /// saved in settings.json), and `No, cancel`, which declines and ends
-    /// the turn.
+    /// cells, `Run this command?` (or outside-sandbox wording such as
+    /// `Run this command outside the sandbox?` / `Allow this command?`), then
+    /// permission options.
     private static func command(_ frame: AgyDialogFrame, _ rows: [ScreenRow]) -> BlockedDialog? {
         let content = frame.content
-        guard let request = content.firstIndex(where: { rows[$0].trimmedText == "Requesting permission for:" }),
-            let question = content.firstIndex(where: { $0 > request && rows[$0].trimmedText == commandQuestion }),
-            let sheet = AgyOptionSheet(rows, in: (question + 1)..<frame.hintRow, amendable: true)
+        guard let firstOption = content.firstIndex(where: {
+            DialogRowScanner.numberedOption(in: rows[$0], pointer: ">")?.number == 1
+        }),
+            let sheet = AgyOptionSheet(rows, in: firstOption..<frame.hintRow, amendable: true),
+            let options = permissionOptions(sheet),
+            let (questionStart, asked) = questionBlock(in: rows, from: content.lowerBound, before: firstOption),
+            questionStart > content.lowerBound
         else { return nil }
-        let command = rows[(request + 1)..<question].map(\.trimmedText).filter { !$0.isEmpty }
-            .joined(separator: " ")
-        guard !command.isEmpty, let options = permissionOptions(sheet) else { return nil }
+        let headerRow = (content.lowerBound..<questionStart).first { isCommandHeader(rows[$0].trimmedText) }
+        let bodyStart = headerRow.map { $0 + 1 } ?? content.lowerBound
+        guard bodyStart < questionStart else { return nil }
+        let blocks = Array(bodyStart..<questionStart).split { rows[$0].isBlank }.filter { !$0.isEmpty }
+        guard let commandBlock = blocks.first else { return nil }
+        let command = commandBlock.map { rows[$0].trimmedText }.filter { !$0.isEmpty }.joined(separator: " ")
+        guard !command.isEmpty else { return nil }
         var subject = DialogSubject()
-        // A command too long for its rows ends in `…`.
-        subject.isRequestCut = command.hasSuffix("…")
+        // A command too long for its rows ends in `…` or truncates mid-string.
+        let endsWithEllipsis = command.hasSuffix("…")
+        subject.isRequestCut = endsWithEllipsis || command.contains("…")
         subject.command =
-            subject.isRequestCut ? String(command.dropLast()).trimmingCharacters(in: .whitespaces) : command
+            endsWithEllipsis ? String(command.dropLast()).trimmingCharacters(in: .whitespaces) : command
         return dialog(
-            .agyCommand, title: commandQuestion, body: [command], progress: nil, options: options,
+            .agyCommand, title: asked, body: [command], progress: nil, options: options,
             focus: sheet.focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
+    }
+
+    /// MCP / tool permission dialog (`MCP`, `MCP Tool`, `Tool`, `call_mcp_tool`).
+    private static func mcpTool(_ frame: AgyDialogFrame, _ rows: [ScreenRow]) -> BlockedDialog? {
+        let content = frame.content
+        guard let firstOption = content.firstIndex(where: {
+            DialogRowScanner.numberedOption(in: rows[$0], pointer: ">")?.number == 1
+        }),
+            let sheet = AgyOptionSheet(rows, in: firstOption..<frame.hintRow, amendable: false),
+            let options = permissionOptions(sheet)
+        else { return nil }
+        let question = questionBlock(in: rows, from: content.lowerBound, before: firstOption)
+        let bodyEnd = question?.start ?? firstOption
+        let title = question?.text ?? frame.title
+        var requestLines = rows[content.lowerBound..<bodyEnd].map(\.trimmedText).filter { !$0.isEmpty }
+        if requestLines.count > 1, let first = requestLines.first, isCommandHeader(first) {
+            requestLines.removeFirst()
+        }
+        guard !requestLines.isEmpty else { return nil }
+        let summary = requestLines.joined(separator: " ")
+        var subject = DialogSubject()
+        subject.toolName = "call_mcp_tool"
+        let endsWithEllipsis = summary.hasSuffix("…")
+        subject.isRequestCut = endsWithEllipsis || summary.contains("…")
+        subject.command =
+            endsWithEllipsis ? String(summary.dropLast()).trimmingCharacters(in: .whitespaces) : summary
+        return dialog(
+            .agyCommand, title: title, body: [summary], progress: nil, options: options,
+            focus: sheet.focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
+    }
+
+    /// Plan approval dialog (`Plan`, `Approve plan`, `Implementation plan`).
+    private static func planApproval(_ frame: AgyDialogFrame, _ rows: [ScreenRow]) -> BlockedDialog? {
+        let content = frame.content
+        guard let firstOption = content.firstIndex(where: {
+            DialogRowScanner.numberedOption(in: rows[$0], pointer: ">")?.number == 1
+        }),
+            let sheet = AgyOptionSheet(rows, in: firstOption..<frame.hintRow, amendable: false),
+            let options = permissionOptions(sheet)
+        else { return nil }
+        let question = questionBlock(in: rows, from: content.lowerBound, before: firstOption)
+        let bodyEnd = question?.start ?? firstOption
+        let title = question?.text ?? frame.title
+        let bodyLines = rows[content.lowerBound..<bodyEnd].map(\.trimmedText).filter { !$0.isEmpty }
+        var subject = DialogSubject()
+        subject.toolName = "plan"
+        subject.command = bodyLines.first
+        return dialog(
+            .agyCommand, title: title, body: bodyLines.isEmpty ? [title] : bodyLines, progress: nil,
+            options: options, focus: sheet.focus, frame: frame, subject: subject,
+            optionRows: sheet.rows.map(\.screenRows))
     }
 
     private static let commandQuestion = "Run this command?"
 
-    /// The file's path, cut at the screen's edge, with agy's `+N -N` count
-    /// beside it when it fits; the changed lines, `N  -  old` and `N  +
-    /// new` on red and green, padded to the edge, where a long one is cut;
-    /// on an edit `shift+tab to auto-approve file edits`, which switches
-    /// the mode and is no option; the question; then `Yes` and `No`. A
-    /// creation lists the new file's lines as added. In both edits
-    /// captured, agy draws the whole target as removed and the whole
-    /// replacement as added, numbered from 1: 47 draws `1  -  cherry`, `1
-    /// +  cherry`, `2  +  date` for `cherry` becoming `cherry` and `date`,
-    /// though `cherry` is the file's line 3.
+    /// The file's path, cut at the screen's edge or with `…`, with agy's
+    /// `+N -N` count beside it when it fits; the changed lines, `N  -  old`
+    /// and `N  +  new` on red and green, padded to the edge, where a long one
+    /// is cut; on an edit `shift+tab to auto-approve file edits` or `f full
+    /// diff`, which are hints and not options; the question; then permission
+    /// options.
     private static func fileChange(_ frame: AgyDialogFrame, _ rows: [ScreenRow], kind: BlockedDialogKind)
         -> BlockedDialog?
     {
         let asked = kind == .agyFileEdit ? editQuestion : createQuestion
         let content = frame.content
         guard let pathRow = content.first(where: { !rows[$0].isBlank }),
-            let question = content.firstIndex(where: { rows[$0].trimmedText == asked }),
-            pathRow < question,
-            let sheet = AgyOptionSheet(rows, in: (question + 1)..<frame.hintRow, amendable: false),
+            let firstOption = content.firstIndex(where: {
+                DialogRowScanner.numberedOption(in: rows[$0], pointer: ">")?.number == 1
+            }),
+            pathRow < firstOption,
+            let sheet = AgyOptionSheet(rows, in: firstOption..<frame.hintRow, amendable: false),
             let options = permissionOptions(sheet)
         else { return nil }
+        let questionStart: Int
+        let questionText: String
+        if let exact = content.firstIndex(where: { $0 > pathRow && $0 < firstOption && rows[$0].trimmedText == asked }) {
+            questionStart = exact
+            questionText = asked
+        } else if let block = questionBlock(in: rows, from: pathRow + 1, before: firstOption) {
+            questionStart = block.start
+            questionText = block.text
+        } else {
+            return nil
+        }
         // The path is the bold run, under `NO_COLOR` too; the counts follow
         // in their own colors.
         let bold = rows[pathRow].visibleRuns.filter { $0.style.isBold }
-        let path = bold.map(\.text).joined().trimmingCharacters(in: .whitespaces)
-        guard !path.isEmpty, let last = bold.last else { return nil }
-        let changeRows = rows[(pathRow + 1)..<question].filter {
-            !$0.isBlank && !$0.trimmedText.hasPrefix(autoApproveHint)
+        let path: String
+        let pathEnd: Int
+        if let last = bold.last {
+            path = bold.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+            pathEnd = last.endColumn - last.text.reversed().prefix(while: ScreenRow.isBlank).count
+        } else {
+            let trimmed = rows[pathRow].trimmedText
+            path = trimmed.replacing(/\s+\+\d+(?:\s+-\d+)?$/, with: "").trimmingCharacters(in: .whitespaces)
+            pathEnd = rows[pathRow].contentWidth
+        }
+        guard !path.isEmpty else { return nil }
+        let changeRows = rows[(pathRow + 1)..<questionStart].filter {
+            !$0.isBlank && !Self.isFileChangeHint($0.trimmedText)
         }
         let changes = changeRows.map(\.trimmedText)
         var subject = DialogSubject()
         subject.filePath = path
-        let pathEnd = last.endColumn - last.text.reversed().prefix(while: ScreenRow.isBlank).count
-        subject.isRequestCut = pathEnd >= frame.edge
+        subject.isRequestCut = path.contains("…") || pathEnd >= frame.edge
         subject.cutChanges = Set(changeRows.indices.filter { changeRows[$0].contentWidth >= frame.edge })
         return dialog(
-            kind, title: asked, body: [path] + changes, progress: nil, options: options, focus: sheet.focus,
+            kind, title: questionText, body: [path] + changes, progress: nil, options: options, focus: sheet.focus,
             frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
     }
 
@@ -134,13 +268,65 @@ enum AgyDialogParser {
     private static let createQuestion = "Allow creation of this file?"
     private static let autoApproveHint = "shift+tab"
 
+    /// What an Antigravity CLI permission option does, supporting both
+    /// `Yes`/`No` labels and verb labels (`Allow`, `Allow once`, `Always allow`,
+    /// `Approve`, `Accept`, `Deny`, `Reject`, `Cancel`, `Skip`, etc.).
+    static func permissionRole(for label: String) -> DialogOptionRole? {
+        let (stripped, shortcut) = DialogRowScanner.splitShortcut(label)
+        let folded = stripped.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        if matchesPrefixOrExact(folded, phrases: declinePhrases) {
+            return .decline
+        }
+        guard matchesPrefixOrExact(folded, phrases: approvePhrases) else { return nil }
+        if agyModeSwitchPhrases.contains(where: folded.contains) {
+            return .approveModeSwitch
+        }
+        if folded.hasPrefix("always ") || agyPersistentPhrases.contains(where: folded.contains)
+            || shortcut == "a" || shortcut == "p"
+        {
+            return .approvePersistent
+        }
+        return .approve
+    }
+
+    private static let declinePhrases = [
+        "no", "deny", "reject", "cancel", "decline", "skip", "don't allow", "do not allow",
+        "never allow", "disallow", "refuse", "block",
+    ]
+    private static let approvePhrases = [
+        "yes", "allow", "always allow", "always approve", "always accept", "approve", "accept",
+        "proceed", "permit",
+    ]
+    private static let agyModeSwitchPhrases = [
+        "switch to auto mode", "switch to accept edits", "use auto mode", "auto-accept edits",
+        "bypass permissions",
+    ]
+    private static let agyPersistentPhrases = [
+        "don't ask again", "always allow", "always approve", "always accept", "for this session",
+        "in this conversation", "for this conversation", "from this project", "allow this host",
+        "keep allowing", "in the future", "persist to settings", "for this server", "for this tool",
+    ]
+
+    private static func matchesPrefixOrExact(_ folded: String, phrases: [String]) -> Bool {
+        for phrase in phrases {
+            if folded == phrase
+                || folded.hasPrefix(phrase + ",")
+                || folded.hasPrefix(phrase + " ")
+                || folded.hasPrefix(phrase + ":")
+            {
+                return true
+            }
+        }
+        return false
+    }
+
     /// A permission's options by their labels; a row agy hasn't been seen
     /// to draw leaves the dialog to the generic card. `No` ends the turn:
     /// agy records `User declined the tool call` and stops.
     private static func permissionOptions(_ sheet: AgyOptionSheet) -> [DialogOption]? {
         var options: [DialogOption] = []
         for row in sheet.rows {
-            guard let number = row.number, let role = DialogRowScanner.permissionRole(for: row.label, shortcut: nil)
+            guard let number = row.number, let role = permissionRole(for: row.label)
             else { return nil }
             options.append(
                 DialogOption(
@@ -292,12 +478,68 @@ enum AgyDialogParser {
         }
         return .unrecognized(
             GenericDialogExcerpt(
-                rows: excerpt, numbered: [:], reason: reason,
+                rows: excerpt, numbered: numberedOptions(in: excerpt), reason: reason,
                 fingerprint: DialogFingerprint(program: .agy, excerptRows: content)))
     }
 
+    /// Scans the contiguous `1...N` numbered option block in an unrecognized
+    /// Antigravity CLI dialog so unseen prompts still get clickable buttons.
+    /// Returns empty when an inline text field is open, since digits would
+    /// be typed into the field.
+    private static func numberedOptions(in excerpt: [ScreenRow]) -> [Int: String] {
+        let body = excerpt.filter { !AgyDialogFrame.isHint($0) }
+        if body.contains(where: { row in
+            let text = row.trimmedText
+            return text == "Your answer:" || (row.indent == 4 && text.hasPrefix(">"))
+        }) {
+            return [:]
+        }
+        var numbered: [Int: String] = [:]
+        var order: [Int] = []
+        var hasPointer = false
+        var currentNumber: Int?
+        var previousWasBlank = true
+        for row in body {
+            if row.isBlank {
+                previousWasBlank = true
+                continue
+            }
+            if let option = DialogRowScanner.numberedOption(in: row, pointer: ">") {
+                if option.number == 1 {
+                    numbered = [:]
+                    order = []
+                    hasPointer = false
+                }
+                if option.number == order.count + 1 {
+                    let label = row.text(from: option.labelColumn).trimmingCharacters(in: .whitespaces)
+                    numbered[option.number] = label
+                    order.append(option.number)
+                    if option.isPointed { hasPointer = true }
+                    currentNumber = option.number
+                } else {
+                    currentNumber = nil
+                }
+                previousWasBlank = false
+            } else if let active = currentNumber, !previousWasBlank,
+                let indent = row.indent, indent >= 0, !(indent == 4 && row.trimmedText.hasPrefix(">"))
+            {
+                let part = row.trimmedText
+                if !part.isEmpty {
+                    let head = numbered[active] ?? ""
+                    numbered[active] = head.isEmpty ? part : head + " " + part
+                }
+                previousWasBlank = false
+            } else {
+                currentNumber = nil
+                previousWasBlank = false
+            }
+        }
+        guard !numbered.isEmpty, hasPointer else { return [:] }
+        return numbered
+    }
+
     /// How many rows an excerpt without a title keeps.
-    private static let excerptRows = 16
+    private static let excerptRows = 24
 }
 
 /// Where an Antigravity CLI dialog lies: its title, and the hint row that
@@ -331,17 +573,27 @@ private struct AgyDialogFrame {
                     edge: rows.map(\.contentWidth).max() ?? 0)
                 return
             }
-            // A past prompt's rule is never the screen's width, so a bold
-            // row over it never frames a dialog without colors. In colors
-            // the rule can fall short of the screen's width as read, which
-            // a row wider than the pane stretches (48), and the bottom-most
-            // title over a rule is the live one: a declined title has none
-            // under it.
-            let ruleWidth = palette == .colored ? 8 : AgyScreen.ruleWidth(columns: columns)
+            // A past prompt's rule is at most 60 columns (or columns - 3 on
+            // narrower screens), so a bold row over it never frames a dialog
+            // without colors. Under NO_COLOR, capping the required width at 61
+            // still rejects every past prompt rule while tolerating wide rows
+            // that stretch `columns`.
+            let ruleWidth = palette == .colored ? 8 : min(AgyScreen.ruleWidth(columns: columns), 61)
             guard index + 1 < hint, AgyScreen.rulePalette(rows[index + 1], width: ruleWidth) == palette
             else { continue }
+            var topRow = index
+            var titleParts = [title]
+            while topRow > 0,
+                let previousPalette = Self.titlePalette(rows[topRow - 1]),
+                previousPalette == palette,
+                AgyScreen.rulePalette(rows[topRow - 1], width: 8) == nil,
+                rows[topRow - 1].contentWidth >= max(8, columns - 4)
+            {
+                topRow -= 1
+                titleParts.insert(rows[topRow].trimmedText, at: 0)
+            }
             self.init(
-                title: title, titleRow: index, contentStart: index + 2, hintRow: hint,
+                title: titleParts.joined(separator: " "), titleRow: topRow, contentStart: index + 2, hintRow: hint,
                 edge: rows[index + 1].contentWidth)
             return
         }
@@ -356,21 +608,28 @@ private struct AgyDialogFrame {
         self.edge = edge
     }
 
-    /// A title's palette: a single bold run from column 0, in a color,
-    /// yellow in agy's default scheme, or without any.
+    /// A title's palette: bold from column 0 (one or more runs), in a color
+    /// or without any.
     private static func titlePalette(_ row: ScreenRow) -> AgyScreen.Palette? {
-        guard row.visibleRuns.count == 1, let first = row.visibleRuns.first, first.column == 0, first.style.isBold
-        else { return nil }
+        let visible = row.visibleRuns
+        guard let first = visible.first, first.column == 0, first.style.isBold else { return nil }
+        let text = row.trimmedText
+        guard !text.isEmpty, !text.hasPrefix(">"), !text.hasPrefix("●"), !text.hasPrefix("⎿") else { return nil }
         if first.style.foreground != nil { return .colored }
-        if row.indent == 0, first.style == ScreenStyle(isBold: true) { return .colorless }
+        if row.indent == 0, first.style == ScreenStyle(isBold: true),
+            visible.allSatisfy({ $0.style.foreground == nil })
+        {
+            return .colorless
+        }
         return nil
     }
 
-    /// A dialog's hint row: `↑/↓ Navigate · …`, or `enter Submit` while one
-    /// of its fields has the keyboard.
+    /// A dialog's hint row: `↑/↓ Navigate · …`, `enter Submit` while one of
+    /// its fields has the keyboard, or `f full diff` on file diffs.
     static func isHint(_ row: ScreenRow) -> Bool {
         let text = row.trimmedText
-        return text.hasPrefix("↑/↓ Navigate") || text.hasPrefix("enter Submit")
+        return text.hasPrefix("↑/↓ Navigate") || text.contains("↑/↓ Navigate")
+            || text.hasPrefix("enter Submit") || text.hasPrefix("f full diff")
     }
 }
 
@@ -430,8 +689,16 @@ private struct AgyOptionSheet {
                 answerField = []
             } else if let open = field, open.ordinal == rows.count {
                 field?.text.append(text)
-            } else if !rows.isEmpty, row.indent == 0, screen[index - 1].isBlank == false {
-                // A label too long for its row continues at column 0.
+            } else if !rows.isEmpty, field == nil, AgyDialogFrame.isHint(row) {
+                // Secondary hint rows (such as `f full diff`) above the final hint row.
+                index += 1
+                continue
+            } else if !rows.isEmpty, let indent = row.indent, indent >= 0,
+                !(indent == 4 && text.hasPrefix(">")),
+                text != "Your answer:",
+                screen[index - 1].isBlank == false
+            {
+                // A label too long for its row continues at column 0 or indented.
                 rows[rows.count - 1].screenRows.append(row.index)
                 labels[labels.count - 1] += " " + text
             } else {

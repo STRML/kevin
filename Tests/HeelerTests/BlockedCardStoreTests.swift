@@ -3431,8 +3431,10 @@ struct BlockedCardStoreTests {
     }
 
     /// herdr reports agy's trust prompt idle at 40 columns, before agy
-    /// reports a session; nothing else on such a screen is read as a dialog.
-    @Test func anIdleAgyAwaitingItsSessionShowsOnlyTheTrustPrompt() async throws {
+    /// reports a session; clearly parsed non-trust dialogs (such as a file
+    /// edit) are also kept instead of discarded, while unrecognized screens
+    /// and idle boxes still read as none.
+    @Test func anIdleAgyAwaitingItsSessionKeepsParsedDialogsAndIgnoresNonDialogs() async throws {
         let pane = FakePane(try ScreenFixture.screen("agy-12-trust-prompt-no-selected-40x30"))
         let store = Self.store(.agy, pane: pane)
         store.update(activity: .idle)
@@ -3447,6 +3449,14 @@ struct BlockedCardStoreTests {
         #expect(card.dialog.kind == .agyWorkspaceTrust)
 
         await pane.show(try ScreenFixture.screen("agy-47-perm-file-edit-default-120x40"))
+        await store.refresh()
+        guard case .card(let editCard) = store.content else {
+            Issue.record("Expected a clearly parsed non-trust dialog while awaiting session, got \(store.content)")
+            return
+        }
+        #expect(editCard.dialog.kind == .agyFileEdit)
+
+        await pane.show(try ScreenFixture.screen("agy-02-idle-empty-120x40"))
         await store.refresh()
         #expect(store.content == .none)
 
@@ -3842,9 +3852,8 @@ struct BlockedCardStoreTests {
         #expect(await pane.reads == 1)
     }
 
-    /// Only Working to idle is agy's turn end. Claude is read whenever it
-    /// turns idle (`anIdleClaudeIsReadOnceAndOnWhileADialogShows`), and no
-    /// other program is.
+    /// Working or Blocked to idle reads agy once so an active prompt is not
+    /// left unread; unknown to idle without show() and other programs do not.
     @Test func noOtherChangeReadsAtATurnEnd() async throws {
         let edit = try ScreenFixture.screen("agy-47-perm-file-edit-default-120x40")
         let answered = FakePane(edit)
@@ -3852,7 +3861,12 @@ struct BlockedCardStoreTests {
         afterBlocked.update(activity: .blocked)
         afterBlocked.update(activity: .idle)
         await afterBlocked.refresh()
-        #expect(await answered.reads == 0)
+        #expect(await answered.reads == 1)
+        if case .card(let card) = afterBlocked.content {
+            #expect(card.dialog.kind == .agyFileEdit)
+        } else {
+            Issue.record("Expected blocked -> idle to read active agy prompt, got \(afterBlocked.content)")
+        }
 
         let started = FakePane(edit)
         let unknownToIdle = Self.store(.agy, pane: started)
@@ -4299,6 +4313,123 @@ struct BlockedCardStoreTests {
         clock.advance(.seconds(2))
         await clock.untilParked(for: .seconds(5))
         #expect(await pane.reads == 3)
+    }
+
+    @Test func showingAnIdleAgyArmsOneReadAndFindsAnActiveDialog() async throws {
+        let edit = FakePane(try ScreenFixture.screen("agy-47-perm-file-edit-default-120x40"))
+        let clock = ManualClock()
+        let store = BlockedCardStore(
+            program: .agy,
+            io: BlockedScreenIO(
+                readScreen: { try await edit.read() },
+                sendKeys: { await edit.send($0) },
+                paste: { await edit.paste($0) }),
+            clock: BlockedCardClock(now: clock.clock.now, sleep: clock.parkedSleep(for:)))
+        defer { store.end() }
+
+        store.update(activity: .idle)
+        store.show()
+        await clock.untilParked(for: .seconds(1))
+
+        #expect(await edit.reads == 1)
+        guard case .card(let card) = store.content else {
+            Issue.record("Expected show() on idle agy to read the active edit dialog, got \(store.content)")
+            return
+        }
+        #expect(card.dialog.kind == .agyFileEdit)
+    }
+
+    @Test func cmuxAgyWorkspaceTrustAndUnmatchedPromptsPresentAndAnswerWithLiveRecheck() async throws {
+        let holder = CmuxChatHolder(
+            surfaceID: "pane", connectionID: UUID(), pid: 77, program: .agy, start: "birth")
+        let liveStamp = CmuxDialogRead(holder: holder, showsLiveRows: true, localWrites: 0)
+
+        // 1. Pre-session workspace trust (no session check, 0 pending requests).
+        var trustScreen = try ScreenFixture.screen("agy-00-trust-prompt-191x49")
+        trustScreen.cmuxDialogRead = liveStamp
+        let trustPane = FakePane(trustScreen)
+        await trustPane.react(to: ["enter"], with: try ScreenFixture.screen("agy-02-idle-empty-120x40"))
+        let trustStore = Self.store(.agy, pane: trustPane)
+        trustStore.readRexRequests = { [] }
+        trustStore.update(awaitingSession: true)
+        await trustStore.refresh()
+
+        guard case .card(let trustCard) = trustStore.content else {
+            Issue.record("Expected cmux agy workspace trust card, got \(trustStore.content)")
+            return
+        }
+        #expect(trustCard.dialog.kind == .agyWorkspaceTrust)
+        await trustStore.perform(.choose(ordinal: 1), shownCard: trustCard)
+        #expect(await trustPane.keys == [["enter"]])
+        #expect(trustStore.content == .none)
+
+        // 2. Ambiguous parallel pending requests (>1 matches) still present and answer with live recheck.
+        var cmdScreen = try ScreenFixture.screen("agy-30-perm-run-command-default-120x40")
+        cmdScreen.cmuxDialogRead = liveStamp
+        let cmdPane = FakePane(cmdScreen)
+        await cmdPane.react(to: ["1"], with: try ScreenFixture.screen("agy-02-idle-empty-120x40"))
+        let first = Self.agyCall("agy:1:tool:0", "run_command", .command, "sleep 40; echo probe-done")
+        let second = Self.agyCall("agy:1:tool:1", "run_command", .command, "sleep 40; echo probe-done")
+        let cmdStore = Self.store(.agy, pane: cmdPane)
+        cmdStore.captureSessionCheck = { ("session", { true }) }
+        cmdStore.readRexRequests = { [first, second] }
+        cmdStore.update(transcript: Self.agyTranscript(open: [first, second], status: .awaitingApproval))
+        cmdStore.update(activity: .blocked)
+        await cmdStore.refresh()
+
+        guard case .card(let cmdCard) = cmdStore.content else {
+            Issue.record("Expected cmux agy command card even with ambiguous parallel calls, got \(cmdStore.content)")
+            return
+        }
+        #expect(cmdCard.dialog.kind == .agyCommand)
+        #expect(cmdCard.request == nil)
+        await cmdStore.perform(.choose(ordinal: 1), shownCard: cmdCard)
+        #expect(await cmdPane.keys == [["1"]])
+        #expect(cmdStore.content == .none)
+
+        // 3. Stale viewport (showsLiveRows == false) stays unreadable and sends nothing.
+        var staleScreen = try ScreenFixture.screen("agy-30-perm-run-command-default-120x40")
+        staleScreen.cmuxDialogRead = CmuxDialogRead(holder: holder, showsLiveRows: false, localWrites: 0)
+        let stalePane = FakePane(staleScreen)
+        let staleStore = Self.store(.agy, pane: stalePane)
+        staleStore.captureSessionCheck = { ("session", { true }) }
+        staleStore.readRexRequests = { [] }
+        staleStore.update(activity: .blocked)
+        await staleStore.refresh()
+        #expect(staleStore.content == .unreadable)
+        #expect(await stalePane.keys.isEmpty)
+    }
+
+    @Test func checksCmuxClaudeBacksOffWhenIdleWithClearScreenAndWakesOnBlocked() async throws {
+        let chat = try ScriptChat("claude-01-ready")
+        let store = chat.store
+        defer { store.end() }
+        store.update(transcript: Self.transcript(), recordEnd: 41)
+        store.readRexRequests = { [] }
+        store.update(activity: .idle)
+
+        store.show()
+        // First clear idle read backs off to 5s instead of waking every 1s.
+        try #require(await chat.clock.parks(for: .seconds(5)))
+        #expect(await chat.pane.reads == 1)
+
+        // Second clear idle read settles to 15s.
+        try #require(await chat.clock.pass(.seconds(5)))
+        try #require(await chat.clock.parks(for: .seconds(15)))
+        #expect(await chat.pane.reads == 2)
+
+        // Becoming blocked cancels the calm idle sleep immediately and returns to 1s sampling.
+        await chat.pane.show(try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp))
+        chat.clock.advance(.seconds(1))
+        store.update(activity: .blocked)
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        #expect(await chat.pane.reads == 3)
+
+        try await chat.tick()
+        guard case .card = store.content else {
+            Issue.record("Expected immediate wake and dialog confirmation when blocked, got \(store.content)")
+            return
+        }
     }
 }
 
@@ -4784,5 +4915,61 @@ struct BlockedRequestMatchTests {
 
         let trust = try dialog("agy-00-trust-prompt-191x49")
         #expect(BlockedRequestMatch.request(for: trust, in: [asked, request("r", "run_command", "ls")]) == nil)
+    }
+
+    @Test func agyFileMatchesSamePathEllipsisAndMCPCalls() throws {
+        let full = "/Users/developer/projects/fruits/fruits.txt"
+        let editReq = request("e", "edit_file", full, kind: .fileEdit)
+        let writeReq = request("w", "write_file", full, kind: .fileWrite)
+        let otherReq = request("o", "edit_file", "/Users/developer/projects/other/calc.py", kind: .fileEdit)
+
+        let pathVariants = [
+            "fruits/fruits.txt",
+            "./fruits/fruits.txt",
+            "~/projects/fruits/fruits.txt",
+            "fruits.txt",
+            "/Users/developer/…/fruits/fruits.txt",
+            "…/fruits/fruits.txt",
+            "/Users/developer/projects/fruits/fru…",
+        ]
+        for shownPath in pathVariants {
+            let editDialog = try agyDialog(
+                "agy-47-perm-file-edit-default-120x40",
+                replacing: "/Users/developer/projects/fruits/fruits.txt",
+                with: shownPath)
+            #expect(
+                BlockedRequestMatch.request(for: editDialog, in: [otherReq, editReq])?.callID == "e",
+                "Expected edit match for \(shownPath)")
+            #expect(
+                BlockedRequestMatch.request(for: editDialog, in: [otherReq]) == nil,
+                "Unexpected edit match for \(shownPath)")
+        }
+
+        let createDialog = try agyDialog(
+            "agy-99-perm-file-create-default-120x40",
+            replacing: "/Users/developer/projects/fruits2/a3note.txt",
+            with: "…/fruits/fruits.txt")
+        #expect(BlockedRequestMatch.request(for: createDialog, in: [writeReq])?.callID == "w")
+
+        #expect(AgyToolCall.userGatedTools.contains("call_mcp_tool"))
+        let mcpScreen = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mMCP Tool\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "\(SGR.bold)Requesting permission for:\(SGR.reset)",
+            "   Server: linear, Tool: create_issue",
+            "",
+            "\(SGR.bold)Allow this MCP tool?\(SGR.reset)",
+            "> 1. Allow once",
+            "  2. Deny",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate",
+            "esc to cancel",
+        ])
+        let mcpDialog = try #require(AgyDialogParser.parse(mcpScreen).dialog)
+        let mcpReq = request("m1", "call_mcp_tool", "linear / create_issue", kind: .other)
+        let mcpOther = request("m2", "call_mcp_tool", "linear / delete_issue", kind: .other)
+        #expect(BlockedRequestMatch.request(for: mcpDialog, in: [mcpOther, mcpReq])?.callID == "m1")
+        #expect(BlockedRequestMatch.request(for: mcpDialog, in: [mcpOther]) == nil)
     }
 }

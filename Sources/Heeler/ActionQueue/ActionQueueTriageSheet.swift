@@ -1,0 +1,414 @@
+import SwiftUI
+import UIKit
+
+/// Focused single-card triage sheet for clearing every item in the Action Queue
+/// ("1 of N" stepper, full scrollable prompt context, verified inline choices with
+/// live-recheck answering and auto-advance, plus Open Chat / Open Terminal / Dismiss).
+struct ActionQueueTriageSheet: View {
+    let store: ActionQueueStore
+    let hostFilter: Set<Host.ID>
+    let onOpenChat: @MainActor (ConsoleAgent.ID) -> Void
+    let onOpenTerminal: @MainActor (ConsoleAgent.ID) -> Void
+    let onDismissItem: @MainActor (ConsoleAgent.ID) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.themeColors) private var themeColors
+    @State private var selectedID: ConsoleAgent.ID?
+
+    private var items: [ActionQueueItem] {
+        store.items(filteredByHostIDs: hostFilter)
+    }
+
+    private var currentIndex: Int? {
+        guard !items.isEmpty else { return nil }
+        if let selectedID, let idx = items.firstIndex(where: { $0.id == selectedID }) {
+            return idx
+        }
+        return 0
+    }
+
+    private var currentItem: ActionQueueItem? {
+        guard let index = currentIndex, items.indices.contains(index) else { return nil }
+        return items[index]
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let item = currentItem, let index = currentIndex {
+                    triageCard(item: item, index: index, total: items.count)
+                } else {
+                    allClearView
+                }
+            }
+            .background(themeColors.background.ignoresSafeArea())
+            .navigationTitle("Needs You")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                if let index = currentIndex, items.count > 0 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        stepperControls(index: index, total: items.count)
+                    }
+                }
+            }
+        }
+        .task(id: currentItem?.id) {
+            guard let item = currentItem, item.isBlocked else { return }
+            await store.enrich(agentID: item.id, force: false)
+        }
+        .onChange(of: items.map(\.id)) { _, nextIDs in
+            if let current = selectedID, !nextIDs.contains(current) {
+                selectedID = nextIDs.first
+            } else if selectedID == nil {
+                selectedID = nextIDs.first
+            }
+        }
+        .accessibilityIdentifier("action-queue.triage-sheet")
+    }
+
+    private func stepperControls(index: Int, total: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(String(localized: "\(index + 1) of \(total)"))
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+            Button {
+                moveSelection(by: -1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption.weight(.semibold))
+            }
+            .disabled(index <= 0)
+            .accessibilityLabel("Previous item")
+
+            Button {
+                moveSelection(by: 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+            }
+            .disabled(index >= total - 1)
+            .accessibilityLabel("Next item")
+        }
+    }
+
+    private var allClearView: some View {
+        ContentUnavailableView {
+            Label {
+                Text("All Clear")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Color(uiColor: AgentStatusPalette.greenInk))
+            }
+        } description: {
+            Text("No agents are waiting for input or review.")
+        } actions: {
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+        }
+        .accessibilityIdentifier("action-queue.triage.all-clear")
+    }
+
+    private func triageCard(item: ActionQueueItem, index: Int, total: Int) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    itemHeader(item)
+                    promptBody(item)
+                    if let notice = item.inlineNotice {
+                        noticeBanner(notice, accent: Color(uiColor: item.kind.inkUIColor))
+                    }
+                }
+                .padding(16)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+
+            Divider()
+
+            triageActions(item: item, index: index, total: total)
+                .padding(16)
+                .background(themeColors.raised)
+        }
+    }
+
+    private func itemHeader(_ item: ActionQueueItem) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            AgentStatusAvatar(
+                mark: AgentKindMark(kind: item.agent.agent.kind),
+                status: item.agent.agent.status,
+                diameter: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(verbatim: item.displayTitle)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(.currentDate, format: AgentPreviewAge(since: item.waitingSince))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 6) {
+                    Text(verbatim: item.harnessLabel)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: item.kind.inkUIColor))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color(uiColor: item.kind.tintUIColor).opacity(0.15), in: Capsule())
+                    AgentStatusBadge(status: item.agent.agent.status, isCompact: true)
+                    if let workspace = item.workspaceSubtitle, !workspace.isEmpty {
+                        Text(verbatim: workspace)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func promptBody(_ item: ActionQueueItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(verbatim: item.promptTitle ?? defaultSectionTitle(for: item.kind))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                if item.isBlocked {
+                    Button {
+                        Task { @MainActor in
+                            await store.enrich(agentID: item.id, force: true)
+                        }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(item.prompt.state == .loading || item.execution.isSending)
+                    .accessibilityLabel("Refresh live prompt")
+                }
+            }
+
+            if item.prompt.state == .loading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Reading live prompt...")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if let detail = item.fullDetailText, !detail.isEmpty {
+                Text(verbatim: detail)
+                    .font(item.isMonospacedDetail ? .footnote.monospaced() : .subheadline)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                Text(verbatim: item.summaryText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+
+    private func noticeBanner(_ text: String, accent: Color) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(accent)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            Text(verbatim: text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(ThemeVeil.strip, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func triageActions(item: ActionQueueItem, index: Int, total: Int) -> some View {
+        VStack(spacing: 10) {
+            if item.isBlocked {
+                switch item.execution {
+                case .sending:
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Verifying prompt and sending...")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                case .sent(let label):
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color(uiColor: AgentStatusPalette.greenInk))
+                        Text(String(localized: "Sent: \(label)"))
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                case .idle, .failed:
+                    if !item.inlineChoices.isEmpty {
+                        VStack(spacing: 8) {
+                            ForEach(item.inlineChoices) { choice in
+                                triageChoiceButton(choice, for: item)
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        dismiss()
+                        onOpenChat(item.id)
+                    } label: {
+                        Label("Open Chat", systemImage: "bubble.left.and.bubble.right")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        dismiss()
+                        onOpenTerminal(item.id)
+                    } label: {
+                        Label("Open Terminal", systemImage: "terminal")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        dismiss()
+                        onOpenChat(item.id)
+                    } label: {
+                        Label("Open Chat", systemImage: "bubble.left.and.bubble.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let nextID = nextIDAfterRemoving(item.id)
+                        onDismissItem(item.id)
+                        selectedID = nextID
+                    } label: {
+                        Label("Dismiss", systemImage: "checkmark.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mark Read")
+                }
+            }
+        }
+    }
+
+    private func triageChoiceButton(_ choice: ActionQueueChoice, for item: ActionQueueItem) -> some View {
+        Button {
+            let nextID = nextIDAfterRemoving(item.id)
+            Task { @MainActor in
+                let succeeded = await store.performChoice(choice, for: item.id)
+                if succeeded, let nextID {
+                    selectedID = nextID
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: choice.label)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(choiceForeground(choice))
+                    Spacer(minLength: 4)
+                    if choice.isPersistentOrModeSwitch {
+                        Text("Persists")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let detail = choice.detail, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(.caption)
+                        .foregroundStyle(choice.isPrimary ? .white.opacity(0.85) : .secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(choiceBackground(choice), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("action-queue.triage.choice.\(choice.id)")
+    }
+
+    private func choiceForeground(_ choice: ActionQueueChoice) -> Color {
+        if choice.isPrimary { return .white }
+        if choice.isDestructive { return Color(uiColor: AgentStatusPalette.redInk) }
+        return .primary
+    }
+
+    private func choiceBackground(_ choice: ActionQueueChoice) -> Color {
+        if choice.isPrimary { return Color.accentColor }
+        if choice.isDestructive { return Color(uiColor: AgentStatusPalette.red).opacity(0.16) }
+        return ThemeVeil.control
+    }
+
+    private func defaultSectionTitle(for kind: ActionQueueKind) -> String {
+        switch kind {
+        case .blocked:
+            String(localized: "Waiting for input")
+        case .error:
+            String(localized: "Error reported")
+        case .done:
+            String(localized: "Turn finished")
+        }
+    }
+
+    private func moveSelection(by delta: Int) {
+        guard let index = currentIndex else { return }
+        let target = index + delta
+        guard items.indices.contains(target) else { return }
+        selectedID = items[target].id
+    }
+
+    private func nextIDAfterRemoving(_ id: ConsoleAgent.ID) -> ConsoleAgent.ID? {
+        let remaining = items.filter { $0.id != id }
+        guard !remaining.isEmpty else { return nil }
+        if let index = items.firstIndex(where: { $0.id == id }) {
+            let nextIdx = min(index, remaining.count - 1)
+            return remaining[nextIdx].id
+        }
+        return remaining.first?.id
+    }
+}

@@ -57,9 +57,6 @@ struct AgentDetailView: View {
     @State private var attachReference: AgentDetailAttachReference
     private let permitsRetention: Bool
     @State private var isResolvingTerminal = false
-    /// Which pass of `body` built the Chat surface now showing; see
-    /// `KeyedContent`.
-    @State private var contentPass = ContentPass()
     @State private var isChoosingTerminal = false
     @State private var terminalOpenFailure: String?
     @State private var createdTerminal = CreatedWorkspaceTerminal()
@@ -370,6 +367,12 @@ struct AgentDetailView: View {
         console.isSavedChat(id) ? .chat : preferred
     }
 
+    /// Poll quickly while waiting for an Antigravity session binding, then back
+    /// off once bound to avoid unnecessary wakeups and SSH checks.
+    static func antigravityPollInterval(isBound: Bool) -> Duration {
+        isBound ? .seconds(15) : .seconds(2)
+    }
+
     private var visibleAntigravityPane: ConsoleAgent.ID? {
         guard agent.agent.kind == ChatProgram.agy.rawValue, console.capabilities(for: agent.hostID).requiresBoundAntigravity,
               scenePhase == .active, showsAgentSurface, isOnStage() else { return nil }
@@ -558,7 +561,6 @@ struct AgentDetailView: View {
 
     var body: some View {
         let _ = PerfTrace.count("AgentDetailView.body")
-        let _ = contentPass.advance()
         Group {
             if let shell = openTerminal.shell {
                 ShellTerminalView(
@@ -580,13 +582,27 @@ struct AgentDetailView: View {
             } else if effectiveSurface == .chat, let chatProgram {
                 // In a body of its own: the Workspace's terminals are read
                 // from the Console's, which change with every Agent's
-                // status. Chat is rebuilt only when its own Workspace's did.
+                // status. Chat is rebuilt only when its own inputs change.
                 MainActorContent {
                     let drawer = workspaceDrawer
                     let canOpenTerminal = canOpenTerminal
+                    let isOpeningTerminal = openTerminal.isOpening || isResolvingTerminal
+                    let offersChanges = offersChanges
+                    let offersFiles = offersFiles
+                    let isChatShown = showsChatSurface
                     KeyedContent(
                         key: AgentChatSurfaceKey(
-                            pass: contentPass.number, drawer: drawer, canOpenTerminal: canOpenTerminal)
+                            agent: agent,
+                            program: chatProgram,
+                            hosts: hosts,
+                            sessionID: ObjectIdentifier(session),
+                            showsChatSurface: isChatShown,
+                            isOpeningTerminal: isOpeningTerminal,
+                            offersChanges: offersChanges,
+                            offersFiles: offersFiles,
+                            isPushedOverList: isPushedOverList,
+                            drawer: drawer,
+                            canOpenTerminal: canOpenTerminal)
                     ) {
                         AgentChatSurfaceView(
                             agent: agent,
@@ -603,7 +619,7 @@ struct AgentDetailView: View {
                             onSwitch: onSwitch,
                             onClosed: onClosed,
                             canOpenTerminal: canOpenTerminal,
-                            isOpeningTerminal: openTerminal.isOpening || isResolvingTerminal,
+                            isOpeningTerminal: isOpeningTerminal,
                             openTerminal: { openWorkspaceTerminal() },
                             showChanges: offersChanges ? { showChanges() } : nil,
                             showFiles: offersFiles ? { showFiles() } : nil,
@@ -730,7 +746,14 @@ struct AgentDetailView: View {
             guard visibleAntigravityPane != nil else { return }
             while !Task.isCancelled {
                 await console.refreshAntigravityBinding(for: agent)
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                let isBound = !console.isSavedChat(agent.id)
+                    && !console.awaitsAntigravityCheck(agent.id)
+                    && chatProgram == .agy
+                do {
+                    try await Task.sleep(for: Self.antigravityPollInterval(isBound: isBound))
+                } catch {
+                    return
+                }
             }
         }
         .modifier(AgentFocusFeed(
@@ -1058,10 +1081,17 @@ private struct AgentTerminalChoice: ViewModifier {
     }
 }
 
-/// What the detail hands Chat from the Console's terminals; see
-/// `KeyedContent`.
-private struct AgentChatSurfaceKey: Equatable, Sendable {
-    let pass: Int
+/// What the detail hands Chat from the detail and Console; see `KeyedContent`.
+struct AgentChatSurfaceKey: Equatable, Sendable {
+    let agent: ConsoleAgent
+    let program: ChatProgram
+    let hosts: [Host]
+    let sessionID: ObjectIdentifier
+    let showsChatSurface: Bool
+    let isOpeningTerminal: Bool
+    let offersChanges: Bool
+    let offersFiles: Bool
+    let isPushedOverList: Bool
     let terminals: [ConsoleTerminal]?
     let selectedPaneID: String?
     let offersNewTerminal: Bool
@@ -1069,8 +1099,28 @@ private struct AgentChatSurfaceKey: Equatable, Sendable {
     let canOpenTerminal: Bool
 
     @MainActor
-    init(pass: Int, drawer: WorkspaceTerminalDrawer?, canOpenTerminal: Bool) {
-        self.pass = pass
+    init(
+        agent: ConsoleAgent,
+        program: ChatProgram,
+        hosts: [Host],
+        sessionID: ObjectIdentifier,
+        showsChatSurface: Bool,
+        isOpeningTerminal: Bool,
+        offersChanges: Bool,
+        offersFiles: Bool,
+        isPushedOverList: Bool,
+        drawer: WorkspaceTerminalDrawer?,
+        canOpenTerminal: Bool
+    ) {
+        self.agent = agent
+        self.program = program
+        self.hosts = hosts
+        self.sessionID = sessionID
+        self.showsChatSurface = showsChatSurface
+        self.isOpeningTerminal = isOpeningTerminal
+        self.offersChanges = offersChanges
+        self.offersFiles = offersFiles
+        self.isPushedOverList = isPushedOverList
         terminals = drawer?.terminals
         selectedPaneID = drawer?.selectedPaneID
         offersNewTerminal = drawer?.onNewTerminal != nil

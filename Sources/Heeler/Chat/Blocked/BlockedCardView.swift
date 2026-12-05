@@ -386,11 +386,17 @@ private struct BlockedDialogCard: View {
                 BlockedCardText(String(localized: "Selected in the terminal: \(option.label)"))
             }
         case .agyCommand:
-            if let summary = card.request?.detail {
-                BlockedCardText(summary)
+            if dialog.subject.toolName == "plan" {
+                BlockedPlanBox(text: dialog.body.joined(separator: "\n"))
+            } else {
+                if let summary = card.request?.detail {
+                    BlockedCardText(summary)
+                }
+                // What the screen shows; the call fills in only what it cut.
+                BlockedCodeBox(
+                    text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request),
+                    isCommand: dialog.subject.toolName == nil)
             }
-            // What the screen shows; the call fills in only what it cut.
-            BlockedCodeBox(text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request), isCommand: true)
         case .agyFileEdit, .agyFileCreate:
             BlockedCodeBox(text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request))
             let lines = BlockedRequestMatch.agyChanges(on: dialog, call: card.request)
@@ -884,7 +890,7 @@ private struct BlockedDialogCard: View {
             if let field = dialog.options.last(where: { $0.role == .otherText && $0.input != nil }) {
                 planFeedback(field)
             }
-        case .agyCommand:
+        case .agyCommand where dialog.subject.toolName == nil:
             noteEntry
         case .claudeQuestion where dialog.subject.showsPreviews:
             previewAnswer
@@ -1355,7 +1361,9 @@ extension BlockedDialog {
     /// program's one dialog for every tool goes by what it shows.
     var symbol: String {
         switch kind {
-        case .claudeBash, .codexExec, .agyCommand: "terminal"
+        case .claudeBash, .codexExec: "terminal"
+        case .agyCommand:
+            subject.toolName == "plan" ? "list.bullet" : subject.toolName != nil ? "hand.raised" : "terminal"
         case .claudeFileEdit, .claudeFileCreate, .codexPatch, .agyFileEdit, .agyFileCreate: "pencil"
         case .claudeFileRead: "doc.text"
         case .claudeFetch, .codexNetwork: "globe"

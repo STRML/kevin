@@ -816,4 +816,61 @@ struct TerminalNativeScrollTests {
         #expect(stickyCount == 0)
         #expect(!bodyTexts.contains(where: { $0.contains("Opus 5.5") }))
     }
+
+    @Test("Composite spinner and right-aligned scroll counter row stays pinned instead of leaking into history")
+    func compositeSpinnerScrollBadgeStaysPinnedOutOfHistory() {
+        #expect(
+            TerminalRowStore.isTransientScrollIndicator(
+                "⠏ 5/6 steps · Running command... 8s                    ↓ 51 lines"))
+        #expect(
+            TerminalRowStore.isTransientScrollIndicator(
+                "⠋ 5/6 steps · Running command... 9s ↓ 4 lines"))
+        #expect(
+            !TerminalRowStore.isTransientScrollIndicator(
+                "Normal transcript prose discussing ↓ arrows in markdown"))
+
+        let transcript = (0..<80).map { "transcript line \($0) with substantive output payload" }
+        let spinners = ["⠏", "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦"]
+        let viewportRows = 24
+        let staticFooter = [
+            String(repeating: "─", count: 72),
+            "> ",
+            String(repeating: "─", count: 72),
+            "● [18:02:14] 1m 30s timer running",
+            "workspace (main) | auto | model | 16% | 1 agent",
+        ]
+        let bodyHeight = viewportRows - staticFooter.count - 1
+
+        func frame(scrollUp: Int, tick: Int) -> CmuxGrid {
+            let bottomIndex = transcript.count - scrollUp
+            let topIndex = max(0, bottomIndex - bodyHeight)
+            let visibleBody = Array(transcript[topIndex..<bottomIndex])
+            let spinner = spinners[tick % spinners.count]
+            let left = "\(spinner) 5/6 steps · Running command... \(tick)s"
+            let statusRow: String
+            if scrollUp > 0 {
+                let right = "↓ \(scrollUp) lines"
+                let pad = max(2, 72 - left.count - right.count)
+                statusRow = left + String(repeating: " ", count: pad) + right
+            } else {
+                statusRow = left
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 72,
+                rows: visibleBody + [statusRow] + staticFooter,
+                tracksMouse: true)
+        }
+
+        var store = TerminalRowStore(maxRows: 500)
+        store.ingest(frame(scrollUp: 0, tick: 0))
+        for (idx, scrollUp) in [4, 13, 21, 34, 47, 51].enumerated() {
+            store.ingest(frame(scrollUp: scrollUp, tick: idx + 1))
+            #expect(store.pinnedBottomRows.count == staticFooter.count + 1)
+        }
+
+        let bodyTexts = store.bodyRows.map(\.plainText)
+        #expect(!bodyTexts.contains(where: { $0.contains("5/6 steps") }))
+        #expect(!bodyTexts.contains(where: { $0.contains("↓ ") }))
+    }
 }

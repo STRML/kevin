@@ -78,14 +78,9 @@ enum HerdrCoreAgentRule {
     }
 
     static func normalizedProgramState(
-        _ reported: String, app: String?, kind: String?, message: String?
+        _ reported: String, app _: String?, kind _: String?, message _: String?
     ) -> String {
-        guard reported == "blocked",
-            app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity",
-            kind.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "permission" }) ?? true,
-            message?.trimmingCharacters(in: .whitespacesAndNewlines) == "Approve plan"
-        else { return reported }
-        return "done"
+        reported
     }
 
     /// Done on herdr-core is per device (`HerdrCoreTurnState`), so a report of

@@ -5,6 +5,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { AGY_AGENT_TOOLS, openAgyToolCalls, questionIndexIn } from "./agy-prompt.js";
+import { noticeClass } from "./signals.js";
 import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeEntries, codexEntries } from "./transcript.js";
 
 // A request and the notification that shows it are made about together.
@@ -19,8 +21,7 @@ const latestOf = (at) => at + (at % SECOND_MS === 0 ? SECOND_MS - 1 : 0);
 const RECENT_MS = 120_000;
 // A hook and the transcript time one prompt this closely.
 export const SAME_PROMPT_MS = 5000;
-// A tool that runs another Agent, whose own request is then the one waiting.
-const AGENT_TOOLS = new Set(["Task", "Agent"]);
+const PERMISSION_BODY_WORDS = /\b(permission|approve|approval|allow|run this command|accept this file edit|do you trust)\b/i;
 
 const NOTICE_CLASSES = { blocked: ["permission", "waiting", "question"], error: ["error"], done: ["completed"] };
 
@@ -58,22 +59,34 @@ function permissionDetail(tool, input) {
   }
   const rawCommand = fields.command ?? fields.CommandLine;
   const command = Array.isArray(rawCommand) ? rawCommand.join(" ") : rawCommand;
-  const target = [command, fields.file_path, fields.url, fields.path, fields.Path, fields.TargetFile, fields.AbsolutePath].find(
-    (value) => typeof value === "string",
-  );
+  const mcpTarget = [fields.ServerName, fields.ToolName]
+    .filter((value) => typeof value === "string" && value !== "")
+    .join(" / ");
+  const target = [
+    command,
+    fields.file_path,
+    fields.url,
+    fields.Url,
+    fields.path,
+    fields.Path,
+    fields.TargetFile,
+    fields.AbsolutePath,
+    mcpTarget || null,
+  ].find((value) => typeof value === "string" && value !== "");
   const text = [target, fields.description].filter((value) => typeof value === "string" && value !== "").join("\n");
   return { k: "permission", head: tool, text };
 }
 
-function questionDetail(questions, wordsKey) {
-  const first = listIn(questions)[0];
-  if (typeof first?.[wordsKey] !== "string") return null;
+function questionDetail(questions, wordsKey, index = 0) {
+  const list = listIn(questions);
+  const chosen = list[index] ?? list[0];
+  if (typeof chosen?.[wordsKey] !== "string") return null;
   return {
     k: "question",
-    head: first.header,
-    text: first[wordsKey],
+    head: chosen.header,
+    text: chosen[wordsKey],
     // More than the four a detail keeps, should some say nothing.
-    opts: listIn(first.options)
+    opts: listIn(chosen.options)
       .slice(0, 32)
       .map((option) => (typeof option === "string" ? option : option?.label)),
   };
@@ -175,9 +188,9 @@ function ofThisTurn(conversation, turn) {
 
 // The notification names the tool it asks about, as in "Bash needs approval".
 function isNamedBy(notice, tool) {
-  if (typeof tool !== "string" || tool === "" || AGENT_TOOLS.has(tool)) return false;
+  if (typeof tool !== "string" || tool === "" || AGY_AGENT_TOOLS.has(tool)) return false;
   const escaped = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`).test(textIn(notice.body));
+  return new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`).test(textIn(notice?.body));
 }
 
 function openToolDetail(entries, notice) {
@@ -247,17 +260,25 @@ const beginsAgyTurn = (entry) =>
   entry.type === "USER_INPUT" && (entry.source === "USER_EXPLICIT" || entry.source === "USER" || !entry.source);
 
 const AGY_READERS = {
-  blocked(entries, notice) {
-    const planIdx = entries.findLastIndex((entry) => entry.type === "PLANNER_RESPONSE");
-    if (planIdx < 0) return null;
-    // If anything other than ephemeral notes followed that response, the tool call already moved on.
-    const trailing = entries.slice(planIdx + 1).filter((entry) => entry.type !== "EPHEMERAL_MESSAGE");
-    if (trailing.length > 0) return null;
-    const calls = listIn(entries[planIdx].tool_calls);
-    const asked = calls.findLast((call) => call?.name === "ask_question");
-    if (asked !== undefined) return questionDetail(asked.args?.questions, "question");
-    const named = notice ? calls.filter((call) => isNamedBy(notice, call?.name)) : [];
-    return named.length === 1 ? permissionDetail(named[0].name, named[0].args) : null;
+  blocked(entries, notice, pane) {
+    const open = openAgyToolCalls(entries);
+    if (open === null || open.openCalls.length === 0) return null;
+    const asked = open.openCalls.findLast(({ call }) => call.name === "ask_question");
+    if (asked !== undefined) {
+      const promptIdx = Number.isSafeInteger(pane?.agyPrompt?.questionIndex) ? pane.agyPrompt.questionIndex : null;
+      const index =
+        (promptIdx !== null && promptIdx > 0 ? promptIdx : null) ??
+        questionIndexIn(notice?.subtitle) ??
+        questionIndexIn(notice?.body) ??
+        promptIdx ??
+        0;
+      return questionDetail(asked.call.args?.questions, "question", index);
+    }
+    const named = notice ? open.openCalls.filter(({ call }) => isNamedBy(notice, call.name)) : [];
+    if (named.length === 1) return permissionDetail(named[0].call.name, named[0].call.args);
+    if (open.gatedCalls.length >= 1) return permissionDetail(open.gatedCalls[0].call.name, open.gatedCalls[0].call.args);
+    if (open.openCalls.length === 1) return permissionDetail(open.openCalls[0].call.name, open.openCalls[0].call.args);
+    return null;
   },
   done(entries) {
     const last = entries.findLast((entry) => entry.type === "PLANNER_RESPONSE" && typeof entry.content === "string" && entry.content.trim() !== "");
@@ -302,7 +323,7 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
     const after = bounded.slice(promptAt + 1);
     const earliest = turn.start > 0 ? turn.start - SECOND_MS : turn.end - RECENT_MS;
     const within = promptAt < 0 ? after.filter((entry) => entry.at >= earliest) : after.filter((entry) => turn.start === 0 || entry.at + SECOND_MS > turn.start);
-    return AGY_READERS[status](within, notice);
+    return AGY_READERS[status](within, notice, pane);
   }
   if (pane.kind !== "codex") return null;
   const codexHome = pane.homes?.codex || join(home, ".codex");
@@ -318,7 +339,20 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
 function fromNotice({ status, notice, pane }) {
   const body = notice?.body || (status === "blocked" && pane?.entry?.lifecycle === "needsInput" ? pane.entry.lastBody : "");
   if (!body) return null;
-  const kind = status !== "blocked" ? status : notice?.class === "permission" ? "permission" : "question";
+  let kind;
+  if (status !== "blocked") {
+    kind = status;
+  } else if (notice !== null && notice !== undefined) {
+    kind = notice.class === "permission" ? "permission" : "question";
+  } else if (pane?.agyPrompt?.kind === "permission" || pane?.agyPrompt?.kind === "plan" || pane?.agyPrompt?.kind === "question") {
+    kind = pane.agyPrompt.kind;
+  } else if (noticeClass(pane?.entry?.lastSubtitle) === "permission") {
+    kind = "permission";
+  } else if (PERMISSION_BODY_WORDS.test(body)) {
+    kind = "permission";
+  } else {
+    kind = "question";
+  }
   return { k: kind, text: body };
 }
 
@@ -360,22 +394,31 @@ const attempt = async (source) => {
 export async function cmuxDetail({ status, pane, notice, feed, current = () => pane, home = homedir(), noticeWords = true }) {
   const hasNotice = NOTICE_CLASSES[status]?.includes(notice?.class) === true;
   const asksByHook = status === "blocked" && pane.entry?.lifecycle === "needsInput" && pane.entry?.hookEvent !== "Stop";
-  if (!hasNotice && !asksByHook) return null;
-  const at = hasNotice ? notice.createdAt : (pane.entry?.updatedAt ?? 0);
+  const asksByAgy = status === "blocked" && pane.kind === "agy" && Boolean(pane.agyPrompt);
+  if (!hasNotice && !asksByHook && !asksByAgy) return null;
+  const effectiveNotice =
+    asksByAgy && hasNotice && (pane.agyPrompt.at ?? 0) > latestOf(notice.createdAt) ? null : notice;
+  const hasEffectiveNotice = NOTICE_CLASSES[status]?.includes(effectiveNotice?.class) === true;
+  const at = hasEffectiveNotice
+    ? Math.max(effectiveNotice.createdAt, asksByAgy ? (pane.agyPrompt.at ?? 0) : 0)
+    : (pane.agyPrompt?.at ?? pane.entry?.updatedAt ?? 0);
   const start = pane.strongAt <= at ? (pane.strongAt ?? 0) : 0;
   const turn = { start, end: at, latest: latestOf(at) };
   // Another session, a prompt since the notification or a later question has
   // moved the pane on.
   const hasMovedOn = () => {
-    const { session, strongAt = 0, requestAt = 0 } = current();
+    const nowPane = current();
+    const { session, strongAt = 0, requestAt = 0 } = nowPane;
     if (session?.id !== pane.session?.id || session?.workstream !== pane.session?.workstream) return true;
+    if (asksByAgy && nowPane.agyPrompt?.key !== pane.agyPrompt.key) return true;
     return strongAt > turn.end || (status === "blocked" && requestAt > turn.latest);
   };
   if (hasMovedOn()) return null;
   const sources = [
     ...(status === "blocked" ? [() => fromFeed({ feed, pane, turn })] : []),
-    () => fromTranscript({ status, pane, notice, turn, home }),
-    ...(noticeWords ? [() => fromNotice({ status, notice, pane })] : []),
+    () => fromTranscript({ status, pane, notice: effectiveNotice, turn, home }),
+    ...(asksByAgy ? [() => pane.agyPrompt.detail ?? null] : []),
+    ...(noticeWords ? [() => fromNotice({ status, notice: effectiveNotice, pane })] : []),
   ];
   let found = null;
   for (let next = 0; found === null && next < sources.length; next += 1) {

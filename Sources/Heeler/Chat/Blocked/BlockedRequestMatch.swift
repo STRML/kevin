@@ -101,14 +101,18 @@ enum BlockedRequestMatch {
         case .openCodeQuestion:
             return request.kind == .question && asks(request, subject.question ?? dialog.title)
         case .agyCommand:
+            if subject.toolName == "plan" { return false }
+            if request.toolName == "call_mcp_tool" {
+                return subject.toolName == "call_mcp_tool" && agyMatchesMCP(request.summary, subject.command, subject)
+            }
             return request.toolName == "run_command" && agyShows(request.summary, subject.command, subject)
         case .agyFileEdit:
             // A write over a file may ask as an edit.
             let tools = AgyToolCall.editTools.union(AgyToolCall.writeTools)
-            return tools.contains(request.toolName) && agyShows(request.summary, subject.filePath, subject)
+            return tools.contains(request.toolName) && agyShowsPath(request.summary, subject.filePath, subject)
         case .agyFileCreate:
             return AgyToolCall.writeTools.contains(request.toolName)
-                && agyShows(request.summary, subject.filePath, subject)
+                && agyShowsPath(request.summary, subject.filePath, subject)
         case .agyQuestion:
             return request.toolName == "ask_question" && asks(request, subject.question ?? dialog.title)
         case .claudeWorkspaceTrust, .codexWorkspaceTrust, .codexNetwork, .grokCancelTurn, .grokFork,
@@ -334,6 +338,51 @@ enum BlockedRequestMatch {
         return !screen.isEmpty && DialogRowScanner.comparable(full) == screen
     }
 
+    /// Matches an Antigravity CLI file edit/create dialog path against a call's
+    /// full path: exact/relative `samePath`, symlink `/private` prefix, leading/
+    /// trailing/middle ellipsis truncation, screen-edge cut prefix, or `sameFile`
+    /// fallback when a path is not fully qualified.
+    private static func agyShowsPath(_ full: String, _ shown: String?, _ subject: DialogSubject) -> Bool {
+        guard let shown else { return false }
+        let screen = DialogRowScanner.comparable(shown)
+        let call = DialogRowScanner.comparable(full)
+        guard !screen.isEmpty, !call.isEmpty else { return false }
+        if samePath(full, shown) { return true }
+        let strippedCall = call.hasPrefix("/private/") ? String(call.dropFirst("/private".count)) : call
+        let strippedScreen = screen.hasPrefix("/private/") ? String(screen.dropFirst("/private".count)) : screen
+        if strippedCall == strippedScreen || strippedCall.hasSuffix("/" + strippedScreen) { return true }
+        for ellipsis in ["…", "..."] where screen.contains(ellipsis) {
+            if let range = screen.range(of: ellipsis) {
+                let prefix = String(screen[..<range.lowerBound])
+                let suffix = String(screen[range.upperBound...])
+                if !prefix.isEmpty, !suffix.isEmpty {
+                    if call.hasPrefix(prefix) && call.hasSuffix(suffix) { return true }
+                    if strippedCall.hasPrefix(prefix) && strippedCall.hasSuffix(suffix) { return true }
+                } else if !suffix.isEmpty {
+                    if call.hasSuffix(suffix) || strippedCall.hasSuffix(suffix) { return true }
+                } else if !prefix.isEmpty {
+                    if call.hasPrefix(prefix) || strippedCall.hasPrefix(prefix) { return true }
+                }
+            }
+        }
+        if subject.isRequestCut, begins(full, with: shown) { return true }
+        if !screen.hasPrefix("/") || !call.hasPrefix("/") {
+            return sameFile(full, shown)
+        }
+        return false
+    }
+
+    /// Matches an MCP tool permission dialog against a `call_mcp_tool` call.
+    private static func agyMatchesMCP(_ full: String, _ shown: String?, _ subject: DialogSubject) -> Bool {
+        if agyShows(full, shown, subject) { return true }
+        guard let shown else { return false }
+        let callLower = full.lowercased()
+        let shownLower = shown.lowercased()
+        if overlaps(callLower, shownLower) { return true }
+        let parts = callLower.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return !parts.isEmpty && parts.allSatisfy { shownLower.contains($0) }
+    }
+
     /// The screen's text is the request's, or its start where the dialog
     /// was cut off. Wrapping moves spaces, so they do not count.
     private static func begins(_ full: String, with shown: String?) -> Bool {
@@ -389,7 +438,7 @@ enum BlockedRequestMatch {
         let screen = DialogRowScanner.comparable(shown ?? "")
         let call = DialogRowScanner.comparable(path)
         guard !screen.isEmpty else { return false }
-        if screen.hasPrefix("~/") { return call.hasSuffix(screen.dropFirst()) }
+        if screen.hasPrefix("~/") || screen.hasPrefix("./") { return call.hasSuffix(screen.dropFirst()) }
         return call == screen || call.hasSuffix("/" + screen)
     }
 

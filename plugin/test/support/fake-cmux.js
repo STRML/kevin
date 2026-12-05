@@ -31,6 +31,9 @@ export class FakeCmux {
   /** Events are retained and counted but not yet written to subscribers. */
   holding = false;
   feedItems = [];
+  screens = new Map();
+  screenEnabled = false;
+  screenReads = [];
   #requestSockets = new Set();
   #retained = [];
   #sockets = new Set();
@@ -45,6 +48,15 @@ export class FakeCmux {
 
   rename(name, title) {
     this.panes.get(surfaceId(name)).title = title;
+  }
+
+  setScreen(name, text) {
+    this.screenEnabled = true;
+    this.screens.set(surfaceId(name), text);
+  }
+
+  clearScreen(name) {
+    this.screens.set(surfaceId(name), "");
   }
 
   async start() {
@@ -294,6 +306,15 @@ export class FakeCmux {
       "feed.list": () => ({ items: this.feedItems }),
       "window.list": () => ({ windows: [{ id: surfaceId("x"), key: this.frontmost, visible: true }] }),
       "system.identify": () => ({ focused: this.focused === null ? null : { surface_id: this.focused } }),
+      ...(this.screenEnabled || this.screens.size > 0
+        ? {
+            "surface.read_text": () => {
+              const surface = params?.surface_id;
+              this.screenReads.push(surface);
+              return { surface_id: surface, text: this.screens.get(surface) ?? "" };
+            },
+          }
+        : {}),
     };
     const delayMs = this.slow.get(method) ?? this.answerDelayMs;
     if (delayMs > 0) {

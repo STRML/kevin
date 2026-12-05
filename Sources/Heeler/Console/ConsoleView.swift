@@ -66,6 +66,7 @@ struct ConsoleView: View {
     @State var handOffRequest: HandOffRequest? = nil
     @State var connectionDetailRequest: ConsoleConnectionDetailRequest? = nil
     @State var isShowingHostIssues = false
+    @State var isShowingActionQueueTriage = false
     @State var hostIssuesLastFailures: [Host.ID: TransportError] = [:]
     @State var manualReconnectInFlightHostIDs: Set<Host.ID> = []
     @State var filterPopoverTab: ConsoleTab? = nil
@@ -196,6 +197,14 @@ struct ConsoleView: View {
 
     private var tabs: some View {
         applyingConsoleSheets(to: tabViewContent)
+            .sheet(isPresented: $isShowingActionQueueTriage) {
+                ActionQueueTriageSheet(
+                    store: console.actionQueue,
+                    hostFilter: hostFilter,
+                    onOpenChat: { openAgentInChat($0) },
+                    onOpenTerminal: { openAgentInTerminal($0) },
+                    onDismissItem: { dismissActionQueueItem($0) })
+            }
             .onOpenURL { url in
                 guard let link = UsageWidgetLink.target(from: url) else { return }
                 openUsage(link)
@@ -266,6 +275,7 @@ struct ConsoleView: View {
             Tab(ConsoleTab.agents.title, systemImage: "sparkles", value: ConsoleTab.agents) {
                 splitView(for: usesSidebarNavigation ? shownListTab : .agents)
             }
+            .badge(console.actionQueueBadgeCount)
             Tab(value: ConsoleTab.terminals) {
                 if !usesSidebarNavigation {
                     splitView(for: .terminals)
@@ -440,6 +450,7 @@ struct ConsoleView: View {
         let ownsPresentation = startAgentRequest != nil || isStartingTerminal
             || connectionDetailRequest != nil || isShowingHostIssues
             || isShowingHostsSheet || isShowingSettingsSheet
+            || isShowingActionQueueTriage
         if isPresentingOverConsole, !ownsPresentation {
             if isSettingsTabSelected { settingsTabGeneration += 1 }
         }
@@ -453,6 +464,7 @@ struct ConsoleView: View {
         isStartingTerminal = false
         connectionDetailRequest = nil
         isShowingHostIssues = false
+        isShowingActionQueueTriage = false
         closeHostsSheet()
         pendingSettingsHost = nil
         isShowingSettingsSheet = false
@@ -596,6 +608,7 @@ struct ConsoleView: View {
                     isCovered: startAgentRequest != nil || isStartingTerminal
                         || connectionDetailRequest != nil || isShowingHostIssues
                         || isShowingHostsSheet || isShowingSettingsSheet
+                        || isShowingActionQueueTriage
                         || isPresentingOverConsole,
                     inputMode: inputMode.mode,
                     navigationAnchor: agentsListAnchor,
@@ -729,6 +742,26 @@ struct ConsoleView: View {
             showAgentsList(parking: parkedSelection)
             selectedTerminal = nil
             notificationRouter.path = [id]
+        }
+    }
+
+    func openAgentInChat(_ id: ConsoleAgent.ID) {
+        isShowingActionQueueTriage = false
+        detailSurface.select(.chat)
+        selectAgent(id)
+        detailDidOpenFromSidebar()
+    }
+
+    func openAgentInTerminal(_ id: ConsoleAgent.ID) {
+        isShowingActionQueueTriage = false
+        detailSurface.select(.terminal)
+        selectAgent(id)
+        detailDidOpenFromSidebar()
+    }
+
+    func dismissActionQueueItem(_ id: ConsoleAgent.ID) {
+        withAnimation(reduceMotion ? nil : .snappy) {
+            console.dismissActionQueueItem(id)
         }
     }
 

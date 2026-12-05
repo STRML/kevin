@@ -3,10 +3,13 @@ import Observation
 import SwiftUI
 import UIKit
 
-/// Remote terminal output is untrusted. Only ordinary web links cross from
-/// Ghostty into the system URL opener; local files and executable schemes do not.
+/// Remote terminal output is untrusted. Ordinary web links cross from Ghostty
+/// into the system URL opener; local media paths open only inside the in-app
+/// Host previewer after strict extension validation, never the system opener.
 enum TerminalLinkPolicy {
     private static let trailingTrimmedCharacters = CharacterSet(charactersIn: ".,;:!?")
+    private static let leadingMediaWrapperCharacters = CharacterSet(charactersIn: "\"'`<([{")
+    private static let trailingMediaWrapperCharacters = CharacterSet(charactersIn: "\"'`>")
 
     static func url(for link: String) -> URL? {
         guard let url = URL(string: link),
@@ -20,12 +23,67 @@ enum TerminalLinkPolicy {
         return url
     }
 
+    static func mediaPath(for raw: String) -> String? {
+        let candidate = trimmedMediaCandidate(raw)
+        guard !candidate.isEmpty else { return nil }
+        let resolved: String
+        if candidate.lowercased().hasPrefix("file:") {
+            guard let path = ChatImagePath.resolve(candidate, cwd: nil) else { return nil }
+            resolved = path
+        } else if candidate.hasPrefix("/") || candidate.hasPrefix("~/") {
+            guard !candidate.hasPrefix("//") else { return nil }
+            resolved = candidate
+        } else {
+            return nil
+        }
+        guard !resolved.hasPrefix("//"),
+              ChatImageLink.path(written: resolved) != nil
+        else {
+            return nil
+        }
+        return resolved
+    }
+
     static func url(
         inViewportLines lines: [String],
         atRow row: Int,
         column: Int,
         gridColumns: Int
     ) -> URL? {
+        guard let joined = joinedLogicalLine(
+            inViewportLines: lines,
+            atRow: row,
+            column: column,
+            gridColumns: gridColumns)
+        else {
+            return nil
+        }
+        return webURL(in: joined.text, atCharacterOffset: joined.offset)
+    }
+
+    static func mediaPath(
+        inViewportLines lines: [String],
+        atRow row: Int,
+        column: Int,
+        gridColumns: Int
+    ) -> String? {
+        guard let joined = joinedLogicalLine(
+            inViewportLines: lines,
+            atRow: row,
+            column: column,
+            gridColumns: gridColumns)
+        else {
+            return nil
+        }
+        return mediaPath(in: joined.text, atCharacterOffset: joined.offset)
+    }
+
+    private static func joinedLogicalLine(
+        inViewportLines lines: [String],
+        atRow row: Int,
+        column: Int,
+        gridColumns: Int
+    ) -> (text: String, offset: Int)? {
         guard row >= 0, row < lines.count, column >= 0 else { return nil }
         guard column < lines[row].count else { return nil }
 
@@ -59,7 +117,78 @@ enum TerminalLinkPolicy {
             combined += line
         }
 
-        return webURL(in: combined, atCharacterOffset: targetOffset)
+        return (combined, targetOffset)
+    }
+
+    private static func trimmedMediaCandidate(_ raw: String) -> String {
+        let whitespaceTrimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !whitespaceTrimmed.isEmpty else { return "" }
+
+        var start = whitespaceTrimmed.startIndex
+        while start < whitespaceTrimmed.endIndex,
+              whitespaceTrimmed[start].unicodeScalars.allSatisfy({ leadingMediaWrapperCharacters.contains($0) })
+        {
+            start = whitespaceTrimmed.index(after: start)
+        }
+        guard start < whitespaceTrimmed.endIndex else { return "" }
+
+        var end = whitespaceTrimmed.endIndex
+        while end > start {
+            let trimmedEnd = trimmedCandidateEnd(in: whitespaceTrimmed, start: start, end: end)
+            end = trimmedEnd
+            guard end > start else { break }
+            let lastIndex = whitespaceTrimmed.index(before: end)
+            if whitespaceTrimmed[lastIndex].unicodeScalars.allSatisfy({ trailingMediaWrapperCharacters.contains($0) }) {
+                end = lastIndex
+                continue
+            }
+            break
+        }
+        guard start < end else { return "" }
+        return String(whitespaceTrimmed[start ..< end])
+    }
+
+    private static func mediaPath(in text: String, atCharacterOffset targetOffset: Int) -> String? {
+        guard targetOffset >= 0, targetOffset < text.count else { return nil }
+        let targetIndex = text.index(text.startIndex, offsetBy: targetOffset)
+
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex {
+            guard let match = text.range(
+                of: "file://",
+                options: [.caseInsensitive],
+                range: searchStart ..< text.endIndex)
+            else { break }
+            searchStart = match.upperBound
+
+            guard hasValidSchemeBoundary(in: text, before: match.lowerBound) else {
+                continue
+            }
+
+            var rawEnd = match.upperBound
+            while rawEnd < text.endIndex, !isCandidateTerminator(text[rawEnd]) {
+                rawEnd = text.index(after: rawEnd)
+            }
+
+            let trimmedEnd = trimmedCandidateEnd(in: text, start: match.lowerBound, end: rawEnd)
+            guard trimmedEnd > match.upperBound else { continue }
+
+            if targetIndex >= match.lowerBound && targetIndex < trimmedEnd,
+               let parsed = mediaPath(for: String(text[match.lowerBound ..< trimmedEnd]))
+            {
+                return parsed
+            }
+        }
+
+        for range in ChatImageLink.pathRanges(in: text) {
+            if targetIndex >= range.lowerBound && targetIndex < range.upperBound,
+               let parsed = mediaPath(for: String(text[range]))
+            {
+                return parsed
+            }
+        }
+
+        return nil
     }
 
     private static func canJoinWrappedLines(upper: String, lower: String, gridColumns: Int) -> Bool {
@@ -546,6 +675,7 @@ final class TerminalSurfaceRetention {
         surface?.inputController = nil
         surface?.setDialogSource(nil)
         surface?.onOpenLink = nil
+        surface?.onOpenHostMedia = nil
         surface?.onFontSizeChanged = nil
         surface?.onKeyboardHandoffEnded = nil
         surface?.retireLocalInput(keepingKeyboard: keepingKeyboard)
@@ -632,6 +762,7 @@ struct TerminalScreenView: View {
     /// Pinch-to-zoom and the ⌘+/⌘- shortcut change the size in place; the
     /// screen forwards the new value so it lands in the global setting.
     var onFontSizeChanged: ((Float) -> Void)?
+    var onOpenHostMedia: ((String) -> Void)?
     @Environment(\.openURL) private var openURL
     @State private var linkPrompt = TerminalLinkPromptState()
 
@@ -669,6 +800,7 @@ struct TerminalScreenView: View {
             hostColumnCap: hostColumnCap,
             fontFamily: fontFamily,
             onFontSizeChanged: onFontSizeChanged,
+            onOpenHostMedia: onOpenHostMedia,
             onPromptOpenLink: { url in linkPrompt.request(url) },
             debugSurfaceAttached: {
                 #if DEBUG
@@ -759,6 +891,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
     let hostColumnCap: Int?
     let fontFamily: String?
     let onFontSizeChanged: ((Float) -> Void)?
+    let onOpenHostMedia: ((String) -> Void)?
     let onPromptOpenLink: @MainActor (URL) -> Void
     let debugSurfaceAttached: (() -> Void)?
 
@@ -790,6 +923,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         view.applyHostColumnCap(hostColumnCap)
         view.applyFontFamily(fontFamily)
         view.onOpenLink = { url in onPromptOpenLink(url) }
+        view.onOpenHostMedia = onOpenHostMedia
         view.onScrollDragBegan = onScrollDragBegan
         // Only here, never in updateUIView: the intent belongs to this
         // terminal's first appearance, not to every state change after it.
@@ -893,6 +1027,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         // output already schedules a snapshot in `receive`, and a grid change
         // in the engine schedules one too (`onEngineResize`).
         view.onOpenLink = { url in onPromptOpenLink(url) }
+        view.onOpenHostMedia = onOpenHostMedia
     }
 }
 
@@ -1425,6 +1560,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private static let fitRecheckDelay: Duration = .milliseconds(300)
     var onFontSizeChanged: ((Float) -> Void)?
     var onOpenLink: ((URL) -> Void)?
+    var onOpenHostMedia: ((String) -> Void)?
     /// A finger starts or gives up a scroll.
     var onScrollDragBegan: (() -> Void)?
     /// The cell's size in device pixels changed.
@@ -2934,7 +3070,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             guard !touchStoppedMomentum, !hasInlineSelection else { return false }
             let point = gestureRecognizer.location(in: self)
             guard dialogInteraction?.handlesTap(at: point) != true else { return false }
-            return webURL(at: point) != nil
+            return webURL(at: point) != nil || (onOpenHostMedia != nil && hostMediaPath(at: point) != nil)
         }
         if gestureRecognizer === touchScrollGesture {
             guard !usesNativeHistoryScroll else { return false }
@@ -3929,7 +4065,9 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         dialogInteraction?.scrollbarChanged(scrollbar)
     }
 
-    func webURL(at point: CGPoint) -> URL? {
+    private func viewportLinesAndCell(
+        at point: CGPoint
+    ) -> (lines: [String], row: Int, column: Int, gridColumns: Int)? {
         guard hasTerminalGridMetrics else { return nil }
         let mapper = gridPointMapper
         let gridFrame = CGRect(
@@ -3946,22 +4084,43 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map {
             String($0.last == "\r" ? $0.dropLast() : $0[...])
         }
+        return (lines, cell.row - 1, cell.column - 1, mapper.columns)
+    }
+
+    func webURL(at point: CGPoint) -> URL? {
+        guard let hit = viewportLinesAndCell(at: point) else { return nil }
         return TerminalLinkPolicy.url(
-            inViewportLines: lines,
-            atRow: cell.row - 1,
-            column: cell.column - 1,
-            gridColumns: mapper.columns)
+            inViewportLines: hit.lines,
+            atRow: hit.row,
+            column: hit.column,
+            gridColumns: hit.gridColumns)
+    }
+
+    func hostMediaPath(at point: CGPoint) -> String? {
+        guard let hit = viewportLinesAndCell(at: point) else { return nil }
+        return TerminalLinkPolicy.mediaPath(
+            inViewportLines: hit.lines,
+            atRow: hit.row,
+            column: hit.column,
+            gridColumns: hit.gridColumns)
     }
 
     @objc private func handleLinkTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        guard let url = webURL(at: gesture.location(in: self)) else { return }
-        onOpenLink?(url)
+        let point = gesture.location(in: self)
+        if let url = webURL(at: point) {
+            onOpenLink?(url)
+        } else if let path = hostMediaPath(at: point) {
+            onOpenHostMedia?(path)
+        }
     }
 
     func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        guard let url = TerminalLinkPolicy.url(for: url) else { return }
-        onOpenLink?(url)
+        if let webURL = TerminalLinkPolicy.url(for: url) {
+            onOpenLink?(webURL)
+        } else if let mediaPath = TerminalLinkPolicy.mediaPath(for: url) {
+            onOpenHostMedia?(mediaPath)
+        }
     }
 
     /// The one metrics source that still carries cell dimensions. Since

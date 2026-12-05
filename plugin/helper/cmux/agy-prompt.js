@@ -1,0 +1,501 @@
+// Proactive Antigravity (agy) prompt detection from transcript_full.jsonl and
+// cmux's live terminal viewport (`surface.read_text`).
+// agy 1.5.24 does not fire PermissionRequest or Notification hooks, so waiting
+// approvals, multi-page questions, plan approvals and workspace trust dialogs
+// are detected by combining open user-gated tool calls in the transcript with
+// throttled viewport confirmation. Nothing read from the screen or transcript
+// is ever logged.
+
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+
+import { CmuxRequestError } from "./socket.js";
+import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail } from "./transcript.js";
+
+/** Tools that delegate to another Agent, whose own tool calls may be waiting. */
+export const AGY_AGENT_TOOLS = new Set(["Task", "Agent", "invoke_subagent", "browser_subagent"]);
+
+/** Antigravity tools that can block waiting for user approval or input. */
+export const AGY_USER_GATED_TOOLS = new Set([
+  "run_command",
+  "edit_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "write_file",
+  "write_to_file",
+  "ask_question",
+  "call_mcp_tool",
+]);
+
+const DEFAULT_GRACE_MS = 2000;
+const DEFAULT_SCREEN_POLL_MS = 2000;
+const DEFAULT_UNBOUND_SCREEN_POLL_MS = 4000;
+const DEFAULT_MISSING_TRANSCRIPT_MS = 2000;
+const SCREEN_READ_TIMEOUT_MS = 1000;
+const BOTTOM_LINES = 35;
+
+// ANSI CSI/OSC escape stripper in case a surface returns control sequences.
+const ANSI_ESCAPE = /\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~])/g;
+const LEADING_CHROME = /^[\s│┃╭╮╰╯─━┌┐└┘├┤┬┴┼•❯›>*○●◉☐☑□■]+/;
+const QUESTION_HEADER = /\bQuestion\s*\(?(\d+)\s*\/\s*(\d+)\)?/i;
+const QUESTION_LINE = /\bQuestion\s+(\d+)\s*\/\s*(\d+)\s*:\s*(.*)$/i;
+const NAV_FOOTER = /(?:↑\s*\/\s*↓\s*Navigate|\benter\s+Submit\b)/i;
+
+const instant = (value) => {
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+};
+
+/** 0-based active question index from "Question 2/3" or "Question (2/3)", or null if absent. */
+export function questionIndexIn(text) {
+  if (typeof text !== "string" || text === "") return null;
+  const match = QUESTION_HEADER.exec(text);
+  if (!match) return null;
+  const current = Number(match[1]);
+  const total = Number(match[2]);
+  return Number.isSafeInteger(current) && current >= 1 && current <= total ? current - 1 : null;
+}
+
+/**
+ * Finds unmatched tool calls in the latest `PLANNER_RESPONSE` of an `agy`
+ * transcript slice. Supports parallel tool calls by counting completed
+ * `GENERIC` result steps (`type === "GENERIC" && status !== "RUNNING"`) and
+ * ignoring `EPHEMERAL_MESSAGE` notes.
+ */
+export function openAgyToolCalls(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  const planIdx = entries.findLastIndex((entry) => entry?.type === "PLANNER_RESPONSE");
+  if (planIdx < 0) return null;
+  const plan = entries[planIdx];
+  const rawCalls = Array.isArray(plan?.tool_calls) ? plan.tool_calls : [];
+  if (rawCalls.length === 0) return null;
+
+  const trailing = entries.slice(planIdx + 1).filter((entry) => entry?.type !== "EPHEMERAL_MESSAGE");
+  if (trailing.some((entry) => entry?.type === "USER_INPUT" || entry?.type === "ERROR_MESSAGE")) return null;
+
+  const completed = trailing.filter((entry) => entry?.type === "GENERIC" && entry.status !== "RUNNING");
+  if (completed.length >= rawCalls.length) return null;
+
+  const remaining = rawCalls
+    .map((call, toolIndex) => ({ call, toolIndex }))
+    .filter(({ call }) => typeof call === "object" && call !== null && typeof call.name === "string");
+
+  let unattributed = 0;
+  for (const step of completed) {
+    const stepCallId = step.tool_call_id ?? step.call_id ?? null;
+    if (typeof stepCallId === "string" && stepCallId !== "") {
+      const byId = remaining.findIndex(({ call }) => call.id === stepCallId || call.call_id === stepCallId);
+      if (byId >= 0) {
+        remaining.splice(byId, 1);
+        continue;
+      }
+    }
+    const stepTool = step.tool_name ?? step.name ?? null;
+    if (typeof stepTool === "string" && stepTool !== "") {
+      const byName = remaining.findIndex(({ call }) => call.name === stepTool);
+      if (byName >= 0) {
+        remaining.splice(byName, 1);
+        continue;
+      }
+    }
+    unattributed += 1;
+  }
+
+  // Unattributed completed GENERIC steps in a parallel batch belong to non-gated
+  // tools first (which execute immediately without waiting for approval).
+  while (unattributed > 0 && remaining.length > 0) {
+    const nonGated = remaining.findIndex(({ call }) => !AGY_USER_GATED_TOOLS.has(call.name));
+    remaining.splice(nonGated >= 0 ? nonGated : 0, 1);
+    unattributed -= 1;
+  }
+
+  const openCalls = remaining.filter(({ call }) => !AGY_AGENT_TOOLS.has(call.name));
+  const gatedCalls = openCalls.filter(({ call }) => AGY_USER_GATED_TOOLS.has(call.name));
+  const stepKey = plan.step_index ?? plan.created_at ?? planIdx;
+  const planAt = instant(plan.created_at);
+  return { plan, planIdx, stepKey, planAt, openCalls, gatedCalls };
+}
+
+function cleanLine(line) {
+  return line.replace(ANSI_ESCAPE, "").replace(/\r/g, "").trim();
+}
+
+function normalizedForFingerprint(lines) {
+  return lines
+    .map((line) => line.replace(LEADING_CHROME, "").replace(/\s+/g, " ").trim())
+    .filter((line) => line !== "" && !NAV_FOOTER.test(line))
+    .join("\n");
+}
+
+function fingerprintOf(category, lines) {
+  const material = `${category}\n${normalizedForFingerprint(lines)}`;
+  return createHash("sha256").update(material).digest("hex").slice(0, 16);
+}
+
+function firstMeaningfulAfter(lines, index) {
+  for (let next = index + 1; next < lines.length; next += 1) {
+    const candidate = lines[next].replace(LEADING_CHROME, "").trim();
+    if (
+      candidate === "" ||
+      NAV_FOOTER.test(candidate) ||
+      /^(yes|no|allow|deny|cancel|reject|once|always|esc\b)/i.test(candidate)
+    ) {
+      continue;
+    }
+    return candidate;
+  }
+  return "";
+}
+
+/**
+ * Inspects visible terminal text from cmux `surface.read_text` for an active
+ * Antigravity interactive prompt dialog. Returns `{ kind, category,
+ * questionIndex, fingerprint, detail }` or null.
+ */
+export function detectAgyScreenPrompt(text) {
+  if (typeof text !== "string" || text.trim() === "") return null;
+  const allLines = text.split("\n").map(cleanLine).filter((line) => line !== "");
+  if (allLines.length === 0) return null;
+  const tail = allLines.slice(-BOTTOM_LINES);
+  const footerIdx = tail.findLastIndex((line) => NAV_FOOTER.test(line));
+  const hasFooter = footerIdx >= 0 && tail.length - footerIdx <= 12;
+
+  const trustIdx = tail.findLastIndex((line) => /Do you trust the contents of this/i.test(line));
+  if (trustIdx >= 0) {
+    const accessIdx = tail.findLastIndex((line, index) => index <= trustIdx && /Accessing workspace:/i.test(line));
+    const start = accessIdx >= 0 ? accessIdx : trustIdx;
+    const accessLine = accessIdx >= 0 ? tail[accessIdx].replace(/^.*Accessing workspace:\s*/i, "").trim() : "";
+    const promptLine = tail[trustIdx].replace(LEADING_CHROME, "").trim();
+    return {
+      kind: "permission",
+      category: "trust",
+      questionIndex: 0,
+      fingerprint: fingerprintOf("trust", tail.slice(start)),
+      detail: { k: "permission", head: "Workspace trust", text: accessLine || promptLine },
+    };
+  }
+
+  const questionIdx = tail.findLastIndex((line) => QUESTION_LINE.test(line));
+  if (questionIdx >= 0) {
+    const match = QUESTION_LINE.exec(tail[questionIdx]);
+    const current = Number(match[1]);
+    const total = Number(match[2]);
+    const questionIndex = Number.isSafeInteger(current) && current >= 1 && current <= total ? current - 1 : 0;
+    const inline = match[3].trim();
+    const body = inline || firstMeaningfulAfter(tail, questionIdx);
+    return {
+      kind: "question",
+      category: "question",
+      questionIndex,
+      fingerprint: fingerprintOf("question", tail.slice(questionIdx)),
+      detail: body ? { k: "question", text: body } : null,
+    };
+  }
+
+  const permPatterns = [
+    ["permission", /Requesting permission for:\s*(.*)$/i],
+    ["command", /Run this command\?/i],
+    ["edit", /Accept this file edit\?/i],
+    ["write", /Allow creation of this file\?/i],
+  ];
+  for (const [category, pattern] of permPatterns) {
+    const idx = tail.findLastIndex((line) => pattern.test(line));
+    if (idx < 0) continue;
+    const matched = tail[idx].replace(LEADING_CHROME, "").trim();
+    const toolMatch = /Requesting permission for:\s*(.+)$/i.exec(matched);
+    const head = toolMatch ? toolMatch[1].trim() : undefined;
+    const nextLine = firstMeaningfulAfter(tail, idx);
+    const body = head ? (nextLine || matched) : [matched, nextLine].filter(Boolean).join("\n");
+    return {
+      kind: "permission",
+      category,
+      questionIndex: 0,
+      fingerprint: fingerprintOf(category, tail.slice(idx)),
+      detail: body ? { k: "permission", ...(head ? { head } : {}), text: body } : null,
+    };
+  }
+
+  const planIdx = tail.findLastIndex((line) => /\bApprove plan\b/i.test(line));
+  if (planIdx >= 0 && tail.length - planIdx <= 25) {
+    const line = tail[planIdx].replace(LEADING_CHROME, "").trim();
+    const looksLikeDialog = hasFooter || line.length <= 80;
+    if (looksLikeDialog) {
+      return {
+        kind: "plan",
+        category: "plan",
+        questionIndex: 0,
+        fingerprint: fingerprintOf("plan", tail.slice(planIdx)),
+        detail: { k: "plan", text: "Approve plan" },
+      };
+    }
+  }
+
+  if (hasFooter) {
+    const start = Math.max(0, footerIdx - 8);
+    const slice = tail.slice(start, footerIdx + 1);
+    const header = slice.find((line) => !NAV_FOOTER.test(line))?.replace(LEADING_CHROME, "").trim() ?? "";
+    return {
+      kind: "permission",
+      category: "dialog",
+      questionIndex: 0,
+      fingerprint: fingerprintOf("dialog", slice),
+      detail: header ? { k: "permission", text: header } : null,
+    };
+  }
+
+  return null;
+}
+
+const isDialogState = (state) => state === "blocked" || state === "unconfirmed";
+
+/**
+ * Tracks proactive Antigravity prompt state per cmux surface across snapshots.
+ * Reads transcripts only when their file stamp changes and throttles
+ * `surface.read_text` calls so working panes without open gated calls incur
+ * zero screen-read RPCs.
+ */
+export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} } = {}) {
+  const graceMs = timings.agyPromptGraceMs ?? DEFAULT_GRACE_MS;
+  const screenPollMs = timings.agyScreenPollMs ?? DEFAULT_SCREEN_POLL_MS;
+  const unboundScreenPollMs = timings.agyUnboundScreenPollMs ?? DEFAULT_UNBOUND_SCREEN_POLL_MS;
+  const missingTranscriptMs = timings.agyMissingTranscriptMs ?? DEFAULT_MISSING_TRANSCRIPT_MS;
+  const surfaces = new Map();
+  let currentBoot = null;
+  let screenSupported = true;
+
+  const entryFor = (surface) => {
+    let state = surfaces.get(surface);
+    if (state === undefined) {
+      state = {
+        sessionId: null,
+        activityStamp: 0,
+        path: null,
+        stamp: null,
+        open: null,
+        missingUntil: 0,
+        transcriptKey: null,
+        transcriptFirstSeenAt: 0,
+        screenReadAt: -Infinity,
+        screenPrompt: null,
+        screenKey: null,
+        screenFirstSeenAt: 0,
+        screenClearedAt: 0,
+        hasScreenReading: false,
+      };
+      surfaces.set(surface, state);
+    }
+    return state;
+  };
+
+  async function readOpenCalls(pane, state) {
+    const sessionId = pane.session?.id ?? null;
+    if (!sessionId) {
+      state.sessionId = null;
+      state.path = null;
+      state.stamp = null;
+      state.open = null;
+      return null;
+    }
+    const activityStamp = Math.max(pane.strongAt ?? 0, pane.weakAt ?? 0, pane.entry?.updatedAt ?? 0);
+    if (state.sessionId !== sessionId) {
+      state.sessionId = sessionId;
+      state.activityStamp = activityStamp;
+      state.path = null;
+      state.stamp = null;
+      state.open = null;
+      state.missingUntil = 0;
+    } else if (activityStamp > state.activityStamp) {
+      state.activityStamp = activityStamp;
+      state.missingUntil = 0;
+    }
+    if (state.missingUntil > now()) return state.open;
+    const [agyHome, ...extraHomes] = agyBrainHomes(home);
+    const tail = await agyTail({
+      agyHome,
+      extraHomes,
+      transcriptPath: pane.entry?.transcript ?? null,
+      sessionId,
+      known: state.path ? { path: state.path, stamp: state.stamp } : null,
+      bytes: DEEPEST_TAIL_BYTES,
+    });
+    if (tail === null) {
+      state.missingUntil = now() + missingTranscriptMs;
+      state.open = null;
+      return null;
+    }
+    state.missingUntil = 0;
+    state.path = tail.path;
+    state.stamp = tail.stamp;
+    if (!tail.unchanged) state.open = openAgyToolCalls(tail.entries);
+    return state.open;
+  }
+
+  async function readScreen(terminalId, requests, state, { bookSince, isFirst, intervalMs, force }) {
+    if (!screenSupported || requests == null) return { available: false, prompt: null };
+    const at = now();
+    if (!force && state.hasScreenReading && at - state.screenReadAt < intervalMs) {
+      return { available: true, prompt: state.screenPrompt };
+    }
+    try {
+      const result = await requests.request("surface.read_text", { surface_id: terminalId }, { giveUpMs: SCREEN_READ_TIMEOUT_MS });
+      if (typeof result?.text !== "string") return { available: false, prompt: null };
+      const readAt = now();
+      state.screenReadAt = readAt;
+      state.hasScreenReading = true;
+      const prompt = detectAgyScreenPrompt(result.text);
+      state.screenPrompt = prompt;
+      if (prompt !== null) {
+        const key = `${prompt.category}:${prompt.fingerprint}`;
+        if (state.screenKey !== key) {
+          state.screenKey = key;
+          state.screenFirstSeenAt = isFirst && bookSince > 0 ? bookSince : readAt;
+        }
+        state.screenClearedAt = 0;
+      } else {
+        state.screenKey = null;
+        state.screenFirstSeenAt = 0;
+        state.screenClearedAt = readAt;
+      }
+      return { available: true, prompt };
+    } catch (error) {
+      if (error instanceof CmuxRequestError && /method_not_found|unknown_method|unsupported/i.test(error.code)) {
+        screenSupported = false;
+      }
+      return { available: false, prompt: null };
+    }
+  }
+
+  return {
+    reset() {
+      surfaces.clear();
+      screenSupported = true;
+    },
+    async inspect(panes, requests, { boot, bookSince = 0, isFirst = false, activeBlocked = new Set() } = {}) {
+      if (boot !== currentBoot) {
+        surfaces.clear();
+        currentBoot = boot;
+        screenSupported = true;
+      }
+      const live = new Set();
+      const results = new Map();
+      for (const pane of panes) {
+        if (pane.kind !== "agy" || pane.excluded || pane.unsure) continue;
+        const surface = pane.surface;
+        live.add(surface);
+        const state = entryFor(surface);
+        const open = await readOpenCalls(pane, state);
+        const firstGated = open?.gatedCalls[0] ?? null;
+        const nextTranscriptKey = firstGated
+          ? `transcript:${open.stepKey}:${firstGated.toolIndex}:${firstGated.call.name}`
+          : null;
+        const transcriptChanged = nextTranscriptKey !== state.transcriptKey;
+        if (transcriptChanged) {
+          state.transcriptKey = nextTranscriptKey;
+          const at = now();
+          state.transcriptFirstSeenAt =
+            nextTranscriptKey === null
+              ? 0
+              : open.planAt !== null && open.planAt <= at
+                ? open.planAt
+                : at;
+        }
+        const graceElapsed = nextTranscriptKey !== null && now() - state.transcriptFirstSeenAt >= graceMs;
+        const needsInput = pane.entry?.lifecycle === "needsInput" && pane.entry?.hookEvent !== "Stop";
+        const programBlocked = isDialogState(pane.programState);
+        const isUnbound = !pane.session?.id;
+        const isTrackingBlocked = activeBlocked.has(surface) || state.screenPrompt !== null;
+
+        const wantsScreen =
+          (firstGated !== null && graceElapsed) ||
+          needsInput ||
+          programBlocked ||
+          isUnbound ||
+          isTrackingBlocked;
+
+        if (!wantsScreen) {
+          results.set(surface, { agyPrompt: null, agyScreenClearedAt: 0 });
+          continue;
+        }
+
+        const intervalMs = isUnbound && !isTrackingBlocked ? unboundScreenPollMs : screenPollMs;
+        const screen = await readScreen(pane.terminalId, requests, state, {
+          bookSince,
+          isFirst,
+          intervalMs,
+          force: transcriptChanged && firstGated !== null && graceElapsed,
+        });
+
+        if (screen.available && screen.prompt !== null) {
+          if (firstGated !== null) {
+            const qSuffix =
+              firstGated.call.name === "ask_question" && screen.prompt.questionIndex > 0
+                ? `:q${screen.prompt.questionIndex}`
+                : "";
+            const rawAt = open.planAt ?? state.transcriptFirstSeenAt;
+            const at =
+              open.planAt !== null && open.planAt + 1000 >= (pane.strongAt ?? 0)
+                ? Math.max(rawAt, pane.strongAt ?? 0)
+                : rawAt;
+            results.set(surface, {
+              agyPrompt: {
+                key: `${nextTranscriptKey}${qSuffix}`,
+                kind: firstGated.call.name === "ask_question" ? "question" : screen.prompt.kind,
+                questionIndex: screen.prompt.questionIndex,
+                at,
+                source: "transcript+screen",
+                detail: screen.prompt.detail,
+              },
+              agyScreenClearedAt: 0,
+            });
+          } else {
+            results.set(surface, {
+              agyPrompt: {
+                key: `screen:${screen.prompt.category}:${screen.prompt.fingerprint}`,
+                kind: screen.prompt.kind,
+                questionIndex: screen.prompt.questionIndex,
+                at: state.screenFirstSeenAt || now(),
+                source: "screen",
+                detail: screen.prompt.detail,
+              },
+              agyScreenClearedAt: 0,
+            });
+          }
+          continue;
+        }
+
+        if (screen.available && screen.prompt === null) {
+          // Screen read succeeded and confirmed no interactive dialog is open.
+          results.set(surface, { agyPrompt: null, agyScreenClearedAt: state.screenClearedAt });
+          continue;
+        }
+
+        // Graceful fallback when surface.read_text is unavailable or fails.
+        const stopped = pane.entry?.hookEvent === "Stop" || pane.programState === "idle" || pane.programState === "done";
+        if (firstGated !== null && graceElapsed && !stopped) {
+          const rawAt = open.planAt ?? state.transcriptFirstSeenAt;
+          const at =
+            open.planAt !== null && open.planAt + 1000 >= (pane.strongAt ?? 0)
+              ? Math.max(rawAt, pane.strongAt ?? 0)
+              : rawAt;
+          results.set(surface, {
+            agyPrompt: {
+              key: nextTranscriptKey,
+              kind: firstGated.call.name === "ask_question" ? "question" : "permission",
+              questionIndex: 0,
+              at,
+              source: "transcript",
+              detail: null,
+            },
+            agyScreenClearedAt: 0,
+          });
+        } else {
+          results.set(surface, { agyPrompt: null, agyScreenClearedAt: 0 });
+        }
+      }
+      for (const surface of surfaces.keys()) {
+        if (!live.has(surface)) surfaces.delete(surface);
+      }
+      return results;
+    },
+  };
+}

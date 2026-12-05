@@ -8,11 +8,12 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { registeredSessions } from "../shared/delivery/registrations.js";
 import { normalizeTmuxSocketName } from "../tmux/socket-name.js";
+import { agyPromptProbe } from "./agy-prompt.js";
 import { hookSessions, statusOfEntry, takesSeed, withSeed } from "./hook-sessions.js";
 import { processInspector, processStarts, processSurface, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
-import { agentKindNamed, isDialog, noticesBySurface, paneSignal } from "./signals.js";
+import { agentKindNamed, holdsDialog, noticesBySurface, paneSignal } from "./signals.js";
 import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 import { cmuxStatuses, cmuxSummaries } from "./summaries.js";
 
@@ -27,6 +28,9 @@ const TIMINGS = {
   steadyMs: 60_000,
   // How long a replay may go nowhere before it is given up.
   stallSkipMs: 60_000,
+  agyPromptGraceMs: 2000,
+  agyScreenPollMs: 2000,
+  agyUnboundScreenPollMs: 4000,
 };
 // Only what `paneSignal` reads, and the one event that brings a push forward.
 // cmux closes a subscriber it cannot write to at once, so less is safer.
@@ -59,7 +63,7 @@ const coveredByTmux = (directory) => (verdict) =>
 const wakesALook = (event, signal) =>
   event.name === "notification.created" || signal?.activity === "strong" || signal?.programState === "blocked";
 
-async function snapshot(requests, { userActive, complain, book }) {
+async function snapshot(requests, { complain }) {
   // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
   const focusRead = (method) =>
     requests.request(method).catch((error) => {
@@ -79,11 +83,8 @@ async function snapshot(requests, { userActive, complain, book }) {
     .flatMap((workspace) => workspace.terminals ?? [])
     .filter((terminal) => typeof terminal.id === "string");
   const notices = noticesBySurface(list?.notifications);
-  // Presence only matters to a notice nobody has read, or an open dialog.
-  const isInView = terminals.some((terminal) => terminal.id.toUpperCase() === focused);
-  const isWaiting = notices.get(focused)?.read === false || isDialog(book.paneFor(focused).programState);
-  const watched = isInView && isWaiting && (await userActive()) ? focused : null;
-  return { terminals, notices, watched };
+  const isInView = focused !== null && terminals.some((terminal) => terminal.id.toUpperCase() === focused);
+  return { terminals, notices, focused, isInView };
 }
 
 /**
@@ -112,13 +113,14 @@ async function adoptSeeds(seeds, { book, judged, boot }) {
   }
 }
 
-function paneRecords({ terminals, notices, watched }, book, requests, seedOf) {
+function paneRecords({ terminals, notices, watched }, book, requests, seedOf, agyStateOf) {
   // A detail is worth no more than the alert's one second, and no connection.
   const feed = () => requests.request("feed.list", { pending_only: true }, { giveUpMs: 1000 });
   const records = new Map();
   for (const terminal of terminals) {
     const surface = terminal.id.toUpperCase();
     const pane = withSeed(book.paneFor(surface), seedOf(surface));
+    const agy = agyStateOf(surface);
     records.set(terminal.id, {
       ...pane,
       // The Agent goes with the session in force, a hook's or a live entry's, whatever cmux's own label says.
@@ -126,11 +128,17 @@ function paneRecords({ terminals, notices, watched }, book, requests, seedOf) {
       cwd: terminal.current_directory || null,
       title: terminal.title,
       notice: notices.get(surface) ?? null,
+      agyPrompt: agy?.agyPrompt ?? null,
+      agyScreenClearedAt: agy?.agyScreenClearedAt ?? 0,
       watched: surface === watched,
       since: book.since,
       surface,
       feed,
-      current: () => withSeed(book.paneFor(surface), seedOf(surface)),
+      current: () => {
+        const live = withSeed(book.paneFor(surface), seedOf(surface));
+        const liveAgy = agyStateOf(surface);
+        return { ...live, agyPrompt: liveAgy?.agyPrompt ?? null, agyScreenClearedAt: liveAgy?.agyScreenClearedAt ?? 0 };
+      },
     });
   }
   return records;
@@ -312,13 +320,16 @@ function streamHealth({ steadyMs, log }) {
  * One cmux, for as long as it answers: snapshots on a request connection, woken
  * by an event stream that may close and reopen under them without ending this.
  */
-async function watch({ directory, connect, book, notifier, summaries, statuses, seeder, userActive, timings, signal, say, complain, health, onSettled }) {
+async function watch({ directory, home, connect, book, notifier, summaries, statuses, seeder, userActive, timings, signal, say, complain, health, onSettled }) {
   const due = alarm();
   let seeds = new Map();
+  let agyStates = new Map();
+  const agyProber = agyPromptProbe({ home, timings });
   const judged = new Map();
   const forget = () => {
     summaries.forget();
     seeder.invalidate();
+    agyProber.reset();
   };
   const ending = new AbortController();
   const end = () => ending.abort();
@@ -389,7 +400,7 @@ async function watch({ directory, connect, book, notifier, summaries, statuses, 
         // What an earlier cmux sent says nothing of this one.
         if (event.boot_id !== book.boot) return;
         const news = paneSignal(event);
-        if (news !== null) await book.note(news);
+        if (news !== null) await book.note({ ...news, seededSession: seeds.get(news.surface) ?? null });
         book.noteSequence(event.seq, event.boot_id);
         if (wakesALook(event, news)) due.wake();
       });
@@ -420,7 +431,7 @@ async function watch({ directory, connect, book, notifier, summaries, statuses, 
       const boot = book.boot;
       let state;
       try {
-        state = await snapshot(connection, { userActive, complain, book });
+        state = await snapshot(connection, { complain });
       } catch (error) {
         if (isRefusal(error)) throw error;
         complain(error.message);
@@ -438,7 +449,46 @@ async function watch({ directory, connect, book, notifier, summaries, statuses, 
       await enqueue(() => adoptSeeds(read, { book, judged, boot }));
       if (book.boot !== boot) continue;
       seeds = read;
-      const records = paneRecords(state, book, connection, (surface) => seeds.get(surface));
+      const activeTerminals = notifier.sessionNamed(CMUX_SESSION).terminals;
+      const activeBlocked = new Set();
+      const agyCandidates = [];
+      for (const terminal of state.terminals) {
+        const surface = terminal.id.toUpperCase();
+        const pane = withSeed(book.paneFor(surface), seeds.get(surface));
+        const kind = pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind);
+        if (activeTerminals.get(terminal.id)?.turns?.phase === "blocked") activeBlocked.add(surface);
+        if (kind === "agy") agyCandidates.push({ ...pane, kind, surface, terminalId: terminal.id });
+      }
+      const probedAgy = await agyProber
+        .inspect(agyCandidates, connection, { boot, bookSince: book.since, isFirst, activeBlocked })
+        .catch(() => new Map());
+      if (book.boot !== boot) continue;
+      agyStates = probedAgy;
+      // Presence only matters to a notice nobody has read, or an open dialog.
+      let watched = null;
+      if (state.isInView) {
+        const focusedTerminal = state.terminals.find((terminal) => terminal.id.toUpperCase() === state.focused);
+        const focusedBase = focusedTerminal ? withSeed(book.paneFor(state.focused), seeds.get(state.focused)) : null;
+        const focusedKind = focusedBase
+          ? (focusedBase.session
+              ? (focusedBase.kind ?? agentKindNamed(focusedTerminal.agent_source))
+              : (agentKindNamed(focusedTerminal.agent_source) ?? focusedBase.kind))
+          : null;
+        const focusedAgy = agyStates.get(state.focused);
+        const focusedPane = focusedBase
+          ? { ...focusedBase, kind: focusedKind, agyPrompt: focusedAgy?.agyPrompt ?? null }
+          : null;
+        const isWaiting =
+          state.notices.get(state.focused)?.read === false || (focusedPane !== null && holdsDialog(focusedPane));
+        if (isWaiting && (await userActive())) watched = state.focused;
+      }
+      const records = paneRecords(
+        { ...state, watched },
+        book,
+        connection,
+        (surface) => seeds.get(surface),
+        (surface) => agyStates.get(surface),
+      );
       report(notifier, book, records, isFirst);
       // Off the path of an alert: it is read when it is read.
       const items = summaryItems(notifier, records);
@@ -518,7 +568,7 @@ export function start({
     },
     isCoveredElsewhere: coveredByTmux(directory),
   });
-  const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });
+  const notifier = cmuxNotifier({ directory, home, log, retryTimers, sendAlert });
   const summaries = cmuxSummaries({ directory, home });
   const statuses = cmuxStatuses({ directory });
   const seeder = hookSessions({ home, starts: startsOf, surfaceOf });
@@ -544,6 +594,7 @@ export function start({
       try {
         await watch({
           directory,
+          home,
           connect,
           book,
           notifier,

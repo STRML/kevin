@@ -176,7 +176,7 @@ final class PushRegistrationDelegate: NSObject, UIApplicationDelegate {
         // didReceive and the killed-state deep link is lost.
         let center = UNUserNotificationCenter.current()
         center.delegate = notificationCenterDelegate
-        center.setNotificationCategories([AgentNotificationRenderer.category])
+        center.setNotificationCategories(AgentNotificationRenderer.allCategories)
         return true
     }
 

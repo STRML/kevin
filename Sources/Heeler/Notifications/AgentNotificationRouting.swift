@@ -1,4 +1,22 @@
 import Foundation
+import UserNotifications
+
+/// Lock-screen notification action for a verified permission prompt.
+enum AgentNotificationPermissionAction: Equatable, Sendable {
+    case approve
+    case deny
+
+    init?(actionIdentifier: String) {
+        switch actionIdentifier {
+        case AgentNotificationRenderer.approveActionIdentifier:
+            self = .approve
+        case AgentNotificationRenderer.denyActionIdentifier:
+            self = .deny
+        default:
+            return nil
+        }
+    }
+}
 
 /// The Host + pane an Agent Notification points at, resolved from a push's
 /// encrypted envelope (#74). The key id → Host mapping is the one
@@ -19,6 +37,32 @@ struct AgentNotificationTarget: Hashable, Sendable {
 /// UNUserNotificationCenter delegate stays a thin shim around them: real
 /// notification presentation is not automatable, but these are.
 enum AgentNotificationRouting {
+    /// How a notification response should be handled by `AgentNotificationCenterDelegate`.
+    enum ResponseRoute: Equatable, Sendable {
+        case open(AgentNotificationTarget?)
+        case permission(AgentNotificationPermissionAction, AgentNotificationTarget)
+        case ignore
+    }
+
+    /// Resolves a notification action identifier and payload into a routing decision.
+    /// Permission actions require a decrypted target so forged or unknown pushes never send keys.
+    static func route(
+        actionIdentifier: String,
+        userInfo: [AnyHashable: Any],
+        keys: [NotificationKeyRecord]
+    ) -> ResponseRoute {
+        if actionIdentifier == UNNotificationDefaultActionIdentifier {
+            return .open(target(userInfo: userInfo, keys: keys))
+        }
+        if let permissionAction = AgentNotificationPermissionAction(actionIdentifier: actionIdentifier) {
+            guard let resolvedTarget = target(userInfo: userInfo, keys: keys) else {
+                return .ignore
+            }
+            return .permission(permissionAction, resolvedTarget)
+        }
+        return .ignore
+    }
+
     /// Resolves a push's `userInfo` to its Agent target: select the
     /// Notification Key by the envelope's kid, decrypt, read the pane. Nil —
     /// route to the Console — when the push carries no envelope, the kid

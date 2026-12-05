@@ -18,8 +18,41 @@ struct AgentNotificationAlert: Sendable, Equatable {
 /// extension applies unconditionally so a forged push can never render
 /// attacker-chosen text (spec #68, user story 20).
 enum AgentNotificationRenderer {
+    static let approveActionIdentifier = "kevin.action.approve"
+    static let denyActionIdentifier = "kevin.action.deny"
+    static let permissionCategoryIdentifier = "kevin.agent-permission"
+
     static var category: UNNotificationCategory {
         UNNotificationCategory(identifier: "kevin.agent-update", actions: [], intentIdentifiers: [], options: [])
+    }
+
+    static var approveAction: UNNotificationAction {
+        UNNotificationAction(
+            identifier: approveActionIdentifier,
+            title: String(localized: "Allow once", comment: "Lock-screen notification action to approve a single permission prompt"),
+            options: [.authenticationRequired]
+        )
+    }
+
+    static var denyAction: UNNotificationAction {
+        UNNotificationAction(
+            identifier: denyActionIdentifier,
+            title: String(localized: "Deny", comment: "Lock-screen notification action to decline a permission prompt"),
+            options: [.authenticationRequired, .destructive]
+        )
+    }
+
+    static var permissionCategory: UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: permissionCategoryIdentifier,
+            actions: [approveAction, denyAction],
+            intentIdentifiers: [],
+            options: []
+        )
+    }
+
+    static var allCategories: Set<UNNotificationCategory> {
+        [category, permissionCategory]
     }
 
     /// Mirrors the relay's generic wrap copy; deliberately unalarming.
@@ -47,7 +80,14 @@ enum AgentNotificationRenderer {
         }
         rewritten.title = alert.title
         rewritten.subtitle = alert.subtitle
-        rewritten.categoryIdentifier = opened == nil ? "" : category.identifier
+        if let opened {
+            rewritten.categoryIdentifier =
+                opened.payload.detail?.kind == .permission
+                ? permissionCategory.identifier
+                : category.identifier
+        } else {
+            rewritten.categoryIdentifier = ""
+        }
         rewritten.threadIdentifier = opened.map { record, payload in
             let identity = Data((record.hostID.uuidString + "\0" + payload.paneID).utf8)
             return Data(SHA256.hash(data: identity)).base64URLEncodedString()

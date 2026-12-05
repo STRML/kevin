@@ -27,6 +27,7 @@ const AGENT_KINDS = new Map([
   ["codex", "codex"],
   ["omp", "omp"],
   ["antigravity", "agy"],
+  ["agy", "agy"],
 ]);
 
 const SIDEBAR_WORKING = "running";
@@ -93,6 +94,7 @@ function hookSignal(event) {
     lastingProcess: payload._source === "claude",
     activity: hookActivity(payload),
     session: sessionIn(payload),
+    hookEvent: typeof payload.hook_event_name === "string" ? payload.hook_event_name : null,
   };
 }
 
@@ -144,8 +146,14 @@ export const UNCONFIRMED_DIALOG = "unconfirmed";
 
 export const isDialog = (programState) => programState === "blocked" || programState === UNCONFIRMED_DIALOG;
 
-/** Whether the pane's Agent itself says a dialog waits. Only OMP's word is taken (ADR 0070). */
-export const holdsDialog = (pane) => pane.kind === "omp" && isDialog(pane.programState);
+export const hasAgyDialog = (pane) =>
+  pane.kind === "agy" &&
+  (Boolean(pane.agyPrompt) ||
+    isDialog(pane.programState) ||
+    (pane.entry?.lifecycle === "needsInput" && pane.entry?.hookEvent !== "Stop"));
+
+/** Whether the pane's Agent itself says a dialog waits (OMP program status or active Antigravity prompt). */
+export const holdsDialog = (pane) => (pane.kind === "omp" && isDialog(pane.programState)) || hasAgyDialog(pane);
 
 /** `{surface, kind, pid, lastingProcess, activity, at}`, with `programState` for a status report, or null. */
 export function paneSignal(event) {
@@ -176,6 +184,7 @@ export function noticesBySurface(notifications) {
     const notice = {
       id: entry.id,
       class: noticeClass(entry.subtitle),
+      subtitle: typeof entry.subtitle === "string" ? entry.subtitle : null,
       createdAt,
       read: entry.is_read === true,
       body: typeof entry.body === "string" ? entry.body : null,

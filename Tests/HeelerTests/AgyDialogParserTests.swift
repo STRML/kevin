@@ -726,7 +726,7 @@ struct AgyDialogParserTests {
     // MARK: Unknown
 
     /// A dialog agy draws with a title Heeler doesn't know holds sending as
-    /// an excerpt without numbers.
+    /// an excerpt with clickable numbered options.
     @Test func anUnknownDialogIsAnExcerpt() {
         let screen = ScreenFixture.synthetic([
             "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mSubagent\(SGR.reset)",
@@ -746,13 +746,14 @@ struct AgyDialogParserTests {
             Issue.record("Expected an excerpt, got \(result)")
             return
         }
-        #expect(excerpt.numbered.isEmpty)
+        #expect(excerpt.numbered == [1: "Yes", 2: "No"])
         #expect(excerpt.rows.count == 8)
         #expect(excerpt.reason.contains("Kevin doesn't know this Antigravity CLI dialog"))
     }
 
     /// A known dialog with an option agy wasn't seen to draw stays generic
-    /// rather than guessing what the option does.
+    /// rather than guessing what the option does, while still offering its
+    /// numbered buttons.
     @Test func aCommandWithAnUnknownOptionIsAnExcerpt() {
         let screen = ScreenFixture.synthetic([
             "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mCommand\(SGR.reset)",
@@ -771,6 +772,236 @@ struct AgyDialogParserTests {
             "\(SGR.reset)\u{1B}[38;5;8mesc to cancel\(SGR.reset)",
         ])
 
-        #expect(AgyDialogParser.parse(screen).excerpt != nil)
+        let excerpt = AgyDialogParser.parse(screen).excerpt
+        #expect(excerpt != nil)
+        #expect(excerpt?.numbered == [1: "Yes, run command", 2: "Run it in a sandbox", 3: "No, cancel"])
+    }
+
+    @Test func indentedWrappedOptionContinuationsParseIntoTheirLabels() throws {
+        let screen = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mCommand\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "\(SGR.bold)Requesting permission for:\(SGR.reset)",
+            "   git status",
+            "",
+            "\(SGR.bold)Run this command?\(SGR.reset)",
+            "> 1. Yes, run command",
+            "  2. Yes, and always allow in this conversation",
+            "     for commands that start with 'git'",
+            "  3. No, cancel",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)tab\(SGR.reset) Amend",
+            "esc to cancel",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyCommand)
+        #expect(dialog.options.count == 3)
+        #expect(dialog.options[1].label == "Yes, and always allow in this conversation for commands that start with 'git'")
+        #expect(dialog.options[1].role == .approvePersistent)
+    }
+
+    @Test func nonYesNoPermissionLabelsMapToRoles() {
+        let expected: [(String, DialogOptionRole?)] = [
+            ("Allow", .approve),
+            ("Allow once", .approve),
+            ("Always allow", .approvePersistent),
+            ("Always allow for this session", .approvePersistent),
+            ("Approve", .approve),
+            ("Approve plan", .approve),
+            ("Accept", .approve),
+            ("Deny", .decline),
+            ("Reject", .decline),
+            ("Cancel", .decline),
+            ("Skip", .decline),
+            ("Don't allow", .decline),
+            ("Run it in a sandbox", nil),
+        ]
+        for (label, role) in expected {
+            #expect(AgyDialogParser.permissionRole(for: label) == role, "\(label)")
+        }
+    }
+
+    @Test func outsideSandboxCommandPromptsParseWithVaryingTitlesAndQuestions() throws {
+        let bypass = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mCommand\(SGR.reset) \u{1B}[38;5;8m(outside sandbox)\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "\(SGR.bold)Requesting permission for:\(SGR.reset)",
+            "   curl https://example.com",
+            "",
+            "This command will run outside the sandbox.",
+            "",
+            "\(SGR.bold)Run this command outside the sandbox?\(SGR.reset)",
+            "> 1. Allow once",
+            "  2. Always allow for this session",
+            "  3. Deny",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)enter\(SGR.reset) Select",
+            "esc to cancel",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(bypass).dialog)
+        #expect(dialog.kind == .agyCommand)
+        #expect(dialog.title == "Run this command outside the sandbox?")
+        #expect(dialog.subject.command == "curl https://example.com")
+        #expect(dialog.options.map(\.role) == [.approve, .approvePersistent, .decline])
+
+        let sandboxTitle = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mSandbox permission\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "   ssh build-host uptime",
+            "",
+            "\(SGR.bold)Allow this command?\(SGR.reset)",
+            "> 1. Approve",
+            "  2. Reject",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate",
+            "esc to cancel",
+        ])
+
+        let sandboxDialog = try #require(AgyDialogParser.parse(sandboxTitle).dialog)
+        #expect(sandboxDialog.kind == .agyCommand)
+        #expect(sandboxDialog.title == "Allow this command?")
+        #expect(sandboxDialog.subject.command == "ssh build-host uptime")
+        #expect(sandboxDialog.options.map(\.role) == [.approve, .decline])
+    }
+
+    @Test func mcpToolAndPlanApprovalPromptsParseCleanly() throws {
+        let mcp = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mMCP Tool\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "\(SGR.bold)Requesting permission for:\(SGR.reset)",
+            "   linear / create_issue",
+            "",
+            "\(SGR.bold)Allow this MCP tool?\(SGR.reset)",
+            "> 1. Allow once",
+            "  2. Always allow for this server",
+            "  3. Deny",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate",
+            "esc to cancel",
+        ])
+
+        let mcpDialog = try #require(AgyDialogParser.parse(mcp).dialog)
+        #expect(mcpDialog.kind == .agyCommand)
+        #expect(mcpDialog.subject.toolName == "call_mcp_tool")
+        #expect(mcpDialog.subject.command == "linear / create_issue")
+        #expect(mcpDialog.options.map(\.role) == [.approve, .approvePersistent, .decline])
+
+        let plan = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mApprove plan\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "Add multiply(a, b) to calc.py and cover with unit tests.",
+            "",
+            "\(SGR.bold)Approve this plan?\(SGR.reset)",
+            "> 1. Approve",
+            "  2. Reject",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate",
+            "esc to cancel",
+        ])
+
+        let planDialog = try #require(AgyDialogParser.parse(plan).dialog)
+        #expect(planDialog.kind == .agyCommand)
+        #expect(planDialog.subject.toolName == "plan")
+        #expect(planDialog.title == "Approve this plan?")
+        #expect(planDialog.options.map(\.role) == [.approve, .decline])
+    }
+
+    @Test func tallMultiLineCommandBeyondSixteenRowsStillParses() throws {
+        var lines = [
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mCommand\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "\(SGR.bold)Requesting permission for:\(SGR.reset)",
+        ]
+        for index in 1...20 {
+            lines.append("   echo step-\(index)")
+        }
+        lines += [
+            "",
+            "\(SGR.bold)Run this command?\(SGR.reset)",
+            "> 1. Yes, run command",
+            "  2. No, cancel",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)tab\(SGR.reset) Amend",
+            "esc to cancel",
+            "status line 1",
+            "status line 2",
+            "status line 3",
+        ]
+
+        let screen = ScreenFixture.synthetic(lines)
+        #expect(AgyScreen(screen).showsDialog)
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyCommand)
+        #expect(dialog.subject.command?.contains("echo step-1") == true)
+        #expect(dialog.subject.command?.contains("echo step-20") == true)
+    }
+
+    @Test func fileEditWithFullDiffHintAndMidRowEllipsisPathParsesAsCut() throws {
+        let screen = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mPending edit\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "\(SGR.bold)/Users/developer/…/fruits/fruits.txt\(SGR.reset) +1 -0",
+            "1  +  date",
+            "f full diff",
+            "",
+            "\(SGR.bold)Accept this file edit?\(SGR.reset)",
+            "> 1. Accept",
+            "  2. Reject",
+            "",
+            "  \(SGR.bold)f\(SGR.reset) full diff",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate",
+            "esc to cancel",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyFileEdit)
+        #expect(dialog.subject.filePath == "/Users/developer/…/fruits/fruits.txt")
+        #expect(dialog.subject.isRequestCut)
+        #expect(dialog.body == ["/Users/developer/…/fruits/fruits.txt", "1  +  date"])
+        #expect(dialog.options.map(\.role) == [.approve, .decline])
+    }
+
+    @Test func narrowerColorlessRuleOnWideScreenAndUnrecognizedOpenFieldBehavior() throws {
+        let wideRow = "   echo " + String(repeating: "a", count: 100)
+        let colorless = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)Command\(SGR.reset)",
+            String(repeating: "─", count: 70),
+            "",
+            "\(SGR.bold)Requesting permission for:\(SGR.reset)",
+            wideRow,
+            "",
+            "\(SGR.bold)Run this command?\(SGR.reset)",
+            "> 1. Yes, run command",
+            "  2. No, cancel",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate",
+            "esc to cancel",
+        ])
+        let parsed = try #require(AgyDialogParser.parse(colorless).dialog)
+        #expect(parsed.kind == .agyCommand)
+
+        let openAnswer = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mSubagent\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+            "",
+            "\(SGR.bold)Allow this subagent?\(SGR.reset)",
+            "> 1. Yes",
+            "  2. No",
+            "Your answer:",
+            "  custom text",
+            "",
+            "  \(SGR.bold)enter\(SGR.reset) Submit",
+        ])
+        let excerpt = try #require(AgyDialogParser.parse(openAnswer).excerpt)
+        #expect(excerpt.numbered.isEmpty)
     }
 }

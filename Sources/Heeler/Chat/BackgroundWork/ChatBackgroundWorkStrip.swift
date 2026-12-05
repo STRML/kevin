@@ -461,23 +461,16 @@ private struct ChatBackgroundWorkSummaryLine: View {
     }
 }
 
-/// Continuously turning status arc driven by Core Animation on the render
-/// server (`0` `@MainActor` wakeups per second), `Equatable` so 1-second strip
-/// timer ticks never rebuild or reset the rotation.
+/// Calm static status arc for running background work. Avoids continuous
+/// Core Animation rotation inside live glass chrome that would otherwise lock
+/// ProMotion at 120 Hz. `Equatable` so 1-second strip timer ticks never rebuild
+/// the glyph.
 struct ChatBackgroundWorkSpinningArc: View, Equatable {
     var size: CGFloat = 13
     var lineWidth: CGFloat = 2
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.size == rhs.size && lhs.lineWidth == rhs.lineWidth
-    }
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var isSpinning = false
-
-    private var shouldSpin: Bool {
-        !reduceMotion && scenePhase == .active
     }
 
     var body: some View {
@@ -488,30 +481,10 @@ struct ChatBackgroundWorkSpinningArc: View, Equatable {
             Circle()
                 .trim(from: 0, to: 0.28)
                 .stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(reduceMotion ? -45 : (isSpinning ? 360 : 0)))
-                .animation(
-                    isSpinning
-                        ? .linear(duration: 1.1).repeatForever(autoreverses: false)
-                        : .default,
-                    value: isSpinning)
+                .rotationEffect(.degrees(-45))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-        .onAppear {
-            if shouldSpin, !isSpinning {
-                isSpinning = true
-            }
-        }
-        .onDisappear {
-            if isSpinning {
-                isSpinning = false
-            }
-        }
-        .onChange(of: shouldSpin) { _, active in
-            if isSpinning != active {
-                isSpinning = active
-            }
-        }
     }
 }
 

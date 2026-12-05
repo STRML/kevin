@@ -909,4 +909,23 @@ struct RexChatTests {
         #expect(transcript.recordedPrompts.count == 1)
         #expect(transcript.recordedPrompts.first?.pastedImagePaths == [])
     }
+
+    @Test func antigravityForegroundRemainsBoundWhileBlocked() async throws {
+        var studio = FakeRexWorld.studio()
+        var agy = FakeRexWorld.Block.running("block:left", program: "agy")
+        agy.label = "left"
+        agy.directory = "/home/dev/app"
+        agy.processID = 7777
+        agy.status = agy.record("blocked", app: "antigravity")
+        studio.windows[0].layers[0].blocks[2] = agy
+        let server = await served(FakeRexWorld(sessions: [studio], platform: "darwin_arm64"))
+        let rig = rig(ScriptedRexHost(control: [.server(server)]))
+        defer { rig.projection.end() }
+
+        let paneID = RexPaneAddress(sessionID: "session:studio", blockID: "block:left").paneID
+        try await waitUntil("the blocked agy agent") {
+            rig.projection.antigravityForeground(in: paneID) == 7777
+        }
+        #expect(rig.projection.antigravityForeground(in: paneID) == 7777)
+    }
 }

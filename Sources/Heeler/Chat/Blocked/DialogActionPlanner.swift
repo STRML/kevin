@@ -35,7 +35,7 @@ enum DialogActionPlanner {
     static func plan(
         number: Int, for excerpt: GenericDialogExcerpt, program: ChatProgram
     ) throws(DialogPlanError) -> DialogActionPlan {
-        guard program == .claude || program == .codex else {
+        guard program == .claude || program == .codex || program == .agy else {
             throw .unsupported(String(localized: "Answer this dialog in the Agent terminal."))
         }
         guard excerpt.numbered[number] != nil else { throw .noSuchOption(number) }
@@ -47,7 +47,13 @@ enum DialogActionPlanner {
         if program == .claude, excerpt.rows.contains(where: { $0.runs.contains(where: \.style.isReverse) }) {
             throw .unsupported(String(localized: "A text field in the dialog has the cursor, so a digit would be typed into it."))
         }
-        let confirmation: ConfirmationRule = program == .claude ? .fingerprintChange : .fingerprintChangeOrUnblocked
+        if program == .agy, excerpt.rows.contains(where: { row in
+            let text = row.trimmedText
+            return text == "Your answer:" || (row.indent == 4 && text.hasPrefix(">"))
+        }) {
+            throw .unsupported(String(localized: "A text field in the dialog has the cursor, so a digit would be typed into it."))
+        }
+        let confirmation: ConfirmationRule = program == .codex ? .fingerprintChangeOrUnblocked : .fingerprintChange
         return DialogActionPlan(steps: [.keys([digit])], confirmation: confirmation)
     }
 

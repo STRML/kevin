@@ -246,6 +246,8 @@ final class ConsoleStore {
     let pins: PinnedAgentsStore
     /// Which listed Agents ended a turn since the user last opened them.
     let unread: UnreadAgentsStore
+    /// Unified Action Queue surfacing blocked prompts, errors, and unacknowledged done turns.
+    let actionQueue: ActionQueueStore
     let rowLayouts: AgentRowLayoutStore
     @ObservationIgnored let dismissedLaunchNotices: ChatLaunchNoticeDismissalStore
     let sidebarSnapshots = HerdrSidebarSnapshotStore()
@@ -313,6 +315,8 @@ final class ConsoleStore {
     @ObservationIgnored private let chatAdapter: @Sendable (ChatProgram) -> ChatTranscriptAdapter?
     @ObservationIgnored private var chatStores: [ConsoleAgent.ID: AgentChatStore] = [:]
     @ObservationIgnored private var visibleClaudeDialogs: [ConsoleAgent.ID: UUID] = [:]
+    @ObservationIgnored private var visibleAgyDialogs: Set<ConsoleAgent.ID> = []
+    @ObservationIgnored private var agyDialogObservationTokens: [ConsoleAgent.ID: UUID] = [:]
     @ObservationIgnored private var chatStoreRecency: [ConsoleAgent.ID: UInt64] = [:]
     @ObservationIgnored private var chatStoreAccessSequence: UInt64 = 0
     static let defaultMaximumHiddenChatStores = 2
@@ -515,6 +519,7 @@ final class ConsoleStore {
         self.prefetchesProcessBoundChats = prefetchesProcessBoundChats
         self.pins = pins
         self.unread = unread
+        self.actionQueue = ActionQueueStore(unread: unread, now: { chatNow() })
         self.rowLayouts = rowLayouts
         self.dismissedLaunchNotices = dismissedLaunchNotices
         self.makeSession = makeSession
@@ -539,6 +544,101 @@ final class ConsoleStore {
             cachedChats.record(sidebarSnapshot: snapshot, on: host)
         }
         gitHub.access = self
+        actionQueue.io = makeActionQueueIO()
+    }
+
+    /// Total actionable items in the unified Action Queue for tab and sidebar badges.
+    var actionQueueBadgeCount: Int {
+        actionQueue.badgeCount
+    }
+
+    /// Highest-priority actionable agent other than `open` (prefers `.blocked` oldest-first).
+    func nextActionQueueAgent(excluding open: ConsoleAgent.ID) -> ConsoleAgent? {
+        actionQueue.nextAgent(excluding: open)
+    }
+
+    /// Count of actionable agents other than `open`.
+    func actionQueueCount(excluding open: ConsoleAgent.ID) -> Int {
+        actionQueue.count(excluding: open)
+    }
+
+    /// Dismisses (marks read) an Action Queue item, clearing `.done` and `.error` from the queue and badge.
+    func dismissActionQueueItem(_ id: ConsoleAgent.ID) {
+        actionQueue.dismiss(id)
+    }
+
+    /// Handles a lock-screen Approve or Deny push notification action on the target pane.
+    @discardableResult
+    func performNotificationPermissionAction(
+        _ action: AgentNotificationPermissionAction,
+        target: AgentNotificationTarget
+    ) async -> Bool {
+        guard let agent = chatDisplayAgents.first(where: { $0.id == target.agentID })
+            ?? agents.first(where: { $0.id == target.agentID })
+        else { return false }
+        return await actionQueue.performPermissionAction(action, for: agent)
+    }
+
+    private func makeActionQueueIO() -> ActionQueueIO {
+        ActionQueueIO(
+            readScreen: { [weak self] agent in
+                guard let self else { throw TransportError.cancelled }
+                return try await self.readAgentScreen(agent.agent.paneID, on: agent.hostID)
+            },
+            sendKeys: { [weak self] keys, agent in
+                guard let self else { throw TransportError.cancelled }
+                try await self.sendAgentKeys(keys, to: agent.agent.paneID, on: agent.hostID)
+            },
+            paste: { [weak self] text, agent in
+                guard let self else { throw TransportError.cancelled }
+                try await self.pasteIntoAgent(text, paneID: agent.agent.paneID, on: agent.hostID)
+            },
+            existingBlockedCard: { [weak self] id in
+                guard let self, case .card(let card) = self.chatStores[id]?.blocked.content else { return nil }
+                return card
+            },
+            existingGenericExcerpt: { [weak self] id in
+                guard let self, case .generic(let excerpt) = self.chatStores[id]?.blocked.content else { return nil }
+                return excerpt
+            },
+            recordAnswer: { [weak self] kind, agent in
+                guard let self, kind != .unknown else { return }
+                _ = await self.recordHeelerAnswer(declines: kind == .decline, for: agent)
+            },
+            isHostReadyForInput: { [weak self] hostID in
+                self?.isHostReadyForInput(hostID) == true
+            },
+            canWriteInline: { [weak self] agent in
+                guard let self, let program = ChatProgram(rawValue: agent.agent.kind) else { return false }
+                let capabilities = self.capabilities(for: agent.hostID)
+                if capabilities.readOnlyChatPrograms.contains(program) { return false }
+                if program == .agy, capabilities.requiresBoundAntigravity { return false }
+                if program.pinsComposerToSession { return false }
+                return true
+            },
+            playSuccessHaptic: {
+                ActionQueueStore.triggerSuccessHaptic()
+            }
+        )
+    }
+
+    private func syncActionQueue(displayedLive: [ConsoleAgent]) {
+        var activityDates: [ConsoleAgent.ID: Date] = [:]
+        var summaries: [ConsoleAgent.ID: String] = [:]
+        for row in displayedLive {
+            if let member = listMessageMember(for: row) {
+                if let at = member.activityAt {
+                    activityDates[row.id] = Date(timeIntervalSince1970: Double(at) / 1000)
+                }
+                if let text = member.message?.displayText, !text.isEmpty {
+                    summaries[row.id] = text
+                }
+            }
+        }
+        actionQueue.sync(
+            agents: displayedLive,
+            activityDates: activityDates,
+            messageSummaries: summaries)
     }
 
     /// Pins or unpins the Agent and re-sorts the published list in the same
@@ -1820,6 +1920,9 @@ final class ConsoleStore {
         store.hostConnectionChanged(hostStatuses[hostID] == .connected)
         if !isActive { store.suspend() }
         chatStores[agent.id] = store
+        if program == .agy {
+            observeVisibleAgyDialog(for: agent.id, store: store)
+        }
         if projections[hostID]?.usesProcessBoundChat == true {
             lastRebuildSignatures[hostID] = nil
         }
@@ -1845,8 +1948,50 @@ final class ConsoleStore {
         return false
     }
 
+    private func observeVisibleAgyDialog(for id: ConsoleAgent.ID, store: AgentChatStore) {
+        let token = UUID()
+        agyDialogObservationTokens[id] = token
+        trackVisibleAgyDialog(for: id, store: store, token: token)
+    }
+
+    private func trackVisibleAgyDialog(for id: ConsoleAgent.ID, store: AgentChatStore, token: UUID) {
+        guard agyDialogObservationTokens[id] == token, chatStores[id] === store else {
+            if visibleAgyDialogs.remove(id) != nil, !isRebuilding {
+                rebuildChatDisplayAgents()
+            }
+            return
+        }
+        let content = withObservationTracking {
+            store.blocked.content
+        } onChange: { [weak self, weak store] in
+            Task { @MainActor in
+                guard let self, let store else { return }
+                self.trackVisibleAgyDialog(for: id, store: store, token: token)
+            }
+        }
+        let showsDialog: Bool
+        switch content {
+        case .card, .generic:
+            showsDialog = true
+        case .unreadable, .none:
+            showsDialog = false
+        }
+        let changed: Bool
+        if showsDialog {
+            changed = visibleAgyDialogs.insert(id).inserted
+        } else {
+            changed = visibleAgyDialogs.remove(id) != nil
+        }
+        if changed, !isRebuilding {
+            rebuildChatDisplayAgents()
+        }
+    }
+
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {
         chatStores[id] = nil
+        visibleClaudeDialogs[id] = nil
+        visibleAgyDialogs.remove(id)
+        agyDialogObservationTokens[id] = nil
         if projections[id.hostID]?.usesProcessBoundChat == true {
             lastRebuildSignatures[id.hostID] = nil
         }
@@ -4243,13 +4388,17 @@ final class ConsoleStore {
     /// while a live connected transcript confirms running, non-stale
     /// Background Work.
     private func applyingBackgroundWork(to row: ConsoleAgent) -> ConsoleAgent {
-        guard let program = ChatProgram(rawValue: row.agent.kind),
+        guard row.agent.status != .blocked,
+            visibleClaudeDialogs[row.id] == nil,
+            !visibleAgyDialogs.contains(row.id),
+            let program = ChatProgram(rawValue: row.agent.kind),
             program.promotesBackgroundWorkToWorking,
             row.agent.status == .idle || row.agent.status == .done,
             hostStatuses[row.hostID] == .connected,
             !hostsAwaitingSnapshot.contains(row.hostID),
             let store = chatStores[row.id],
             store.program == program,
+            store.blocked.content == .none,
             store.hasRunningBackgroundWork,
             store.agent.terminalID == row.agent.terminalID,
             store.agent.workspaceID == row.agent.workspaceID,
@@ -4370,15 +4519,31 @@ final class ConsoleStore {
         return capabilities(for: host.id).chat || !cachedChats.agents(on: host).isEmpty
     }
 
-    private func agentsWithVisibleClaudeDialogs() -> [ConsoleAgent] {
-        guard !visibleClaudeDialogs.isEmpty else { return agents }
-        let liveDialogs = visibleClaudeDialogs.filter { id, run in
+    private func agentsWithVisibleDialogs() -> [ConsoleAgent] {
+        let liveClaudeDialogs = visibleClaudeDialogs.filter { id, run in
             (projections[id.hostID] as? CmuxConsoleProjection)?.claudeRuns[id.paneID]?.id == run
         }
-        guard !liveDialogs.isEmpty else { return agents }
+        var liveAgyDialogs: Set<ConsoleAgent.ID> = []
+        for agent in agents where agent.agent.kind == ChatProgram.agy.rawValue {
+            guard hostStatuses[agent.hostID] == .connected,
+                !hostsAwaitingSnapshot.contains(agent.hostID),
+                let store = chatStores[agent.id],
+                store.program == .agy,
+                store.agent.terminalID == agent.agent.terminalID
+            else { continue }
+            switch store.blocked.content {
+            case .card, .generic:
+                liveAgyDialogs.insert(agent.id)
+            case .unreadable, .none:
+                break
+            }
+        }
+        guard !liveClaudeDialogs.isEmpty || !liveAgyDialogs.isEmpty else { return agents }
         return agents.map { agent in
             var row = agent
-            if liveDialogs[row.id] != nil { row.agent.status = .blocked }
+            if liveClaudeDialogs[row.id] != nil || liveAgyDialogs.contains(row.id) {
+                row.agent.status = .blocked
+            }
             return row
         }.consoleSorted(serverOrder: catalogServerOrder()) { [pins] in
             pins.pinRank(hostID: $0.hostID, paneID: $0.agent.paneID)
@@ -4415,7 +4580,7 @@ final class ConsoleStore {
         }
         let nextDisplay: [ConsoleAgent]
         let nextSavedEntries: [ConsoleAgent.ID: HostReadiness]
-        let displayedLive = agentsWithVisibleClaudeDialogs()
+        let displayedLive = agentsWithVisibleDialogs()
         if savedPairs.isEmpty {
             nextDisplay = displayedLive
             nextSavedEntries = [:]
@@ -4461,6 +4626,7 @@ final class ConsoleStore {
             attention = attentionAgentIDs
         }
         for viewer in agentViewers.values { unread.acknowledgeObservedViewer(viewer.agent) }
+        syncActionQueue(displayedLive: displayedLive)
         let displayChanged = chatDisplayAgents != nextDisplay
         let switcherChanged = switcherAgents != line
         if displayChanged || switcherChanged || attentionAgentIDs != attention {

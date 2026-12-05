@@ -105,15 +105,18 @@ struct AgentDetailStatusChrome: View {
 
     private func statusLabel(_ title: String) -> some View {
         HStack(spacing: 4) {
-            if status == .working {
-                SolvingOrbView(size: 10)
-                    .accessibilityHidden(true)
-            } else {
-                Circle()
-                    .fill(Color(status.inkUIColor))
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-            }
+            Circle()
+                .fill(Color(status.inkUIColor))
+                .frame(width: 7, height: 7)
+                .overlay {
+                    if status == .working {
+                        Circle()
+                            .stroke(Color(status.inkUIColor).opacity(0.35), lineWidth: 1.5)
+                            .frame(width: 10, height: 10)
+                    }
+                }
+                .frame(width: status == .working ? 10 : 7, height: 10)
+                .accessibilityHidden(true)
             Text(title)
         }
         .font(chatFonts.caption2.weight(.medium))

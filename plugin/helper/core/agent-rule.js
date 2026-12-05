@@ -431,17 +431,7 @@ function programOf(record) {
   return program;
 }
 
-export function normalizedProgramState(reported, app, kind, message) {
-  if (
-    reported === "blocked" &&
-    typeof app === "string" &&
-    app.trim().toLowerCase() === "antigravity" &&
-    (kind === null || kind === undefined || (typeof kind === "string" && kind.trim().toLowerCase() === "permission")) &&
-    typeof message === "string" &&
-    message.trim() === "Approve plan"
-  ) {
-    return "done";
-  }
+export function normalizedProgramState(reported) {
   return reported;
 }
 

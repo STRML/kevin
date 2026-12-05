@@ -84,6 +84,26 @@ extension ConsoleView {
                     isRetrying: isRetryingAnyHost(in: visibleIssues))
             } else {
                 List(selection: selectedItem) {
+                    let deckItems = actionQueueDeckItems
+                    if !deckItems.isEmpty {
+                        Section {
+                            ActionQueueDeckView(
+                                store: console.actionQueue,
+                                items: deckItems,
+                                onOpenTriage: { isShowingActionQueueTriage = true },
+                                onOpenChat: { openAgentInChat($0) },
+                                onOpenTerminal: { openAgentInTerminal($0) },
+                                onDismiss: { dismissActionQueueItem($0) }
+                            )
+                            .listRowInsets(
+                                mode == .byWorkspace
+                                    ? EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+                                    : EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .selectionDisabled()
+                        }
+                    }
                     switch mode {
                     case .flat: flatAgentListRows(filtered: filtered)
                     case .grouped: groupedAgentListRows(sections: groupedSections)
@@ -855,6 +875,13 @@ extension ConsoleView {
             projectedSectionCount: projectedSectionCount,
             searchQuery: agentSearchText,
             isStatusFiltered: listPresentation.hasAgentFilter)
+    }
+
+    var actionQueueDeckItems: [ActionQueueItem] {
+        guard agentSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            !listPresentation.hasAgentFilter
+        else { return [] }
+        return console.actionQueue.items(filteredByHostIDs: hostFilter)
     }
 
     var hostSections: [ConsoleHostSection] {

@@ -128,6 +128,11 @@ struct AgentDetailHeader: View {
     @State private var frame = CGRect.zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.detailBarRow) private var barRow
+    @Environment(\.actionQueueNextProvider) private var actionQueueNext
+
+    private var hasNextActionQueue: Bool {
+        (actionQueueNext?.remainingCount ?? 0) > 0
+    }
 
     /// Both side slots are this wide while expanded, so the title sits at the
     /// header's centre rather than between controls of different widths.
@@ -253,6 +258,8 @@ struct AgentDetailHeader: View {
         }
         if contents == .title, showsTitle, let title {
             titlePill(title)
+        } else if !showsTitle, hasNextActionQueue {
+            ActionQueueNextPill(usesHeaderGlass: true)
         }
         AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
                                           surfaceSwitch: surfaceSwitch, details: details,
@@ -263,11 +270,18 @@ struct AgentDetailHeader: View {
     private var leadingSlot: some View {
         if controlPlacement != .verticalToolbar {
             if let onBack, controlPlacement == .floating {
-                AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
-                    .frame(
-                        width: showsTitle
-                            ? max(barSlot(\.leading), AgentDetailHeaderBackButton.width(count: attentionCount)) : nil,
-                        alignment: .leading)
+                HStack(spacing: 6) {
+                    AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
+                    if hasNextActionQueue {
+                        ActionQueueNextPill(usesHeaderGlass: true)
+                    }
+                }
+                .frame(
+                    width: (showsTitle && !hasNextActionQueue)
+                        ? max(barSlot(\.leading), AgentDetailHeaderBackButton.width(count: attentionCount)) : nil,
+                    alignment: .leading)
+            } else if controlPlacement == .floating, hasNextActionQueue {
+                ActionQueueNextPill(usesHeaderGlass: true)
             } else if showsTitle {
                 Color.clear.frame(width: barSlot(\.leading))
             }
@@ -456,6 +470,10 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
             }
             .toolbarItemBackground(.hidden)
         }
+        ToolbarItem(placement: .topBarLeading) {
+            ActionQueueNextPill(usesHeaderGlass: false)
+        }
+        .toolbarItemBackground(.hidden)
         if showsTrailingControls {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let surfaceSwitch {
@@ -1207,6 +1225,96 @@ struct AgentDetailHeaderBackdrop: View {
 extension EnvironmentValues {
     @Entry var movesConsoleTabsForTyping = false
     @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
+    @Entry var actionQueueNextProvider: ActionQueueNextProvider? = nil
+}
+
+/// Supplies the next highest-priority Action Queue agent to `AgentDetailHeader`
+/// without requiring every intermediate surface wrapper to forward extra callbacks.
+@MainActor
+final class ActionQueueNextProvider {
+    let console: ConsoleStore
+    let currentAgentID: ConsoleAgent.ID
+    let onNavigate: @MainActor (ConsoleAgent.ID) -> Void
+
+    init(
+        console: ConsoleStore,
+        currentAgentID: ConsoleAgent.ID,
+        onNavigate: @escaping @MainActor (ConsoleAgent.ID) -> Void
+    ) {
+        self.console = console
+        self.currentAgentID = currentAgentID
+        self.onNavigate = onNavigate
+    }
+
+    var nextAgent: ConsoleAgent? {
+        console.nextActionQueueAgent(excluding: currentAgentID)
+    }
+
+    var remainingCount: Int {
+        console.actionQueueCount(excluding: currentAgentID)
+    }
+}
+
+/// Compact "Next (N)" pill shown in `AgentDetailHeader` when another agent waits in the
+/// Action Queue, navigating directly to that agent without backing out to the list.
+struct ActionQueueNextPill: View {
+    var usesHeaderGlass: Bool = true
+    var overrideNextAgent: ConsoleAgent? = nil
+    var overrideCount: Int? = nil
+    var overrideAction: (@MainActor () -> Void)? = nil
+
+    @Environment(\.actionQueueNextProvider) private var provider
+
+    private var nextAgent: ConsoleAgent? {
+        overrideNextAgent ?? provider?.nextAgent
+    }
+
+    private var remainingCount: Int {
+        overrideCount ?? provider?.remainingCount ?? 0
+    }
+
+    var body: some View {
+        if let next = nextAgent, remainingCount > 0 {
+            let isUrgent = next.agent.status == .blocked || next.agent.status == .error
+            let dotColor = Color(uiColor: isUrgent ? AgentStatusPalette.redInk : AgentStatusPalette.greenInk)
+            let washColor = Color(uiColor: isUrgent ? AgentStatusPalette.red : AgentStatusPalette.green)
+            let button = Button {
+                if let overrideAction {
+                    overrideAction()
+                } else {
+                    provider?.onNavigate(next.id)
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(String(localized: "Next (\(remainingCount))"))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: usesHeaderGlass ? AgentDetailHeader.controlSize : 32)
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Next agent needing attention")
+            .accessibilityValue(String(localized: "\(remainingCount) remaining"))
+            .accessibilityIdentifier("agent.header.next-action-queue")
+
+            if usesHeaderGlass {
+                button.headerGlass(in: .capsule)
+            } else {
+                button.background(washColor.opacity(0.16), in: Capsule())
+            }
+        }
+    }
 }
 
 /// Each app-drawn keyboard registers for its own visible lifetime in this window.

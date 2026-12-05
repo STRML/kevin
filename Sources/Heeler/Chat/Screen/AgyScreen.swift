@@ -369,7 +369,7 @@ struct AgyScreen: Sendable {
         self.pendingDoublePress = pendingDoublePress
         let tail = rows.dropFirst((composer?.bottomRule ?? -1) + 1).filter { !$0.isBlank }.suffix(Self.exitTailRows)
         let exited = tail.contains { $0.trimmedText.hasPrefix(Self.exitLine) }
-        let dialog = composer == nil && Self.showsDialog(rows)
+        let dialog = composer == nil && !exited && Self.showsDialog(rows, from: live)
         let swarmBoard = composer == nil && !exited && Self.showsSwarmBoard(rows, from: live)
         hasExited = exited
         showsDialog = dialog
@@ -740,16 +740,22 @@ struct AgyScreen: Sendable {
     /// The questions agy's dialogs ask (`Do you trust the contents of this`
     /// wraps at 40 columns), read near the bottom.
     private static let dialogQuestions = [
-        "Accept this file edit?", "Run this command?", "Allow creation of this file?",
-        "Do you trust the contents of this",
+        "Accept this file edit?", "Run this command?", "Run this command outside the sandbox?",
+        "Allow this command?", "Allow creation of this file?", "Approve plan?", "Approve this plan?",
+        "Allow this MCP tool?", "Allow this tool?", "Do you trust the contents of this",
     ]
 
-    /// A dialog's hint row, second from the bottom: `↑/↓ Navigate · …`, or
-    /// `enter Submit` in a command's Amend field. The `/` and `@` popups
-    /// draw the same hint row, under the box rather than in its place.
-    private static func showsDialog(_ rows: [ScreenRow]) -> Bool {
-        let bottom = rows.filter { !$0.isBlank }.suffix(dialogRows).map(\.trimmedText)
-        if bottom.suffix(3).contains(where: { $0.hasPrefix("↑/↓ Navigate") || $0.hasPrefix("enter Submit") }) {
+    /// A dialog's hint row near the bottom: `↑/↓ Navigate · …`,
+    /// `enter Submit` in a command's Amend field, or `f full diff` on file
+    /// diffs. The `/` and `@` popups draw the same hint row, under the box
+    /// rather than in its place.
+    private static func showsDialog(_ rows: [ScreenRow], from start: Int = 0) -> Bool {
+        guard start < rows.count else { return false }
+        let bottom = rows[start...].filter { !$0.isBlank }.suffix(dialogRows).map(\.trimmedText)
+        if bottom.suffix(6).contains(where: {
+            $0.hasPrefix("↑/↓ Navigate") || $0.contains("↑/↓ Navigate")
+                || $0.hasPrefix("enter Submit") || $0.hasPrefix("f full diff")
+        }) {
             return true
         }
         return bottom.contains { text in
@@ -759,8 +765,9 @@ struct AgyScreen: Sendable {
     }
 
     /// How many of the bottom rows a dialog's question is looked for in:
-    /// the options, a wrapped option's rows, the hint row and the footer.
-    private static let dialogRows = 16
+    /// tall multi-line commands/diffs, the options, wrapped option rows,
+    /// the hint row and the footer.
+    private static let dialogRows = 40
 
     /// Whether the full-screen `/swarm board` TUI view (`alt+s`) is open.
     private static func showsSwarmBoard(_ rows: [ScreenRow], from start: Int) -> Bool {

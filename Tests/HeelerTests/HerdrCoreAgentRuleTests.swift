@@ -108,4 +108,37 @@ import Testing
             #expect(agent.kind.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-" || $0 == "_") }, "\(app)")
         }
     }
+
+    @Test func antigravityApprovePlanStaysBlockedInAgentRuleAndTmuxStatus() throws {
+        #expect(
+            HerdrCoreAgentRule.normalizedProgramState(
+                "blocked", app: "antigravity", kind: "permission", message: "Approve plan") == "blocked")
+
+        let record = try Self.terminal(.object([
+            "address": .string("t1"), "state": .string("live"), "pid": .number(99),
+            "foreground": .object([
+                "name": .string("agy"), "argv": .array([.string("agy")]), "cwd": .string("/w"),
+            ]),
+            "status": .object([
+                "app": .string("antigravity"),
+                "state": .string("blocked"),
+                "kind": .string("permission"),
+                "msg": .string("Approve plan"),
+            ]),
+        ]))
+        let agent = try #require(HerdrCoreAgentRule.agent(in: record))
+        #expect(agent.kind == "agy")
+        #expect(agent.status == .blocked)
+
+        let encoded = Data("Approve plan".utf8).base64EncodedString()
+        let previous = TmuxProgramStatus.continued(
+            nil, by: TmuxStatusReport(state: "working", app: "antigravity", kind: nil, message: nil))
+        let next = TmuxProgramStatus.continued(
+            previous, by: TmuxStatusReport(state: "blocked", app: "antigravity", kind: "permission", message: encoded))
+        let parsed = TmuxProgramStatus(option: next)
+        #expect(parsed.state == "blocked")
+        #expect(parsed.word(forAgent: "agy") == "blocked")
+        #expect(parsed.blocked == 1)
+        #expect(parsed.turn == 0)
+    }
 }

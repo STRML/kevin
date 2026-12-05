@@ -50,9 +50,11 @@ extension ConsoleView {
         }
     }
 
-    /// The sidebar menu's badge: Host updates wait under Settings, bells under Swarms.
+    /// The sidebar menu's badge: Action Queue items wait under Agents, Host updates under Settings, bells under Swarms.
     func tabBadge(_ tab: ConsoleTab) -> Text? {
         switch tab {
+        case .agents:
+            console.actionQueueBadgeCount > 0 ? Text(console.actionQueueBadgeCount, format: .number) : nil
         case .settings: hostUpdatesBadge
         case .swarms: console.swarmTab.unseenBells > 0 ? Text(console.swarmTab.unseenBells, format: .number) : nil
         default: nil
@@ -738,6 +740,12 @@ extension ConsoleView {
                     .id(ConsoleDetailIdentity(shown: .agent(id), opening: detailOpening))
                 }
                 .equatable()
+                .environment(
+                    \.actionQueueNextProvider,
+                    ActionQueueNextProvider(
+                        console: console,
+                        currentAgentID: id,
+                        onNavigate: { selectAgent($0) }))
                 }
             } else {
                 let presentation = MissingAgentPresentation(

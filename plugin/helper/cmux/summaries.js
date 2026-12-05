@@ -45,11 +45,12 @@ const SECOND_MS = 1000;
 function hasMovedOn(pane) {
   const current = pane.current();
   return (
-    current.session?.id !== pane.session.id ||
-    current.session?.workstream !== pane.session.workstream ||
+    current.session?.id !== pane.session?.id ||
+    current.session?.workstream !== pane.session?.workstream ||
     (current.sessionPid ?? null) !== (pane.sessionPid ?? null) ||
     (current.strongAt ?? 0) !== (pane.strongAt ?? 0) ||
-    (current.requestAt ?? 0) !== (pane.requestAt ?? 0)
+    (current.requestAt ?? 0) !== (pane.requestAt ?? 0) ||
+    (current.agyPrompt?.key ?? null) !== (pane.agyPrompt?.key ?? null)
   );
 }
 
@@ -72,11 +73,12 @@ function typedPrompt(entry) {
 // the transcript's open question counts.
 const GENERIC_ASK_BODIES = /^(antigravity has a question for you|.*needs your attention\.?)$/i;
 
-function askedWords(detail, notice, entry) {
+function askedWords(detail, notice, entry, agyPrompt) {
   if (detail === null) return null;
   const first = (detail.text ?? "").split("\n")[0];
   const text = detail.k === "permission" && detail.head ? `${detail.head}: ${first}`.replace(/: $/, "") : first || detail.head;
-  return wordsOf("ask", text, notice?.createdAt ?? entry?.updatedAt);
+  const at = agyPrompt?.at && agyPrompt.at > (notice?.createdAt ?? 0) ? agyPrompt.at : (notice?.createdAt ?? agyPrompt?.at ?? entry?.updatedAt);
+  return wordsOf("ask", text, at);
 }
 
 // A pane that is busy or at rest shows the prompt it was given when it has said nothing at all.
@@ -370,9 +372,9 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
           ? wordsOf("ask", plain(pane.notice.body), pane.notice.createdAt)
           : null;
       // No request or open question found: the last thing it said, which is what it waits on.
-      return askedWords(detail, pane.notice, pane.entry) ?? agyAsk ?? transcriptWords(item, state);
+      return askedWords(detail, pane.notice, pane.entry, pane.agyPrompt) ?? agyAsk ?? (pane.session?.id ? transcriptWords(item, state) : null);
     }
-    return ["working", "idle", "error", "unknown"].includes(status) ? transcriptWords(item, state) : null;
+    return pane.session?.id && ["working", "idle", "error", "unknown"].includes(status) ? transcriptWords(item, state) : null;
   };
 
   // An idle pane's message may not be written yet: until then it shows its prompt, or nothing.
@@ -386,12 +388,15 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   // Only a report that names a session says the pane still holds it: any other can come from a replacement process.
   const newsOf = ({ pane }) => JSON.stringify([pane.session?.id, pane.sessionPid, pane.sessionAt]);
 
+  const canSummarize = ({ status, pane }) =>
+    Boolean(pane.session?.id) || (pane.kind === "agy" && status === "blocked" && Boolean(pane.agyPrompt));
+
   const keyOf = ({ status, counters, pane }) =>
-    [pane.session.id, pane.session.workstream, pane.sessionPid, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
+    [pane.session?.id ?? "", pane.session?.workstream ?? "", pane.sessionPid, status, pane.notice?.id, pane.agyPrompt?.key ?? "", pane.strongAt, pane.requestAt, ...counters].join("\u0000");
 
   async function summarize(item) {
     const { surface, status, pane } = item;
-    if (!pane.session?.id) return null;
+    if (!canSummarize(item)) return null;
     if (quarantined.has(surface)) {
       if (quarantined.get(surface) === newsOf(item)) return null;
       quarantined.delete(surface);
@@ -446,7 +451,11 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       const isCurrent = latest.boot === next.boot && latest.keys.get(item.surface) === keyOf(item);
       if (!isCurrent || hasMovedOn(item.pane)) continue;
       const { sessionPid } = item.pane;
-      panes[item.surface] = { session: item.pane.session.id, ...(Number.isSafeInteger(sessionPid) ? { pid: sessionPid } : {}), ...words };
+      panes[item.surface] = {
+        ...(item.pane.session?.id ? { session: item.pane.session.id } : {}),
+        ...(Number.isSafeInteger(sessionPid) ? { pid: sessionPid } : {}),
+        ...words,
+      };
     }
     for (const surface of memory.keys()) if (!live.has(surface)) memory.delete(surface);
     if (mine !== epoch) return;
@@ -473,7 +482,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       const next = { boot: newBoot, items };
       latest = {
         boot: newBoot,
-        keys: new Map(items.filter((entry) => entry.pane.session?.id).map((entry) => [entry.surface, keyOf(entry)])),
+        keys: new Map(items.filter(canSummarize).map((entry) => [entry.surface, keyOf(entry)])),
         panes: new Map(items.map((entry) => [entry.surface, newsOf(entry)])),
       };
       if (isFirstHeld) {

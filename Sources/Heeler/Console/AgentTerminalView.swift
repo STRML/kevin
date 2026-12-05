@@ -284,6 +284,9 @@ struct AgentTerminalView: View {
     @State private var worktreeStore: WorktreeDetailStore?
     @State private var worktreeChangesHandoff = WorktreeChangesHandoff()
     @State private var attachLinksOrigin: AttachLinksOrigin?
+    @State private var previewedMedia: TerminalHostMediaPreview?
+    @State private var previewedVideoFile: HostFilePreview?
+    @State private var mediaPreviewPace = HostFilePace()
     @Environment(\.themeAppearance) private var themeAppearance
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -624,6 +627,7 @@ struct AgentTerminalView: View {
         screen.hostColumnCap = attach.hostColumnCap
         screen.fontFamily = terminal.fonts.familyName
         screen.onFontSizeChanged = { fontSize in terminal.zoom.setFontSize(fontSize) }
+        screen.onOpenHostMedia = { path in openHostMedia(at: path) }
         return screen
     }
 
@@ -649,7 +653,9 @@ struct AgentTerminalView: View {
                 || attachLinksOrigin != nil
                 || attach.pendingPaste != nil
                 || attach.pasteErrorMessage != nil
-                || attach.attachLinkOpenFailure != nil,
+                || attach.attachLinkOpenFailure != nil
+                || previewedMedia != nil
+                || previewedVideoFile != nil,
             isOnStage: { @MainActor in isCommandOnStage() },
             toggleInputMode: { selectInputMode(inputMode.isDirect ? .composer : .direct) }))
         .task { composer.open() }
@@ -692,6 +698,21 @@ struct AgentTerminalView: View {
                 set: { if !$0 { attach.cancelPaste() } })
         ) {
             pasteReviewSheet
+        }
+        .sheet(item: $previewedMedia) { item in
+            TerminalHostImagePreviewSheet(
+                item: item,
+                loadImage: { path in
+                    try await loadHostMediaData(at: path)
+                },
+                onDone: { previewedMedia = nil }
+            )
+            .presentationDetents([.large])
+            .ignoresSafeArea()
+        }
+        .fullScreenCover(item: $previewedVideoFile) { preview in
+            HostFilePreviewView(preview: preview)
+                .onDisappear { preview.discard() }
         }
     }
 
@@ -736,6 +757,7 @@ struct AgentTerminalView: View {
             handleActivation()
         }
         .onChange(of: console.hostConnectionGenerations[agent.hostID]) { _, generation in
+            mediaPreviewPace.reset()
             armDirectKeyboardClaimIfNeeded()
             attach.transportGenerationDidChange(generation)
         }
@@ -1867,6 +1889,59 @@ struct AgentTerminalView: View {
             afterPossibleSuspension: afterPossibleSuspension)
     }
 
+    private func openHostMedia(at path: String) {
+        hideKeyboard()
+        let name = RemoteHostPath.lastComponent(of: path)
+        let title = name.isEmpty ? path : name
+        if ChatImageLink.mediaKind(for: path) == .video {
+            let files = console.chatHostFiles(for: agent.hostID, agentID: agent.id).finishingEachRequest
+            let directory = agent.directory
+            previewedVideoFile?.discard()
+            previewedVideoFile = HostFilePreview(
+                path: path,
+                name: title,
+                displayTitle: title,
+                size: nil,
+                modified: nil,
+                files: files,
+                hostID: agent.hostID,
+                openedBy: agent.agent.terminalID,
+                cache: console.hostFileCache,
+                pace: mediaPreviewPace,
+                resolvePath: {
+                    try await Self.resolveHostMediaPath(path, directory: directory, files: files)
+                })
+            return
+        }
+        previewedMedia = TerminalHostMediaPreview(path: path, title: title)
+    }
+
+    private func loadHostMediaData(at path: String) async throws -> Data {
+        guard console.hostStatuses[agent.hostID] == .connected else {
+            throw ChatImagePreviewError.unavailable
+        }
+        let files = console.chatHostFiles(for: agent.hostID, agentID: agent.id)
+        let resolved = try await Self.resolveHostMediaPath(path, directory: agent.directory, files: files)
+        let kept = ChatImagePreviewReader.Kept(
+            cache: console.hostFileCache,
+            hostID: agent.hostID,
+            opener: agent.agent.terminalID)
+        return try await ChatImagePreviewReader.read(path: resolved, files: files, kept: kept)
+    }
+
+    private static func resolveHostMediaPath(
+        _ path: String,
+        directory: String?,
+        files: ChatHostFiles
+    ) async throws -> String {
+        if path.hasPrefix("/") { return path }
+        let home = path.hasPrefix("~/") ? try await files.home() : nil
+        guard let resolved = ChatImagePath.resolve(path, cwd: directory, home: home) else {
+            throw ChatImagePreviewError.invalidPath
+        }
+        return RemoteFilePath.windowsForSFTP(resolved)
+    }
+
     private func openAttachLink(_ link: AttachLink) {
         let openURL = openURL
         let portPreview = portPreview
@@ -2304,4 +2379,31 @@ struct AgentTerminalKeyboardInsetModifier: ViewModifier {
         content
             .padding(.bottom, height)
     }
+}
+
+private struct TerminalHostMediaPreview: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let path: String
+    let title: String
+}
+
+/// Hosts `ChatImagePreviewController` inside a sheet so tapping a Host image
+/// path or OSC 8 `file://` media link in Terminal mode opens the same zoomable
+/// viewer used in Chat mode.
+private struct TerminalHostImagePreviewSheet: UIViewControllerRepresentable {
+    let item: TerminalHostMediaPreview
+    let loadImage: ChatImagePreviewController.Loader
+    let onDone: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let preview = ChatImagePreviewController(
+            path: item.path,
+            displayTitle: item.title,
+            onDone: onDone,
+            animatesImages: true,
+            loadImage: loadImage)
+        return UINavigationController(rootViewController: preview)
+    }
+
+    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
 }

@@ -496,46 +496,19 @@ private struct ChatReasoningRow: View {
     }
 }
 
-/// Soft luminance sweep across live working status text, driven on the GPU
-/// when Reduce Motion is off and falling back to quiet secondary text when on.
-private struct ChatWorkingShimmerText: View {
+/// Calm live working status text driven solely by `ChatTurnHeaderRow`'s 1 Hz
+/// `TimelineView`, avoiding continuous 120 Hz GPU mask animations.
+private struct ChatWorkingStatusText: View {
     let text: String
+    let elapsedSeconds: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var sweep = false
 
     var body: some View {
-        let label = Text(verbatim: text)
+        Text(verbatim: text)
             .lineLimit(1)
             .monospacedDigit()
-        if reduceMotion {
-            label.foregroundStyle(.secondary)
-        } else {
-            label
-                .foregroundStyle(.secondary)
-                .overlay {
-                    GeometryReader { proxy in
-                        let width = max(proxy.size.width, 80)
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: Color.primary.opacity(0.65), location: 0.5),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing)
-                        .frame(width: width * 0.45)
-                        .offset(x: sweep ? width : -width * 0.45)
-                    }
-                    .mask(label)
-                    .allowsHitTesting(false)
-                }
-                .onAppear {
-                    sweep = false
-                    withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) {
-                        sweep = true
-                    }
-                }
-        }
+            .foregroundStyle(.secondary)
+            .opacity(reduceMotion ? 1.0 : (elapsedSeconds.isMultiple(of: 2) ? 1.0 : 0.72))
     }
 }
 
@@ -557,7 +530,9 @@ private struct ChatTurnHeaderRow: View {
             case .working(let since):
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let interval = context.date.timeIntervalSince(since)
-                    ChatWorkingShimmerText(text: header.workingLine(elapsed: Self.clock(interval)))
+                    ChatWorkingStatusText(
+                        text: header.workingLine(elapsed: Self.clock(interval)),
+                        elapsedSeconds: max(0, Int(interval)))
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Working")
                         .accessibilityValue([Self.spoken(interval), header.spokenDetail].compactMap { $0 }.joined(separator: ", "))
@@ -1225,9 +1200,8 @@ struct ChatDiffBadge: View {
     }
 }
 
-/// A spinner over a hidden subheadline glyph, so a first-text-baseline row
-/// aligns it with the title's first line. The spinner's own baseline drops
-/// it below that line.
+/// Static running indicator over a hidden subheadline glyph, aligned with
+/// the title's first line without running a continuous 60-120 Hz spinner.
 private struct ChatRunningSpinner: View {
     @Environment(\.chatFonts) private var chatFonts
     var body: some View {
@@ -1235,8 +1209,10 @@ private struct ChatRunningSpinner: View {
             .font(chatFonts.subheadline)
             .hidden()
             .overlay {
-                ProgressView()
-                    .controlSize(.mini)
+                Image(systemName: "circle.dotted")
+                    .font(chatFonts.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
             }
     }
 }

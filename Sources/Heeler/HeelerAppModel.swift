@@ -1,6 +1,7 @@
 import Observation
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// The stores every window shares, and the app-wide wiring between them.
 ///
@@ -254,6 +255,12 @@ final class HeelerAppModel {
         isStarted = true
         protectedDataDidBecomeAvailable()
 
+        let notificationCenter = UNUserNotificationCenter.current()
+        notificationCenter.setNotificationCategories(AgentNotificationRenderer.allCategories)
+        (notificationCenter.delegate as? AgentNotificationCenterDelegate)?.setPermissionActionHandler { [weak self] action, target in
+            _ = await self?.handleNotificationPermissionAction(action, target: target)
+        }
+
         // The banner store diffs the Agent list for foreground Blocked/Done
         // transitions (#77); both it and the Live Activities take the
         // current list as their baseline before the Hosts connect.
@@ -369,6 +376,46 @@ final class HeelerAppModel {
         default:
             break
         }
+    }
+
+    /// Handles a lock-screen Approve ("Allow once") or Deny push notification action.
+    /// Wakes connections if needed, waits up to `timeout` for the target Host and Agent
+    /// to become ready, and runs live-screen verified key delivery. Never sends blind keys.
+    @discardableResult
+    func handleNotificationPermissionAction(
+        _ action: AgentNotificationPermissionAction,
+        target: AgentNotificationTarget,
+        timeout: Duration = .seconds(6),
+        pollInterval: Duration = .milliseconds(100)
+    ) async -> Bool {
+        if !isStarted {
+            start()
+        } else if !console.isHostReadyForInput(target.hostID) {
+            Task { await console.reactivate() }
+        }
+        if !console.isHostReadyForInput(target.hostID) || !consoleHasAgent(target.agentID) {
+            let clock = ContinuousClock()
+            let deadline = clock.now + timeout
+            while clock.now < deadline {
+                if console.isHostReadyForInput(target.hostID) && consoleHasAgent(target.agentID) {
+                    break
+                }
+                do {
+                    try await clock.sleep(for: pollInterval)
+                } catch {
+                    return false
+                }
+            }
+        }
+        guard console.isHostReadyForInput(target.hostID), consoleHasAgent(target.agentID) else {
+            return false
+        }
+        return await console.performNotificationPermissionAction(action, target: target)
+    }
+
+    private func consoleHasAgent(_ id: ConsoleAgent.ID) -> Bool {
+        console.chatDisplayAgents.contains(where: { $0.id == id })
+            || console.agents.contains(where: { $0.id == id })
     }
 
     /// The Usage widgets' app refresh task: reads the Hosts whose figures

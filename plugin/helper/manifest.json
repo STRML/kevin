@@ -1,13 +1,17 @@
 {
-  "version": "0.5.26",
+  "version": "0.5.27",
   "files": [
     {
+      "path": "cmux/agy-prompt.js",
+      "sha256": "c73000dd0add6cdd89bec7ff7ae3c67d8a5b8a897f0a6592a895abca54d74f4e"
+    },
+    {
       "path": "cmux/detail.js",
-      "sha256": "6daac768b35a5347067a221d563b079f68b6f07becbe6932ab94cd8e1d27cb67"
+      "sha256": "93156f4ce3ce7d486bcaa258eefcc57a7a4fa37dfecb4848bf07ad40055c464e"
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "5b2f74883675ed3a29ac0fd2506238829b15a869bfbec558ed65fc9e10377a06"
+      "sha256": "6ce7d268f7444dc74e0cd3f4ff1b132d8cef84e277a473f0bf6908ed7072c3ba"
     },
     {
       "path": "cmux/hook-sessions.js",
@@ -19,15 +23,15 @@
     },
     {
       "path": "cmux/notifier.js",
-      "sha256": "706f371727d26652e9c1f92adff4f82596a06b6074abf4e4d2b2fb76bbf7de32"
+      "sha256": "997b507d2495beedc6d2a66b8fe4ab3e7ae094f8430c8579927eb2af1be2aa3e"
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "249da464eaef9dad152f614fcafdf7fe8cf4c22fbed1c09c129d1768b47d83d6"
+      "sha256": "a8e632ca0b6dad7dc79e47ba49a87af07275b2e233514175205eea39ef4c5f54"
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "7a39d2f4575ffb7f20f5609fb2e5f78bd25c12904511b31952fb5211b60a207b"
+      "sha256": "65cb1466448368149e32086a033db9a0ecd35dd5641d3779a719223588e8dcd7"
     },
     {
       "path": "cmux/socket.js",
@@ -35,7 +39,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "2e1bfdacc61a2b1fc453eea7d2f6310afe3aa98be129d1bbc58bce668d8bbbcd"
+      "sha256": "615de13a325e80d4bd6d327b336686350d33b3f55c339a81ece0cc0aa7e4ec6d"
     },
     {
       "path": "cmux/title.js",
@@ -47,11 +51,11 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "8eff5c4e820221011f27bf8e1611cf45ef5e77906d0bab7a60e80f2a23097c94"
+      "sha256": "658b6b5e8f65f7b4ddc4c6e4d97b96c3d33f808b90dbf96a6a0315018b9bca4e"
     },
     {
       "path": "core/agent-rule.js",
-      "sha256": "d85512dc096b156f5876167c9a1738310afc3d1b2e6fb28a5f28372c904b8125"
+      "sha256": "4d75a4c30d35ab1bfcfeb2d420391e5ec8c67594844baeef2e0f801ae5b642e0"
     },
     {
       "path": "core/client.js",
@@ -431,7 +435,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "40c42dee15e4934639a10addf6828848b455bdfef6b0ba09e6e208123d3160c9"
+      "sha256": "dba4ef406dfb0fbb62ba07033d387c3eab5df471c81029aa1bd00e876b16b387"
     }
   ]
 }

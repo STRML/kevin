@@ -280,10 +280,17 @@ final class BlockedCardStore {
     /// Rex's live, fully read record.
     @ObservationIgnored var readRexRequests: (@MainActor () async -> [ChatPendingRequest]?)?
     @ObservationIgnored var readRexRecordEnd: (@MainActor () async -> UInt64?)?
-    private enum RexAnswerKey: Hashable {
+    private enum RexAnswerKey: Hashable, Sendable {
         case call(String)
         case recordEnd(UInt64, DialogFingerprint?)
+        case screenDialog(DialogFingerprint)
+
+        var isScreenDialog: Bool {
+            if case .screenDialog = self { return true }
+            return false
+        }
     }
+    private static let preSessionRexScope = "__agy_presession__"
     @ObservationIgnored private var rexRecordEnd: UInt64?
     @ObservationIgnored private var displayedRexKey: RexAnswerKey?
     @ObservationIgnored private var actingRexCard: BlockedCard?
@@ -485,7 +492,7 @@ final class BlockedCardStore {
     func show() {
         isVisible = true
         consecutiveCleanIdleReads = 0
-        if program == .claude, activity == .idle, content == .none { readsIdleOnce = true }
+        if (program == .claude || program == .agy), activity == .idle, content == .none { readsIdleOnce = true }
         updateWatching()
     }
 
@@ -531,18 +538,24 @@ final class BlockedCardStore {
         if answerHandedTurnBack { answerHandedTurnBack = false }
         readsIdleOnce =
             switch program {
-            case .agy: previous == .working && activity == .idle
+            case .agy: (previous == .working || (previous == .blocked && progress == .ready)) && activity == .idle
             case .claude: activity == .idle
             default: false
             }
         if activity == .blocked {
             quietSince = clock.now()
             if claudeDialogWatch != nil { requestClaudeRead() }
+        } else if activity == .working, claudeDialogWatch != nil {
+            requestClaudeRead()
         }
         if progress != .acting {
             if !readsScreen {
                 clear()
             } else if program == .claude, !checksCmuxClaude, activity == .idle, !showsCard {
+                clear()
+            } else if program == .agy, previous == .blocked, activity == .idle,
+                !readsIdleGatedCall, !readsIdleTrust, progress == .ready
+            {
                 clear()
             }
         }
@@ -1002,8 +1015,11 @@ final class BlockedCardStore {
         ) { observation throws(DialogPlanError) in
             guard let dialog = observation.result.dialog else { throw .unsupported(Self.changedMessage) }
             let request = matchingRequest(for: dialog)
-            if readRexRequests != nil, request != shown.request || unrecordedRexEnd(for: dialog, on: observation.screen) != shown.rexRecordEnd {
-                throw .unsupported(Self.changedMessage)
+            if readRexRequests != nil {
+                let requestChanged = (program != .agy || shown.request != nil) && request != shown.request
+                if requestChanged || unrecordedRexEnd(for: dialog, on: observation.screen) != shown.rexRecordEnd {
+                    throw .unsupported(Self.changedMessage)
+                }
             }
             if program.pinsComposerToSession, observedDroidTarget != shown.target || request?.callID != shown.request?.callID { throw .unsupported(Self.changedMessage) }
             // Each program's planner decides whether the call's result
@@ -1275,10 +1291,19 @@ final class BlockedCardStore {
 
     // MARK: Watching
 
+    private var isCalmCmuxIdle: Bool {
+        checksCmuxClaude && activity == .idle && content == .none
+            && claudeDialogWatch?.displayed == nil && claudeDialogWatch?.previous == .absent
+            && headsUp == nil && delivery == nil && headsUpDelivery == nil && pendingRequests.isEmpty
+    }
+
     private var currentWatchInterval: Duration {
-        if claudeDialogWatch != nil {
+        if let watch = claudeDialogWatch {
             if claudeReadRequested, progress != .acting {
                 return probePace.delayUntilNextAttempt(at: clock.now(), whileReading: timing.watchInterval)
+            }
+            if isCalmCmuxIdle, consecutiveCleanIdleReads >= 1 {
+                return max(timing.watchInterval, watch.nextRead - clock.now())
             }
             return timing.watchInterval
         }
@@ -1381,6 +1406,10 @@ final class BlockedCardStore {
                 consecutiveCleanIdleReads += 1
             } else {
                 consecutiveCleanIdleReads = 0
+            }
+            if isCalmCmuxIdle {
+                let multiplier = consecutiveCleanIdleReads >= 2 ? 15 : 5
+                claudeDialogWatch?.nextRead = clock.now() + timing.watchInterval * multiplier
             }
             endIdleRead()
         } else {
@@ -1759,13 +1788,16 @@ final class BlockedCardStore {
             guard let card = actingDroidCard else { throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage) }
             try await typeDroid(typing, on: card, whileShowing: check)
         } else if let readRexRequests, let card = actingRexCard {
-            guard let session = actingSessionCheck, let key = Self.rexKey(of: card) else {
+            let session = actingSessionCheck
+            guard let key = Self.rexKey(of: card), session != nil || (program == .agy && key.isScreenDialog) else {
                 throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage)
             }
             let io = io
             let readRexRecordEnd = readRexRecordEnd
             let verify: @Sendable (ANSIScreen) async -> Bool = { [weak self] screen in
-                guard check(screen), await session.verify(), let self, await self.stillAnswersRex(card),
+                guard check(screen) else { return false }
+                if let session, !(await session.verify()) { return false }
+                guard let self, await self.stillAnswersRex(card),
                       let latest = try? await io.readScreen(), check(latest),
                       let current = DialogObservation(screen: latest, program: program).result.dialog else { return false }
                 switch key {
@@ -1774,6 +1806,12 @@ final class BlockedCardStore {
                     else { return false }
                 case .recordEnd(let end, _):
                     guard let readRexRecordEnd, await readRexRecordEnd() == end else { return false }
+                case .screenDialog(let shownFingerprint):
+                    if let read = latest.cmuxDialogRead {
+                        guard read.showsLiveRows, read.holder.program == program,
+                              displayedRead == nil || displayedRead == read else { return false }
+                    }
+                    guard current.fingerprint.matches(shownFingerprint) else { return false }
                 }
                 return await self.stillAnswersRex(card)
             }
@@ -1816,13 +1854,25 @@ final class BlockedCardStore {
         return observation.screen.cmuxDialogRead == card.cmuxRead && observation.result.dialog?.focus == card.dialog.focus
     }
 
-    private static func rexKey(request: ChatPendingRequest?, recordEnd: UInt64?, screenDialog: DialogFingerprint?) -> RexAnswerKey? {
+    private static func rexKey(
+        program: ChatProgram, request: ChatPendingRequest?, recordEnd: UInt64?,
+        screenDialog: DialogFingerprint?, allowsScreenDialogFallback: Bool
+    ) -> RexAnswerKey? {
         if let id = request?.callID { return .call(id) }
-        return recordEnd.map { .recordEnd($0, screenDialog) }
+        if let recordEnd { return .recordEnd(recordEnd, screenDialog) }
+        if program == .agy, allowsScreenDialogFallback, let screenDialog {
+            return .screenDialog(screenDialog)
+        }
+        return nil
     }
 
     private static func rexKey(of card: BlockedCard) -> RexAnswerKey? {
-        rexKey(request: card.request, recordEnd: card.rexRecordEnd, screenDialog: card.cmuxRead == nil ? nil : card.dialog.fingerprint)
+        rexKey(
+            program: card.dialog.program,
+            request: card.request,
+            recordEnd: card.rexRecordEnd,
+            screenDialog: (card.cmuxRead != nil || card.dialog.program == .agy) ? card.dialog.fingerprint : nil,
+            allowsScreenDialogFallback: card.cmuxRead?.showsLiveRows != false)
     }
 
     private static let recordedOnceAnswered: Set<BlockedDialogKind> = [.claudeQuestion, .claudeQuestionReview]
@@ -1836,20 +1886,34 @@ final class BlockedCardStore {
     }
 
     private func canAnswerRex(_ key: RexAnswerKey?, in session: RexSessionCheck?) -> Bool {
-        guard let key, let session else { return false }
-        return answeredRexKeys[session.sessionID]?.contains(key) != true
+        guard let key else { return false }
+        if let session {
+            return answeredRexKeys[session.sessionID]?.contains(key) != true
+        }
+        guard program == .agy, case .screenDialog = key else { return false }
+        return answeredRexKeys[Self.preSessionRexScope]?.contains(key) != true
     }
 
     private func stillAnswersRex(_ card: BlockedCard) -> Bool {
-        !Task.isCancelled && (checksCmuxClaude || activity != .unknown) && actingRexCard == card
+        let allowsUnknown = checksCmuxClaude
+            || (program == .agy && (card.dialog.kind == .agyWorkspaceTrust || awaitingSession))
+        return !Task.isCancelled && (allowsUnknown || activity != .unknown) && actingRexCard == card
             && (!checksCmuxClaude || (isVisible && !isSuspended && cmuxConnected && readsScreen))
-            && card.conversationGeneration == inputConversationGeneration
+            && (card.conversationGeneration == nil || card.conversationGeneration == inputConversationGeneration)
             && canAnswerRex(Self.rexKey(of: card), in: actingSessionCheck)
     }
 
     private func holdAnsweredRexCall() {
-        guard delivery?.request.card == nil, let card = actingRexCard, let key = Self.rexKey(of: card), let session = actingSessionCheck else { return }
-        answeredRexKeys[session.sessionID, default: []].insert(key)
+        guard delivery?.request.card == nil, let card = actingRexCard, let key = Self.rexKey(of: card) else { return }
+        let scope: String
+        if let session = actingSessionCheck {
+            scope = session.sessionID
+        } else if program == .agy, case .screenDialog = key {
+            scope = Self.preSessionRexScope
+        } else {
+            return
+        }
+        answeredRexKeys[scope, default: []].insert(key)
         visibleClaudeRun = nil
     }
 
@@ -1931,6 +1995,12 @@ final class BlockedCardStore {
         progress = .ready
         unconfirmedFingerprint = nil
         quietSince = clock.now()
+        if let card = actingRexCard, let key = Self.rexKey(of: card), key.isScreenDialog,
+            confirmed.result.fingerprint?.matches(fingerprint) != true
+        {
+            let scope = actingSessionCheck?.sessionID ?? Self.preSessionRexScope
+            answeredRexKeys[scope]?.remove(key)
+        }
         if case .card(let card) = content, card.dialog.fingerprint.matches(fingerprint),
             Self.answersOneCall.contains(card.dialog.kind), let id = card.request?.callID
         {
@@ -2134,8 +2204,11 @@ final class BlockedCardStore {
         if delivery != nil || transcriptClosed != nil { return observation }
         guard readsIdleTrust || readsUnknownTrust || readsWorkingTrust else { return observation }
         switch observation.result.dialog?.kind {
-        case .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust: return observation
-        default: return observation.withoutDialog
+        case .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
+             .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion:
+            return observation
+        default:
+            return observation.withoutDialog
         }
     }
 
@@ -2205,8 +2278,12 @@ final class BlockedCardStore {
         let fingerprint = observation.result.fingerprint
         let request = observation.result.dialog.flatMap(matchingRequest)
         let recordEnd = observation.result.dialog.flatMap { unrecordedRexEnd(for: $0, on: observation.screen) }
-        let cmuxRead = checksCmuxClaude ? observation.screen.cmuxDialogRead : nil
-        let rexKey = Self.rexKey(request: request, recordEnd: recordEnd, screenDialog: cmuxRead == nil ? nil : fingerprint)
+        let cmuxRead = (checksCmuxClaude || program == .agy) ? observation.screen.cmuxDialogRead : nil
+        let allowsAgyScreenDialog = program == .agy && observation.screen.cmuxDialogRead?.showsLiveRows != false
+        let rexKey = Self.rexKey(
+            program: program, request: request, recordEnd: recordEnd,
+            screenDialog: (cmuxRead != nil || allowsAgyScreenDialog) ? fingerprint : nil,
+            allowsScreenDialogFallback: allowsAgyScreenDialog)
         let changedCall = readRexRequests != nil && displayedRexKey != rexKey
         if changedCall {
             displayedRexKey = rexKey

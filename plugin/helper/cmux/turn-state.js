@@ -48,6 +48,8 @@ export class CmuxTurnState {
   asked = 0;
   /** The episode a dialog the Agent reported belongs to. */
   dialog = 0;
+  /** Stable fingerprint/key of the currently confirmed Antigravity prompt, or null. */
+  agyPromptKey = null;
   /** Stuck antigravity "working" cleared without synthesizing a finished turn. */
   #settledIdle = false;
 
@@ -69,17 +71,86 @@ export class CmuxTurnState {
     else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt);
     if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
     if (sample.kind === "agy") this.#noteAgyState(sample, since);
-    if (notice === null && !held && !(sample.entry?.lifecycle === "needsInput" && sample.entry?.hookEvent !== "Stop")) {
+    if (notice === null && !held) {
       this.#noteCleared();
     }
     if (this.phase === "done" && (watched || isReadNotice(notice))) this.seen = this.turn;
   }
 
   #noteAgyState(sample, since) {
-    const { entry, programState, programAt = 0, strongAt = 0, weakAt = 0 } = sample;
+    const {
+      entry,
+      programState,
+      programAt = 0,
+      strongAt = 0,
+      weakAt = 0,
+      agyPrompt = null,
+      agyScreenClearedAt = 0,
+      notice = null,
+    } = sample;
     const entryAt = entry?.updatedAt ?? 0;
     const entryStatus = entry ? statusOfEntry(entry) : "unknown";
-    if (entryStatus === "blocked" && entryAt > this.since) {
+
+    if (agyPrompt !== null) {
+      const promptAt = agyPrompt.at > 0 ? agyPrompt.at : Date.now();
+      if (this.phase !== "blocked") {
+        if (this.agyPromptKey === agyPrompt.key) {
+          // Same still-open prompt reclaimed after a transient working signal.
+          this.phase = "blocked";
+          this.#settledIdle = false;
+        } else {
+          this.enterAttention("blocked");
+          this.agyPromptKey = agyPrompt.key;
+          if (promptAt <= since) this.predating = this.#attentionKey;
+        }
+        this.since = Math.max(this.since, promptAt);
+      } else if (this.agyPromptKey !== null && agyPrompt.key !== this.agyPromptKey) {
+        // Distinct back-to-back prompt while already blocked: open a new episode.
+        this.episode += 1;
+        this.agyPromptKey = agyPrompt.key;
+        this.since = Math.max(this.since, promptAt);
+        if (promptAt <= since) this.predating = this.#attentionKey;
+      } else if (this.agyPromptKey === null) {
+        this.agyPromptKey = agyPrompt.key;
+        this.since = Math.max(this.since, promptAt);
+      }
+      return;
+    }
+
+    if (this.agyPromptKey !== null) {
+      this.agyPromptKey = null;
+      if (this.phase === "blocked") {
+        // Confirmed prompt cleared (GENERIC landed or screen cleared): exit blocked
+        // even when a stale cmux noticeId remains.
+        this.phase = entryStatus === "working" ? "working" : null;
+        this.since = Math.max(this.since, agyScreenClearedAt, entryAt, notice?.createdAt ?? 0);
+      }
+    }
+
+    if (
+      this.phase === "blocked" &&
+      agyScreenClearedAt > Math.max(this.since, notice?.createdAt ?? 0, entryAt)
+    ) {
+      this.phase = entryStatus === "working" ? "working" : null;
+      this.since = Math.max(this.since, agyScreenClearedAt);
+      return;
+    }
+
+    if (isDialog(programState) && programAt > this.since) {
+      if (this.phase === "blocked" && this.dialog === this.episode) this.episode += 1;
+      else this.enterAttention("blocked");
+      this.dialog = this.episode;
+      this.since = programAt;
+      if (programAt <= since) this.predating = this.#attentionKey;
+      return;
+    }
+    if (this.phase === "blocked" && this.dialog === this.episode && !isDialog(programState) && programAt > this.since) {
+      this.phase = programState === "working" ? "working" : null;
+      this.since = programAt;
+      return;
+    }
+
+    if (entryStatus === "blocked" && entryAt > this.since && agyScreenClearedAt <= entryAt) {
       if (this.phase !== "blocked") {
         this.enterAttention("blocked");
         this.since = Math.max(this.since, entryAt);
@@ -205,6 +276,7 @@ export class CmuxTurnState {
     if (this.phase === phase) return;
     this.phase = phase;
     this.#settledIdle = false;
+    if (phase !== "blocked") this.agyPromptKey = null;
     this.episode += 1;
   }
 
@@ -212,6 +284,7 @@ export class CmuxTurnState {
     if (this.phase === "done" && at - this.since < SAME_TURN_MS) return;
     this.phase = "done";
     this.#settledIdle = false;
+    this.agyPromptKey = null;
     this.turn += 1;
   }
 
@@ -246,8 +319,8 @@ export class CmuxTurnState {
   }
 
   toJSON() {
-    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog } = this;
-    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog };
+    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog, agyPromptKey } = this;
+    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog, agyPromptKey };
   }
 
   static restore(value) {
@@ -256,7 +329,7 @@ export class CmuxTurnState {
     for (const field of ["since", "turn", "seen", "episode", "passedOver", "asked", "dialog"]) {
       state[field] = wholeNumber(value?.[field]);
     }
-    for (const field of ["announced", "predating", "noticeId"]) state[field] = textOrNull(value?.[field]);
+    for (const field of ["announced", "predating", "noticeId", "agyPromptKey"]) state[field] = textOrNull(value?.[field]);
     return state;
   }
 }
@@ -269,6 +342,8 @@ export function cmuxDecisionSignature(pane, turns) {
     pane.notice?.read ?? null,
     pane.programState,
     pane.programAt,
+    pane.agyPrompt?.key ?? null,
+    pane.entry?.lifecycle ?? null,
     turns.noticeId,
     turns.phase,
     turns.episode,

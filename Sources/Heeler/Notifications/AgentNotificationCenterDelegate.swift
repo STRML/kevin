@@ -1,6 +1,8 @@
 import Foundation
 import QuartzCore
+import UIKit
 import UserNotifications
+import os
 
 /// Thin UNUserNotificationCenter delegate (#74). Every decision is pure and
 /// unit-tested — `AgentNotificationRouting` resolves the push,
@@ -17,17 +19,27 @@ import UserNotifications
 final class AgentNotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate,
     @unchecked Sendable
 {
+    typealias PermissionActionHandler =
+        @MainActor @Sendable (AgentNotificationPermissionAction, AgentNotificationTarget) async -> Void
+
     private let directory: AgentSceneDirectory
     private let loadKeys: @Sendable () -> [NotificationKeyRecord]
+    private let permissionActionHandler: OSAllocatedUnfairLock<PermissionActionHandler?>
 
     init(
         directory: AgentSceneDirectory,
         loadKeys: @escaping @Sendable () -> [NotificationKeyRecord] = {
             (try? NotificationKeyStore.appShared.allRecords()) ?? []
-        }
+        },
+        handlePermissionAction: PermissionActionHandler? = nil
     ) {
         self.directory = directory
         self.loadKeys = loadKeys
+        self.permissionActionHandler = OSAllocatedUnfairLock(initialState: handlePermissionAction)
+    }
+
+    func setPermissionActionHandler(_ handler: PermissionActionHandler?) {
+        permissionActionHandler.withLock { $0 = handler }
     }
 
     /// Foreground pushes never present (#77): while the app is foregrounded
@@ -45,26 +57,43 @@ final class AgentNotificationCenterDelegate: NSObject, UNUserNotificationCenterD
     }
 
     /// A tap (the default action) deep-links to the Agent's Attach through
-    /// the single-window rule; explicit dismissal routes nowhere.
+    /// the single-window rule; lock-screen permission actions run verified
+    /// live-screen approval or denial; explicit dismissal routes nowhere.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let tappedAt = CACurrentMediaTime()
-        let isDefaultTap = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-        let target: AgentNotificationTarget? =
-            isDefaultTap
-            ? AgentNotificationRouting.target(
-                userInfo: response.notification.request.content.userInfo, keys: loadKeys())
-            : nil
+        let route = AgentNotificationRouting.route(
+            actionIdentifier: response.actionIdentifier,
+            userInfo: response.notification.request.content.userInfo,
+            keys: loadKeys())
         let complete = UncheckedSendable(completionHandler)
-        Task { @MainActor [directory] in
-            if isDefaultTap {
-                if let target { ChatOpenTrace.tap(target.agentID, at: tappedAt) }
-                directory.open(target)
-            }
+        Task { @MainActor [self] in
+            await dispatch(route: route, tappedAt: tappedAt)
             complete.value()
+        }
+    }
+
+    /// Dispatches a resolved notification response on the main actor.
+    @MainActor
+    func dispatch(
+        route: AgentNotificationRouting.ResponseRoute,
+        tappedAt: CFTimeInterval = CACurrentMediaTime()
+    ) async {
+        switch route {
+        case .open(let target):
+            if let target { ChatOpenTrace.tap(target.agentID, at: tappedAt) }
+            directory.open(target)
+        case .permission(let action, let target):
+            if let handler = permissionActionHandler.withLock({ $0 }) {
+                await handler(action, target)
+            } else if let appModel = (UIApplication.shared.delegate as? PushRegistrationDelegate)?.appModel {
+                _ = await appModel.handleNotificationPermissionAction(action, target: target)
+            }
+        case .ignore:
+            break
         }
     }
 }

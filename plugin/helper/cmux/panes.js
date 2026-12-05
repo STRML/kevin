@@ -10,6 +10,8 @@ import { UNCONFIRMED_DIALOG, isDialog } from "./signals.js";
 const VERSION = 1;
 const VERDICT_LIFE_MS = 60_000;
 const ACTIVITY_FIELDS = { strong: "strongAt", weak: "weakAt", request: "requestAt" };
+// Only explicit session-switch hooks may replace an active Antigravity parent session on the same PID.
+const AGY_SESSION_SWITCH_HOOKS = new Set(["SessionStart", "UserPromptSubmit"]);
 
 const emptyPane = () => ({
   kind: null,
@@ -107,7 +109,7 @@ export class PaneBook {
   }
 
   /** Learns from one signal, and nothing if cmux is replaced while its process is read. */
-  async note({ surface, kind, pid, lastingProcess, activity, programState, session, at }) {
+  async note({ surface, kind, pid, lastingProcess, activity, programState, session, hookEvent = null, seededSession = null, at }) {
     const { boot } = this.#book;
     const pane = { ...this.paneFor(surface) };
     let judgedPid = null;
@@ -129,7 +131,25 @@ export class PaneBook {
         Object.assign(pane, { pid: null, excluded: false, unsure: false });
       }
     }
-    pane.kind = kind ?? pane.kind;
+    const effectiveKind = kind ?? pane.kind;
+    const incomingPid = judgedPid ?? pid;
+    const activeSession = pane.session ?? (seededSession?.kind === "agy" ? { id: seededSession.id } : null);
+    const activePid = pane.sessionPid ?? pane.pid ?? (seededSession?.kind === "agy" ? seededSession.pid : null);
+    if (
+      effectiveKind === "agy" &&
+      typeof hookEvent === "string" &&
+      !AGY_SESSION_SWITCH_HOOKS.has(hookEvent) &&
+      session !== null &&
+      session !== undefined &&
+      activeSession !== null &&
+      session.id !== activeSession.id &&
+      incomingPid !== null &&
+      activePid !== null &&
+      incomingPid === activePid
+    ) {
+      return;
+    }
+    pane.kind = effectiveKind;
     if (session !== null && session !== undefined) {
       pane.session = session;
       pane.sessionPid = pid === null ? null : (judgedPid ?? pid);

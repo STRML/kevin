@@ -631,7 +631,7 @@ final class RexConsoleProjection: ConsoleHostProjection {
               let address = RexPaneAddress(paneID: paneID), let details = listedDetails(at: address),
               RexAgentRule.agentKind(in: details) == ChatProgram.agy.rawValue else { return nil }
         switch RexAgentRule.status(of: details, heldBy: ChatProgram.agy.rawValue) {
-        case .idle, .done, .working: return details.processID
+        case .idle, .done, .working, .blocked: return details.processID
         default: return nil
         }
     }

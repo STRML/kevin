@@ -944,6 +944,27 @@ struct DialogActionPlannerTests {
         #expect(
             try DialogActionPlanner.plan(number: 1, for: codex, program: .codex)
                 == DialogActionPlan(steps: [.keys(["1"])], confirmation: .fingerprintChangeOrUnblocked))
+
+        let agy = try #require(
+            AgyDialogParser.parse(
+                ScreenFixture.synthetic([
+                    "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mSubagent\(SGR.reset)",
+                    "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 62) + SGR.reset,
+                    "",
+                    "\(SGR.bold)Allow this subagent to start?\(SGR.reset)",
+                    "\(SGR.reset)\u{1B}[38;5;12m> 1. Yes\(SGR.reset)",
+                    "  2. No",
+                    "",
+                    "  \(SGR.bold)\u{1B}[38;5;12m↑/↓\(SGR.reset)\u{1B}[38;5;8m Navigate\(SGR.reset)",
+                    "\(SGR.reset)\u{1B}[38;5;8mesc to cancel\(SGR.reset)",
+                ])
+            ).excerpt)
+        #expect(
+            try DialogActionPlanner.plan(number: 1, for: agy, program: .agy)
+                == DialogActionPlan(steps: [.keys(["1"])], confirmation: .fingerprintChange))
+        #expect(throws: DialogPlanError.noSuchOption(3)) {
+            try DialogActionPlanner.plan(number: 3, for: agy, program: .agy)
+        }
     }
 
     @Test("Field text is one trimmed line without control characters")
