@@ -140,6 +140,8 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_NAME: Kevin
+        PRODUCT_MODULE_NAME: Heeler
         PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin
         # Home-screen name. The App Store Connect record may carry a longer name.
         INFOPLIST_KEY_CFBundleDisplayName: Kevin
@@ -375,6 +377,7 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Kevin.app/Kevin"
     dependencies:
       - target: Heeler
       - package: HeelerSSH
@@ -412,6 +415,7 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.live-tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Kevin.app/Kevin"
     dependencies:
       - target: Heeler
       - package: HeelerSSH

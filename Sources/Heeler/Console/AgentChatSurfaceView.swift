@@ -632,8 +632,6 @@ struct AgentChatSurfaceView: View {
                 }
                 .padding(.top, headerObstruction + bannerHeight)
             }
-            ChatScrollEdgeEffect(height: topInset + 10, solid: topInset)
-                .padding(.top, -topInset)
             banners
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
                 .padding(.top, headerObstruction)
@@ -2600,35 +2598,6 @@ private struct ChatBottomFade: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-/// The list's soft edge under the chrome over its top: rows passing beneath
-/// the status bar or the header's controls soften behind a thin material
-/// rather than vanish. At full strength for `solid` from the screen's top,
-/// then fading out across the rest of `height`.
-private struct ChatScrollEdgeEffect: View {
-    let height: CGFloat
-    let solid: CGFloat
-    /// How much of the material shows at full strength: rows stay visible
-    /// through it, softened rather than hidden.
-    var strength: Double = 0.6
-
-    var body: some View {
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(strength), location: 0),
-                        .init(color: .black.opacity(strength), location: height > 0 ? min(1, max(0, solid / height)) : 1),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            }
-            .frame(height: height)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 }
 

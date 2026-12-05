@@ -4,7 +4,7 @@
 # Each bundle signs with Sources/<executable>/<executable>.entitlements plus the keys Xcode adds when it signs:
 # application-identifier, com.apple.developer.team-identifier and get-task-allow. A bundle without that file stops the run.
 set -e
-TREE="${1:?tree}"; APP="${2:?archive}/Products/Applications/Heeler.app"
+TREE="${1:?tree}"; APP="${2:?archive}/Products/Applications/Kevin.app"
 TEAM=$(sed -n 's/.*DEVELOPMENT_TEAM: *\([A-Z0-9]*\).*/\1/p' "$TREE/project.yml" | head -1)
 [ -n "$TEAM" ] || { echo "no DEVELOPMENT_TEAM in project.yml"; exit 1; }
 ID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -1)
@@ -16,6 +16,7 @@ entitlements() {
   exe=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$bundle/Info.plist")
   bid=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$bundle/Info.plist")
   src="$TREE/Sources/$exe/$exe.entitlements"
+  [ -f "$src" ] || [ "$exe" != "Kevin" ] || src="$TREE/Sources/Heeler/Heeler.entitlements"
   [ -f "$src" ] || { echo "MISSING entitlements for $exe: $src" >&2; exit 1; }
   cp "$src" "$E/$exe.plist"
   put "$E/$exe.plist" application-identifier string "$TEAM.$bid"

@@ -537,6 +537,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     override func loadView() {
         collectionView.backgroundColor = .clear
         collectionView.contentInsetAdjustmentBehavior = .never
+        if #available(iOS 26, *) {
+            collectionView.topEdgeEffect.isHidden = true
+            collectionView.bottomEdgeEffect.isHidden = true
+            collectionView.leftEdgeEffect.isHidden = true
+            collectionView.rightEdgeEffect.isHidden = true
+        }
         collectionView.contentInset = Self.contentInsets
         collectionView.alwaysBounceVertical = true
         collectionView.allowsSelection = false
@@ -1426,9 +1432,27 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             view.contentSize.height + view.adjustedContentInset.bottom - bottomControlReserve - view.bounds.height)
     }
 
+    private var reserveChangesInTurn = 0
+    private var reserveResetScheduled = false
+    private static let maxReserveChangesPerTurn = 2
+
+    private func canMutateControlReserveInTurn() -> Bool {
+        guard reserveChangesInTurn < Self.maxReserveChangesPerTurn else { return false }
+        reserveChangesInTurn += 1
+        if !reserveResetScheduled {
+            reserveResetScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.reserveChangesInTurn = 0
+                self.reserveResetScheduled = false
+            }
+        }
+        return true
+    }
+
     private func reserveCollapseControlRoom() {
         let reserve = reportedCanCollapse ? collapseControlClearance : 0
-        guard collapseControlReserve != reserve else { return }
+        guard collapseControlReserve != reserve, canMutateControlReserveInTurn() else { return }
         collapseControlReserve = reserve
         applyBottomInset()
         invalidateShortContentLayoutIfNeeded()
@@ -1438,7 +1462,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     @discardableResult
     private func reserveJumpControlRoom() -> Bool {
         let reserve = offersPreviousMessageAtEnd ? jumpControlClearance : 0
-        guard jumpControlReserve != reserve else { return false }
+        guard jumpControlReserve != reserve, canMutateControlReserveInTurn() else { return false }
         jumpControlReserve = reserve
         applyBottomInset()
         invalidateShortContentLayoutIfNeeded()
@@ -1447,11 +1471,16 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     }
 
     private func applyBottomInset() {
-        collectionView.contentInset.bottom = Self.contentInsets.bottom + bottomObstruction + bottomControlReserve
-        collectionView.verticalScrollIndicatorInsets.bottom = bottomObstruction
+        let targetBottom = Self.contentInsets.bottom + bottomObstruction + bottomControlReserve
+        if abs(collectionView.contentInset.bottom - targetBottom) > 0.25 {
+            collectionView.contentInset.bottom = targetBottom
+        }
+        if abs(collectionView.verticalScrollIndicatorInsets.bottom - bottomObstruction) > 0.25 {
+            collectionView.verticalScrollIndicatorInsets.bottom = bottomObstruction
+        }
         // Room given back leaves no blank space past the end at rest.
         if !collectionView.isTracking, !collectionView.isDecelerating, !latch.isUserScrolling,
-            collectionView.contentOffset.y > collectionView.maxOffsetY
+            collectionView.contentOffset.y > collectionView.maxOffsetY + 0.25
         {
             collectionView.contentOffset.y = collectionView.maxOffsetY
         }
@@ -2631,6 +2660,13 @@ final class ChatCollectionView: UICollectionView {
     var prepareInitialPinIfNeeded: () -> Void = {}
     var shouldPin: () -> Bool = { false }
 
+    /// Maximum synchronous pin-to-end adjustments allowed within one runloop
+    /// turn so oscillating cell measurements or inset updates can never trap
+    /// Core Animation's layout commit in a watchdog loop.
+    static let maxPinPassesPerTurn = 4
+    private var pinPassCountInTurn = 0
+    private var pinResetScheduled = false
+
     var minOffsetY: CGFloat { -adjustedContentInset.top }
 
     var maxOffsetY: CGFloat {
@@ -2642,9 +2678,24 @@ final class ChatCollectionView: UICollectionView {
         super.layoutSubviews()
         guard shouldPin() else { return }
         let end = maxOffsetY
-        if abs(contentOffset.y - end) > 0.25 {
-            contentOffset.y = end
+        guard abs(contentOffset.y - end) > 0.25 else { return }
+        guard pinPassCountInTurn < Self.maxPinPassesPerTurn else { return }
+        pinPassCountInTurn += 1
+        if !pinResetScheduled {
+            pinResetScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pinPassCountInTurn = 0
+                self.pinResetScheduled = false
+                if self.shouldPin() {
+                    let settledEnd = self.maxOffsetY
+                    if abs(self.contentOffset.y - settledEnd) > 0.25 {
+                        self.contentOffset.y = settledEnd
+                    }
+                }
+            }
         }
+        contentOffset.y = end
     }
 }
 

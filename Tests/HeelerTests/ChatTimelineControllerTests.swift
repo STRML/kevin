@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -389,6 +390,30 @@ struct ChatTimelineControllerPlanTests {
             reduceMotion: true)
         #expect(reducedMotion?.pinsToNewMinOffset == true)
         #expect(reducedMotion?.animates == false)
+    }
+
+    @MainActor @Test func collectionViewPinBreakerStopsOscillatingLayoutPasses() async {
+        let layout = UICollectionViewFlowLayout()
+        let view = ChatCollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), collectionViewLayout: layout)
+        view.contentSize = CGSize(width: 390, height: 1_200)
+        view.shouldPin = { true }
+
+        // Simulate a pathological loop where every layout pass shifts contentSize.
+        var offsetWrites = 0
+        for step in 1...12 {
+            let before = view.contentOffset.y
+            view.contentSize = CGSize(width: 390, height: 1_200 + CGFloat(step * 40))
+            view.layoutSubviews()
+            if abs(view.contentOffset.y - before) > 0.25 {
+                offsetWrites += 1
+            }
+        }
+        #expect(offsetWrites == ChatCollectionView.maxPinPassesPerTurn)
+
+        // Next runloop turn resets the guard and settles cleanly at the final end.
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(abs(view.contentOffset.y - view.maxOffsetY) <= 0.25)
     }
 }
 

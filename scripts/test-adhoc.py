@@ -89,7 +89,7 @@ class AdHocTests(unittest.TestCase):
     def test_missing_profile_rejects_package(self):
         self.ipa.parent.mkdir()
         with zipfile.ZipFile(self.ipa, "w") as archive:
-            archive.writestr("Payload/Heeler.app/Info.plist", plistlib.dumps({
+            archive.writestr("Payload/Kevin.app/Info.plist", plistlib.dumps({
                 "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1"}))
         with self.assertRaises(KeyError):
             adhoc.inspect_ipa(self.ipa)

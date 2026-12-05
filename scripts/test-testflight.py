@@ -297,7 +297,7 @@ print(items[args[4]])
         (archive / "signing.p12").write_bytes(b"not for publication")
         with zipfile.ZipFile(ipa, "w") as package:
             for index, name in enumerate(("Heeler", "NotificationService", "HeelerWidgets"), 1):
-                bundle = "Payload/Heeler.app" + (f"/PlugIns/{name}.appex" if index > 1 else "")
+                bundle = "Payload/Kevin.app" + (f"/PlugIns/{name}.appex" if index > 1 else "")
                 info = plistlib.dumps({"CFBundleExecutable": name})
                 package.writestr(f"{bundle}/Info.plist", info)
                 identity = f"UUID: 00000000-0000-0000-0000-{index + uuid_offset:012d} (arm64) fixture"

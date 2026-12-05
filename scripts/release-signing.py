@@ -63,19 +63,19 @@ class Target:
 
 
 TARGETS = (
-    Target("Heeler", "com.samuelreed.kevin", "PROFILE_APP_BASE64", "Heeler.app", True),
+    Target("Heeler", "com.samuelreed.kevin", "PROFILE_APP_BASE64", "Kevin.app", True),
     Target(
         "HeelerNotificationService",
         "com.samuelreed.kevin.NotificationService",
         "PROFILE_NOTIFICATION_SERVICE_BASE64",
-        "Heeler.app/PlugIns/HeelerNotificationService.appex",
+        "Kevin.app/PlugIns/HeelerNotificationService.appex",
         False,
     ),
     Target(
         "HeelerWidgets",
         "com.samuelreed.kevin.Widgets",
         "PROFILE_WIDGETS_BASE64",
-        "Heeler.app/PlugIns/HeelerWidgets.appex",
+        "Kevin.app/PlugIns/HeelerWidgets.appex",
         False,
     ),
 )
@@ -271,7 +271,7 @@ def verify_ipa(ipa: Path, version: str, build: str) -> None:
         # ditto keeps the executable bits that codesign --verify needs.
         run("ditto", "-x", "-k", str(ipa), tmp)
         payload = Path(tmp) / "Payload"
-        run("codesign", "--verify", "--deep", "--strict", str(payload / "Heeler.app"))
+        run("codesign", "--verify", "--deep", "--strict", str(payload / "Kevin.app"))
         for target in TARGETS:
             bundle = payload / target.bundle_path
             if not bundle.is_dir():

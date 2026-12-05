@@ -82,7 +82,7 @@ def check_profile(target, profile: dict) -> tuple[set[str], dt.datetime]:
 
 def inspect_ipa(ipa: Path, udid: str = "") -> Package:
     with zipfile.ZipFile(ipa) as archive:
-        info = plistlib.loads(archive.read("Payload/Heeler.app/Info.plist"))
+        info = plistlib.loads(archive.read("Payload/Kevin.app/Info.plist"))
         version, build = info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")
         if not all(isinstance(value, str) and value for value in (version, build)):
             raise AdHocError("IPA has no version/build identity")

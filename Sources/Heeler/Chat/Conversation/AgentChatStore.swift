@@ -2999,18 +2999,19 @@ final class AgentChatStore {
         let remaining = deadline - ContinuousClock.now
         guard remaining > .zero else { return false }
         let id = UUID()
-        let timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: remaining)
-            if let continuation = self?.hostReconnectWaiters.removeValue(forKey: id) {
-                continuation.resume()
-            }
-        }
+        var timeoutTask: Task<Void, Never>?
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 if isHostConnected || Task.isCancelled {
                     continuation.resume()
                 } else {
                     hostReconnectWaiters[id] = continuation
+                    timeoutTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: remaining)
+                        if let pending = self?.hostReconnectWaiters.removeValue(forKey: id) {
+                            pending.resume()
+                        }
+                    }
                 }
             }
         } onCancel: {
@@ -3020,7 +3021,7 @@ final class AgentChatStore {
                 }
             }
         }
-        timeoutTask.cancel()
+        timeoutTask?.cancel()
         return isHostConnected
     }
 
