@@ -209,7 +209,7 @@ private struct OpensChanges: ViewModifier {
 /// The status line counts as a row showing its Agent while it is on screen,
 /// so an exit from Working rereads the totals it shows even with the Agents
 /// list off screen, as on iPhone.
-private struct AgentDetailChangesVisibility: ViewModifier {
+struct AgentDetailChangesVisibility: ViewModifier {
     let changes: AgentDetailChanges?
     @State private var shown: AgentDetailChanges?
 

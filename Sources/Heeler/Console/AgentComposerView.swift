@@ -260,6 +260,9 @@ struct AgentComposerView<InputReplacement: View>: View {
     var bottomBar: AgentBottomControlBarModel? = nil
     /// Optional lazy reader isolating bottom-bar state observation to `ComposerSwitcherSlot`.
     var bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)? = nil
+    /// Window bottom safe-area inset so the closed footer can occupy the upper
+    /// band of the home-indicator area without shrinking the conversation above.
+    var bottomSafeAreaInset: CGFloat = 0
     let keyboardHandoff: TerminalKeyboardHandoff
     /// False for the placeholder Agent detail builds before its retained
     /// terminal is prepared: that instance is torn down a moment later, and
@@ -343,10 +346,31 @@ struct AgentComposerView<InputReplacement: View>: View {
         AgentComposerKeyboardPresentation.toolsDockReleasesFocus
     }
 
+    private var hasBottomBar: Bool {
+        bottomBar != nil || bottomBarProvider != nil
+    }
+
+    private var hidesKeyboardButtonWhenClosed: Bool {
+        inputMode == .composer && hasBottomBar
+    }
+
+    private var showsTopStatusChrome: Bool {
+        guard density.showsStatus(typing: isKeyboardPresented, revealed: revealsStatus) else {
+            return false
+        }
+        // When the keyboard-closed footer beneath the bottom bar already shows
+        // status, branch/diff, and latency, avoid duplicating the top strip
+        // unless the user explicitly swiped up to reveal it.
+        if hidesKeyboardButtonWhenClosed, !isKeyboardPresented, !revealsStatus {
+            return false
+        }
+        return true
+    }
+
     var body: some View {
         let _ = PerfTrace.count("AgentComposerView.body")
         VStack(spacing: 0) {
-            if density.showsStatus(typing: isKeyboardPresented, revealed: revealsStatus) {
+            if showsTopStatusChrome {
                 statusChrome.padding(.horizontal, density.horizontalInset)
             }
             if let terminalKeys { terminalKeys() }
@@ -358,6 +382,12 @@ struct AgentComposerView<InputReplacement: View>: View {
             ComposerSwitcherSlot(
                 fallback: switcher, provider: switcherProvider,
                 bottomBarFallback: bottomBar, bottomBarProvider: bottomBarProvider,
+                hidesKeyboardButtonWhenClosed: hidesKeyboardButtonWhenClosed,
+                bottomSafeAreaInset: bottomSafeAreaInset,
+                chromeColorScheme: chromeColorScheme,
+                changes: changes,
+                hostTelemetry: hostTelemetry,
+                hostTelemetryProvider: hostTelemetryProvider,
                 isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
                 isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
                 isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
@@ -1042,6 +1072,7 @@ extension AgentComposerView where InputReplacement == EmptyView {
         switcherProvider: (@MainActor () -> TerminalAgentSwitcher)? = nil,
         bottomBar: AgentBottomControlBarModel? = nil,
         bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)? = nil,
+        bottomSafeAreaInset: CGFloat = 0,
         keyboardHandoff: TerminalKeyboardHandoff,
         inheritsKeyboardHandoff: Bool = true,
         keyboardHeight: CGFloat,
@@ -1081,6 +1112,7 @@ extension AgentComposerView where InputReplacement == EmptyView {
             switcherProvider: switcherProvider,
             bottomBar: bottomBar,
             bottomBarProvider: bottomBarProvider,
+            bottomSafeAreaInset: bottomSafeAreaInset,
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: keyboardHeight,
@@ -1140,6 +1172,12 @@ private struct ComposerSwitcherSlot: View {
     let provider: (@MainActor () -> TerminalAgentSwitcher)?
     let bottomBarFallback: AgentBottomControlBarModel?
     let bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)?
+    let hidesKeyboardButtonWhenClosed: Bool
+    let bottomSafeAreaInset: CGFloat
+    let chromeColorScheme: ColorScheme
+    let changes: AgentDetailChanges?
+    let hostTelemetry: HostTelemetryPresentation?
+    let hostTelemetryProvider: (@MainActor () -> HostTelemetryPresentation?)?
     let isInputFocused: Bool
     let keyboardHandoff: TerminalKeyboardHandoff
     let isKeyboardUp: Bool
@@ -1169,6 +1207,12 @@ private struct ComposerSwitcherSlot: View {
             switchKeyboard: switchKeyboard,
             modeControl: modeControl,
             bottomBar: bottomBarProvider?() ?? bottomBarFallback,
+            hidesKeyboardButtonWhenClosed: hidesKeyboardButtonWhenClosed,
+            bottomSafeAreaInset: bottomSafeAreaInset,
+            chromeColorScheme: chromeColorScheme,
+            changes: changes,
+            hostTelemetry: hostTelemetry,
+            hostTelemetryProvider: hostTelemetryProvider,
             minimumHeight: minimumHeight)
     }
 }

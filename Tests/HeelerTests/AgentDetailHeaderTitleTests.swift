@@ -876,4 +876,32 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentBottomControlBar.usageBadgeText(for: summary, mode: .full) == "5h 34% · 7d 61%")
         #expect(AgentBottomControlBar.usageDisplay(for: 620, summary: nil) == .hidden)
     }
+
+    @MainActor @Test func bottomControlBarInlineModelAndClosedFooterGeometry() {
+        let settings = AgentSessionSettings(model: "claude-opus-4-7", permissionMode: "default", effort: "high")
+        #expect(AgentBottomControlBar.inlineModelText(for: 319, settings: settings, connectionStatusTitle: nil) == nil)
+        #expect(AgentBottomControlBar.inlineModelText(for: 320, settings: settings, connectionStatusTitle: nil) == "Opus 4.7")
+        #expect(AgentBottomControlBar.inlineModelText(for: 399, settings: settings, connectionStatusTitle: nil) == "Opus 4.7")
+        #expect(AgentBottomControlBar.inlineModelText(for: 400, settings: settings, connectionStatusTitle: nil) == "Opus 4.7 · high")
+        #expect(AgentBottomControlBar.inlineModelText(for: 466, settings: settings, connectionStatusTitle: "Reconnecting…") == nil)
+
+        // Portrait safe area (34 pt): 40 pt bar + 22 pt footer - 18 pt overlap = 44 pt layout height (16 pt clearance).
+        #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 34) == 18)
+        #expect(AgentBottomClosedFooter.horizontalInset(bottomSafeArea: 34) == 22)
+        // Landscape safe area (21 pt): 9 pt overlap leaves 12 pt clearance.
+        #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 21) == 9)
+        #expect(AgentBottomClosedFooter.horizontalInset(bottomSafeArea: 21) == 22)
+        // Non-inset displays: no overlap and standard 12 pt side inset.
+        #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 0) == 0)
+        #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 12) == 0)
+        #expect(AgentBottomClosedFooter.horizontalInset(bottomSafeArea: 0) == 12)
+
+        let summary = AgentHeaderUsageSummary(
+            rows: [],
+            badgeText: "5h 34% · 7d 61%",
+            pressureLevel: .normal)
+        #expect(AgentBottomClosedFooter.usageText(for: summary, width: 320) == "5h 34%")
+        #expect(AgentBottomClosedFooter.usageText(for: summary, width: 360) == "5h 34% · 7d 61%")
+        #expect(AgentBottomClosedFooter.usageText(for: summary, width: 0) == "5h 34% · 7d 61%")
+    }
 }

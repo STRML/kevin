@@ -1209,6 +1209,15 @@ struct TerminalAgentSwitcherRow: View {
     /// When provided, replaces the horizontal scrolling agent chips with the
     /// unified bottom control bar (back, title menu, Next queue, usage, surface switch, More).
     var bottomBar: AgentBottomControlBarModel? = nil
+    /// Hides the trailing keyboard toggle while the keyboard is closed (for
+    /// Composer surfaces where tapping the Message input already opens it),
+    /// and reveals the quiet single-line metadata footer beneath the bar.
+    var hidesKeyboardButtonWhenClosed = false
+    var bottomSafeAreaInset: CGFloat = 0
+    var chromeColorScheme: ColorScheme = .dark
+    var changes: AgentDetailChanges? = nil
+    var hostTelemetry: HostTelemetryPresentation? = nil
+    var hostTelemetryProvider: (@MainActor () -> HostTelemetryPresentation?)? = nil
     var minimumHeight: CGFloat = 0
     var pullKeyboard: (() -> Void)?
     /// Matches `UIPasteControl`'s fixed glyph size in the row below. The
@@ -1220,6 +1229,7 @@ struct TerminalAgentSwitcherRow: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.agentSwitcherScroll) private var scroll
+    @State private var measuredBottomSafeArea: CGFloat = 0
 
     private var hairline: CGFloat { 1 / max(displayScale, 1) }
 
@@ -1228,23 +1238,69 @@ struct TerminalAgentSwitcherRow: View {
         return max(minimumHeight, TerminalAgentSwitcherBar.preferredHeight(for: traits))
     }
 
+    private var showsKeyboardToggleButton: Bool {
+        isKeyboardUp || !hidesKeyboardButtonWhenClosed
+    }
+
+    private var showsTrailingButtons: Bool {
+        modeControl != nil || (isKeyboardUp && switchKeyboard != nil) || showsKeyboardToggleButton
+    }
+
+    private var showsClosedFooter: Bool {
+        bottomBar != nil && !isKeyboardUp && hidesKeyboardButtonWhenClosed
+    }
+
+    private var mainRowHeight: CGFloat {
+        showsClosedFooter ? max(AgentBottomClosedFooter.barHeightWithFooter, rowHeight - 4) : rowHeight
+    }
+
+    private var effectiveBottomSafeArea: CGFloat {
+        max(bottomSafeAreaInset, measuredBottomSafeArea)
+    }
+
+    private var footerOverlap: CGFloat {
+        showsClosedFooter ? AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: effectiveBottomSafeArea) : 0
+    }
+
     private var trailingButtonWidth: CGFloat {
         bottomBar == nil ? 44 : 38
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if let bottomBar {
-                AgentBottomControlBar(model: bottomBar, switcher: switcher)
-            } else {
-                StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if let bottomBar {
+                    AgentBottomControlBar(
+                        model: bottomBar,
+                        switcher: switcher,
+                        hidesInlineUsage: showsClosedFooter && bottomBar.usageSummary != nil,
+                        trailingPadding: showsTrailingButtons ? 4 : 8)
+                } else {
+                    StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
+                }
+                if showsTrailingButtons {
+                    Rectangle()
+                        .fill(Color(uiColor: .separator))
+                        .frame(width: hairline, height: min(mainRowHeight - 16, max(20, mainRowHeight * 0.5)))
+                    keyboardButtons
+                }
             }
-            Rectangle()
-                .fill(Color(uiColor: .separator))
-                .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
-            keyboardButtons
+            .frame(height: mainRowHeight)
+            if showsClosedFooter, let bottomBar {
+                AgentBottomClosedFooter(
+                    model: bottomBar,
+                    changes: changes,
+                    hostTelemetry: hostTelemetry,
+                    hostTelemetryProvider: hostTelemetryProvider,
+                    chromeColorScheme: chromeColorScheme,
+                    bottomSafeArea: effectiveBottomSafeArea)
+                .frame(height: AgentBottomClosedFooter.height)
+            }
         }
-        .frame(height: rowHeight)
+        .padding(.bottom, -footerOverlap)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+            if abs(inset - measuredBottomSafeArea) > 0.5 { measuredBottomSafeArea = inset }
+        }
         .background(alignment: .top) {
             Rectangle()
                 .fill(Color(uiColor: .separator))
@@ -1267,16 +1323,20 @@ struct TerminalAgentSwitcherRow: View {
                     ? String(localized: "Show iOS keyboard") : String(localized: "Show tools keyboard"),
                 action: switchKeyboard)
         }
-        trailingIconButton(
-            systemImage: isKeyboardUp
-                ? "keyboard.chevron.compact.down" : "keyboard",
-            pointSize: Self.glyphPointSize,
-            horizontalOffset: bottomBar == nil ? -Self.groupedGlyphOffset : 0,
-            accessibilityLabel: isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"),
-            action: toggleKeyboard)
-        .accessibilityIdentifier("switcher.keyboard")
-        .modifier(KeyboardPull(action: pullKeyboard))
-        .padding(.trailing, bottomBar == nil ? 8 : 4)
+        if showsKeyboardToggleButton {
+            trailingIconButton(
+                systemImage: isKeyboardUp
+                    ? "keyboard.chevron.compact.down" : "keyboard",
+                pointSize: Self.glyphPointSize,
+                horizontalOffset: bottomBar == nil ? -Self.groupedGlyphOffset : 0,
+                accessibilityLabel: isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"),
+                action: toggleKeyboard)
+            .accessibilityIdentifier("switcher.keyboard")
+            .modifier(KeyboardPull(action: pullKeyboard))
+            .padding(.trailing, bottomBar == nil ? 8 : 4)
+        } else if modeControl != nil {
+            Color.clear.frame(width: 4, height: 1)
+        }
     }
 
     @ViewBuilder

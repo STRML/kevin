@@ -1366,23 +1366,21 @@ struct AgentTerminalView: View {
     private var inputChrome: some View {
         if isDirectInput, directToComposerHandoffID == nil {
             directInputChrome
+        } else if directToComposerHandoffID == nil {
+            composerChrome
         } else {
             ZStack(alignment: .bottom) {
                 composerChrome
-                    .opacity(directToComposerHandoffID == nil ? 1 : 0)
-                    .allowsHitTesting(directToComposerHandoffID == nil)
-                    .accessibilityElement(children: directToComposerHandoffID == nil ? .contain : .ignore)
-                    .accessibilityHidden(directToComposerHandoffID != nil)
-                if directToComposerHandoffID != nil {
-                    // Composer is mounted underneath so its UITextView can take
-                    // first responder, but the visible chrome keeps describing
-                    // the terminal that still owns hardware input until then.
-                    directInputChrome
-                }
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityHidden(true)
+                // Composer is mounted underneath so its UITextView can take
+                // first responder, but the visible chrome keeps describing
+                // the terminal that still owns hardware input until then.
+                directInputChrome
             }
-            .frame(
-                height: directToComposerHandoffID == nil ? nil : directInputChromeHeight,
-                alignment: .bottom)
+            .frame(height: directInputChromeHeight, alignment: .bottom)
             .clipped()
         }
     }
@@ -1462,6 +1460,7 @@ struct AgentTerminalView: View {
                 .chromeColorScheme(for: themeAppearance),
             switcher: agentSwitcher,
             bottomBarProvider: { bottomBarModel },
+            bottomSafeAreaInset: (sceneWindow?.window ?? mountedWindow.window)?.safeAreaInsets.bottom ?? 0,
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,

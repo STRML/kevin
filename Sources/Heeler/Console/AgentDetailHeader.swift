@@ -1990,6 +1990,8 @@ struct AgentBottomControlBarModel {
 struct AgentBottomControlBar: View {
     let model: AgentBottomControlBarModel
     let switcher: TerminalAgentSwitcher
+    var hidesInlineUsage = false
+    var trailingPadding: CGFloat = 4
 
     enum UsageDisplay: Equatable {
         case hidden
@@ -1999,10 +2001,26 @@ struct AgentBottomControlBar: View {
 
     static let controlHeight: CGFloat = 32
     static let compactNextWidthThreshold: CGFloat = 380
-    static let inlineModelWidthThreshold: CGFloat = 440
+    static let inlineModelWidthThreshold: CGFloat = 320
+    static let inlineEffortWidthThreshold: CGFloat = 400
     static let compactUsageWidthThreshold: CGFloat = 420
     static let fullUsageWidthThreshold: CGFloat = 520
     static let compactBackBadgeThreshold: CGFloat = 290
+
+    static func inlineModelText(
+        for width: CGFloat,
+        settings: AgentSessionSettings?,
+        connectionStatusTitle: String?
+    ) -> String? {
+        guard connectionStatusTitle == nil,
+              width >= inlineModelWidthThreshold,
+              let raw = settings?.model, !raw.isEmpty
+        else { return nil }
+        if width >= inlineEffortWidthThreshold, let line = settings?.modelLine {
+            return line
+        }
+        return AgentSessionSettings.modelTitle(raw)
+    }
 
     static func usageDisplay(for width: CGFloat, summary: AgentHeaderUsageSummary?) -> UsageDisplay {
         guard width >= compactUsageWidthThreshold,
@@ -2039,19 +2057,16 @@ struct AgentBottomControlBar: View {
         model.sessionControls.flatMap { $0.modelChoices.isEmpty ? nil : $0 }
     }
 
-    private var showsInlineModel: Bool {
-        barWidth >= Self.inlineModelWidthThreshold && model.connectionStatusTitle == nil
-    }
-
     private var inlineModelTitle: String? {
-        guard showsInlineModel,
-              let raw = model.sessionSettings?.model, !raw.isEmpty
-        else { return nil }
-        return AgentSessionSettings.modelTitle(raw)
+        Self.inlineModelText(
+            for: barWidth,
+            settings: model.sessionSettings,
+            connectionStatusTitle: model.connectionStatusTitle)
     }
 
     private var usageDisplayMode: UsageDisplay {
-        Self.usageDisplay(for: barWidth, summary: model.usageSummary)
+        guard !hidesInlineUsage else { return .hidden }
+        return Self.usageDisplay(for: barWidth, summary: model.usageSummary)
     }
 
     private var showsBackBadge: Bool {
@@ -2087,7 +2102,7 @@ struct AgentBottomControlBar: View {
             trailingActionCapsule
         }
         .padding(.leading, 8)
-        .padding(.trailing, 4)
+        .padding(.trailing, trailingPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if abs(width - barWidth) > 0.5 { barWidth = width }
@@ -2327,6 +2342,325 @@ struct AgentBottomControlBar: View {
         .menuIndicator(.hidden)
         .accessibilityLabel("More")
         .accessibilityIdentifier("agent.header.more")
+    }
+}
+
+/// Quiet single-line metadata strip rendered beneath `AgentBottomControlBar`
+/// while the keyboard is closed, occupying the upper band of the bottom safe
+/// area without shrinking the conversation viewport. Each segment is silently
+/// tappable (no pill borders or button chrome) with generous vertical hit slop.
+struct AgentBottomClosedFooter: View {
+    static let height: CGFloat = 22
+    static let barHeightWithFooter: CGFloat = 40
+    static let fullUsageWidthThreshold: CGFloat = 360
+    private static let touchSlop: CGFloat = 10
+
+    static func safeAreaOverlap(bottomSafeArea: CGFloat, footerHeight: CGFloat = height) -> CGFloat {
+        let clearance: CGFloat = bottomSafeArea >= 30 ? 16 : 12
+        guard bottomSafeArea > clearance else { return 0 }
+        return min(footerHeight, bottomSafeArea - clearance)
+    }
+
+    static func horizontalInset(bottomSafeArea: CGFloat) -> CGFloat {
+        bottomSafeArea >= 20 ? 22 : 12
+    }
+
+    static func usageText(for summary: AgentHeaderUsageSummary, width: CGFloat) -> String? {
+        guard let badge = summary.badgeText, !badge.isEmpty else { return nil }
+        if width == 0 || width >= fullUsageWidthThreshold {
+            return badge
+        }
+        return badge.split(separator: "·", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? badge
+    }
+
+    let model: AgentBottomControlBarModel
+    var changes: AgentDetailChanges? = nil
+    var hostTelemetry: HostTelemetryPresentation? = nil
+    var hostTelemetryProvider: (@MainActor () -> HostTelemetryPresentation?)? = nil
+    var chromeColorScheme: ColorScheme = .dark
+    var bottomSafeArea: CGFloat = 0
+
+    @Environment(\.showAgentStatusExplanation) private var showStatusExplanation
+    @State private var footerWidth: CGFloat = 0
+
+    private var details: [AgentDetailHeaderDetails.Line] {
+        AgentDetailHeaderDetails.lines(title: model.title, settings: model.sessionSettings)
+    }
+
+    private var controls: AgentSessionControls? {
+        model.sessionControls.flatMap { $0.modelChoices.isEmpty ? nil : $0 }
+    }
+
+    private var showsPermissionMode: Bool {
+        guard let session = model.sessionSettings else { return false }
+        return session.notablePermissionMode != nil || model.sessionControls?.setPermissionMode != nil
+    }
+
+    var body: some View {
+        let store = changes?.store
+        let showsGit = store.map {
+            TideGitItem(phase: $0.phase, timedOutKeepingContent: $0.timedOutKeepingContent) != nil
+        } ?? false
+        let showsTotals = store.map {
+            ChangesBadge(phase: $0.phase, timedOutKeepingContent: $0.timedOutKeepingContent) != nil
+        } ?? false
+        let showsChangesGroup = showsGit || showsTotals
+        let openChanges = showsChangesGroup ? changes?.open : nil
+        let showsStatus = model.status.displayTitle != nil || showStatusExplanation != nil
+        let usageText = model.usageSummary.flatMap { Self.usageText(for: $0, width: footerWidth) }
+
+        HStack(spacing: 0) {
+            if showsStatus {
+                statusItem
+                    .layoutPriority(2)
+            }
+            if showsPermissionMode, let session = model.sessionSettings {
+                if showsStatus { footerDivider }
+                AgentPermissionModeLabel(settings: session, controls: model.sessionControls)
+                    .layoutPriority(1)
+            }
+            if showsChangesGroup, let store {
+                if showsStatus || showsPermissionMode { footerDivider }
+                changesItem(store: store, open: openChanges)
+                    .layoutPriority(-1)
+            }
+            Spacer(minLength: 8)
+            if let summary = model.usageSummary, let usageText {
+                usageItem(summary: summary, text: usageText)
+                    .layoutPriority(1)
+            }
+            ClosedFooterTelemetrySlot(
+                fallback: hostTelemetry,
+                provider: hostTelemetryProvider,
+                showsLeadingDivider: usageText != nil,
+                chromeColorScheme: chromeColorScheme,
+                title: model.title,
+                onRefreshUsage: model.onRefreshUsage)
+        }
+        .padding(.horizontal, Self.horizontalInset(bottomSafeArea: bottomSafeArea))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, chromeColorScheme)
+        .modifier(AgentDetailChangesVisibility(changes: changes))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(width - footerWidth) > 0.5 { footerWidth = width }
+        }
+    }
+
+    private var footerDivider: some View {
+        Rectangle()
+            .fill(Color(uiColor: .separator).opacity(0.65))
+            .frame(width: 1, height: 9)
+            .padding(.horizontal, 6)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var statusItem: some View {
+        if let title = model.status.displayTitle {
+            let label = HStack(spacing: 4) {
+                Circle()
+                    .fill(Color(uiColor: model.status.inkUIColor))
+                    .frame(width: 6, height: 6)
+                    .overlay {
+                        if model.status == .working {
+                            Circle()
+                                .stroke(Color(uiColor: model.status.inkUIColor).opacity(0.32), lineWidth: 1.5)
+                                .frame(width: 9, height: 9)
+                        }
+                    }
+                    .frame(width: model.status == .working ? 9 : 6, height: 9)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: model.status.inkUIColor))
+                    .lineLimit(1)
+            }
+            .fixedSize()
+            .padding(.vertical, Self.touchSlop)
+            .contentShape(Rectangle())
+            .padding(.vertical, -Self.touchSlop)
+
+            if !details.isEmpty || controls != nil || model.surfaceSwitch != nil {
+                Menu {
+                    if !details.isEmpty {
+                        Section(model.title.title) {
+                            AgentDetailHeaderDetailItems(lines: details)
+                        }
+                    }
+                    if let controls {
+                        AgentHeaderModelMenu(
+                            controls: controls,
+                            settings: model.sessionSettings,
+                            isRecovering: model.connectionStatusTitle != nil)
+                    }
+                    if let surfaceSwitch = model.surfaceSwitch {
+                        Section {
+                            AgentDetailSurfaceButton(control: surfaceSwitch)
+                        }
+                    }
+                } label: {
+                    label
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .menuOrder(.fixed)
+                .accessibilityLabel("Agent status")
+                .accessibilityValue(title)
+                .accessibilityIdentifier("agent.footer.status")
+            } else {
+                label
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Agent status")
+                    .accessibilityValue(title)
+                    .accessibilityIdentifier("agent.footer.status")
+            }
+        } else if let showStatusExplanation {
+            Button(action: showStatusExplanation) {
+                HStack(spacing: 3) {
+                    Text("Unknown")
+                    Image(systemName: "info.circle")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.vertical, Self.touchSlop)
+                .contentShape(Rectangle())
+                .padding(.vertical, -Self.touchSlop)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Agent status")
+            .accessibilityValue("Unknown")
+            .accessibilityHint("Explains why")
+            .accessibilityIdentifier("agent.footer.status")
+        }
+    }
+
+    @ViewBuilder
+    private func changesItem(store: ChangesStore, open: (() -> Void)?) -> some View {
+        let content = HStack(spacing: 6) {
+            TideGitPrompt(store: store, font: .system(size: 11, weight: .medium))
+                .lineLimit(1)
+            ChangesRowTotals(
+                store: store,
+                font: .system(size: 11, weight: .semibold).monospacedDigit(),
+                identifier: "agent.footer.changes-totals")
+                .fixedSize()
+        }
+        .padding(.vertical, Self.touchSlop)
+        .contentShape(Rectangle())
+        .padding(.vertical, -Self.touchSlop)
+
+        if let open {
+            Button(action: open) {
+                content
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens Changes")
+            .accessibilityIdentifier("agent.footer.changes")
+        } else {
+            content
+                .accessibilityIdentifier("agent.footer.changes")
+        }
+    }
+
+    private func usageItem(summary: AgentHeaderUsageSummary, text: String) -> some View {
+        let tintColor: Color = switch summary.pressureLevel {
+        case .normal: model.palette.success
+        case .elevated: Color(uiColor: .systemOrange)
+        case .high: Color(uiColor: .systemRed)
+        }
+        let parts = text.split(separator: "·", maxSplits: 1).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return Menu {
+            AgentHeaderUsageMenuContent(summary: summary, onRefresh: model.onRefreshUsage)
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(tintColor)
+                    .frame(width: 5.5, height: 5.5)
+                    .accessibilityHidden(true)
+                if parts.count == 2 {
+                    Text(verbatim: parts[0])
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(summary.pressureLevel == .normal ? Color(uiColor: .label).opacity(0.84) : tintColor)
+                    Text(verbatim: "· \(parts[1])")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: text)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(summary.pressureLevel == .normal ? Color(uiColor: .label).opacity(0.84) : tintColor)
+                }
+            }
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.vertical, Self.touchSlop)
+            .contentShape(Rectangle())
+            .padding(.vertical, -Self.touchSlop)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Subscription usage")
+        .accessibilityValue(Text(verbatim: text))
+        .accessibilityIdentifier("agent.footer.usage")
+    }
+}
+
+/// Isolates Host latency reads so periodic telemetry ticks only redraw the
+/// trailing latency text in `AgentBottomClosedFooter`.
+private struct ClosedFooterTelemetrySlot: View {
+    let fallback: HostTelemetryPresentation?
+    let provider: (@MainActor () -> HostTelemetryPresentation?)?
+    let showsLeadingDivider: Bool
+    let chromeColorScheme: ColorScheme
+    let title: AgentDetailHeaderTitle
+    let onRefreshUsage: (@MainActor () -> Void)?
+
+    var body: some View {
+        if let telemetry = provider?() ?? fallback {
+            HStack(spacing: 0) {
+                if showsLeadingDivider {
+                    Rectangle()
+                        .fill(Color(uiColor: .separator).opacity(0.65))
+                        .frame(width: 1, height: 9)
+                        .padding(.horizontal, 6)
+                        .accessibilityHidden(true)
+                }
+                Menu {
+                    Section(title.connection ?? "Host Connection") {
+                        Button(action: {}) {
+                            Label(telemetry.accessibilityValue, systemImage: "network")
+                        }
+                        .disabled(true)
+                    }
+                    if let onRefreshUsage {
+                        Section {
+                            Button("Refresh Usage", systemImage: "arrow.clockwise", action: onRefreshUsage)
+                        }
+                    }
+                } label: {
+                    Text(verbatim: telemetry.title)
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(chromeColorScheme == .dark ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                        .padding(.vertical, -10)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityLabel(telemetry.accessibilityLabel)
+                .accessibilityValue(telemetry.accessibilityValue)
+                .accessibilityIdentifier("agent.footer.telemetry")
+            }
+        }
     }
 }
 

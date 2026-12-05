@@ -495,7 +495,7 @@ struct AgentChatSurfaceView: View {
                         keyboardInset, restingInset: composerKeyboardLayout.contentInset,
                         isEnabled: composerKeyboardPresentation != .tools)
             } else {
-                AgentBottomControlBar(model: bottomBarModel, switcher: agentSwitcher)
+                AgentBottomControlBar(model: bottomBarModel, switcher: agentSwitcher, trailingPadding: 8)
                     .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
                     .frame(maxWidth: .infinity)
                     .frame(height: AgentDisplayDensity.controlHeight)
@@ -1282,7 +1282,8 @@ struct AgentChatSurfaceView: View {
             focusRequest: chat?.blocked.composerFocusRequest ?? 0,
             keyboardDismissRequest: composerKeyboardDismissRequest,
             keyboardIsLeaving: keyboardIsLeaving,
-            hasSoftwareKeyboard: keyboardInset.height > 0)
+            hasSoftwareKeyboard: keyboardInset.height > 0,
+            bottomSafeAreaInset: windowBottomSafeArea)
     }
 
     private var composerStatus: AgentStatus {
@@ -1315,6 +1316,7 @@ struct AgentChatSurfaceView: View {
                 }),
             switcherProvider: { agentSwitcher },
             bottomBarProvider: { bottomBarModel },
+            bottomSafeAreaInset: windowBottomSafeArea,
             keyboardHandoff: keyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,
             hasSoftwareKeyboard: keyboardInset.height > 0,
@@ -2228,6 +2230,10 @@ struct AgentChatSurfaceView: View {
         (sceneWindow?.window ?? mountedWindow.window)?.safeAreaInsets.top ?? 0
     }
 
+    private var windowBottomSafeArea: CGFloat {
+        (sceneWindow?.window ?? mountedWindow.window)?.safeAreaInsets.bottom ?? 0
+    }
+
     private var topInset: CGFloat {
         max(statusBarInset, windowControlsHeight)
     }
@@ -2479,6 +2485,7 @@ private struct ComposerChromeKey: Equatable, Sendable {
     var keyboardDismissRequest: Int
     var keyboardIsLeaving: Bool
     var hasSoftwareKeyboard: Bool
+    var bottomSafeAreaInset: CGFloat
 }
 
 private struct ChatFloatingTimelineControlsOverlay: View {
