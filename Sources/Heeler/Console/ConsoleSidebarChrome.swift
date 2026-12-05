@@ -675,7 +675,7 @@ struct ConsoleTabsMenu<ExtraItems: View>: View {
     }
 }
 
-struct NavigationBarBand: Equatable {
+struct NavigationBarBand: Equatable, Sendable {
     var top: CGFloat = 0
     var bottom: CGFloat = 0
     /// Where the bar's controls on its leading side end, and where those on its
@@ -683,6 +683,73 @@ struct NavigationBarBand: Equatable {
     /// title the detail's header draws between them keeps to what is left.
     var leadingMaxX: CGFloat?
     var trailingMinX: CGFloat?
+
+    /// Resolves leading and trailing control boundaries inside a navigation bar
+    /// without assuming controls sit on opposite sides of `barFrame.midX`.
+    ///
+    /// On iPhone Duo portrait, system status chrome reserves the bar's right
+    /// side, pushing trailing toolbar buttons near or past `barFrame.midX`.
+    /// Clustering nearby controls and choosing the widest inter-cluster gap
+    /// keeps the title cleanly between the leading and trailing groups.
+    static func controlEdges(
+        barFrame: CGRect,
+        usableMaxX: CGFloat? = nil,
+        controlFrames: [CGRect]
+    ) -> (leadingMaxX: CGFloat?, trailingMinX: CGFloat?) {
+        guard barFrame.width > 0 else { return (nil, nil) }
+        let insetUsableMaxX: CGFloat? = {
+            guard let usableMaxX, usableMaxX < barFrame.maxX - 1, usableMaxX > barFrame.minX else { return nil }
+            return usableMaxX
+        }()
+        let rightBound = insetUsableMaxX ?? barFrame.maxX
+        let valid = controlFrames
+            .filter { frame in
+                frame.width >= 20 && frame.height > 0 && frame.width <= barFrame.width * 0.4
+                    && frame.maxX > barFrame.minX && frame.minX < barFrame.maxX
+            }
+            .sorted { $0.minX < $1.minX }
+
+        guard !valid.isEmpty else {
+            return (nil, insetUsableMaxX)
+        }
+
+        // Merge controls within the same bar button group (e.g. a shared glass
+        // capsule or adjacent leading buttons) into horizontal clusters.
+        let clusterGap: CGFloat = 24
+        var clusters: [(minX: CGFloat, maxX: CGFloat)] = []
+        for frame in valid {
+            if let last = clusters.last, frame.minX <= last.maxX + clusterGap {
+                clusters[clusters.count - 1].maxX = max(last.maxX, frame.maxX)
+            } else {
+                clusters.append((minX: frame.minX, maxX: frame.maxX))
+            }
+        }
+
+        if clusters.count == 1 {
+            let only = clusters[0]
+            let leftClear = max(0, only.minX - barFrame.minX)
+            let rightClear = max(0, rightBound - only.maxX)
+            if leftClear <= 64 && leftClear <= rightClear {
+                return (only.maxX, insetUsableMaxX)
+            }
+            let trailing = insetUsableMaxX.map { min(only.minX, $0) } ?? only.minX
+            return (nil, trailing)
+        }
+
+        var bestGapWidth: CGFloat = -1
+        var bestLeadingMaxX: CGFloat = clusters[0].maxX
+        var bestTrailingMinX: CGFloat = clusters[1].minX
+        for index in 0..<(clusters.count - 1) {
+            let gap = clusters[index + 1].minX - clusters[index].maxX
+            if gap > bestGapWidth {
+                bestGapWidth = gap
+                bestLeadingMaxX = clusters[index].maxX
+                bestTrailingMinX = clusters[index + 1].minX
+            }
+        }
+        let trailing = insetUsableMaxX.map { min(bestTrailingMinX, $0) } ?? bestTrailingMinX
+        return (bestLeadingMaxX, trailing)
+    }
 }
 
 struct NavigationBarTopReader: UIViewRepresentable {
@@ -694,13 +761,17 @@ struct NavigationBarTopReader: UIViewRepresentable {
 
     func updateUIView(_ view: ReaderView, context: Context) {
         view.onChange = onChange
-        view.report()
+        view.scheduleReport(settle: true)
     }
 
     final class ReaderView: UIView {
         var onChange: @MainActor (NavigationBarBand) -> Void
         private var reported: NavigationBarBand?
         private weak var measuredBar: UINavigationBar?
+        private var observedBarIDs: [ObjectIdentifier] = []
+        private var barObservations: [NSKeyValueObservation] = []
+        private var pendingAsyncReport = false
+        private var settleTask: Task<Void, Never>?
 
         init(onChange: @escaping @MainActor (NavigationBarBand) -> Void) {
             self.onChange = onChange
@@ -718,26 +789,91 @@ struct NavigationBarTopReader: UIViewRepresentable {
             super.didMoveToWindow()
             reported = nil
             measuredBar = nil
+            clearBarObservations()
+            settleTask?.cancel()
+            settleTask = nil
             if window != nil {
-                DispatchQueue.main.async { [weak self] in self?.report() }
+                scheduleReport(settle: true)
             }
         }
 
         override func safeAreaInsetsDidChange() {
             super.safeAreaInsetsDidChange()
             setNeedsLayout()
+            scheduleReport(settle: true)
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
             report()
+            scheduleReport(settle: false)
+        }
+
+        func scheduleReport(settle: Bool) {
+            report()
+            if !pendingAsyncReport {
+                pendingAsyncReport = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.pendingAsyncReport = false
+                    self.report()
+                }
+            }
+            if settle {
+                settleTask?.cancel()
+                settleTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled, let self, self.window != nil else { return }
+                    self.report()
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled, self.window != nil else { return }
+                    self.report()
+                }
+            }
+        }
+
+        private func clearBarObservations() {
+            barObservations.removeAll()
+            observedBarIDs.removeAll()
+        }
+
+        /// Observes the bar and its button-container subviews so bar button
+        /// insertions or Duo portrait toolbar shifts immediately re-report
+        /// without waiting for this background view to lay out again.
+        private func refreshBarObservations(for bar: UINavigationBar) {
+            var targets: [UIView] = [bar]
+            func collect(_ view: UIView, depth: Int) {
+                guard depth < 4 else { return }
+                for subview in view.subviews where !subview.isHidden && subview.alpha > 0.01 {
+                    targets.append(subview)
+                    if !(subview is UIControl) {
+                        collect(subview, depth: depth + 1)
+                    }
+                }
+            }
+            collect(bar, depth: 0)
+            let ids = targets.map(ObjectIdentifier.init)
+            guard ids != observedBarIDs else { return }
+            observedBarIDs = ids
+            barObservations = targets.flatMap { target -> [NSKeyValueObservation] in
+                [
+                    target.observe(\.frame, options: []) { [weak self] _, _ in
+                        Task { @MainActor [weak self] in self?.scheduleReport(settle: false) }
+                    },
+                    target.observe(\.center, options: []) { [weak self] _, _ in
+                        Task { @MainActor [weak self] in self?.scheduleReport(settle: false) }
+                    },
+                ]
+            }
         }
 
         func report() {
             guard let window, let bar = enclosingBar(in: window) else { return }
             measuredBar = bar
+            refreshBarObservations(for: bar)
             let frame = bar.convert(bar.bounds, to: window)
-            let edges = Self.controlEdges(in: bar)
+            let usableMaxX = Self.usableTrailingEdge(for: frame, in: window)
+            let edges = Self.controlEdges(in: bar, window: window, barFrame: frame, usableMaxX: usableMaxX)
             let band = NavigationBarBand(
                 top: frame.minY, bottom: frame.maxY, leadingMaxX: edges.leadingMaxX, trailingMinX: edges.trailingMinX)
             guard band != reported else { return }
@@ -748,31 +884,46 @@ struct NavigationBarTopReader: UIViewRepresentable {
             }
         }
 
-        /// The inner edges of the bar's buttons on each side of its middle. A
-        /// control's own subviews are its own, and a control wider than two
-        /// fifths of the bar is not a button.
-        private static func controlEdges(in bar: UINavigationBar) -> (leadingMaxX: CGFloat?, trailingMinX: CGFloat?) {
-            guard bar.window != nil else { return (nil, nil) }
-            let barFrame = bar.convert(bar.bounds, to: nil)
-            var leading: CGFloat?
-            var trailing: CGFloat?
+        /// On iOS 27.1 Duo displays, UIKit's top bar layout region reports the
+        /// trailing inset reserved for status items so the title never enters
+        /// that area even before trailing bar buttons finish laying out.
+        private static func usableTrailingEdge(for barFrame: CGRect, in window: UIWindow) -> CGFloat? {
+            #if compiler(>=6.4)
+            if #available(iOS 27.1, *) {
+                guard barFrame.maxX >= window.bounds.maxX - 2 else { return nil }
+                let region = UIView.LayoutRegion.bar(onEdge: UIRectEdge.top, extent: AgentDetailHeader.controlSize)
+                let usable = window.bounds.inset(by: window.edgeInsets(for: region))
+                guard usable.width > 0,
+                      usable.maxX < barFrame.maxX - 1,
+                      usable.maxX > barFrame.minX + AgentDetailHeader.controlSize
+                else { return nil }
+                return usable.maxX
+            }
+            #endif
+            return nil
+        }
+
+        private static func controlEdges(
+            in bar: UINavigationBar,
+            window: UIWindow,
+            barFrame: CGRect,
+            usableMaxX: CGFloat?
+        ) -> (leadingMaxX: CGFloat?, trailingMinX: CGFloat?) {
+            guard bar.window === window else { return (nil, nil) }
+            var controlFrames: [CGRect] = []
             func visit(_ view: UIView) {
                 for subview in view.subviews where !subview.isHidden && subview.alpha > 0.01 {
                     guard subview is UIControl else {
                         visit(subview)
                         continue
                     }
-                    let frame = subview.convert(subview.bounds, to: nil)
-                    guard frame.width >= 20, frame.height > 0, frame.width <= barFrame.width * 0.4 else { continue }
-                    if frame.midX < barFrame.midX {
-                        leading = max(leading ?? frame.maxX, frame.maxX)
-                    } else {
-                        trailing = min(trailing ?? frame.minX, frame.minX)
-                    }
+                    let frame = subview.convert(subview.bounds, to: window)
+                    controlFrames.append(frame)
                 }
             }
             visit(bar)
-            return (leading, trailing)
+            return NavigationBarBand.controlEdges(
+                barFrame: barFrame, usableMaxX: usableMaxX, controlFrames: controlFrames)
         }
 
         private func enclosingBar(in window: UIWindow) -> UINavigationBar? {

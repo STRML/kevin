@@ -204,7 +204,7 @@ struct AgentDetailHeader: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
             frame = $0
         }
-        .padding(.leading, trailingSafeInset)
+        .padding(.leading, controlPlacement == .horizontalToolbar ? 0 : trailingSafeInset)
         .foregroundStyle(palette.foreground)
     }
 
@@ -283,7 +283,7 @@ struct AgentDetailHeader: View {
             } else if controlPlacement == .floating, hasNextActionQueue {
                 ActionQueueNextPill(usesHeaderGlass: true)
             } else if showsTitle {
-                Color.clear.frame(width: barSlot(\.leading))
+                Color.clear.frame(width: barSlot(\.leading), height: Self.controlSize)
             }
         }
     }
@@ -378,6 +378,7 @@ struct AgentDetailHeader: View {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(palette.foreground)
+                        .frame(width: 16, height: 16)
                         .accessibilityHidden(true)
                 }
                 Text(verbatim: primary)

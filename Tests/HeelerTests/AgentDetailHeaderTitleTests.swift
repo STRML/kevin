@@ -381,6 +381,71 @@ struct AgentDetailHeaderLayoutTests {
         #expect(NavigationBarBand(top: 1, bottom: 2).trailingMinX == nil)
     }
 
+    @Test func duoPortraitTrailingControlsCrossingMidXStillLeaveTitleRoom() {
+        // Duo portrait bar (669 pt wide): Show Sidebar at [20..64], Chat/Terminal + More
+        // glass pill pushed inboard to [308..404] by the right-side status cluster (~450..669).
+        // Chat/Terminal's midX (330) is left of barFrame.midX (334.5), so a midX split used
+        // to misclassify it as leading and hide the title completely.
+        let barFrame = CGRect(x: 0, y: 12, width: 669, height: 44)
+        let controls = [
+            CGRect(x: 20, y: 12, width: 44, height: 44),   // Show Sidebar
+            CGRect(x: 308, y: 12, width: 44, height: 44),  // Chat/Terminal (midX = 330 < 334.5!)
+            CGRect(x: 360, y: 12, width: 44, height: 44),  // More (...)
+        ]
+        let edges = NavigationBarBand.controlEdges(barFrame: barFrame, usableMaxX: 450, controlFrames: controls)
+        #expect(edges.leadingMaxX == 64)
+        #expect(edges.trailingMinX == 308)
+
+        // Same result even when usableMaxX is unavailable (cluster gap still separates leading vs trailing).
+        let edgesNoRegion = NavigationBarBand.controlEdges(barFrame: barFrame, usableMaxX: nil, controlFrames: controls)
+        #expect(edgesNoRegion.leadingMaxX == 64)
+        #expect(edgesNoRegion.trailingMinX == 308)
+
+        let headerFrame = CGRect(x: 12, y: 12, width: 645, height: 44)
+        let band = NavigationBarBand(
+            top: 12, bottom: 56, leadingMaxX: edges.leadingMaxX, trailingMinX: edges.trailingMinX)
+        let slots = AgentDetailHeader.barSlots(frame: headerFrame, band: band, fallback: 80)
+        #expect(AgentDetailHeader.titleFits(frame: headerFrame, slots: slots))
+        #expect(headerFrame.minX + slots.leading >= 64 + AgentDetailHeader.barGap)
+        #expect(headerFrame.maxX - slots.trailing <= 308 - AgentDetailHeader.barGap)
+    }
+
+    @Test func duoPortraitWithNextPillAndSingleClusterLayoutsResolveCleanly() {
+        let barFrame = CGRect(x: 0, y: 12, width: 669, height: 44)
+
+        // Leading Show Sidebar + Next (3) pill beside inboard trailing Chat + More
+        let withNext = NavigationBarBand.controlEdges(
+            barFrame: barFrame,
+            usableMaxX: 450,
+            controlFrames: [
+                CGRect(x: 20, y: 12, width: 44, height: 44),
+                CGRect(x: 72, y: 12, width: 68, height: 44),
+                CGRect(x: 308, y: 12, width: 44, height: 44),
+                CGRect(x: 360, y: 12, width: 44, height: 44),
+            ])
+        #expect(withNext.leadingMaxX == 140)
+        #expect(withNext.trailingMinX == 308)
+
+        // Sidebar open: only trailing cluster present inboard of Duo status cluster
+        let trailingOnly = NavigationBarBand.controlEdges(
+            barFrame: barFrame,
+            usableMaxX: 450,
+            controlFrames: [
+                CGRect(x: 308, y: 12, width: 44, height: 44),
+                CGRect(x: 360, y: 12, width: 44, height: 44),
+            ])
+        #expect(trailingOnly.leadingMaxX == nil)
+        #expect(trailingOnly.trailingMinX == 308)
+
+        // Leading button only before trailing controls finish laying out: still respects Duo status area
+        let leadingOnly = NavigationBarBand.controlEdges(
+            barFrame: barFrame,
+            usableMaxX: 450,
+            controlFrames: [CGRect(x: 20, y: 12, width: 44, height: 44)])
+        #expect(leadingOnly.leadingMaxX == 64)
+        #expect(leadingOnly.trailingMinX == 450)
+    }
+
     @Test(arguments: [0.0, 20.0, 47.0, 59.0, 63.0])
     func contentStartsBelowTheCapsuleWhereverTheHeaderSits(top: Double) {
         let clearance = AgentDetailHeader.contentClearance(top: top)

@@ -1259,6 +1259,8 @@ struct AgentChatSurfaceView: View {
             showsBackButton: showsBackButton,
             usesVerticalToolbar: usesVerticalToolbar,
             headerSharesBar: headerSharesBar,
+            barRow: barRow,
+            portraitCoverHeaderFrame: portraitCoverHeaderFrame,
             backHeaderTop: backHeaderTop,
             attentionCount: console.attentionCount(excluding: agent.id),
             headerStatus: headerStatus,
@@ -2422,6 +2424,8 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var showsBackButton: Bool
     var usesVerticalToolbar: Bool
     var headerSharesBar: Bool
+    var barRow: NavigationBarBand?
+    var portraitCoverHeaderFrame: CGRect?
     var backHeaderTop: CGFloat
     var attentionCount: Int
     var headerStatus: ChatCatchUp.Header
