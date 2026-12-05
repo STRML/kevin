@@ -17,17 +17,58 @@ struct GitHubItemLink: Hashable {
 
 /// The GitHub tab on an iPhone, or an iPad window too narrow for a sidebar:
 /// a row pushes its detail.
-struct GitHubTabView: View {
+struct GitHubTabView<TabMenu: View>: View {
     let store: GitHubStore
     /// The pushed details, which the Console reads to hide its tab bar.
     @Binding var path: [GitHubItemLink]
     let terminals: GitHubTerminalLink?
     let send: GitHubSendLink?
     let write: GitHubWriteLink
-    /// The Console's menu of every tab, for a keyboard that covers the tab bar.
-    var tabMenu: AnyView? = nil
     /// Closes GitHub when presented as a sheet from Settings.
     var onDone: (@MainActor () -> Void)? = nil
+    private let showsTabMenu: Bool
+    /// The Console's menu of every tab, for a keyboard that covers the tab bar.
+    @ViewBuilder private let tabMenu: () -> TabMenu
+
+    init(
+        store: GitHubStore,
+        path: Binding<[GitHubItemLink]>,
+        terminals: GitHubTerminalLink?,
+        send: GitHubSendLink?,
+        write: GitHubWriteLink,
+        onDone: (@MainActor () -> Void)? = nil,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.init(
+            store: store,
+            path: path,
+            terminals: terminals,
+            send: send,
+            write: write,
+            onDone: onDone,
+            showsTabMenu: true,
+            tabMenu: tabMenu)
+    }
+
+    private init(
+        store: GitHubStore,
+        path: Binding<[GitHubItemLink]>,
+        terminals: GitHubTerminalLink?,
+        send: GitHubSendLink?,
+        write: GitHubWriteLink,
+        onDone: (@MainActor () -> Void)?,
+        showsTabMenu: Bool,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.store = store
+        _path = path
+        self.terminals = terminals
+        self.send = send
+        self.write = write
+        self.onDone = onDone
+        self.showsTabMenu = showsTabMenu
+        self.tabMenu = tabMenu
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -37,14 +78,35 @@ struct GitHubTabView: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done", action: onDone)
                         }
-                    } else if let tabMenu {
-                        ToolbarItem(placement: .topBarLeading) { tabMenu }
+                    } else if showsTabMenu {
+                        ToolbarItem(placement: .topBarLeading) { tabMenu() }
                     }
                 }
                 .navigationDestination(for: GitHubItemLink.self) { link in
                     GitHubItemScreen(store: store, host: link.host, item: link.item, send: send, write: write)
                 }
         }
+    }
+}
+
+extension GitHubTabView where TabMenu == EmptyView {
+    init(
+        store: GitHubStore,
+        path: Binding<[GitHubItemLink]>,
+        terminals: GitHubTerminalLink?,
+        send: GitHubSendLink?,
+        write: GitHubWriteLink,
+        onDone: (@MainActor () -> Void)? = nil
+    ) {
+        self.init(
+            store: store,
+            path: path,
+            terminals: terminals,
+            send: send,
+            write: write,
+            onDone: onDone,
+            showsTabMenu: false
+        ) { EmptyView() }
     }
 }
 

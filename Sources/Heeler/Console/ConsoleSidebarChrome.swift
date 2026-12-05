@@ -360,23 +360,6 @@ struct SidebarListShown: ViewModifier {
     }
 }
 
-struct SidebarIconBadge: View {
-    let label: Text?
-
-    var body: some View {
-        if let label {
-            label
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 5)
-                .frame(minWidth: 16, minHeight: 16)
-                .background(.red, in: Capsule())
-                .offset(x: -3, y: 3)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
 struct HostUpdatesPrompt: ViewModifier {
     let updates: HostUpdatesStore?
     let isAtRoot: Bool
@@ -843,10 +826,11 @@ struct NavigationBarTopReader: UIViewRepresentable {
         private func refreshBarObservations(for bar: UINavigationBar) {
             var targets: [UIView] = [bar]
             func collect(_ view: UIView, depth: Int) {
-                guard depth < 4 else { return }
+                guard depth < 5 else { return }
                 for subview in view.subviews where !subview.isHidden && subview.alpha > 0.01 {
                     targets.append(subview)
-                    if !(subview is UIControl) {
+                    let isHostedItem = Self.isToolbarHostedView(subview)
+                    if !(subview is UIControl) && !isHostedItem {
                         collect(subview, depth: depth + 1)
                     }
                 }
@@ -858,6 +842,9 @@ struct NavigationBarTopReader: UIViewRepresentable {
             barObservations = targets.flatMap { target -> [NSKeyValueObservation] in
                 [
                     target.observe(\.frame, options: []) { [weak self] _, _ in
+                        Task { @MainActor [weak self] in self?.scheduleReport(settle: false) }
+                    },
+                    target.observe(\.bounds, options: []) { [weak self] _, _ in
                         Task { @MainActor [weak self] in self?.scheduleReport(settle: false) }
                     },
                     target.observe(\.center, options: []) { [weak self] _, _ in
@@ -903,6 +890,10 @@ struct NavigationBarTopReader: UIViewRepresentable {
             return nil
         }
 
+        private static func isToolbarHostedView(_ view: UIView) -> Bool {
+            String(describing: type(of: view)).contains("Hosting")
+        }
+
         private static func controlEdges(
             in bar: UINavigationBar,
             window: UIWindow,
@@ -913,12 +904,12 @@ struct NavigationBarTopReader: UIViewRepresentable {
             var controlFrames: [CGRect] = []
             func visit(_ view: UIView) {
                 for subview in view.subviews where !subview.isHidden && subview.alpha > 0.01 {
-                    guard subview is UIControl else {
-                        visit(subview)
+                    if subview is UIControl || isToolbarHostedView(subview) {
+                        let frame = subview.convert(subview.bounds, to: window)
+                        controlFrames.append(frame)
                         continue
                     }
-                    let frame = subview.convert(subview.bounds, to: window)
-                    controlFrames.append(frame)
+                    visit(subview)
                 }
             }
             visit(bar)

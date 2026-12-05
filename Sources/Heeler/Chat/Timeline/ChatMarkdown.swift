@@ -39,14 +39,18 @@ struct ChatMarkdownBlock: Sendable, Equatable {
         var rows: [[AttributedString]]
         let hasImageLinks: Bool
         let hasFileLinks: Bool
+        let hasWebLinks: Bool
+
+        var hasAnyLinks: Bool { hasImageLinks || hasFileLinks || hasWebLinks }
 
         init(columns: [Alignment], rows: [[AttributedString]]) {
             self.columns = columns
             self.rows = rows
             var sawImage = false
             var sawFile = false
-            for row in rows where !sawImage || !sawFile {
-                for cell in row where !sawImage || !sawFile {
+            var sawWeb = false
+            for row in rows where !sawImage || !sawFile || !sawWeb {
+                for cell in row where !sawImage || !sawFile || !sawWeb {
                     for run in cell.runs {
                         if !sawImage, run[ChatImageLink.PathAttribute.self] != nil {
                             sawImage = true
@@ -54,12 +58,16 @@ struct ChatMarkdownBlock: Sendable, Equatable {
                         if !sawFile, run[ChatFileLink.self] != nil {
                             sawFile = true
                         }
-                        if sawImage && sawFile { break }
+                        if !sawWeb, run.link != nil {
+                            sawWeb = true
+                        }
+                        if sawImage && sawFile && sawWeb { break }
                     }
                 }
             }
             self.hasImageLinks = sawImage
             self.hasFileLinks = sawFile
+            self.hasWebLinks = sawWeb
         }
 
         static func == (lhs: Table, rhs: Table) -> Bool {
@@ -94,6 +102,7 @@ struct ChatMarkdownBlock: Sendable, Equatable {
     let hasImageLinks: Bool
     let hasFileLinks: Bool
     let hasStrongOrCode: Bool
+    let hasAnyInlineIntent: Bool
     let hasAnyLinks: Bool
     /// The block as plain text, for Select Text and VoiceOver. A list item
     /// starts with its marker and a space, so a numbered list keeps its
@@ -120,23 +129,27 @@ struct ChatMarkdownBlock: Sendable, Equatable {
         var sawImage = false
         var sawFile = false
         var sawStrongOrCode = false
+        var sawAnyInlineIntent = false
         var sawWebLink = false
         for run in content.runs {
             if !sawImage, run[ChatImageLink.PathAttribute.self] != nil { sawImage = true }
             if !sawFile, run[ChatFileLink.self] != nil { sawFile = true }
             if !sawWebLink, run.link != nil { sawWebLink = true }
-            if !sawStrongOrCode, let intent = run.inlinePresentationIntent,
-                intent.contains(.stronglyEmphasized) || intent.contains(.code)
-            {
-                sawStrongOrCode = true
+            if let intent = run.inlinePresentationIntent, !intent.isEmpty {
+                sawAnyInlineIntent = true
+                if !sawStrongOrCode,
+                    intent.contains(.stronglyEmphasized) || intent.contains(.code)
+                {
+                    sawStrongOrCode = true
+                }
             }
-            if sawImage && sawFile && sawStrongOrCode && sawWebLink { break }
+            if sawImage && sawFile && sawStrongOrCode && sawAnyInlineIntent && sawWebLink { break }
         }
         self.hasImageLinks = sawImage
         self.hasFileLinks = sawFile
         self.hasStrongOrCode = sawStrongOrCode
-        let tableHasLinks = table.map { $0.hasImageLinks || $0.hasFileLinks || $0.rows.contains(where: { $0.contains(where: { $0.runs.contains(where: { $0.link != nil }) }) }) } ?? false
-        self.hasAnyLinks = sawImage || sawFile || sawWebLink || tableHasLinks
+        self.hasAnyInlineIntent = sawAnyInlineIntent
+        self.hasAnyLinks = sawImage || sawFile || sawWebLink || (table?.hasAnyLinks ?? false)
         self.text = text
         self.listDepth = listDepth
         self.quoteDepth = quoteDepth

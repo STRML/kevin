@@ -292,8 +292,11 @@ struct ConsoleView: View {
                     onOpenTerminal: { openAgentInTerminal($0) },
                     onDismiss: { dismissActionQueueItem($0) },
                     onDismissAllRead: { dismissAllActionQueueReadItems() },
-                    tabMenu: usesSidebarNavigation || movesTabsForTyping ? AnyView(tabMenu(for: .queue)) : nil,
-                    hidesTabBar: movesTabsForTyping || usesSidebarNavigation)
+                    showsTabMenu: usesSidebarNavigation || movesTabsForTyping,
+                    hidesTabBar: movesTabsForTyping || usesSidebarNavigation
+                ) {
+                    tabMenu(for: .queue)
+                }
             }
             .badge(console.actionQueueBadgeCount)
             Tab(value: ConsoleTab.terminals) {
@@ -309,7 +312,10 @@ struct ConsoleView: View {
             Tab(ConsoleTab.swarms.title, systemImage: ConsoleTab.swarms.symbol, value: ConsoleTab.swarms) {
                 SwarmsTabView(
                     console: console, terminal: terminal, isSelected: currentTab == .swarms,
-                    tabMenu: AnyView(tabMenu(for: .swarms)), hidesTabBar: usesSidebarNavigation)
+                    hidesTabBar: usesSidebarNavigation
+                ) {
+                    tabMenu(for: .swarms)
+                }
             }
             .badge(console.swarmTab.unseenBells)
             .hidden(!tabVisibility.isShown(.swarms))
@@ -790,6 +796,11 @@ struct ConsoleView: View {
         changeSelection {
             openAnew(.agent(id))
             showAgentsList(parking: parkedSelection)
+            isSettingsTabSelected = false
+            isQueueTabSelected = false
+            isUsageTabSelected = false
+            isSwarmsTabSelected = false
+            isGitHubTabSelected = false
             selectedTerminal = nil
             notificationRouter.path = [id]
         }

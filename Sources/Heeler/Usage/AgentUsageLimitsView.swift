@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 /// Program-reported account windows, kept separate from the Host's token totals.
 struct AgentUsageLimitsView: View {
@@ -263,11 +264,18 @@ struct AgentUsageLimitsView: View {
         }
     }
 
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        return formatter
+    }()
+
+    private nonisolated static let iso8601Parsers = OSAllocatedUnfairLock(initialState: AgentUsageISO8601Parsers())
+
     private func sourceSummary(now: Date) -> String? {
         guard let observed = date(limits.observedAt) else { return nil }
-        let relative = RelativeDateTimeFormatter()
-        relative.locale = locale
-        relative.unitsStyle = .full
+        let relative = Self.relativeFormatter
+        if relative.locale != locale { relative.locale = locale }
         let age = relative.localizedString(for: observed, relativeTo: now)
         if limits.source == "lastSession" {
             return String(localized: "Last session · as of \(timestamp(observed)) (\(age))")
@@ -283,11 +291,23 @@ struct AgentUsageLimitsView: View {
 
     nonisolated static func date(_ value: String?) -> Date? {
         guard let value else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let result = formatter.date(from: value) { return result }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        return iso8601Parsers.withLock { parsers in
+            parsers.fractional.date(from: value) ?? parsers.plain.date(from: value)
+        }
+    }
+}
+
+private final class AgentUsageISO8601Parsers: @unchecked Sendable {
+    let fractional: ISO8601DateFormatter
+    let plain: ISO8601DateFormatter
+
+    init() {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        self.fractional = fractional
+        self.plain = plain
     }
 }
 

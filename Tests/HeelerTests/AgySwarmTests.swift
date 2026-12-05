@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -1035,5 +1036,231 @@ struct AgySwarmTests {
         #expect(snapshot.assignmentPost(for: "reviewer")?.seq == 2)
         #expect(snapshot.boardPosts[0].recipientSummary == "@worker-1 @worker-2")
         #expect(snapshot.boardPosts[1].recipientSummary == "@reviewer")
+    }
+
+    // MARK: - Swarm List Controller & Collection Layout Optimizations
+
+    @Test func timelineDiffPlanSupportsGenericSwarmItemIDs() {
+        #expect(ChatTimelineDiff.plan(from: [1, 2, 3], to: [1, 2, 3]) == .noChange)
+        #expect(ChatTimelineDiff.plan(from: [1, 2, 3], to: [1, 2, 3, 4, 5]) == .batch(deletes: [], inserts: [3, 4]))
+        #expect(ChatTimelineDiff.plan(from: [1, 2, 3], to: [1, 3, 2]) == .reload)
+        #expect(ChatTimelineDiff.plan(from: [1], to: Array(1...10), maxBatchChanges: 4) == .reload)
+
+        let entryA = ChatSwarmWorkerItemID.entry(ChatEntryID("a"))
+        let entryB = ChatSwarmWorkerItemID.entry(ChatEntryID("b"))
+        let entryC = ChatSwarmWorkerItemID.entry(ChatEntryID("c"))
+        #expect(
+            ChatTimelineDiff.plan(
+                from: [ChatSwarmWorkerItemID.header, .statusNotice],
+                to: [ChatSwarmWorkerItemID.header, entryA, entryB]
+            ) == .batch(deletes: [1], inserts: [1, 2]))
+        #expect(
+            ChatTimelineDiff.plan(
+                from: [ChatSwarmWorkerItemID.header, entryA, entryB],
+                to: [ChatSwarmWorkerItemID.header, entryA, entryB, entryC]
+            ) == .batch(deletes: [], inserts: [3]))
+    }
+
+    @MainActor
+    @Test func swarmListControllerDirectDataSourceReconfiguresAppendsAndSwapsGenerations() throws {
+        func makeItem(
+            id: Int,
+            text: String,
+            revision: Int = 1,
+            copyText: String? = nil
+        ) -> ChatSwarmListItem<Int, String> {
+            ChatSwarmListItem(
+                id: id,
+                payload: text,
+                revision: revision,
+                topSpacing: 0,
+                seed: .assistant,
+                extent: ChatRowExtent(textBytes: text.utf8.count, blocks: 1, chrome: 24, inset: 32),
+                copyText: copyText)
+        }
+
+        let controller = ChatSwarmListController<Int, String, Text>(
+            accessibilityIdentifier: "test.swarm.list"
+        ) { item in
+            Text(verbatim: item.payload)
+        }
+        var forgottenKeptSets: [Set<Int>] = []
+        controller.onForgetMeasurements = { kept in
+            forgottenKeptSets.append(kept)
+        }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+
+        let initialItems = [
+            makeItem(id: 1, text: "First post", copyText: "First post"),
+            makeItem(id: 2, text: "Second post", copyText: nil),
+            makeItem(id: 3, text: "Third post", copyText: "Third post"),
+        ]
+        controller.apply(ChatSwarmListState(generation: 1, items: initialItems))
+        #expect(controller.timeline.numberOfSections == 1)
+        #expect(controller.timeline.numberOfItems(inSection: 0) == 3)
+        #expect(controller.structureGeneration == 1)
+        #expect(controller.visibleItemIDs == [1, 2, 3])
+        let buildsAfterInitial = controller.cellBuilds
+        #expect(buildsAfterInitial == 3)
+
+        // Identical tick is a no-op with zero cell rebuilds or generation bumps.
+        controller.apply(ChatSwarmListState(generation: 1, items: initialItems))
+        #expect(controller.structureGeneration == 1)
+        #expect(controller.cellBuilds == buildsAfterInitial)
+
+        // Same-structure reconfigure updates only the changed item without bumping structureGeneration.
+        let reconfiguredItems = [
+            initialItems[0],
+            makeItem(id: 2, text: "Second post edited", revision: 2, copyText: "Second post edited"),
+            initialItems[2],
+        ]
+        controller.apply(ChatSwarmListState(generation: 1, items: reconfiguredItems))
+        #expect(controller.structureGeneration == 1)
+        #expect(controller.timeline.numberOfItems(inSection: 0) == 3)
+        #expect(controller.cellBuilds == buildsAfterInitial + 1)
+
+        // Context menu reads directly from orderedItems in O(1).
+        let menuForCopyable = controller.collectionView(
+            controller.timeline,
+            contextMenuConfigurationForItemsAt: [IndexPath(item: 1, section: 0)],
+            point: .zero)
+        #expect(menuForCopyable != nil)
+
+        // Pure tail append plus surviving item revision bump (as when previous last post flips `isLast`).
+        let buildsBeforeAppend = controller.cellBuilds
+        let appendedItems = [
+            reconfiguredItems[0],
+            reconfiguredItems[1],
+            makeItem(id: 3, text: "Third post", revision: 2, copyText: "Third post"),
+            makeItem(id: 4, text: "Fourth post", revision: 1, copyText: nil),
+        ]
+        controller.apply(ChatSwarmListState(generation: 1, items: appendedItems))
+        #expect(controller.structureGeneration == 2)
+        #expect(controller.timeline.numberOfItems(inSection: 0) == 4)
+        #expect(controller.visibleItemIDs == [1, 2, 3, 4])
+        #expect(controller.cellBuilds == buildsBeforeAppend + 2)
+
+        let menuForNonCopyable = controller.collectionView(
+            controller.timeline,
+            contextMenuConfigurationForItemsAt: [IndexPath(item: 3, section: 0)],
+            point: .zero)
+        #expect(menuForNonCopyable == nil)
+
+        // Empty transition and repopulation within the same generation fall back cleanly to reloadData.
+        controller.apply(ChatSwarmListState(generation: 1, items: []))
+        #expect(controller.timeline.numberOfItems(inSection: 0) == 0)
+        controller.apply(ChatSwarmListState(generation: 1, items: [makeItem(id: 10, text: "Back")]))
+        #expect(controller.timeline.numberOfItems(inSection: 0) == 1)
+        #expect(controller.visibleItemIDs == [10])
+
+        // Generation swap reloads cleanly and forgets measurements outside the new scope.
+        let genBeforeSwap = controller.structureGeneration
+        forgottenKeptSets.removeAll()
+        controller.apply(
+            ChatSwarmListState(
+                generation: 2,
+                items: [
+                    makeItem(id: 20, text: "Filtered A"),
+                    makeItem(id: 21, text: "Filtered B"),
+                ]))
+        #expect(controller.structureGeneration == genBeforeSwap + 1)
+        #expect(controller.timeline.numberOfItems(inSection: 0) == 2)
+        #expect(controller.visibleItemIDs == [20, 21])
+        #expect(forgottenKeptSets.last == Set([20, 21]))
+    }
+
+    @MainActor
+    @Test func swarmCollectionLayoutSkipsUnchangedPrepareAppendsTailAndEvictsLRU() {
+        let layout = ChatSwarmCollectionLayout<Int>(maximumMeasuredEntries: 3)
+        var currentIDs = [1, 2, 3]
+        var currentGeneration = 1
+        var itemIDsCalls = 0
+        var rowInfoIDs: [Int] = []
+
+        layout.itemIDs = {
+            itemIDsCalls += 1
+            return currentIDs
+        }
+        layout.structureGeneration = { currentGeneration }
+        layout.rowInfo = { id in
+            rowInfoIDs.append(id)
+            return (.assistant, nil, 1)
+        }
+
+        let collectionView = UICollectionView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 800),
+            collectionViewLayout: layout)
+        _ = collectionView
+
+        // Initial prepare builds geometry for all 3 items.
+        layout.prepare()
+        #expect(layout.geometry.count == 3)
+        #expect(itemIDsCalls == 1)
+        #expect(rowInfoIDs == [1, 2, 3])
+
+        // Unchanged structureGeneration and metrics skip O(N) ID checks completely.
+        itemIDsCalls = 0
+        rowInfoIDs.removeAll()
+        layout.prepare()
+        #expect(itemIDsCalls == 0)
+        #expect(rowInfoIDs.isEmpty)
+
+        // Self-size items 1, 2, 3 to custom heights to verify both tail-append preservation and LRU.
+        func recordSelfSize(index: Int, height: CGFloat) {
+            let original = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
+            original.frame = CGRect(x: 0, y: layout.geometry.minY(at: index), width: 390, height: layout.geometry.height(at: index))
+            let preferred = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
+            preferred.frame = CGRect(x: 0, y: original.frame.minY, width: 390, height: height)
+            if layout.shouldInvalidateLayout(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original) {
+                _ = layout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original)
+            }
+        }
+
+        recordSelfSize(index: 0, height: 111)
+        recordSelfSize(index: 1, height: 122)
+        recordSelfSize(index: 2, height: 133)
+        #expect(layout.measuredCount == 3)
+
+        // Pure tail append takes the O(delta * log M) fast path without touching prefix rows.
+        rowInfoIDs.removeAll()
+        currentIDs.append(contentsOf: [4, 5])
+        currentGeneration = 2
+        layout.prepare()
+        #expect(rowInfoIDs == [4, 5])
+        #expect(layout.geometry.count == 5)
+        #expect(layout.geometry.height(at: 0) == 111)
+        #expect(layout.geometry.height(at: 1) == 122)
+        #expect(layout.geometry.height(at: 2) == 133)
+        #expect(layout.index(of: 4) == 3)
+        #expect(layout.index(of: 5) == 4)
+
+        // Touch item 1 so item 2 becomes the least-recently-used entry, then record item 4.
+        recordSelfSize(index: 0, height: 111)
+        recordSelfSize(index: 3, height: 144)
+        #expect(layout.measuredCount == 3)
+        #expect(layout.hasMeasuredHeight(for: 1))
+        #expect(!layout.hasMeasuredHeight(for: 2))
+        #expect(layout.hasMeasuredHeight(for: 3))
+        #expect(layout.hasMeasuredHeight(for: 4))
+
+        // Seeding more measurements than the cap enforces the bound as well.
+        let seeded = Dictionary(
+            uniqueKeysWithValues: (10..<16).map { id in
+                (id, ChatMeasuredHeight(height: 80, width: 390, contentSizeCategory: "UICTContentSizeCategoryL", revision: 1))
+            })
+        layout.seedMeasurements(seeded)
+        #expect(layout.measuredCount == 3)
     }
 }

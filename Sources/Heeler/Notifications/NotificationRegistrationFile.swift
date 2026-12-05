@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Why Notification Registration failed. A closed taxonomy so the UI can
 /// distinguish "install the plugin on this Host" from "the write broke"
@@ -387,11 +388,10 @@ struct NotificationRegistrationFile: Sendable, Equatable {
         return NotificationRegistrationFile(devices: updated)
     }
 
+    private static let iso8601Formatter = OSAllocatedUnfairLock(initialState: NotificationISO8601Formatter())
+
     private static func iso8601String(from date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: date)
+        iso8601Formatter.withLock { $0.formatter.string(from: date) }
     }
 
     /// The wire shape: `v` stays an integer end to end (`JSONValue` would
@@ -427,6 +427,17 @@ extension JSONValue {
             fields.removeValue(forKey: key)
         }
         self = .object(fields)
+    }
+}
+
+private final class NotificationISO8601Formatter: @unchecked Sendable {
+    let formatter: ISO8601DateFormatter
+
+    init() {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        self.formatter = formatter
     }
 }
 

@@ -86,17 +86,26 @@ struct FileDiffPreparedDocument: Sendable {
     let pairedRows: [Row]
     let pairRowIDByLineID: [Int: Int]
     let wordChanges: [Int: [Range<Int>]]
+    let syntaxSpans: [Int: [ChatCodeSyntaxHighlighter.Span]]
     let numberDigits: Int
 
     nonisolated init(patch: FilePatch) {
         var rows: [Row] = []
         var maximumNumber = 1
         var wordChanges: [Int: [Range<Int>]] = [:]
+        var syntaxSpans: [Int: [ChatCodeSyntaxHighlighter.Span]] = [:]
         var paired: [Row] = []
         var lineMap: [Int: Int] = [:]
+        let totalLineCount = patch.files.reduce(0) { fileTotal, file in
+            fileTotal + file.hunks.reduce(0) { $0 + $1.lines.count }
+        }
+        let allowsSyntaxHighlighting = totalLineCount <= DiffSyntaxHighlighter.maximumDiffLines
         for file in patch.files {
             rows.append(.file(file))
             paired.append(.file(file))
+            let syntaxFamily = allowsSyntaxHighlighting
+                ? DiffSyntaxHighlighter.family(forFileName: file.newPath ?? file.oldPath)
+                : nil
             for (index, hunk) in file.hunks.enumerated() {
                 let unchangedBefore = file.unchangedLinesBefore(hunkAt: index)
                 rows.append(.hunk(hunk, unchangedBefore: unchangedBefore))
@@ -105,6 +114,12 @@ struct FileDiffPreparedDocument: Sendable {
                 for line in hunk.lines {
                     rows.append(.line(line))
                     maximumNumber = max(maximumNumber, max(line.oldNumber ?? 0, line.newNumber ?? 0))
+                    if let syntaxFamily {
+                        let spans = DiffSyntaxHighlighter.spans(for: line.text, family: syntaxFamily)
+                        if !spans.isEmpty {
+                            syntaxSpans[line.id] = spans
+                        }
+                    }
                 }
                 for side in SideBySideDiff.rows(for: hunk) {
                     paired.append(.pair(side))
@@ -115,6 +130,7 @@ struct FileDiffPreparedDocument: Sendable {
         }
         self.rows = rows
         self.wordChanges = wordChanges
+        self.syntaxSpans = syntaxSpans
         self.numberDigits = String(maximumNumber).count
         self.pairedRows = paired
         self.pairRowIDByLineID = lineMap
@@ -135,6 +151,7 @@ private struct FileDiffDocumentView<Footer: View & SendableMetatype>: View {
     private var pairedRows: [Row] { prepared.pairedRows }
     private var pairRowIDByLineID: [Int: Int] { prepared.pairRowIDByLineID }
     private var wordChanges: [Int: [Range<Int>]] { prepared.wordChanges }
+    private var syntaxSpans: [Int: [ChatCodeSyntaxHighlighter.Span]] { prepared.syntaxSpans }
     private var numberDigits: Int { prepared.numberDigits }
     @Namespace private var rotor
     @Environment(\.diffLayoutSettings) private var injectedSettings
@@ -319,7 +336,9 @@ private struct FileDiffDocumentView<Footer: View & SendableMetatype>: View {
     private func rowView(_ row: Row) -> some View {
         switch row {
         case .pair(let pair):
-            FileDiffSideBySideRow(row: pair, numberDigits: numberDigits, wordChanges: wordChanges)
+            FileDiffSideBySideRow(
+                row: pair, numberDigits: numberDigits, wordChanges: wordChanges,
+                syntaxSpans: syntaxSpans)
         case .file(let diffFile):
             fileBar(diffFile)
                 .accessibilityAddTraits(.isHeader)
@@ -334,7 +353,8 @@ private struct FileDiffDocumentView<Footer: View & SendableMetatype>: View {
             DiffLineRow(
                 line: line, numbers: [line.oldNumber, line.newNumber], numberDigits: numberDigits,
                 gutterLeading: DiffLayoutPolicy.numberSpacing,
-                wordChanges: wordChanges[line.id] ?? [])
+                wordChanges: wordChanges[line.id] ?? [],
+                syntaxSpans: syntaxSpans[line.id] ?? [])
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(line.accessibilityLabel)
                 .accessibilityIdentifier("file-diff-line-\(line.id)")

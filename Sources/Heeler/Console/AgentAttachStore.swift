@@ -204,11 +204,15 @@ final class AgentAttachStore {
         return message
     }
 
+    var canAcceptResize: Bool {
+        lifecycleState == .active && isOnStage()
+    }
+
     /// A size report from a screen that has left or moved off stage must not
     /// start anything: a departed view still lays out during its exit
     /// transition, before SwiftUI necessarily delivers `onDisappear`.
     func viewDidResize(cols: Int, rows: Int) {
-        guard lifecycleState == .active, isOnStage() else { return }
+        guard canAcceptResize else { return }
         terminal.viewDidResize(cols: cols, rows: rows)
     }
 

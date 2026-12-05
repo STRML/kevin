@@ -2,15 +2,52 @@ import SwiftUI
 
 /// The Usage tab on an iPhone, and in an iPad window too narrow for a
 /// sidebar.
-struct AgentUsageTabView: View {
+struct AgentUsageTabView<TabMenu: View>: View {
     let entries: [AgentUsageHostEntry]
     @Binding var scopeHostID: Host.ID?
     @Binding var metric: AgentUsageMetric
     @Binding var limitsRequested: Bool
-    /// The Console's menu of every tab, for a keyboard that covers the tab bar.
-    var tabMenu: AnyView? = nil
     /// Closes Usage when presented as a sheet from Settings.
     var onDone: (@MainActor () -> Void)? = nil
+    private let showsTabMenu: Bool
+    /// The Console's menu of every tab, for a keyboard that covers the tab bar.
+    @ViewBuilder private let tabMenu: () -> TabMenu
+
+    init(
+        entries: [AgentUsageHostEntry],
+        scopeHostID: Binding<Host.ID?>,
+        metric: Binding<AgentUsageMetric>,
+        limitsRequested: Binding<Bool>,
+        onDone: (@MainActor () -> Void)? = nil,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.init(
+            entries: entries,
+            scopeHostID: scopeHostID,
+            metric: metric,
+            limitsRequested: limitsRequested,
+            onDone: onDone,
+            showsTabMenu: true,
+            tabMenu: tabMenu)
+    }
+
+    private init(
+        entries: [AgentUsageHostEntry],
+        scopeHostID: Binding<Host.ID?>,
+        metric: Binding<AgentUsageMetric>,
+        limitsRequested: Binding<Bool>,
+        onDone: (@MainActor () -> Void)?,
+        showsTabMenu: Bool,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.entries = entries
+        _scopeHostID = scopeHostID
+        _metric = metric
+        _limitsRequested = limitsRequested
+        self.onDone = onDone
+        self.showsTabMenu = showsTabMenu
+        self.tabMenu = tabMenu
+    }
 
     var body: some View {
         NavigationStack {
@@ -22,14 +59,33 @@ struct AgentUsageTabView: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done", action: onDone)
                         }
-                    } else if let tabMenu {
-                        ToolbarItem(placement: .topBarLeading) { tabMenu }
+                    } else if showsTabMenu {
+                        ToolbarItem(placement: .topBarLeading) { tabMenu() }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         AgentUsageScopeMenu(entries: entries, scopeHostID: $scopeHostID)
                     }
                 }
         }
+    }
+}
+
+extension AgentUsageTabView where TabMenu == EmptyView {
+    init(
+        entries: [AgentUsageHostEntry],
+        scopeHostID: Binding<Host.ID?>,
+        metric: Binding<AgentUsageMetric>,
+        limitsRequested: Binding<Bool>,
+        onDone: (@MainActor () -> Void)? = nil
+    ) {
+        self.init(
+            entries: entries,
+            scopeHostID: scopeHostID,
+            metric: metric,
+            limitsRequested: limitsRequested,
+            onDone: onDone,
+            showsTabMenu: false
+        ) { EmptyView() }
     }
 }
 

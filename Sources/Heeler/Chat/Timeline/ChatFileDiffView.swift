@@ -40,6 +40,8 @@ struct ChatFileDiff: Equatable, Sendable {
     var numberDigits: Int
     /// Changed words per line id.
     var wordChanges: [Int: [Range<Int>]]
+    /// Precomputed syntax highlight spans per line id (UTF-16 offsets into `line.text`).
+    var syntaxSpans: [Int: [ChatCodeSyntaxHighlighter.Span]]
 
     init(_ file: ChatFileChange) {
         var hunks: [Hunk] = []
@@ -47,6 +49,10 @@ struct ChatFileDiff: Equatable, Sendable {
         var shown = 0
         var widest = 0
         var wordChanges: [Int: [Range<Int>]] = [:]
+        var syntaxSpans: [Int: [ChatCodeSyntaxHighlighter.Span]] = [:]
+        let syntaxFamily = file.heldLineCount <= DiffSyntaxHighlighter.maximumDiffLines
+            ? DiffSyntaxHighlighter.family(forFileName: file.path)
+            : nil
         var previous: ChatDiffHunk?
         for (index, recorded) in file.hunks.enumerated() {
             var old = recorded.oldStart
@@ -71,6 +77,12 @@ struct ChatFileDiff: Equatable, Sendable {
                     new += 1
                 }
                 widest = max(widest, Self.number(of: line) ?? 0)
+                if let syntaxFamily {
+                    let spans = DiffSyntaxHighlighter.spans(for: line.text, family: syntaxFamily)
+                    if !spans.isEmpty {
+                        syntaxSpans[line.id] = spans
+                    }
+                }
                 lines.append(line)
                 shown += 1
             }
@@ -96,6 +108,7 @@ struct ChatFileDiff: Equatable, Sendable {
         hiddenLines = max(file.lineCount - shown, 0)
         numberDigits = String(widest).count
         self.wordChanges = wordChanges
+        self.syntaxSpans = syntaxSpans
     }
 
     /// The number a line shows in the gutter.
@@ -446,7 +459,8 @@ private struct ChatFileDiffFlatRowView: View {
         case .line(let line):
             DiffLineRow(
                 line: line, numbers: [ChatFileDiff.number(of: line)], numberDigits: diff.numberDigits,
-                gutterLeading: DiffLayoutPolicy.numberSpacing, wordChanges: diff.wordChanges[line.id] ?? [])
+                gutterLeading: DiffLayoutPolicy.numberSpacing, wordChanges: diff.wordChanges[line.id] ?? [],
+                syntaxSpans: diff.syntaxSpans[line.id] ?? [])
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(line.accessibilityLabel)
         }

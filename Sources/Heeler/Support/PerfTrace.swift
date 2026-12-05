@@ -562,6 +562,7 @@ final class PerfTraceSink: @unchecked Sendable {
 
     /// Trace files kept from earlier launches.
     private static let keptFiles = 8
+    private static let stampFormatter = OSAllocatedUnfairLock(initialState: PerfTraceStampFormatter())
 
     let fileURL: URL?
     private let queue = DispatchQueue(label: AppIdentity.qualified("perf-trace"), qos: .utility)
@@ -587,10 +588,8 @@ final class PerfTraceSink: @unchecked Sendable {
         for stale in earlier.dropLast(Self.keptFiles - 1) {
             try? files.removeItem(at: stale)
         }
-        let stamp = DateFormatter()
-        stamp.locale = Locale(identifier: "en_US_POSIX")
-        stamp.dateFormat = "yyyyMMdd-HHmmss"
-        let url = directory.appendingPathComponent("perf-\(stamp.string(from: Date())).jsonl")
+        let stamp = Self.stampFormatter.withLock { $0.formatter.string(from: Date()) }
+        let url = directory.appendingPathComponent("perf-\(stamp).jsonl")
         files.createFile(atPath: url.path, contents: nil)
         fileURL = url
         handle = try? FileHandle(forWritingTo: url)
@@ -618,5 +617,16 @@ final class PerfTraceSink: @unchecked Sendable {
         let described = PerfMainThreadSampler.describe(address)
         symbols[address] = described
         return described
+    }
+}
+
+private final class PerfTraceStampFormatter: @unchecked Sendable {
+    let formatter: DateFormatter
+
+    init() {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        self.formatter = formatter
     }
 }

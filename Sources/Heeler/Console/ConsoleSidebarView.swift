@@ -103,7 +103,10 @@ extension ConsoleView {
         } else {
             GitHubTabView(
                 store: console.gitHub, path: gitHubPath, terminals: gitHubTerminals, send: gitHubSend,
-                write: gitHubWrite, tabMenu: AnyView(tabMenu(for: .github)))
+                write: gitHubWrite
+            ) {
+                tabMenu(for: .github)
+            }
                 .background {
                     ConsoleTabBarBridge(chromeScheme: nil, hidesBar: hidesTabBar, request: tabBarRequest)
                 }
@@ -217,7 +220,10 @@ extension ConsoleView {
         } else {
             AgentUsageTabView(
                 entries: usageEntries, scopeHostID: usageScope, metric: $usageMetric,
-                limitsRequested: $usageLimitsRequested, tabMenu: AnyView(tabMenu(for: .usage)))
+                limitsRequested: $usageLimitsRequested
+            ) {
+                tabMenu(for: .usage)
+            }
         }
     }
 

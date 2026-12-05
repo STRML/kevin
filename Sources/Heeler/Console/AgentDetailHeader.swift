@@ -59,16 +59,28 @@ struct AgentDetailHeader: View {
     /// The room the title leaves at each end: from the header's own edge to the
     /// bar's control that stands there, and a gap, however far in it stands. With
     /// no measured control, or with the header not measured yet, `fallback`.
-    static func barSlots(frame: CGRect, band: NavigationBarBand?, fallback: CGFloat) -> Slots {
-        guard frame.width > 0, let band else { return Slots(leading: fallback, trailing: fallback) }
+    static func barSlots(
+        frame: CGRect,
+        band: NavigationBarBand?,
+        fallback: CGFloat,
+        leadingAccessoryMaxX: CGFloat? = nil
+    ) -> Slots {
+        guard frame.width > 0 else { return Slots(leading: fallback, trailing: fallback) }
         var slots = Slots(leading: fallback, trailing: fallback)
-        if let edge = band.leadingMaxX { slots.leading = max(0, edge - frame.minX + barGap) }
-        if let edge = band.trailingMinX { slots.trailing = max(0, frame.maxX - edge + barGap) }
+        let leadingEdge: CGFloat? = switch (band?.leadingMaxX, leadingAccessoryMaxX) {
+        case (let a?, let b?): max(a, b)
+        case (let a?, nil): a
+        case (nil, let b?): b
+        case (nil, nil): nil
+        }
+        if let edge = leadingEdge { slots.leading = max(0, edge - frame.minX + barGap) }
+        if let edge = band?.trailingMinX { slots.trailing = max(0, frame.maxX - edge + barGap) }
         return slots
     }
 
-    /// The least width a title capsule is worth drawing in.
-    static let minimumTitleWidth: CGFloat = 120
+    /// The least width a title capsule is worth drawing in (wide enough for a
+    /// short ellipsized title when a leading queue alert pill shares the bar).
+    static let minimumTitleWidth: CGFloat = 80
     /// Horizontal breathing room inside the title capsule and minimum pill width
     /// so short titles keep balanced pill proportions instead of collapsing to a circle.
     static let titlePillHorizontalPadding: CGFloat = 20
@@ -87,6 +99,47 @@ struct AgentDetailHeader: View {
     /// rests under the title capsule: the capsule's bottom edge and a gap.
     static func contentClearance(top: CGFloat) -> CGFloat {
         top + controlSize + 4
+    }
+
+    /// Minimum clear horizontal room between the leading and trailing header
+    /// slots required before rendering the opportunistic usage capsule beside
+    /// the title pill.
+    static let minimumOpportunisticUsageWidth: CGFloat = 280
+
+    /// Whether there is enough unobstructed room in the header row to show a
+    /// compact subscription usage capsule beside the title pill without
+    /// crowding the title, colliding with `Next (N)`, or cramping narrow bars.
+    static func showsOpportunisticUsageBadge(
+        frame: CGRect,
+        slots: Slots,
+        hasNextActionQueue: Bool,
+        summary: AgentHeaderUsageSummary?
+    ) -> Bool {
+        guard frame.width > 0, !hasNextActionQueue,
+            let badge = summary?.badgeText, !badge.isEmpty
+        else { return false }
+        return frame.width - slots.leading - slots.trailing >= minimumOpportunisticUsageWidth
+    }
+
+    /// Resolves where detail header actions live from the measured navigation
+    /// bar band and vertical-toolbar environment.
+    static func controlPlacement(
+        barRow: NavigationBarBand?,
+        usesVerticalToolbar: Bool
+    ) -> AgentDetailHeaderControlPlacement {
+        AgentDetailHeaderControlPlacement(
+            headerSharesBar: levelsWithBar(barRow),
+            usesVerticalToolbar: usesVerticalToolbar)
+    }
+
+    /// Resolves the detail header's top offset, preferring the Duo portrait
+    /// cover frame when active.
+    static func backHeaderTop(
+        portraitCoverHeaderFrame: CGRect?,
+        outputTop: CGFloat,
+        barRow: NavigationBarBand?
+    ) -> CGFloat {
+        portraitCoverHeaderFrame?.minY ?? top(outputTop: outputTop, barRow: barRow)
     }
 
     /// Whether the header shares the bar's row, which then holds the
@@ -121,6 +174,15 @@ struct AgentDetailHeader: View {
     /// outside the content and needs no horizontal reservation.
     var controlPlacement = AgentDetailHeaderControlPlacement.floating
     var holdsControlRoom = false
+    /// Global trailing edge of a custom leading toolbar pill (such as the
+    /// Action Queue "Next (N)" alert) so the title shifts right and ellipsizes
+    /// cleanly even when UIKit hosts the pill outside `UIControl` subviews.
+    var leadingAccessoryMaxX: CGFloat? = nil
+    /// Host subscription usage limits surfaced in menus and opportunistically
+    /// in wide header bars.
+    var usageSummary: AgentHeaderUsageSummary? = nil
+    /// Triggers a refresh of the Host's subscription usage store when offered.
+    var onRefreshUsage: (@MainActor () -> Void)? = nil
 
     @Environment(\.portraitCoverHeaderFrame) private var coverFrame
     @State private var trailingWidth: CGFloat = 0
@@ -156,7 +218,36 @@ struct AgentDetailHeader: View {
     /// Level with the bar, whether the title has room between its controls.
     private var titleFitsBar: Bool {
         guard controlPlacement == .horizontalToolbar else { return true }
-        return Self.titleFits(frame: frame, slots: Self.barSlots(frame: frame, band: barRow, fallback: slotWidth))
+        return Self.titleFits(
+            frame: frame,
+            slots: Self.barSlots(
+                frame: frame, band: barRow, fallback: slotWidth,
+                leadingAccessoryMaxX: effectiveLeadingAccessoryMaxX))
+    }
+
+    private var effectiveLeadingAccessoryMaxX: CGFloat? {
+        hasNextActionQueue ? leadingAccessoryMaxX : nil
+    }
+
+    private var currentSlots: Slots {
+        switch controlPlacement {
+        case .horizontalToolbar:
+            return Self.barSlots(
+                frame: frame, band: barRow, fallback: slotWidth,
+                leadingAccessoryMaxX: effectiveLeadingAccessoryMaxX)
+        case .floating:
+            return Slots(leading: slotWidth, trailing: slotWidth)
+        case .verticalToolbar:
+            return Slots(leading: 0, trailing: 0)
+        }
+    }
+
+    private var showsUsageBadge: Bool {
+        showsTitle && Self.showsOpportunisticUsageBadge(
+            frame: frame,
+            slots: currentSlots,
+            hasNextActionQueue: hasNextActionQueue,
+            summary: usageSummary)
     }
 
     private var trailingSlotWidth: CGFloat? {
@@ -168,7 +259,9 @@ struct AgentDetailHeader: View {
     /// leave, not to the middle of the screen; elsewhere the slots are equal.
     private func barSlot(_ edge: KeyPath<Slots, CGFloat>) -> CGFloat {
         guard controlPlacement == .horizontalToolbar else { return slotWidth }
-        let slots = Self.barSlots(frame: frame, band: barRow, fallback: slotWidth)
+        let slots = Self.barSlots(
+            frame: frame, band: barRow, fallback: slotWidth,
+            leadingAccessoryMaxX: effectiveLeadingAccessoryMaxX)
         return max(0, slots[keyPath: edge] - Self.rowSpacing)
     }
 
@@ -194,6 +287,13 @@ struct AgentDetailHeader: View {
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Spacer(minLength: 0)
+            }
+            if showsUsageBadge, let usageSummary, let badgeText = usageSummary.badgeText {
+                AgentHeaderUsageBadge(
+                    summary: usageSummary,
+                    badgeText: badgeText,
+                    palette: palette,
+                    onRefresh: onRefreshUsage)
             }
             trailingControls
                 .frame(width: trailingSlotWidth, alignment: .trailing)
@@ -249,7 +349,9 @@ struct AgentDetailHeader: View {
     }
 
     private var coverMoreItems: some View {
-        AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: hiddenTitleMenu)
+        AgentDetailHeaderMenuItems(
+            actions: actions, isExpanded: $isExpanded, details: details, modelMenu: hiddenTitleMenu,
+            usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
     }
 
     @ViewBuilder private func coverControls(_ contents: CoverContents) -> some View {
@@ -263,7 +365,8 @@ struct AgentDetailHeader: View {
         }
         AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
                                           surfaceSwitch: surfaceSwitch, details: details,
-                                          modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
+                                          modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu,
+                                          usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
     }
 
     @ViewBuilder
@@ -300,7 +403,8 @@ struct AgentDetailHeader: View {
         case .floating:
             AgentDetailHeaderTrailingControls(
                 palette: palette, isExpanded: $isExpanded, actions: actions,
-                surfaceSwitch: surfaceSwitch, details: details)
+                surfaceSwitch: surfaceSwitch, details: details,
+                usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                 trailingWidth = $0
             }
@@ -335,11 +439,14 @@ struct AgentDetailHeader: View {
         let label: LocalizedStringKey = controls == nil ? "Agent details" : "Agent settings"
 
         Group {
-            if lines.isEmpty, controls == nil {
+            if lines.isEmpty, controls == nil, usageSummary == nil {
                 titleLabel(primary)
             } else {
                 Menu {
                     AgentDetailHeaderDetailItems(lines: lines)
+                    if let usageSummary {
+                        AgentHeaderUsageMenuSection(summary: usageSummary, onRefresh: onRefreshUsage)
+                    }
                     if let controls {
                         AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: connectionStatusTitle != nil)
                     }
@@ -385,6 +492,7 @@ struct AgentDetailHeader: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
         .headerGlass(in: .capsule)
@@ -463,6 +571,9 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
     var onBack: (() -> Void)?
     var attentionCount = 0
     var showsTrailingControls = true
+    var usageSummary: AgentHeaderUsageSummary? = nil
+    var onRefreshUsage: (@MainActor () -> Void)? = nil
+    var onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)? = nil
 
     var body: some ToolbarContent {
         if let onBack {
@@ -472,7 +583,7 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
             .toolbarItemBackground(.hidden)
         }
         ToolbarItem(placement: .topBarLeading) {
-            ActionQueueNextPill(usesHeaderGlass: false)
+            ActionQueueNextPill(usesHeaderGlass: false, onFrameMaxXChange: onNextPillMaxXChange)
         }
         .toolbarItemBackground(.hidden)
         if showsTrailingControls {
@@ -482,7 +593,9 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
                         .tint(palette.foreground)
                 }
                 Menu {
-                    AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details)
+                    AgentDetailHeaderMenuItems(
+                        actions: actions, isExpanded: $isExpanded, details: details,
+                        usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
                 } label: {
                     Label("More", systemImage: "ellipsis")
                 }
@@ -504,6 +617,8 @@ struct AgentDetailHeaderTrailingControls: View {
     var details: [AgentDetailHeaderDetails.Line] = []
 
     var modelMenu: AgentHeaderModelMenu? = nil
+    var usageSummary: AgentHeaderUsageSummary? = nil
+    var onRefreshUsage: (@MainActor () -> Void)? = nil
 
     /// A bar button's glyph size and weight, as Show Sidebar beside these
     /// draws it, so the symbols keep the balance SF Symbols gives them.
@@ -534,7 +649,9 @@ struct AgentDetailHeaderTrailingControls: View {
     /// item that folds or unfolds the header.
     private func moreMenu(width: CGFloat) -> some View {
         Menu {
-            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: modelMenu)
+            AgentDetailHeaderMenuItems(
+                actions: actions, isExpanded: $isExpanded, details: details, modelMenu: modelMenu,
+                usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
         } label: {
             Image(systemName: "ellipsis")
                 .font(Self.glyphFont)
@@ -638,6 +755,8 @@ private struct AgentDetailHeaderMenuItems: View {
     var details: [AgentDetailHeaderDetails.Line] = []
 
     var modelMenu: AgentHeaderModelMenu? = nil
+    var usageSummary: AgentHeaderUsageSummary? = nil
+    var onRefreshUsage: (@MainActor () -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -647,6 +766,9 @@ private struct AgentDetailHeaderMenuItems: View {
             Section {
                 AgentDetailHeaderDetailItems(lines: details)
             }
+        }
+        if let usageSummary {
+            AgentHeaderUsageMenuSection(summary: usageSummary, onRefresh: onRefreshUsage)
         }
         ForEach(Array(actions.enumerated()), id: \.offset) { @Sendable item in
             MainActorContent {
@@ -682,6 +804,8 @@ private struct AgentDetailHeaderVerticalBarControls: ToolbarContent {
     let onBack: (() -> Void)?
     var details: [AgentDetailHeaderDetails.Line] = []
     var attentionCount = 0
+    var usageSummary: AgentHeaderUsageSummary? = nil
+    var onRefreshUsage: (@MainActor () -> Void)? = nil
 
     var body: some ToolbarContent {
         if let onBack {
@@ -708,7 +832,9 @@ private struct AgentDetailHeaderVerticalBarControls: ToolbarContent {
             .visibilityPriority(.high)
         }
         ToolbarOverflowMenu {
-            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details)
+            AgentDetailHeaderMenuItems(
+                actions: actions, isExpanded: $isExpanded, details: details,
+                usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
         }
     }
 }
@@ -859,6 +985,33 @@ extension ConsoleStore {
     func attentionCount(excluding open: ConsoleAgent.ID) -> Int {
         AgentDetailHeaderAttention.count(ids: attentionAgentIDs, excluding: open)
     }
+
+    /// Reads the Host's existing Usage store for `agent` and projects any
+    /// active subscription limits for `AgentDetailHeader`.
+    func headerUsageSummary(for agent: ConsoleAgent, now: Date = .now) -> AgentHeaderUsageSummary? {
+        guard let store = agentUsageStoreIfRead(for: agent.hostID),
+            case .available(let report) = store.state
+        else { return nil }
+        return AgentHeaderUsageSummary.from(report: report, agentKind: agent.agent.kind, now: now)
+    }
+
+    /// Returns a refresh action for the Host's Usage store when Usage is enabled.
+    func refreshHeaderUsageAction(for hostID: Host.ID) -> (@MainActor () -> Void)? {
+        guard let store = agentUsageStoreIfRead(for: hostID) else { return nil }
+        return {
+            Task { await store.refresh() }
+        }
+    }
+
+    /// Triggers one opportunistic Usage refresh when opening an Agent on a
+    /// connected Host whose Usage store has not been read yet.
+    func refreshIdleHeaderUsageIfConnected(for hostID: Host.ID) async {
+        guard let store = agentUsageStoreIfRead(for: hostID),
+            store.state == .idle,
+            hostStatuses[hostID] == .connected
+        else { return }
+        await store.refresh()
+    }
 }
 
 /// The rail's Back as one template image, for a native toolbar item, which
@@ -941,7 +1094,401 @@ private struct AgentDetailHeaderDetailItems: View {
     }
 }
 
+/// Compact subscription usage summary projected from a Host's existing
+/// `AgentUsageReport` for `AgentDetailHeader` and its dropdown menus.
+struct AgentHeaderUsageSummary: Equatable, Sendable {
+    enum PressureLevel: Equatable, Sendable {
+        case normal
+        case elevated
+        case high
+
+        init(usedPercent: Int) {
+            switch usedPercent {
+            case 90...: self = .high
+            case 75..<90: self = .elevated
+            default: self = .normal
+            }
+        }
+    }
+
+    struct WindowSummary: Equatable, Sendable, Identifiable {
+        let id: String
+        let shortLabel: String
+        let usedPercent: Int
+        let resetsAt: Date?
+        let isExpired: Bool
+
+        var compactText: String { "\(shortLabel) \(usedPercent)%" }
+    }
+
+    struct SubscriptionRow: Equatable, Sendable, Identifiable {
+        let id: String
+        let title: String
+        let program: String
+        let windows: [WindowSummary]
+        let primaryUsedPercent: Int
+
+        var compactWindowsText: String {
+            windows.map(\.compactText).joined(separator: " · ")
+        }
+    }
+
+    let rows: [SubscriptionRow]
+    let badgeText: String?
+    let pressureLevel: PressureLevel
+
+    static func normalizedProgram(for agentKind: String) -> String? {
+        switch agentKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "claude", "claude-code", "claudecode": "claude"
+        case "codex": "codex"
+        case "agy", "antigravity": "agy"
+        default: nil
+        }
+    }
+
+    static func from(
+        report: AgentUsageReport?,
+        agentKind: String,
+        now: Date = .now
+    ) -> AgentHeaderUsageSummary? {
+        guard let programs = report?.programs, !programs.isEmpty else { return nil }
+        var rows: [SubscriptionRow] = []
+        for program in programs {
+            if program.program == "claude", let accounts = program.accounts {
+                let readableRows: [(AgentUsageReport.Account, [WindowSummary])] = accounts.compactMap { account in
+                    guard account.isReadable, let limits = account.usageLimits else { return nil }
+                    let windows = activeWindows(from: limits, program: program.program, now: now)
+                    guard !windows.isEmpty else { return nil }
+                    return (account, windows)
+                }
+                if readableRows.count > 1 {
+                    for (account, windows) in readableRows {
+                        rows.append(SubscriptionRow(
+                            id: "\(program.program):\(account.id)",
+                            title: "Claude · \(account.displayName)",
+                            program: program.program,
+                            windows: windows,
+                            primaryUsedPercent: windows.map(\.usedPercent).max() ?? 0))
+                    }
+                    continue
+                } else if let (onlyAccount, windows) = readableRows.first {
+                    let title = onlyAccount.isDefault && onlyAccount.name == nil
+                        ? program.displayName
+                        : "Claude · \(onlyAccount.displayName)"
+                    rows.append(SubscriptionRow(
+                        id: "\(program.program):\(onlyAccount.id)",
+                        title: title,
+                        program: program.program,
+                        windows: windows,
+                        primaryUsedPercent: windows.map(\.usedPercent).max() ?? 0))
+                    continue
+                }
+            }
+            let windows = activeWindows(from: program.usageLimits, program: program.program, now: now)
+            guard !windows.isEmpty else { continue }
+            rows.append(SubscriptionRow(
+                id: program.program,
+                title: program.displayName,
+                program: program.program,
+                windows: windows,
+                primaryUsedPercent: windows.map(\.usedPercent).max() ?? 0))
+        }
+        guard !rows.isEmpty else { return nil }
+
+        let targetProgram = normalizedProgram(for: agentKind)
+        let primaryRow = targetProgram.flatMap { target in rows.first { $0.program == target } }
+        let badgeText = primaryRow.map { row in
+            row.windows.prefix(2).map(\.compactText).joined(separator: " · ")
+        }
+        let pressurePercent = primaryRow?.primaryUsedPercent ?? rows.map(\.primaryUsedPercent).max() ?? 0
+        return AgentHeaderUsageSummary(
+            rows: rows,
+            badgeText: badgeText,
+            pressureLevel: PressureLevel(usedPercent: pressurePercent))
+    }
+
+    private static func activeWindows(
+        from limits: AgentUsageReport.Program.UsageLimits,
+        program: String,
+        now: Date
+    ) -> [WindowSummary] {
+        guard limits.state == "ok" || limits.state == "throttled" else { return [] }
+        return (limits.windows ?? []).compactMap { window in
+            let resetsAt = AgentUsageLimitsView.date(window.resetsAt)
+            let isExpired = window.expired || (resetsAt.map { $0 <= now } ?? false)
+            guard !isExpired, let rawPercent = window.usedPercent else { return nil }
+            let usedPercent = max(0, min(100, Int(rawPercent.rounded())))
+            return WindowSummary(
+                id: window.id,
+                shortLabel: shortLabel(for: window, program: program),
+                usedPercent: usedPercent,
+                resetsAt: resetsAt,
+                isExpired: false)
+        }
+    }
+
+    private static func shortLabel(
+        for window: AgentUsageReport.Program.UsageLimits.Window,
+        program: String
+    ) -> String {
+        if let label = window.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return label
+        }
+        if program == "claude" {
+            switch window.id {
+            case "sevenDayOpus": return "7d Opus"
+            case "sevenDaySonnet": return "7d Sonnet"
+            default: break
+            }
+        }
+        if let minutes = window.durationMinutes, minutes > 0 {
+            if minutes.isMultiple(of: 1_440) { return "\(minutes / 1_440)d" }
+            if minutes.isMultiple(of: 60) { return "\(minutes / 60)h" }
+            return "\(minutes)m"
+        }
+        return window.id.isEmpty ? "Quota" : window.id
+    }
+}
+
+/// Subscription Usage submenu embedded in both the title pill menu and More menu.
+private struct AgentHeaderUsageMenuSection: View {
+    let summary: AgentHeaderUsageSummary
+    let onRefresh: (@MainActor () -> Void)?
+
+    var body: some View {
+        Menu {
+            AgentHeaderUsageMenuContent(summary: summary, onRefresh: onRefresh)
+        } label: {
+            Label("Subscription Usage", systemImage: "gauge.with.dots.needle.67percent")
+            if let badgeText = summary.badgeText {
+                Text(verbatim: badgeText)
+            }
+        }
+    }
+}
+
+/// Shared menu rows listing every active subscription and an optional refresh action.
+private struct AgentHeaderUsageMenuContent: View {
+    let summary: AgentHeaderUsageSummary
+    let onRefresh: (@MainActor () -> Void)?
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let now = Date.now
+        Section("Subscription Usage") {
+            ForEach(summary.rows) { row in
+                Button(action: {}) {
+                    Label(row.title, systemImage: "gauge.with.dots.needle.67percent")
+                    Text(verbatim: Self.rowSubtitle(row, now: now, locale: locale))
+                }
+                .disabled(true)
+            }
+        }
+        if let onRefresh {
+            Section {
+                Button("Refresh Usage", systemImage: "arrow.clockwise", action: onRefresh)
+            }
+        }
+    }
+
+    private static func rowSubtitle(
+        _ row: AgentHeaderUsageSummary.SubscriptionRow,
+        now: Date,
+        locale: Locale
+    ) -> String {
+        let metrics = row.compactWindowsText
+        guard let soonest = row.windows.compactMap(\.resetsAt).filter({ $0 > now }).min() else {
+            return metrics
+        }
+        let countdown = AgentUsageStyle.countdown(to: soonest, now: now, locale: locale)
+        return "\(metrics) · \(String(localized: "resets in \(countdown)"))"
+    }
+}
+
+/// Compact glass capsule shown opportunistically beside the title pill on wide
+/// bars, tinted by subscription pressure and opening the full usage breakdown.
+private struct AgentHeaderUsageBadge: View {
+    let summary: AgentHeaderUsageSummary
+    let badgeText: String
+    let palette: TerminalThemePalette
+    let onRefresh: (@MainActor () -> Void)?
+
+    private var tintColor: Color {
+        switch summary.pressureLevel {
+        case .normal: palette.success
+        case .elevated: Color(uiColor: .systemOrange)
+        case .high: Color(uiColor: .systemRed)
+        }
+    }
+
+    var body: some View {
+        Menu {
+            AgentHeaderUsageMenuContent(summary: summary, onRefresh: onRefresh)
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(tintColor)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(verbatim: badgeText)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(summary.pressureLevel == .normal ? palette.foreground : tintColor)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: AgentDetailHeader.controlSize)
+            .contentShape(.capsule)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .headerGlass(in: .capsule)
+        .accessibilityLabel("Subscription usage")
+        .accessibilityValue(Text(verbatim: badgeText))
+        .accessibilityIdentifier("agent.header.usage")
+    }
+}
+
+/// Shared detail-surface navigation, window keyboard attachment, background,
+/// and toolbar chrome used by both Chat and Terminal surfaces.
+private struct AgentDetailNavigationChromeModifier: ViewModifier {
+    let keyboardInset: TerminalKeyboardInset
+    let mountedWindow: WindowReference
+    @Binding var windowControlsHeight: CGFloat
+    let surfaceBackground: Color
+    let surfaceEdges: Edge.Set
+    let showsBackButton: Bool
+    let portraitCoverHeaderFrame: CGRect?
+    let toolbarColorScheme: ColorScheme?
+    let controlPlacement: AgentDetailHeaderControlPlacement
+    let palette: TerminalThemePalette
+    @Binding var isHeaderExpanded: Bool
+    let actions: [AgentDetailHeaderAction]
+    let surfaceSwitch: AgentDetailSurfaceSwitch?
+    let onBack: (() -> Void)?
+    let details: [AgentDetailHeaderDetails.Line]
+    let attentionCount: Int
+    let usageSummary: AgentHeaderUsageSummary?
+    let onRefreshUsage: (@MainActor () -> Void)?
+    let onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)?
+
+    func body(content: Content) -> some View {
+        content
+            .onWindowControlsHeightChange { windowControlsHeight = $0 }
+            .background {
+                // Keyboard geometry and the status bar inset follow this view's
+                // own window, not whichever window of the app is key. The reader
+                // also anchors the keyboard measurement to this screen's own
+                // bottom edge, which a tab bar can hold above the window's (see
+                // `TerminalKeyboardInset.contentBottomInset`).
+                WindowReader(
+                    onWindow: { window in
+                        keyboardInset.attach(to: window)
+                        mountedWindow.attach(window)
+                    },
+                    onView: { window, view in
+                        keyboardInset.attach(to: window, contentAnchor: view)
+                    },
+                    onLayout: keyboardInset.contentEdgeDidChange)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            // Through every safe-area region, not only the container's: SwiftUI
+            // can take the home-indicator inset for a keyboard's, and a
+            // container-only background then leaves it the app's own color.
+            .background {
+                surfaceBackground
+                    .ignoresSafeArea(.all, edges: surfaceEdges)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .modifier(OptionalNavigationBarColorScheme(colorScheme: toolbarColorScheme))
+            .navigationBarBackButtonHidden(true)
+            .interactivePopGestureEnabled(showsBackButton)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            // `toolbarColorScheme` takes effect only while the bar background is
+            // visible. A clear visible background keeps the bar visually absent
+            // and the content unobscured while still applying status-bar contrast.
+            .toolbarBackground(Color.clear, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(portraitCoverHeaderFrame == nil ? .visible : .hidden, for: .navigationBar)
+            .detailHeaderBarControls(
+                controlPlacement,
+                palette: palette,
+                isExpanded: $isHeaderExpanded,
+                actions: actions,
+                surfaceSwitch: surfaceSwitch,
+                onBack: onBack,
+                details: details,
+                attentionCount: attentionCount,
+                usageSummary: usageSummary,
+                onRefreshUsage: onRefreshUsage,
+                onNextPillMaxXChange: onNextPillMaxXChange)
+            .prioritizesVerticalDetailToolbar()
+    }
+}
+
+private struct OptionalNavigationBarColorScheme: ViewModifier {
+    let colorScheme: ColorScheme?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let colorScheme {
+            content.toolbarColorScheme(colorScheme, for: .navigationBar)
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
+    /// Applies the shared window/keyboard reader, safe-area background,
+    /// navigation bar configuration, and detail header toolbar controls used
+    /// by both Agent Chat and Agent Terminal surfaces.
+    func agentDetailNavigationChrome(
+        keyboardInset: TerminalKeyboardInset,
+        mountedWindow: WindowReference,
+        windowControlsHeight: Binding<CGFloat>,
+        surfaceBackground: Color,
+        surfaceEdges: Edge.Set,
+        showsBackButton: Bool,
+        portraitCoverHeaderFrame: CGRect?,
+        toolbarColorScheme: ColorScheme? = nil,
+        controlPlacement: AgentDetailHeaderControlPlacement,
+        palette: TerminalThemePalette,
+        isHeaderExpanded: Binding<Bool>,
+        actions: [AgentDetailHeaderAction],
+        surfaceSwitch: AgentDetailSurfaceSwitch?,
+        onBack: (() -> Void)?,
+        details: [AgentDetailHeaderDetails.Line],
+        attentionCount: Int,
+        usageSummary: AgentHeaderUsageSummary? = nil,
+        onRefreshUsage: (@MainActor () -> Void)? = nil,
+        onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)? = nil
+    ) -> some View {
+        modifier(AgentDetailNavigationChromeModifier(
+            keyboardInset: keyboardInset,
+            mountedWindow: mountedWindow,
+            windowControlsHeight: windowControlsHeight,
+            surfaceBackground: surfaceBackground,
+            surfaceEdges: surfaceEdges,
+            showsBackButton: showsBackButton,
+            portraitCoverHeaderFrame: portraitCoverHeaderFrame,
+            toolbarColorScheme: toolbarColorScheme,
+            controlPlacement: controlPlacement,
+            palette: palette,
+            isHeaderExpanded: isHeaderExpanded,
+            actions: actions,
+            surfaceSwitch: surfaceSwitch,
+            onBack: onBack,
+            details: details,
+            attentionCount: attentionCount,
+            usageSummary: usageSummary,
+            onRefreshUsage: onRefreshUsage,
+            onNextPillMaxXChange: onNextPillMaxXChange))
+    }
+
     /// Puts the actions in their native toolbar. On a vertical bar the system
     /// supplies the overflow menu.
     ///
@@ -958,7 +1505,10 @@ extension View {
         onBack: (() -> Void)? = nil,
         details: [AgentDetailHeaderDetails.Line] = [],
         attentionCount: Int = 0,
-        showsHorizontalTrailingControls: Bool = true
+        showsHorizontalTrailingControls: Bool = true,
+        usageSummary: AgentHeaderUsageSummary? = nil,
+        onRefreshUsage: (@MainActor () -> Void)? = nil,
+        onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)? = nil
     ) -> some View {
         toolbar {
             #if compiler(>=6.4)
@@ -966,14 +1516,17 @@ extension View {
                 AgentDetailHeaderVerticalBarControls(
                     isExpanded: isExpanded, actions: actions,
                     surfaceSwitch: surfaceSwitch, onBack: onBack, details: details,
-                    attentionCount: attentionCount)
+                    attentionCount: attentionCount,
+                    usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
             }
             #endif
             if placement == .horizontalToolbar {
                 AgentDetailHeaderBarControls(
                     palette: palette, isExpanded: isExpanded, actions: actions,
                     surfaceSwitch: surfaceSwitch, details: details, onBack: onBack,
-                    attentionCount: attentionCount, showsTrailingControls: showsHorizontalTrailingControls)
+                    attentionCount: attentionCount, showsTrailingControls: showsHorizontalTrailingControls,
+                    usageSummary: usageSummary, onRefreshUsage: onRefreshUsage,
+                    onNextPillMaxXChange: onNextPillMaxXChange)
             }
         }
     }
@@ -1263,6 +1816,7 @@ struct ActionQueueNextPill: View {
     var overrideNextAgent: ConsoleAgent? = nil
     var overrideCount: Int? = nil
     var overrideAction: (@MainActor () -> Void)? = nil
+    var onFrameMaxXChange: (@MainActor (CGFloat?) -> Void)? = nil
 
     @Environment(\.actionQueueNextProvider) private var provider
 
@@ -1309,11 +1863,24 @@ struct ActionQueueNextPill: View {
             .accessibilityValue(String(localized: "\(remainingCount) remaining"))
             .accessibilityIdentifier("agent.header.next-action-queue")
 
-            if usesHeaderGlass {
-                button.headerGlass(in: .capsule)
-            } else {
-                button.background(washColor.opacity(0.16), in: Capsule())
+            Group {
+                if usesHeaderGlass {
+                    button.headerGlass(in: .capsule)
+                } else {
+                    button.background(washColor.opacity(0.16), in: Capsule())
+                }
             }
+            .onGeometryChange(for: CGFloat?.self) { proxy in
+                let rect = proxy.frame(in: .global)
+                return rect.width >= 20 ? rect.maxX : nil
+            } action: { maxX in
+                onFrameMaxXChange?(maxX)
+            }
+            .onDisappear { onFrameMaxXChange?(nil) }
+        } else if onFrameMaxXChange != nil {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onAppear { onFrameMaxXChange?(nil) }
         }
     }
 }

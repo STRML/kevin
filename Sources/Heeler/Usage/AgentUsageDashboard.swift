@@ -968,13 +968,14 @@ struct AgentUsageDaySelection: Identifiable, Equatable {
 
 /// Refreshing, or when the oldest report was made, under the title.
 private struct AgentUsageSubtitle: ViewModifier {
+    private static let iso8601Formatter = ISO8601DateFormatter()
+
     let scope: AgentUsageScope
     @Environment(\.locale) private var locale
 
     private var text: String? {
         if scope.refreshing { return String(localized: "Refreshing") }
-        let formatter = ISO8601DateFormatter()
-        let oldest = scope.included.compactMap { $0.report.generatedAt.flatMap(formatter.date(from:)) }.min()
+        let oldest = scope.included.compactMap { $0.report.generatedAt.flatMap(Self.iso8601Formatter.date(from:)) }.min()
         return oldest.map { String(localized: "Updated \($0.formatted(date: .omitted, time: .shortened))") }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 
@@ -55,6 +56,148 @@ struct FileDiffViewTests {
         #expect(hex(DiffPalette.current(differentiatingWithoutColor: false, on: .system).added.ink) == "3FB950")
         #expect(hex(DiffPalette.current(differentiatingWithoutColor: true, on: .system).added.ink) == "9ECDFB")
         #expect(hex(DiffPalette.current(differentiatingWithoutColor: true, on: .system).removed.ink) == "F1B5D8")
+    }
+
+    @Test func preparedDocumentHighlightsSwiftTypeScriptAndPythonAndPreservesIntralineChanges() throws {
+        let swiftFile = DiffFile(
+            id: 0, oldPath: "Sources/Model.swift", newPath: "Sources/Model.swift",
+            summary: nil, isBinary: false,
+            hunks: [
+                DiffHunk(
+                    id: 0, oldStart: 1, oldCount: 2, newStart: 1, newCount: 2, section: "",
+                    lines: [
+                        DiffLine(id: 0, kind: .removed, oldNumber: 1, newNumber: nil, text: "    let oldValue: String = \"a\""),
+                        DiffLine(id: 1, kind: .added, oldNumber: nil, newNumber: 1, text: "    let newValue: String = \"b\""),
+                    ])
+            ])
+        let tsFile = DiffFile(
+            id: 1, oldPath: "web/app.ts", newPath: "web/app.ts",
+            summary: nil, isBinary: false,
+            hunks: [
+                DiffHunk(
+                    id: 1, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, section: "",
+                    lines: [
+                        DiffLine(id: 2, kind: .added, oldNumber: nil, newNumber: 1, text: "export const limit = 42;"),
+                    ])
+            ])
+        let deletedPy = DiffFile(
+            id: 2, oldPath: "scripts/old.py", newPath: nil,
+            summary: nil, isBinary: false,
+            hunks: [
+                DiffHunk(
+                    id: 2, oldStart: 1, oldCount: 1, newStart: 0, newCount: 0, section: "",
+                    lines: [
+                        DiffLine(id: 3, kind: .removed, oldNumber: 1, newNumber: nil, text: "def run(): return True # ok"),
+                    ])
+            ])
+
+        let prepared = FileDiffPreparedDocument(
+            patch: FilePatch(files: [swiftFile, tsFile, deletedPy], isTruncated: false))
+
+        let swiftSpans = try #require(prepared.syntaxSpans[1])
+        #expect(swiftSpans.contains { $0.kind == .keyword })
+        #expect(swiftSpans.contains { $0.kind == .typeName })
+        #expect(swiftSpans.contains { $0.kind == .string })
+        #expect(prepared.wordChanges[0] != nil)
+        #expect(prepared.wordChanges[1] != nil)
+
+        let tsSpans = try #require(prepared.syntaxSpans[2])
+        #expect(tsSpans.contains { $0.kind == .keyword })
+        #expect(tsSpans.contains { $0.kind == .number })
+
+        let pySpans = try #require(prepared.syntaxSpans[3])
+        #expect(pySpans.contains { $0.kind == .keyword })
+        #expect(pySpans.contains { $0.kind == .comment })
+    }
+
+    @Test func preparedDocumentSkipsUnknownExtensionsOversizedLinesAndLargePatches() {
+        let unknownPatch = FilePatch(
+            files: [
+                DiffFile(
+                    id: 0, oldPath: "README.plain", newPath: "README.plain",
+                    summary: nil, isBinary: false,
+                    hunks: [
+                        DiffHunk(
+                            id: 0, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, section: "",
+                            lines: [DiffLine(id: 0, kind: .added, oldNumber: nil, newNumber: 1, text: "let x = 1")])
+                    ])
+            ],
+            isTruncated: false)
+        #expect(FileDiffPreparedDocument(patch: unknownPatch).syntaxSpans.isEmpty)
+
+        let longText = "let s = \"" + String(repeating: "x", count: DiffSyntaxHighlighter.maximumLineUTF16) + "\""
+        let longLinePatch = FilePatch(
+            files: [
+                DiffFile(
+                    id: 0, oldPath: "Long.swift", newPath: "Long.swift",
+                    summary: nil, isBinary: false,
+                    hunks: [
+                        DiffHunk(
+                            id: 0, oldStart: 1, oldCount: 0, newStart: 1, newCount: 2, section: "",
+                            lines: [
+                                DiffLine(id: 0, kind: .added, oldNumber: nil, newNumber: 1, text: longText),
+                                DiffLine(id: 1, kind: .added, oldNumber: nil, newNumber: 2, text: "return true"),
+                            ])
+                    ])
+            ],
+            isTruncated: false)
+        let preparedLong = FileDiffPreparedDocument(patch: longLinePatch)
+        #expect(preparedLong.syntaxSpans[0] == nil)
+        #expect(preparedLong.syntaxSpans[1]?.contains { $0.kind == .keyword } == true)
+
+        let hugeCount = DiffSyntaxHighlighter.maximumDiffLines + 1
+        let hugeLines = (0..<hugeCount).map { idx in
+            DiffLine(id: idx, kind: .added, oldNumber: nil, newNumber: idx + 1, text: "let n = \(idx)")
+        }
+        let hugePatch = FilePatch(
+            files: [
+                DiffFile(
+                    id: 0, oldPath: "Huge.swift", newPath: "Huge.swift",
+                    summary: nil, isBinary: false,
+                    hunks: [
+                        DiffHunk(
+                            id: 0, oldStart: 0, oldCount: 0, newStart: 1, newCount: hugeCount,
+                            section: "", lines: hugeLines)
+                    ])
+            ],
+            isTruncated: false)
+        #expect(FileDiffPreparedDocument(patch: hugePatch).syntaxSpans.isEmpty)
+    }
+
+    @Test func diffCodeTextPreservesExactTextShiftsIndentAndAdaptsThemeColors() throws {
+        let lineText = "    let 🚀 = \"hello\" // note"
+        let spans = DiffSyntaxHighlighter.spans(for: lineText, family: .swift)
+        let parts = DiffCodeText.split(lineText)
+        #expect(parts.indent == "    ")
+        #expect(parts.code == "let 🚀 = \"hello\" // note")
+
+        let shifted = DiffCodeText.shiftSpans(
+            spans, indentUTF16: parts.indent.utf16.count, codeUTF16Count: parts.code.utf16.count)
+        let attributed = DiffCodeText.attributedCode(parts.code, syntaxSpans: shifted)
+        #expect(String(attributed.characters) == parts.code)
+
+        let coloredTexts = attributed.runs.compactMap { run -> String? in
+            run.foregroundColor != nil ? String(attributed[run.range].characters) : nil
+        }
+        #expect(coloredTexts == ["let", "\"hello\"", "// note"])
+
+        // Intraline word changes compose cleanly with syntax-highlighted attributed slices.
+        let changes = try #require(
+            DiffWordChanges.ranges(old: "    let 🚀 = \"old\" // note", new: lineText))
+        let shiftedChanges = changes.new.compactMap { range -> Range<Int>? in
+            let lo = max(range.lowerBound - parts.indent.count, 0)
+            let hi = range.upperBound - parts.indent.count
+            return hi > lo ? lo..<hi : nil
+        }
+        #expect(!shiftedChanges.isEmpty)
+        let _ = DiffCodeText.text(parts.code, changes: shiftedChanges, syntaxSpans: shifted)
+
+        // Explicit Light vs Dark terminal theme styles resolve distinct syntax tints.
+        let lightAttr = DiffCodeText.attributedCode(parts.code, syntaxSpans: shifted, themeStyle: .light)
+        let darkAttr = DiffCodeText.attributedCode(parts.code, syntaxSpans: shifted, themeStyle: .dark)
+        let lightKeyword = try #require(lightAttr.runs.first?.foregroundColor)
+        let darkKeyword = try #require(darkAttr.runs.first?.foregroundColor)
+        #expect(lightKeyword != darkKeyword)
     }
 
     /// Composites a translucent foreground over its background before

@@ -89,7 +89,7 @@ struct ChatTextSettingsTests {
         }
     }
 
-    @MainActor private func layoutComposer(keyboard: AgentComposerKeyboardPresentation) -> AgentComposerView {
+    @MainActor private func layoutComposer(keyboard: AgentComposerKeyboardPresentation) -> AgentComposerView<EmptyView> {
         let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
         let actions = AgentComposerActions(
             canBegin: true, attachLinkCount: 0, addImage: {}, addFile: nil, showAttachLinks: {},

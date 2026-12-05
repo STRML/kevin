@@ -232,7 +232,7 @@ struct AgentComposerLinkPresentation: Equatable {
 /// Enter and presents the tools keyboard. Explicit tool-keyboard controls
 /// send terminal sequences through Attach. While the Agent is Working and
 /// the draft is blank, Send becomes Stop (`AgentComposerStopStore`).
-struct AgentComposerView: View {
+struct AgentComposerView<InputReplacement: View>: View {
     let store: AgentComposerStore
     let status: AgentStatus
     /// Read-only projection of the Host's own connection telemetry; nil
@@ -290,7 +290,7 @@ struct AgentComposerView: View {
     /// Offered beside a refusal the terminal can carry out.
     var openAgentTerminal: (() -> Void)? = nil
     /// Shown in the input's place, above the switcher: Chat's Blocked card.
-    var inputReplacement: AnyView? = nil
+    let inputReplacement: InputReplacement?
     /// Bumped to put the caret in the input.
     var focusRequest = 0
     /// Bumped to put the keyboard away, as the switcher row's keyboard
@@ -346,8 +346,7 @@ struct AgentComposerView: View {
                 statusChrome.padding(.horizontal, density.horizontalInset)
             }
             if let terminalKeys { terminalKeys() }
-            inputArea
-                .modifier(ComposerInputReplacement(replacement: inputReplacement ?? liveVoiceRecorder))
+            composerInputContent
                 .padding(.top, density.rowInset)
                 .padding(.bottom, density.inputBottomInset)
                 .padding(.horizontal, density.horizontalInset)
@@ -410,7 +409,7 @@ struct AgentComposerView: View {
         }
         .onChange(of: focusRequest) { _, _ in
             // A card still in the input's place keeps the keyboard down.
-            if inputReplacement == nil, liveVoiceRecorder == nil { isInputFocused = true }
+            if inputReplacement == nil, !showsLiveVoiceRecorder { isInputFocused = true }
         }
         // The recorder takes the input's place, so the keyboard has nothing
         // to type into.
@@ -853,15 +852,21 @@ struct AgentComposerView: View {
             isInputFocused: isInputFocused,
             keyboardPresentation: keyboardPresentation,
             inheritsKeyboard: inheritsPendingKeyboard,
-            hasInputReplacement: inputReplacement != nil || liveVoiceRecorder != nil,
+            hasInputReplacement: inputReplacement != nil || showsLiveVoiceRecorder,
             keyboardIsLeaving: keyboardIsLeaving)
     }
 
     /// Streaming Voice Input in the input's place, from the first tap until
     /// its text lands in the draft (ADR 0043).
-    private var liveVoiceRecorder: AnyView? {
-        guard let voiceInput, inputMode == .composer, store.voice.showsRecorder else { return nil }
-        return AnyView(
+    private var showsLiveVoiceRecorder: Bool {
+        voiceInput != nil && inputMode == .composer && store.voice.showsRecorder
+    }
+
+    @ViewBuilder
+    private var composerInputContent: some View {
+        if let inputReplacement {
+            inputReplacement
+        } else if let voiceInput, inputMode == .composer, store.voice.showsRecorder {
             ComposerLiveVoiceRecorder(
                 voice: store.voice,
                 draft: store.draft,
@@ -870,7 +875,10 @@ struct AgentComposerView: View {
                 downloadModel: { voiceInput.downloadModel(store.voice) },
                 restart: { voiceInput.start(store.voice) },
                 retry: { voiceInput.retry(store.voice) },
-                openVoiceInputSettings: { isVoiceSetupPresented = true }))
+                openVoiceInputSettings: { isVoiceSetupPresented = true })
+        } else {
+            inputArea
+        }
     }
 
     /// A keyboard on its way as the Composer opens, so the first frame is
@@ -890,7 +898,7 @@ struct AgentComposerView: View {
     /// into.
     private var opensFocusedOnHardwareKeyboard: Bool {
         keyboardHandoff.opensFocused && keyboardHandoffID == nil
-            && inputReplacement == nil && liveVoiceRecorder == nil
+            && inputReplacement == nil && !showsLiveVoiceRecorder
     }
 
     /// The invocation token at the end of the draft, when this agent has
@@ -990,19 +998,6 @@ struct AgentComposerView: View {
         }
     }
 
-    private var focusPreservingSwitcher: TerminalAgentSwitcher {
-        TerminalAgentSwitcher(
-            items: switcher.items,
-            selectedID: switcher.selectedID,
-            onSelect: { id in
-                if isInputFocused {
-                    keyboardHandoff.arm(for: id)
-                }
-                switcher.onSelect(id)
-            },
-            onTogglePin: switcher.onTogglePin)
-    }
-
     /// Only this surface's own messages: a failure from the other one is
     /// retried there, the way it was sent.
     private var latestFailure: (id: AgentComposerStore.Message.ID, detail: String)? {
@@ -1026,8 +1021,84 @@ struct AgentComposerView: View {
     private var secondaryActionTint: Color {
         Color(uiColor: .label).opacity(0.72)
     }
+}
 
-
+extension AgentComposerView where InputReplacement == EmptyView {
+    init(
+        store: AgentComposerStore,
+        status: AgentStatus,
+        hostTelemetry: HostTelemetryPresentation?,
+        hostTelemetryProvider: (@MainActor () -> HostTelemetryPresentation?)? = nil,
+        changes: AgentDetailChanges? = nil,
+        session: AgentSessionSettings? = nil,
+        sessionControls: AgentSessionControls? = nil,
+        chromeColorScheme: ColorScheme,
+        switcher: TerminalAgentSwitcher,
+        switcherProvider: (@MainActor () -> TerminalAgentSwitcher)? = nil,
+        keyboardHandoff: TerminalKeyboardHandoff,
+        inheritsKeyboardHandoff: Bool = true,
+        keyboardHeight: CGFloat,
+        hasSoftwareKeyboard: Bool = false,
+        actions: AgentComposerActions,
+        attachLinksPopover: AttachLinksPopover,
+        skills: SkillsPaneStore?,
+        keyboardPresentation: Binding<AgentComposerKeyboardPresentation>,
+        prepareKeyboardPresentation: @escaping (AgentComposerKeyboardPresentation) -> Void,
+        modeControl: TerminalAgentSwitcherModeControl? = nil,
+        keyboardHandoffID: UUID? = nil,
+        isKeyboardHandoffCurrent: @escaping (UUID) -> Bool = { _ in false },
+        onFirstResponderRequest: @escaping (UUID, Bool) -> Void = { _, _ in },
+        onKeyboardHandoffSettled: @escaping (UUID) -> Void = { _ in },
+        inputMode: AgentInputMode = .composer,
+        sendPolicy: ComposerDeliveryPolicy = .terminal,
+        commandMenu: [ChatCommand]? = nil,
+        openAgentTerminal: (() -> Void)? = nil,
+        focusRequest: Int = 0,
+        keyboardDismissRequest: Int = 0,
+        collapsesWithoutKeyboard: Bool,
+        keyboardIsLeaving: Bool = false,
+        terminalKeys: (() -> AgentTerminalKeyStrip<EmptyView>)? = nil,
+        interrupt: AgentComposerInterrupt? = nil,
+        offersSend: Bool = true
+    ) {
+        self.init(
+            store: store,
+            status: status,
+            hostTelemetry: hostTelemetry,
+            hostTelemetryProvider: hostTelemetryProvider,
+            changes: changes,
+            session: session,
+            sessionControls: sessionControls,
+            chromeColorScheme: chromeColorScheme,
+            switcher: switcher,
+            switcherProvider: switcherProvider,
+            keyboardHandoff: keyboardHandoff,
+            inheritsKeyboardHandoff: inheritsKeyboardHandoff,
+            keyboardHeight: keyboardHeight,
+            hasSoftwareKeyboard: hasSoftwareKeyboard,
+            actions: actions,
+            attachLinksPopover: attachLinksPopover,
+            skills: skills,
+            keyboardPresentation: keyboardPresentation,
+            prepareKeyboardPresentation: prepareKeyboardPresentation,
+            modeControl: modeControl,
+            keyboardHandoffID: keyboardHandoffID,
+            isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
+            onFirstResponderRequest: onFirstResponderRequest,
+            onKeyboardHandoffSettled: onKeyboardHandoffSettled,
+            inputMode: inputMode,
+            sendPolicy: sendPolicy,
+            commandMenu: commandMenu,
+            openAgentTerminal: openAgentTerminal,
+            inputReplacement: nil,
+            focusRequest: focusRequest,
+            keyboardDismissRequest: keyboardDismissRequest,
+            collapsesWithoutKeyboard: collapsesWithoutKeyboard,
+            keyboardIsLeaving: keyboardIsLeaving,
+            terminalKeys: terminalKeys,
+            interrupt: interrupt,
+            offersSend: offersSend)
+    }
 }
 
 /// Isolates `HostTelemetryPresentation` observation to the status line so
@@ -1374,16 +1445,6 @@ private struct AgentComposerStopButtonStyle: ButtonStyle {
             .frame(width: 44, height: 44)
             .opacity(configuration.isPressed ? 0.72 : 1)
             .contentShape(.circle)
-    }
-}
-
-/// Puts another view in the input's place. The draft lives in the store,
-/// so it comes back with the input.
-private struct ComposerInputReplacement: ViewModifier {
-    let replacement: AnyView?
-
-    func body(content: Content) -> some View {
-        if let replacement { replacement } else { content }
     }
 }
 

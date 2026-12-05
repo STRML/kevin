@@ -8,12 +8,15 @@ struct FileDiffSideBySideRow: View {
     let numberDigits: Int
     /// Changed words per line id, for the whole patch.
     var wordChanges: [Int: [Range<Int>]] = [:]
+    /// Precomputed syntax highlight spans per line id, for the whole patch.
+    var syntaxSpans: [Int: [ChatCodeSyntaxHighlighter.Span]] = [:]
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             FileDiffSideBySideCell(
                 line: row.left, number: row.left?.oldNumber, numberDigits: numberDigits,
                 wordChanges: row.left.flatMap { wordChanges[$0.id] } ?? [],
+                syntaxSpans: row.left.flatMap { syntaxSpans[$0.id] } ?? [],
                 showsContextMenu: showsCellMenu(isLeft: true))
             Rectangle()
                 .fill(Color(uiColor: .separator))
@@ -23,6 +26,7 @@ struct FileDiffSideBySideRow: View {
             FileDiffSideBySideCell(
                 line: row.right, number: row.right?.newNumber, numberDigits: numberDigits,
                 wordChanges: row.right.flatMap { wordChanges[$0.id] } ?? [],
+                syntaxSpans: row.right.flatMap { syntaxSpans[$0.id] } ?? [],
                 showsContextMenu: showsCellMenu(isLeft: false))
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -56,6 +60,7 @@ struct FileDiffSideBySideCell: View {
     let number: Int?
     let numberDigits: Int
     var wordChanges: [Range<Int>] = []
+    var syntaxSpans: [ChatCodeSyntaxHighlighter.Span] = []
     var showsContextMenu: Bool
 
     var body: some View {
@@ -64,7 +69,7 @@ struct FileDiffSideBySideCell: View {
                 DiffLineRow(
                     line: line, numbers: [number], numberDigits: numberDigits,
                     gutterLeading: DiffLayoutPolicy.gutterLeadingPadding,
-                    wordChanges: wordChanges, fillsHeight: true)
+                    wordChanges: wordChanges, syntaxSpans: syntaxSpans, fillsHeight: true)
             } else {
                 DiffHatch()
             }

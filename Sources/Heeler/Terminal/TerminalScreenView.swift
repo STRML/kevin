@@ -763,6 +763,7 @@ struct TerminalScreenView: View {
     /// screen forwards the new value so it lands in the global setting.
     var onFontSizeChanged: ((Float) -> Void)?
     var onOpenHostMedia: ((String) -> Void)?
+    var canDeliverSizeReport: (() -> Bool)?
     @Environment(\.openURL) private var openURL
     @State private var linkPrompt = TerminalLinkPromptState()
 
@@ -801,6 +802,7 @@ struct TerminalScreenView: View {
             fontFamily: fontFamily,
             onFontSizeChanged: onFontSizeChanged,
             onOpenHostMedia: onOpenHostMedia,
+            canDeliverSizeReport: canDeliverSizeReport,
             onPromptOpenLink: { url in linkPrompt.request(url) },
             debugSurfaceAttached: {
                 #if DEBUG
@@ -892,6 +894,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
     let fontFamily: String?
     let onFontSizeChanged: ((Float) -> Void)?
     let onOpenHostMedia: ((String) -> Void)?
+    let canDeliverSizeReport: (() -> Bool)?
     let onPromptOpenLink: @MainActor (URL) -> Void
     let debugSurfaceAttached: (() -> Void)?
 
@@ -917,7 +920,8 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         }
         view.updateCallbacks(
             onSizeChanged: onSizeChanged, onViewportTextChanged: onViewportTextChanged,
-            onSend: onSend, onScroll: onScroll, onPaste: onPaste)
+            onSend: onSend, onScroll: onScroll, onPaste: onPaste,
+            canDeliverSizeReport: canDeliverSizeReport)
         view.applyTheme(theme)
         view.applyFontSize(fontSize)
         view.applyHostColumnCap(hostColumnCap)
@@ -978,7 +982,8 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
             onViewportTextChanged: onViewportTextChanged,
             onSend: onSend,
             onScroll: onScroll,
-            onPaste: onPaste)
+            onPaste: onPaste,
+            canDeliverSizeReport: canDeliverSizeReport)
         view.onScrollDragBegan = onScrollDragBegan
         // Ownership is established in makeUIView. An outgoing surface can
         // still update while its replacement is mounted; reclaiming these
@@ -1110,6 +1115,7 @@ private final class TerminalResizeSequence: @unchecked Sendable {
 @MainActor
 final class TerminalSessionCallbackBridge {
     var onSizeChanged: ((Int, Int) -> Void)?
+    var canDeliverSizeReport: (() -> Bool)?
     var onViewportTextChanged: ((String) -> Void)?
     var onSend: ((Data) -> Void)?
     var onScroll: ((Data, Int) -> Void)?
@@ -1218,6 +1224,7 @@ final class TerminalSessionCallbackBridge {
             deferredSize = (columns, rows)
             return
         }
+        guard canDeliverSizeReport?() != false else { return }
         onSizeChanged?(columns, rows)
         if onSizeChanged != nil {
             lastDeliveredGridSize = TerminalGridSize(columns: columns, rows: rows)
@@ -1285,7 +1292,7 @@ final class TerminalSessionCallbackBridge {
     private func forwardDeferredSize() -> TerminalGridSize? {
         guard let deferredSize else { return nil }
         self.deferredSize = nil
-        guard let onSizeChanged else { return nil }
+        guard let onSizeChanged, canDeliverSizeReport?() != false else { return nil }
         onSizeChanged(deferredSize.columns, deferredSize.rows)
         let delivered = TerminalGridSize(
             columns: deferredSize.columns, rows: deferredSize.rows)
@@ -1306,6 +1313,7 @@ final class TerminalSessionCallbackBridge {
     }
 
     private func deliverSize(_ size: (columns: Int, rows: Int)) {
+        guard canDeliverSizeReport?() != false else { return }
         if let suppressedSize = suppressesDuplicateSize {
             suppressesDuplicateSize = nil
             if suppressedSize.columns == size.columns,
@@ -1986,9 +1994,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         onViewportTextChanged: ((String) -> Void)?,
         onSend: ((Data) -> Void)?,
         onScroll: ((Data, Int) -> Void)?,
-        onPaste: ((String, Bool) -> Void)?
+        onPaste: ((String, Bool) -> Void)?,
+        canDeliverSizeReport: (() -> Bool)? = nil
     ) {
         callbackBridge.onSizeChanged = onSizeChanged
+        callbackBridge.canDeliverSizeReport = canDeliverSizeReport
         if onSizeChanged == nil {
             callbackBridge.clearDeliveredGridSize()
         }

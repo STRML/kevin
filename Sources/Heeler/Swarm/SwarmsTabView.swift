@@ -4,17 +4,50 @@ import SwiftUI
 /// CLI's hive, cards or board in a terminal. The room keeps running while another tab is shown
 /// (`SwarmTabStore` owns it), a header names the Host and offers the others, and a board that
 /// ended offers Restart, once.
-struct SwarmsTabView: View {
+struct SwarmsTabView<TabMenu: View>: View {
     let console: ConsoleStore
     let terminal: TerminalSettings
     let isSelected: Bool
-    /// The Console's menu of every tab: the board has no tab bar of its own to return by.
-    var tabMenu: AnyView? = nil
     /// An iPad's sidebar navigation has no tab bar to show.
     var hidesTabBar = false
+    private let showsTabMenu: Bool
+    /// The Console's menu of every tab: the board has no tab bar of its own to return by.
+    @ViewBuilder private let tabMenu: () -> TabMenu
     @Environment(\.themeAppearance) private var themeAppearance
     @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
     @State private var keyboard = SwarmBoardKeyboard()
+
+    init(
+        console: ConsoleStore,
+        terminal: TerminalSettings,
+        isSelected: Bool,
+        hidesTabBar: Bool = false,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.init(
+            console: console,
+            terminal: terminal,
+            isSelected: isSelected,
+            hidesTabBar: hidesTabBar,
+            showsTabMenu: true,
+            tabMenu: tabMenu)
+    }
+
+    private init(
+        console: ConsoleStore,
+        terminal: TerminalSettings,
+        isSelected: Bool,
+        hidesTabBar: Bool,
+        showsTabMenu: Bool,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.console = console
+        self.terminal = terminal
+        self.isSelected = isSelected
+        self.hidesTabBar = hidesTabBar
+        self.showsTabMenu = showsTabMenu
+        self.tabMenu = tabMenu
+    }
 
     private var store: SwarmTabStore { console.swarmTab }
 
@@ -75,8 +108,8 @@ struct SwarmsTabView: View {
                         .id(hostID)
                         .navigationTitle("Swarms")
                         .toolbar {
-                            if let tabMenu {
-                                ToolbarItem(placement: .topBarLeading) { tabMenu }
+                            if showsTabMenu {
+                                ToolbarItem(placement: .topBarLeading) { tabMenu() }
                             }
                             ToolbarItemGroup(placement: .topBarTrailing) {
                                 Button {
@@ -102,8 +135,8 @@ struct SwarmsTabView: View {
                     Color.clear.overlay { ProgressView() }
                         .navigationTitle("Swarms")
                         .toolbar {
-                            if let tabMenu {
-                                ToolbarItem(placement: .topBarLeading) { tabMenu }
+                            if showsTabMenu {
+                                ToolbarItem(placement: .topBarLeading) { tabMenu() }
                             }
                             ToolbarItem(placement: .topBarTrailing) {
                                 Menu {
@@ -198,6 +231,23 @@ struct SwarmsTabView: View {
 
     private var selectedName: String {
         store.hosts.first { $0.hostID == store.selectedHostID }?.name ?? String(localized: "Swarms")
+    }
+}
+
+extension SwarmsTabView where TabMenu == EmptyView {
+    init(
+        console: ConsoleStore,
+        terminal: TerminalSettings,
+        isSelected: Bool,
+        hidesTabBar: Bool = false
+    ) {
+        self.init(
+            console: console,
+            terminal: terminal,
+            isSelected: isSelected,
+            hidesTabBar: hidesTabBar,
+            showsTabMenu: false
+        ) { EmptyView() }
     }
 }
 

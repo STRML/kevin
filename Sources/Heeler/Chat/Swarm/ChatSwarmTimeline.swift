@@ -909,7 +909,7 @@ struct ChatSwarmListView<ItemID: Hashable & Sendable, Payload: Sendable, RowCont
 /// and bottom follow-latching (`ChatFollowLatch`).
 @MainActor
 final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendable, RowContent: View>:
-    UIViewController, UICollectionViewDelegate
+    UIViewController, UICollectionViewDataSource, UICollectionViewDelegate
 {
     var rowContent: @MainActor (ChatSwarmListItem<ItemID, Payload>) -> RowContent
     var onMeasure: (ItemID, ChatMeasuredHeight) -> Void = { _, _ in }
@@ -919,11 +919,13 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
     private let listAccessibilityIdentifier: String
     private let layout = ChatSwarmCollectionLayout<ItemID>()
     private lazy var collectionView = ChatSwarmCollectionView(frame: .zero, collectionViewLayout: layout)
-    private var dataSource: UICollectionViewDiffableDataSource<Int, ItemID>?
+    private var cellRegistration: UICollectionView.CellRegistration<ChatSwarmHostingCell<ItemID>, ItemID>?
     private var appliedGeneration: Int?
     private var heldState: ChatSwarmListState<ItemID, Payload>?
-    private var itemsByID: [ItemID: ChatSwarmListItem<ItemID, Payload>] = [:]
     private var orderedIDs: [ItemID] = []
+    private var orderedItems: [ChatSwarmListItem<ItemID, Payload>] = []
+    private var indexByID: [ItemID: Int] = [:]
+    private(set) var structureGeneration = 0
     private var latch = ChatFollowLatch()
     private var isUpdatingRows = false
     private var pendingScrollTarget: ItemID?
@@ -931,6 +933,7 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
     private(set) var cellBuilds = 0
     var isFollowing: Bool { latch.isFollowing }
     var timeline: UICollectionView { collectionView }
+    var geometry: ChatTimelineGeometry { layout.geometry }
 
     var visibleItemIDs: [ItemID] {
         collectionView.indexPathsForVisibleItems
@@ -976,8 +979,10 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
         }
 
         layout.itemIDs = { [weak self] in self?.orderedIDs ?? [] }
+        layout.structureGeneration = { [weak self] in self?.structureGeneration ?? 0 }
         layout.rowInfo = { [weak self] id in
-            guard let self, let item = self.itemsByID[id] else { return nil }
+            guard let self, let index = self.indexByID[id], self.orderedItems.indices.contains(index) else { return nil }
+            let item = self.orderedItems[index]
             var hasher = Hasher()
             hasher.combine(item.revision)
             hasher.combine(item.topSpacing)
@@ -994,7 +999,8 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
 
         let registration = UICollectionView.CellRegistration<ChatSwarmHostingCell<ItemID>, ItemID> {
             [weak self] cell, _, id in
-            guard let self, let item = self.itemsByID[id] else { return }
+            guard let self, let index = self.indexByID[id], self.orderedItems.indices.contains(index) else { return }
+            let item = self.orderedItems[index]
             self.cellBuilds += 1
             cell.itemID = id
             let builder = self.rowContent
@@ -1011,10 +1017,8 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
             cell.backgroundConfiguration = .clear()
         }
 
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) {
-            collectionView, indexPath, id in
-            collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
-        }
+        cellRegistration = registration
+        collectionView.dataSource = self
         view = collectionView
 
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
@@ -1025,7 +1029,7 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
 
     func apply(_ state: ChatSwarmListState<ItemID, Payload>) {
         loadViewIfNeeded()
-        guard let dataSource else { return }
+        guard cellRegistration != nil else { return }
 
         if appliedGeneration == state.generation, isHoldingUpdatesForUserScroll {
             heldState = state
@@ -1033,31 +1037,14 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
         }
         heldState = nil
 
-        let oldItems = itemsByID
-        let newOrdered = state.items.map(\.id)
-        let newMap = Dictionary(state.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-
-        if appliedGeneration == state.generation, orderedIDs == newOrdered {
-            let changed = newOrdered.filter { id in
-                guard let old = oldItems[id], let next = newMap[id] else { return true }
-                return old.revision != next.revision || old.topSpacing != next.topSpacing
-            }
-            if changed.isEmpty { return }
-        }
-
-        itemsByID = newMap
-        orderedIDs = newOrdered
-
         guard appliedGeneration == state.generation else {
+            let deduped = deduplicate(state.items)
             appliedGeneration = state.generation
             pendingScrollTarget = nil
             latch.reset()
-            var snapshot = NSDiffableDataSourceSnapshot<Int, ItemID>()
-            snapshot.appendSections([0])
-            snapshot.appendItems(newOrdered)
             UIView.performWithoutAnimation {
                 isUpdatingRows = true
-                dataSource.applySnapshotUsingReloadData(snapshot)
+                commitReload(ids: deduped.ids, items: deduped.items, indexByID: deduped.indexByID)
                 isUpdatingRows = false
                 collectionView.layoutIfNeeded()
                 pinToEnd()
@@ -1066,28 +1053,148 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
                 collectionView.layoutIfNeeded()
                 pinToEnd()
             }
-            layout.forgetMeasurements(keeping: Set(newOrdered))
+            layout.forgetMeasurements(keeping: Set(orderedIDs))
             return
         }
 
-        let anchor = captureAnchor()
-        let changed = newOrdered.filter { id in
-            guard let old = oldItems[id], let next = newMap[id] else { return false }
-            return old.revision != next.revision || old.topSpacing != next.topSpacing
+        // Fast indexed pass when item count matches: avoid rebuilding dictionaries
+        // on unchanged or same-structure reconfigure ticks.
+        var sameStructure = (state.items.count == orderedItems.count)
+        var changedIDs: [ItemID] = []
+        var changedIndices: [Int] = []
+        if sameStructure {
+            for index in 0..<state.items.count {
+                let next = state.items[index]
+                let prev = orderedItems[index]
+                if next.id != prev.id {
+                    sameStructure = false
+                    break
+                }
+                if next.revision != prev.revision || next.topSpacing != prev.topSpacing {
+                    changedIDs.append(next.id)
+                    changedIndices.append(index)
+                }
+            }
         }
-        let heightsBefore = rowHeights(changed)
 
-        var snapshot = NSDiffableDataSourceSnapshot<Int, ItemID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(newOrdered)
-        if !changed.isEmpty {
-            snapshot.reconfigureItems(changed)
+        if sameStructure {
+            if changedIndices.isEmpty { return }
+            let anchor = captureAnchor()
+            let heightsBefore = rowHeights(changedIDs)
+            orderedItems = state.items
+            UIView.performWithoutAnimation {
+                layout.updateAnchor = anchor
+                isUpdatingRows = true
+                if collectionView.numberOfSections > 0,
+                    collectionView.numberOfItems(inSection: 0) == orderedIDs.count
+                {
+                    collectionView.reconfigureItems(at: changedIndices.map { IndexPath(item: $0, section: 0) })
+                } else {
+                    structureGeneration += 1
+                    collectionView.reloadData()
+                }
+                isUpdatingRows = false
+                layout.updateAnchor = nil
+                collectionView.layoutIfNeeded()
+                restore(anchor)
+                collectionView.layoutIfNeeded()
+                restore(anchor)
+            }
+            redrawResizedRows(changedIDs, heightsBefore: heightsBefore)
+            if disclosureAnchor != nil {
+                latch.disclosureSettled(
+                    isAtEnd: ChatFollowLatch.isAtEnd(
+                        offset: collectionView.contentOffset.y,
+                        maxOffset: collectionView.maxOffsetY))
+            }
+            return
         }
+
+        var nextIDs: [ItemID] = []
+        var nextItems: [ChatSwarmListItem<ItemID, Payload>] = []
+        var nextIndexByID: [ItemID: Int] = [:]
+        changedIDs.removeAll(keepingCapacity: true)
+        nextIDs.reserveCapacity(state.items.count)
+        nextItems.reserveCapacity(state.items.count)
+        nextIndexByID.reserveCapacity(state.items.count)
+        for item in state.items {
+            if nextIndexByID[item.id] == nil {
+                let pos = nextIDs.count
+                nextIDs.append(item.id)
+                nextItems.append(item)
+                nextIndexByID[item.id] = pos
+                if let oldIndex = indexByID[item.id] {
+                    let old = orderedItems[oldIndex]
+                    if old.revision != item.revision || old.topSpacing != item.topSpacing {
+                        changedIDs.append(item.id)
+                    }
+                }
+            }
+        }
+
+        let anchor = captureAnchor()
+        let heightsBefore = rowHeights(changedIDs)
+        let previousIDs = orderedIDs
+        let plan = ChatTimelineDiff.plan(from: previousIDs, to: nextIDs)
+        var mayHaveRemovedItems = true
 
         UIView.performWithoutAnimation {
             layout.updateAnchor = anchor
             isUpdatingRows = true
-            dataSource.apply(snapshot, animatingDifferences: false)
+            switch plan {
+            case .noChange:
+                mayHaveRemovedItems = false
+                orderedItems = nextItems
+                let paths = changedIDs.compactMap { indexByID[$0].map { IndexPath(item: $0, section: 0) } }
+                if !paths.isEmpty {
+                    if collectionView.numberOfSections > 0,
+                        collectionView.numberOfItems(inSection: 0) == orderedIDs.count
+                    {
+                        collectionView.reconfigureItems(at: paths)
+                    } else {
+                        structureGeneration += 1
+                        collectionView.reloadData()
+                    }
+                }
+            case .reload:
+                commitReload(ids: nextIDs, items: nextItems, indexByID: nextIndexByID)
+            case .batch(let deletes, let inserts):
+                mayHaveRemovedItems = !deletes.isEmpty
+                let canBatch =
+                    !previousIDs.isEmpty
+                    && !nextIDs.isEmpty
+                    && collectionView.numberOfSections > 0
+                    && collectionView.numberOfItems(inSection: 0) == previousIDs.count
+                if canBatch {
+                    collectionView.performBatchUpdates {
+                        self.orderedIDs = nextIDs
+                        self.orderedItems = nextItems
+                        self.indexByID = nextIndexByID
+                        self.structureGeneration += 1
+                        if !deletes.isEmpty {
+                            collectionView.deleteItems(at: deletes.map { IndexPath(item: $0, section: 0) })
+                        }
+                        if !inserts.isEmpty {
+                            collectionView.insertItems(at: inserts.map { IndexPath(item: $0, section: 0) })
+                        }
+                    }
+                    if !changedIDs.isEmpty {
+                        let insertedSet = Set(inserts)
+                        var reconfigurePaths: [IndexPath] = []
+                        reconfigurePaths.reserveCapacity(changedIDs.count)
+                        for id in changedIDs {
+                            if let index = indexByID[id], !insertedSet.contains(index) {
+                                reconfigurePaths.append(IndexPath(item: index, section: 0))
+                            }
+                        }
+                        if !reconfigurePaths.isEmpty {
+                            collectionView.reconfigureItems(at: reconfigurePaths)
+                        }
+                    }
+                } else {
+                    commitReload(ids: nextIDs, items: nextItems, indexByID: nextIndexByID)
+                }
+            }
             isUpdatingRows = false
             layout.updateAnchor = nil
             collectionView.layoutIfNeeded()
@@ -1096,14 +1203,45 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
             restore(anchor)
         }
 
-        redrawResizedRows(changed, heightsBefore: heightsBefore)
+        redrawResizedRows(changedIDs, heightsBefore: heightsBefore)
         if disclosureAnchor != nil {
             latch.disclosureSettled(
                 isAtEnd: ChatFollowLatch.isAtEnd(
                     offset: collectionView.contentOffset.y,
                     maxOffset: collectionView.maxOffsetY))
         }
-        layout.forgetMeasurements(keeping: Set(newOrdered))
+        if mayHaveRemovedItems {
+            layout.forgetMeasurements(keeping: Set(orderedIDs))
+        }
+    }
+
+    private func deduplicate(
+        _ items: [ChatSwarmListItem<ItemID, Payload>]
+    ) -> (ids: [ItemID], items: [ChatSwarmListItem<ItemID, Payload>], indexByID: [ItemID: Int]) {
+        var ids: [ItemID] = []
+        var uniqueItems: [ChatSwarmListItem<ItemID, Payload>] = []
+        var map: [ItemID: Int] = [:]
+        ids.reserveCapacity(items.count)
+        uniqueItems.reserveCapacity(items.count)
+        map.reserveCapacity(items.count)
+        for item in items where map[item.id] == nil {
+            map[item.id] = ids.count
+            ids.append(item.id)
+            uniqueItems.append(item)
+        }
+        return (ids, uniqueItems, map)
+    }
+
+    private func commitReload(
+        ids: [ItemID],
+        items: [ChatSwarmListItem<ItemID, Payload>],
+        indexByID: [ItemID: Int]
+    ) {
+        orderedIDs = ids
+        orderedItems = items
+        self.indexByID = indexByID
+        structureGeneration += 1
+        collectionView.reloadData()
     }
 
     func scrollToItem(_ id: ItemID, animated: Bool) {
@@ -1273,6 +1411,27 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
         }
     }
 
+    // MARK: UICollectionViewDataSource
+
+    func numberOfSections(in collectionView: UICollectionView) -> Int {
+        1
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        orderedIDs.count
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        cellForItemAt indexPath: IndexPath
+    ) -> UICollectionViewCell {
+        guard let cellRegistration, orderedIDs.indices.contains(indexPath.item) else {
+            return UICollectionViewCell()
+        }
+        return collectionView.dequeueConfiguredReusableCell(
+            using: cellRegistration, for: indexPath, item: orderedIDs[indexPath.item])
+    }
+
     /// Only tear down cells for items that left the data source. A cell that
     /// merely scrolled outside the viewport stays in UIKit's prepared cache
     /// and may be brought back onscreen without calling `cellForItemAt`.
@@ -1283,7 +1442,7 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
     ) {
         guard let hosting = cell as? ChatSwarmHostingCell<ItemID>,
             let id = hosting.itemID,
-            dataSource?.indexPath(for: id) == nil
+            indexByID[id] == nil
         else { return }
         hosting.itemID = nil
         hosting.contentConfiguration = nil
@@ -1296,8 +1455,9 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
     ) -> UIContextMenuConfiguration? {
         guard indexPaths.count == 1,
             let indexPath = indexPaths.first,
-            let id = dataSource?.itemIdentifier(for: indexPath),
-            let text = itemsByID[id]?.copyText,
+            orderedIDs.indices.contains(indexPath.item),
+            orderedItems.indices.contains(indexPath.item),
+            let text = orderedItems[indexPath.item].copyText,
             !text.isEmpty
         else { return nil }
 
@@ -1374,6 +1534,10 @@ final class ChatSwarmHostingCell<ItemID: Hashable & Sendable>: UICollectionViewC
 @MainActor
 final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollectionViewLayout {
     var itemIDs: () -> [ItemID] = { [] }
+    /// Monotonically incremented only when `itemIDs()` changes structurally.
+    /// When unchanged alongside width and size category, `prepare()` skips
+    /// O(N) ID comparisons on streaming reconfigures.
+    var structureGeneration: () -> Int = { 0 }
     var rowInfo: (ItemID) -> (seed: ChatRowSeed, extent: ChatRowExtent?, revision: Int)? = { _ in nil }
     var isFollowing: () -> Bool = { true }
     var disclosureAnchor: () -> ItemID? = { nil }
@@ -1381,14 +1545,40 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     var onForgetMeasurements: ((Set<ItemID>) -> Void)?
     var updateAnchor: (id: ItemID, distance: CGFloat)?
 
+    private struct MetricsKey: Equatable {
+        let width: CGFloat
+        let sizeCategory: UIContentSizeCategory
+    }
+
     private(set) var geometry = ChatTimelineGeometry()
     private var ids: [ItemID] = []
     private var indexByID: [ItemID: Int] = [:]
     private var measured: [ItemID: ChatMeasuredHeight] = [:]
+    private var measuredStamps: [ItemID: UInt64] = [:]
+    private var nextMeasuredStamp: UInt64 = 0
+    private let maximumMeasuredEntries: Int
     private var width: CGFloat = 0
+    private var metricsKey: MetricsKey?
+    private var lastStructureGeneration = -1
     private var contentSizeCategory = ""
     private var textWidth: CGFloat = 0
     private var textMetrics = ChatTextMetrics.standard
+
+    init(maximumMeasuredEntries: Int = 4_000) {
+        self.maximumMeasuredEntries = max(1, maximumMeasuredEntries)
+        super.init()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    var measuredCount: Int { measured.count }
+
+    func hasMeasuredHeight(for id: ItemID) -> Bool {
+        measured[id] != nil
+    }
 
     func index(of id: ItemID) -> Int? {
         indexByID[id]
@@ -1399,38 +1589,77 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     }
 
     func seedMeasurements(_ saved: [ItemID: ChatMeasuredHeight]) {
+        measured.reserveCapacity(min(maximumMeasuredEntries, measured.count + saved.count))
+        measuredStamps.reserveCapacity(min(maximumMeasuredEntries, measuredStamps.count + saved.count))
         for (id, entry) in saved where measured[id] == nil {
             measured[id] = entry
+            touchMeasuredOrder(id)
         }
+        evictMeasuredOverflow()
     }
 
     func forgetMeasurements(keeping kept: Set<ItemID>) {
-        measured = measured.filter { kept.contains($0.key) }
+        if measured.count > kept.count || measured.keys.contains(where: { !kept.contains($0) }) {
+            measured = measured.filter { kept.contains($0.key) }
+            measuredStamps = measuredStamps.filter { measured[$0.key] != nil }
+        }
+        evictMeasuredOverflow()
         onForgetMeasurements?(kept)
     }
 
     override func prepare() {
         super.prepare()
         guard let collectionView else { return }
-        let ids = itemIDs()
         let width = max(0, collectionView.bounds.width)
         let traits = collectionView.traitCollection
-        let category = traits.preferredContentSizeCategory.rawValue
-        if ids != self.ids || width != self.width || category != contentSizeCategory {
+        let nextKey = MetricsKey(
+            width: width,
+            sizeCategory: traits.preferredContentSizeCategory)
+        let metricsUnchanged = (nextKey == metricsKey)
+        let generation = structureGeneration()
+        if metricsUnchanged, generation > 0, generation == lastStructureGeneration {
+            geometry.visibleHeight = 0
+            return
+        }
+        let ids = itemIDs()
+        if metricsUnchanged, ids.count > self.ids.count, !self.ids.isEmpty,
+            ids.prefix(self.ids.count).elementsEqual(self.ids)
+        {
+            // Fast path: pure tail append at unchanged width/traits -> O(delta * log M).
+            let oldCount = self.ids.count
+            self.ids = ids
+            lastStructureGeneration = generation
+            var extraHeights: [CGFloat] = []
+            extraHeights.reserveCapacity(ids.count - oldCount)
+            for index in oldCount..<ids.count {
+                let id = ids[index]
+                if indexByID[id] == nil {
+                    indexByID[id] = index
+                }
+                extraHeights.append(estimatedHeight(for: id))
+            }
+            geometry.appendHeights(extraHeights)
+        } else if !metricsUnchanged || ids != self.ids {
             self.ids = ids
             self.width = width
-            contentSizeCategory = category
-            textWidth = max(
-                0,
-                min(width, ChatTimelineMetrics.maximumContentWidth) - 2 * ChatTimelineMetrics.horizontalPadding)
-            let standard = ChatTextMetrics.standard
-            textMetrics = ChatTextMetrics(
-                pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize,
-                lineHeight: UIFontMetrics(forTextStyle: .body).scaledValue(
-                    for: standard.lineHeight,
-                    compatibleWith: traits))
+            if !metricsUnchanged {
+                metricsKey = nextKey
+                contentSizeCategory = nextKey.sizeCategory.rawValue
+                textWidth = max(
+                    0,
+                    min(width, ChatTimelineMetrics.maximumContentWidth) - 2 * ChatTimelineMetrics.horizontalPadding)
+                let standard = ChatTextMetrics.standard
+                textMetrics = ChatTextMetrics(
+                    pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize,
+                    lineHeight: UIFontMetrics(forTextStyle: .body).scaledValue(
+                        for: standard.lineHeight,
+                        compatibleWith: traits))
+            }
+            lastStructureGeneration = generation
             indexByID = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
             geometry.setHeights(ids.map(estimatedHeight))
+        } else {
+            lastStructureGeneration = generation
         }
         geometry.visibleHeight = 0
     }
@@ -1526,10 +1755,30 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
             contentSizeCategory: contentSizeCategory,
             revision: info.revision)
         measured[id] = entry
+        touchMeasuredOrder(id)
+        evictMeasuredOverflow()
         onMeasure?(id, entry)
     }
 
+    private func touchMeasuredOrder(_ id: ItemID) {
+        nextMeasuredStamp &+= 1
+        measuredStamps[id] = nextMeasuredStamp
+    }
+
+    private func evictMeasuredOverflow() {
+        guard measured.count > maximumMeasuredEntries else { return }
+        let excess = measured.count - maximumMeasuredEntries
+        let ordered = measuredStamps.sorted { $0.value < $1.value }
+        for (id, _) in ordered.prefix(excess) {
+            measured.removeValue(forKey: id)
+            measuredStamps.removeValue(forKey: id)
+        }
+    }
+
     private func estimatedHeight(for id: ItemID) -> CGFloat {
+        if let cached = measured[id], cached.height.isFinite, cached.height > 0 {
+            return cached.height
+        }
         guard let info = rowInfo(id) else { return ChatRowSeed.system.height }
         return ChatHeightEstimate(
             cached: measured[id],

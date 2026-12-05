@@ -5,7 +5,7 @@ import UIKit
 /// blocked permission/question prompts (oldest first), errors, and finished
 /// unread turns, with verified inline answering, one-tap Chat/Terminal opening,
 /// focused Triage stepper, and batch Mark Read.
-struct ActionQueueTabView: View {
+struct ActionQueueTabView<TabMenu: View>: View {
     let store: ActionQueueStore
     let hostFilter: Set<Host.ID>
     let onOpenTriage: @MainActor () -> Void
@@ -14,8 +14,35 @@ struct ActionQueueTabView: View {
     let onOpenTerminal: @MainActor (ConsoleAgent.ID) -> Void
     let onDismiss: @MainActor (ConsoleAgent.ID) -> Void
     let onDismissAllRead: @MainActor () -> Void
-    var tabMenu: AnyView? = nil
     var hidesTabBar = false
+    private let showsTabMenu: Bool
+    @ViewBuilder private let tabMenu: () -> TabMenu
+
+    init(
+        store: ActionQueueStore,
+        hostFilter: Set<Host.ID>,
+        onOpenTriage: @escaping @MainActor () -> Void,
+        onOpenAgent: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onOpenChat: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onOpenTerminal: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onDismiss: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onDismissAllRead: @escaping @MainActor () -> Void,
+        showsTabMenu: Bool = true,
+        hidesTabBar: Bool = false,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.store = store
+        self.hostFilter = hostFilter
+        self.onOpenTriage = onOpenTriage
+        self.onOpenAgent = onOpenAgent
+        self.onOpenChat = onOpenChat
+        self.onOpenTerminal = onOpenTerminal
+        self.onDismiss = onDismiss
+        self.onDismissAllRead = onDismissAllRead
+        self.hidesTabBar = hidesTabBar
+        self.showsTabMenu = showsTabMenu
+        self.tabMenu = tabMenu
+    }
 
     @Environment(\.themeColors) private var themeColors
 
@@ -55,8 +82,8 @@ struct ActionQueueTabView: View {
             .background(themeColors.background.ignoresSafeArea())
             .navigationTitle(ConsoleTab.queue.title)
             .toolbar {
-                if let tabMenu {
-                    ToolbarItem(placement: .topBarLeading) { tabMenu }
+                if showsTabMenu {
+                    ToolbarItem(placement: .topBarLeading) { tabMenu() }
                 }
                 if !blockedItems.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
@@ -190,6 +217,33 @@ struct ActionQueueTabView: View {
                 }
             }
         }
+    }
+}
+
+extension ActionQueueTabView where TabMenu == EmptyView {
+    init(
+        store: ActionQueueStore,
+        hostFilter: Set<Host.ID>,
+        onOpenTriage: @escaping @MainActor () -> Void,
+        onOpenAgent: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onOpenChat: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onOpenTerminal: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onDismiss: @escaping @MainActor (ConsoleAgent.ID) -> Void,
+        onDismissAllRead: @escaping @MainActor () -> Void,
+        hidesTabBar: Bool = false
+    ) {
+        self.init(
+            store: store,
+            hostFilter: hostFilter,
+            onOpenTriage: onOpenTriage,
+            onOpenAgent: onOpenAgent,
+            onOpenChat: onOpenChat,
+            onOpenTerminal: onOpenTerminal,
+            onDismiss: onDismiss,
+            onDismissAllRead: onDismissAllRead,
+            showsTabMenu: false,
+            hidesTabBar: hidesTabBar
+        ) { EmptyView() }
     }
 }
 

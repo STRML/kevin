@@ -560,6 +560,12 @@ final class CmuxPaneAttach {
         var accepted = false
         defer { if !accepted { releaseSizeClaim() } }
         accepted = try await ask(size, take: true)
+        if accepted, let server = report.server, server != size, settling == nil,
+           convergenceRetries < Self.maxConvergenceRetries
+        {
+            convergenceRetries += 1
+            settle(after: sizeSettle * (3 * convergenceRetries))
+        }
     }
 
     /// Another viewer took the size.
@@ -628,7 +634,9 @@ final class CmuxPaneAttach {
                     settling?.cancel()
                     settling = nil
                 }
-            } else if isNewer, asked == size, settling == nil, convergenceRetries < Self.maxConvergenceRetries {
+            } else if (isNewer || before == nil), asked == size, settling == nil,
+                      convergenceRetries < Self.maxConvergenceRetries
+            {
                 convergenceRetries += 1
                 settle(after: sizeSettle * (3 * convergenceRetries))
             }

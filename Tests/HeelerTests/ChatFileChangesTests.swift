@@ -333,6 +333,109 @@ struct ChatFileChangesTests {
         let diff = ChatFileDiff(saved)
         #expect(diff.hunks.isEmpty)
         #expect(diff.hiddenLines == 9)
+        #expect(diff.syntaxSpans.isEmpty)
+    }
+
+    @Test func syntaxHighlightingEngagesForCodeDiffsAndPreservesTextAndWordChanges() throws {
+        let swiftFile = ChatFileChange(
+            path: "/p/Sources/Counter.swift", kind: .updated,
+            recorded: [
+                ChatDiffHunk(
+                    oldStart: 1, oldLines: 3, newStart: 1, newLines: 3,
+                    lines: [
+                        " @MainActor",
+                        "-let count: Int = 1 // old",
+                        "+let total: Int = 2 // new",
+                        " return \"ok\"",
+                    ])
+            ])
+        let swiftDiff = ChatFileDiff(swiftFile)
+        let swiftLines = swiftDiff.hunks.flatMap(\.diff.lines)
+        #expect(swiftLines.map(\.text) == [
+            "@MainActor",
+            "let count: Int = 1 // old",
+            "let total: Int = 2 // new",
+            "return \"ok\"",
+        ])
+        #expect(swiftDiff.wordChanges[1] != nil)
+        #expect(swiftDiff.wordChanges[2] != nil)
+        let attrSpans = try #require(swiftDiff.syntaxSpans[0])
+        #expect(attrSpans.contains { $0.kind == .attribute })
+        let removedSpans = try #require(swiftDiff.syntaxSpans[1])
+        #expect(removedSpans.contains { $0.kind == .keyword })
+        #expect(removedSpans.contains { $0.kind == .typeName })
+        #expect(removedSpans.contains { $0.kind == .number })
+        #expect(removedSpans.contains { $0.kind == .comment })
+        let addedSpans = try #require(swiftDiff.syntaxSpans[2])
+        #expect(addedSpans.contains { $0.kind == .keyword })
+        #expect(addedSpans.contains { $0.kind == .typeName })
+        #expect(addedSpans.contains { $0.kind == .number })
+        let stringSpans = try #require(swiftDiff.syntaxSpans[3])
+        #expect(stringSpans.contains { $0.kind == .keyword })
+        #expect(stringSpans.contains { $0.kind == .string })
+
+        let tsFile = ChatFileChange(
+            path: "/p/web/index.ts", kind: .updated,
+            recorded: [
+                ChatDiffHunk(
+                    oldStart: 1, oldLines: 1, newStart: 1, newLines: 1,
+                    lines: ["-const count = 1;", "+const total = 2;"])
+            ])
+        let tsDiff = ChatFileDiff(tsFile)
+        #expect(tsDiff.syntaxSpans[0]?.contains { $0.kind == .keyword } == true)
+        #expect(tsDiff.syntaxSpans[1]?.contains { $0.kind == .number } == true)
+        #expect(tsDiff.wordChanges[0] != nil)
+        #expect(tsDiff.wordChanges[1] != nil)
+
+        let pyFile = ChatFileChange(
+            path: "/p/scripts/run.py", kind: .updated,
+            recorded: [
+                ChatDiffHunk(
+                    oldStart: 1, oldLines: 1, newStart: 1, newLines: 2,
+                    lines: ["+def compute(value):", "+    return \"done\" # note"])
+            ])
+        let pyDiff = ChatFileDiff(pyFile)
+        #expect(pyDiff.syntaxSpans[0]?.contains { $0.kind == .keyword } == true)
+        #expect(pyDiff.syntaxSpans[1]?.contains { $0.kind == .string } == true)
+        #expect(pyDiff.syntaxSpans[1]?.contains { $0.kind == .comment } == true)
+    }
+
+    @Test func syntaxHighlightingSkipsUnknownExtensionsOversizedLinesAndHugeDiffs() {
+        let unknown = ChatFileChange(
+            path: "/p/notes.unknownext", kind: .updated,
+            recorded: [
+                ChatDiffHunk(oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["+let x = 1"])
+            ])
+        #expect(ChatFileDiff(unknown).syntaxSpans.isEmpty)
+
+        let patchFile = ChatFileChange(
+            path: "/p/changes.diff", kind: .updated,
+            recorded: [
+                ChatDiffHunk(oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["++added"])
+            ])
+        #expect(ChatFileDiff(patchFile).syntaxSpans.isEmpty)
+
+        let longCode = "let value = \"" + String(repeating: "a", count: DiffSyntaxHighlighter.maximumLineUTF16) + "\""
+        let mixedLines = ChatFileChange(
+            path: "/p/BigLine.swift", kind: .updated, added: 2, removed: 0, lineCount: 2,
+            hunks: [
+                ChatDiffHunk(
+                    oldStart: 0, oldLines: 0, newStart: 1, newLines: 2,
+                    lines: ["+" + longCode, "+let short = 42"])
+            ])
+        let mixedDiff = ChatFileDiff(mixedLines)
+        #expect(mixedDiff.hunks.flatMap(\.diff.lines).map(\.text) == [longCode, "let short = 42"])
+        #expect(mixedDiff.syntaxSpans[0] == nil)
+        #expect(mixedDiff.syntaxSpans[1]?.contains { $0.kind == .keyword } == true)
+
+        let hugeCount = DiffSyntaxHighlighter.maximumDiffLines + 1
+        let hugeLines = (0..<hugeCount).map { "+let item\($0) = \($0)" }
+        let hugeFile = ChatFileChange(
+            path: "/p/Huge.swift", kind: .created, added: hugeCount, removed: 0, lineCount: hugeCount,
+            hunks: [ChatDiffHunk(oldStart: 0, oldLines: 0, newStart: 1, newLines: hugeCount, lines: hugeLines)])
+        let hugeDiff = ChatFileDiff(hugeFile)
+        #expect(hugeDiff.hunks.flatMap(\.diff.lines).count == hugeCount)
+        #expect(hugeDiff.syntaxSpans.isEmpty)
     }
 
     /// A hunk that creates `count` lines.

@@ -24,12 +24,13 @@ struct AgentDetailHeaderTitleTests {
 
     @Test func theMountedSessionTitleSurvivesCatchUpAndTheRefreshMarkClears() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
         let root = UIViewController()
         window.rootViewController = root
         window.overrideUserInterfaceStyle = .dark
         window.makeKeyAndVisible()
-        defer { window.isHidden = true }
+        defer { window.isHidden = true; previous?.makeKey() }
 
         let session = AgentDetailHeaderTitle(makeAgent(title: "Canvas"))
         func header(_ state: ChatCatchUp.Presentation, recovery: String? = nil) -> some View {
@@ -267,14 +268,32 @@ struct AgentDetailHeaderLayoutTests {
             }
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(150))
-            window.layoutIfNeeded()
+            var frames: [String: CGRect] = [:]
+            let deadline = ContinuousClock.now + .seconds(1)
+            while ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+                window.layoutIfNeeded()
+                frames = accessibilityFrames(in: host.view)
+                if frames["Back"] != nil,
+                   frames["agent-header-model"] != nil || frames["Agent details"] != nil,
+                   frames["agent.header.surface"] != nil || frames["Show Chat"] != nil,
+                   frames["agent.header.more"] != nil || frames["More"] != nil
+                {
+                    break
+                }
+            }
 
-            let frames = accessibilityFrames(in: host.view)
-            let back = try #require(frames["Back"])
-            let pill = try #require(frames["agent-header-model"])
-            let surface = try #require(frames["agent.header.surface"])
-            let more = try #require(frames["agent.header.more"])
+            let keys = frames.keys.sorted()
+            let back = try #require(frames["Back"], "missing Back in \(keys)")
+            let pill = try #require(
+                frames["agent-header-model"] ?? frames["Agent details"],
+                "missing agent-header-model/Agent details in \(keys)")
+            let surface = try #require(
+                frames["agent.header.surface"] ?? frames["Show Chat"],
+                "missing surface in \(keys)")
+            let more = try #require(
+                frames["agent.header.more"] ?? frames["More"],
+                "missing more in \(keys)")
             let trailingMinX = min(surface.minX, more.minX) - AgentDetailHeader.capsuleInset
             return (back, pill, trailingMinX)
         }
@@ -446,6 +465,30 @@ struct AgentDetailHeaderLayoutTests {
         #expect(leadingOnly.trailingMinX == 450)
     }
 
+    @Test func leadingQueueAlertPillShiftsTitleRightAndAllowsEllipsizing() {
+        // Duo portrait bar where NavigationBarTopReader saw only Show Sidebar (64)
+        // and the trailing glass pill (420), while the SwiftUI-hosted "Next (2)"
+        // alert pill extends to x = 180. `leadingAccessoryMaxX` must shift the
+        // title slot past 180 + barGap so the title never collides with "Next (2)".
+        let headerFrame = CGRect(x: 12, y: 12, width: 645, height: 44)
+        let band = NavigationBarBand(top: 12, bottom: 56, leadingMaxX: 64, trailingMinX: 420)
+
+        let slots = AgentDetailHeader.barSlots(
+            frame: headerFrame, band: band, fallback: 80, leadingAccessoryMaxX: 180)
+        #expect(headerFrame.minX + slots.leading == 180 + AgentDetailHeader.barGap)
+        #expect(headerFrame.maxX - slots.trailing == 420 - AgentDetailHeader.barGap)
+        #expect(AgentDetailHeader.titleFits(frame: headerFrame, slots: slots))
+
+        // Even in a tighter bar (e.g. 96 pt remaining between "Next (2)" and trailing pill),
+        // the title stays visible and ellipsizes rather than vanishing prematurely.
+        let tightBand = NavigationBarBand(top: 12, bottom: 56, leadingMaxX: 64, trailingMinX: 292)
+        let tightSlots = AgentDetailHeader.barSlots(
+            frame: headerFrame, band: tightBand, fallback: 80, leadingAccessoryMaxX: 180)
+        #expect(headerFrame.minX + tightSlots.leading == 188)
+        #expect(headerFrame.maxX - tightSlots.trailing == 284)
+        #expect(AgentDetailHeader.titleFits(frame: headerFrame, slots: tightSlots))
+    }
+
     @Test(arguments: [0.0, 20.0, 47.0, 59.0, 63.0])
     func contentStartsBelowTheCapsuleWhereverTheHeaderSits(top: Double) {
         let clearance = AgentDetailHeader.contentClearance(top: top)
@@ -538,5 +581,245 @@ struct AgentDetailHeaderPillTests {
         let lines = AgentDetailHeaderDetails.lines(title: title, settings: nil)
         #expect(lines.map(\.symbol) == ["desktopcomputer"])
         #expect(lines.count == 1)
+    }
+}
+
+@Suite("Agent detail header subscription usage")
+struct AgentDetailHeaderUsageTests {
+    private static let fixedNow = ISO8601DateFormatter().date(from: "2026-12-05T12:00:00Z")!
+
+    private func decodeReport(programsJSON: String) throws -> AgentUsageReport {
+        let json = """
+        {
+          "version": 1,
+          "runtime": "recorded",
+          "generatedAt": "2026-12-05T12:00:00Z",
+          "timeZone": "UTC",
+          "refreshing": false,
+          "scan": { "state": "ok", "skippedArchives": 0 },
+          "programs": \(programsJSON)
+        }
+        """
+        return try AgentUsageReport.decode(Data(json.utf8))
+    }
+
+    @Test func extractsMultiAccountClaudeCodexAndAntigravitySummaries() throws {
+        let report = try decodeReport(programsJSON: """
+        [
+          {
+            "program": "claude",
+            "tokenUsage": { "state": "ok" },
+            "usageLimits": {
+              "state": "ok",
+              "windows": [
+                { "id": "fiveHour", "durationMinutes": 300, "usedPercent": 34.2, "resetsAt": "2026-12-05T15:00:00Z", "expired": false },
+                { "id": "sevenDay", "durationMinutes": 10080, "usedPercent": 61.0, "resetsAt": "2026-12-10T00:00:00Z", "expired": false }
+              ]
+            },
+            "accounts": [
+              {
+                "id": "default",
+                "isDefault": true,
+                "directory": "/home/dev/.claude",
+                "state": "ok",
+                "usageLimits": {
+                  "state": "ok",
+                  "windows": [
+                    { "id": "fiveHour", "durationMinutes": 300, "usedPercent": 34.2, "resetsAt": "2026-12-05T15:00:00Z", "expired": false },
+                    { "id": "sevenDay", "durationMinutes": 10080, "usedPercent": 61.0, "resetsAt": "2026-12-10T00:00:00Z", "expired": false }
+                  ]
+                }
+              },
+              {
+                "id": "work",
+                "isDefault": false,
+                "name": "Work",
+                "directory": "/home/dev/.claude-work",
+                "state": "ok",
+                "usageLimits": {
+                  "state": "ok",
+                  "windows": [
+                    { "id": "fiveHour", "durationMinutes": 300, "usedPercent": 82.0, "resetsAt": "2026-12-05T14:00:00Z", "expired": false }
+                  ]
+                }
+              },
+              {
+                "id": "gone",
+                "isDefault": false,
+                "name": "Missing",
+                "directory": "/home/dev/.claude-gone",
+                "state": "missing",
+                "usageLimits": {
+                  "state": "ok",
+                  "windows": [
+                    { "id": "fiveHour", "durationMinutes": 300, "usedPercent": 99.0, "resetsAt": "2026-12-05T14:00:00Z", "expired": false }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "program": "codex",
+            "tokenUsage": { "state": "ok" },
+            "usageLimits": {
+              "state": "ok",
+              "windows": [
+                { "id": "primary", "durationMinutes": 300, "usedPercent": 78.0, "resetsAt": "2026-12-05T16:00:00Z", "expired": false },
+                { "id": "secondary", "durationMinutes": 10080, "usedPercent": 45.0, "resetsAt": "2026-12-11T00:00:00Z", "expired": false }
+              ]
+            }
+          },
+          {
+            "program": "agy",
+            "tokenUsage": { "state": "ok" },
+            "usageLimits": {
+              "state": "ok",
+              "windows": [
+                { "id": "gemini", "label": "Gemini", "usedPercent": 28.4, "resetsAt": "2026-12-06T00:00:00Z", "expired": false }
+              ]
+            }
+          }
+        ]
+        """)
+
+        let claude = try #require(AgentHeaderUsageSummary.from(report: report, agentKind: "claude-code", now: Self.fixedNow))
+        #expect(claude.rows.map(\.title) == ["Claude · Default", "Claude · Work", "Codex", "Antigravity"])
+        #expect(claude.badgeText == "5h 34% · 7d 61%")
+        #expect(claude.pressureLevel == .normal)
+
+        let codex = try #require(AgentHeaderUsageSummary.from(report: report, agentKind: "codex", now: Self.fixedNow))
+        #expect(codex.badgeText == "5h 78% · 7d 45%")
+        #expect(codex.pressureLevel == .elevated)
+
+        let agy = try #require(AgentHeaderUsageSummary.from(report: report, agentKind: "antigravity", now: Self.fixedNow))
+        #expect(agy.badgeText == "Gemini 28%")
+        #expect(agy.pressureLevel == .normal)
+
+        let other = try #require(AgentHeaderUsageSummary.from(report: report, agentKind: "amp", now: Self.fixedNow))
+        #expect(other.badgeText == nil)
+        #expect(other.rows.count == 4)
+    }
+
+    @Test func filtersExpiredAndUnknownWindowsAndComputesPressureThresholds() throws {
+        let report = try decodeReport(programsJSON: """
+        [
+          {
+            "program": "claude",
+            "tokenUsage": { "state": "ok" },
+            "usageLimits": {
+              "state": "ok",
+              "windows": [
+                { "id": "expiredFlag", "durationMinutes": 300, "usedPercent": 95.0, "resetsAt": "2026-12-05T15:00:00Z", "expired": true },
+                { "id": "pastReset", "durationMinutes": 300, "usedPercent": 92.0, "resetsAt": "2026-12-05T11:59:59Z", "expired": false },
+                { "id": "missingPct", "durationMinutes": 300, "resetsAt": "2026-12-05T15:00:00Z", "expired": false },
+                { "id": "active", "durationMinutes": 10080, "usedPercent": 74.4, "resetsAt": "2026-12-10T00:00:00Z", "expired": false }
+              ]
+            }
+          },
+          {
+            "program": "codex",
+            "tokenUsage": { "state": "ok" },
+            "usageLimits": {
+              "state": "ok",
+              "windows": [
+                { "id": "primary", "durationMinutes": 300, "usedPercent": 75.0, "resetsAt": "2026-12-05T15:00:00Z", "expired": false }
+              ]
+            }
+          },
+          {
+            "program": "agy",
+            "tokenUsage": { "state": "ok" },
+            "usageLimits": {
+              "state": "throttled",
+              "windows": [
+                { "id": "gemini", "label": "Gemini", "usedPercent": 90.0, "resetsAt": "2026-12-05T15:00:00Z", "expired": false }
+              ]
+            }
+          }
+        ]
+        """)
+
+        let normal = try #require(AgentHeaderUsageSummary.from(report: report, agentKind: "claude", now: Self.fixedNow))
+        #expect(normal.badgeText == "7d 74%")
+        #expect(normal.pressureLevel == .normal)
+        #expect(normal.rows.first?.windows.count == 1)
+
+        let elevated = try #require(AgentHeaderUsageSummary.from(report: report, agentKind: "codex", now: Self.fixedNow))
+        #expect(elevated.pressureLevel == .elevated)
+
+        let high = try #require(AgentHeaderUsageSummary.from(report: report, agentKind: "agy", now: Self.fixedNow))
+        #expect(high.pressureLevel == .high)
+
+        let allExpired = try decodeReport(programsJSON: """
+        [
+          {
+            "program": "claude",
+            "tokenUsage": { "state": "ok" },
+            "usageLimits": {
+              "state": "ok",
+              "windows": [
+                { "id": "past", "durationMinutes": 300, "usedPercent": 50.0, "resetsAt": "2026-12-05T12:00:00Z", "expired": false }
+              ]
+            }
+          }
+        ]
+        """)
+        #expect(AgentHeaderUsageSummary.from(report: allExpired, agentKind: "claude", now: Self.fixedNow) == nil)
+        #expect(AgentHeaderUsageSummary.from(report: nil, agentKind: "claude", now: Self.fixedNow) == nil)
+    }
+
+    @MainActor @Test func opportunisticUsageBadgeRespectsWidthAndNextActionQueue() {
+        let summary = AgentHeaderUsageSummary(
+            rows: [
+                .init(
+                    id: "claude",
+                    title: "Claude Code",
+                    program: "claude",
+                    windows: [
+                        .init(id: "fiveHour", shortLabel: "5h", usedPercent: 34, resetsAt: nil, isExpired: false),
+                    ],
+                    primaryUsedPercent: 34)
+            ],
+            badgeText: "5h 34%",
+            pressureLevel: .normal)
+        let noBadgeSummary = AgentHeaderUsageSummary(
+            rows: summary.rows, badgeText: nil, pressureLevel: .normal)
+
+        let wideFrame = CGRect(x: 12, y: 12, width: 440, height: 44)
+        let wideSlots = AgentDetailHeader.Slots(leading: 80, trailing: 80) // 280 pt clear
+        #expect(AgentDetailHeader.showsOpportunisticUsageBadge(
+            frame: wideFrame, slots: wideSlots, hasNextActionQueue: false, summary: summary))
+
+        // Hidden when Next (N) queue alert is active, even with plenty of width.
+        #expect(!AgentDetailHeader.showsOpportunisticUsageBadge(
+            frame: wideFrame, slots: wideSlots, hasNextActionQueue: true, summary: summary))
+
+        // Hidden just below the 280 pt clear-room threshold and on narrow phone / Duo portrait bars.
+        let tightFrame = CGRect(x: 12, y: 12, width: 439, height: 44)
+        #expect(!AgentDetailHeader.showsOpportunisticUsageBadge(
+            frame: tightFrame, slots: wideSlots, hasNextActionQueue: false, summary: summary))
+        #expect(!AgentDetailHeader.showsOpportunisticUsageBadge(
+            frame: CGRect(x: 12, y: 12, width: 366, height: 44), slots: wideSlots,
+            hasNextActionQueue: false, summary: summary))
+        #expect(!AgentDetailHeader.showsOpportunisticUsageBadge(
+            frame: .zero, slots: wideSlots, hasNextActionQueue: false, summary: summary))
+
+        // Hidden without a matching badge text.
+        #expect(!AgentDetailHeader.showsOpportunisticUsageBadge(
+            frame: wideFrame, slots: wideSlots, hasNextActionQueue: false, summary: nil))
+        #expect(!AgentDetailHeader.showsOpportunisticUsageBadge(
+            frame: wideFrame, slots: wideSlots, hasNextActionQueue: false, summary: noBadgeSummary))
+    }
+
+    @MainActor @Test func sharedHeaderHelpersResolveControlPlacementAndTopOffset() {
+        let bar = NavigationBarBand(top: 16, bottom: 60)
+        #expect(AgentDetailHeader.controlPlacement(barRow: bar, usesVerticalToolbar: false) == .horizontalToolbar)
+        #expect(AgentDetailHeader.controlPlacement(barRow: bar, usesVerticalToolbar: true) == .verticalToolbar)
+        #expect(AgentDetailHeader.controlPlacement(barRow: nil, usesVerticalToolbar: false) == .floating)
+
+        let cover = CGRect(x: 12, y: 24, width: 260, height: 44)
+        #expect(AgentDetailHeader.backHeaderTop(portraitCoverHeaderFrame: cover, outputTop: 59, barRow: bar) == 24)
+        #expect(AgentDetailHeader.backHeaderTop(portraitCoverHeaderFrame: nil, outputTop: 59, barRow: bar) == 16)
+        #expect(AgentDetailHeader.backHeaderTop(portraitCoverHeaderFrame: nil, outputTop: 59, barRow: nil) == 63)
     }
 }

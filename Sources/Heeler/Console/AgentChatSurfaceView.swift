@@ -123,6 +123,7 @@ struct AgentChatSurfaceView: View {
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
+    @State private var nextPillMaxX: CGFloat? = nil
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
 
     init(
@@ -408,6 +409,9 @@ struct AgentChatSurfaceView: View {
         .task(id: "\(program)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(console.isHostReadyForInput(agent.hostID))") {
             await loadAgyModels()
         }
+        .task(id: agent.hostID) {
+            await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
+        }
     }
 
     // MARK: Layout
@@ -538,7 +542,10 @@ struct AgentChatSurfaceView: View {
                         sessionSettings: sessionSettings,
                         sessionControls: sessionControls,
                         attentionCount: console.attentionCount(excluding: agent.id),
-                        controlPlacement: headerControlPlacement)
+                        controlPlacement: headerControlPlacement,
+                        leadingAccessoryMaxX: nextPillMaxX,
+                        usageSummary: headerUsageSummary,
+                        onRefreshUsage: refreshHeaderUsage)
                 }
                 .equatable()
                 .padding(.horizontal, portraitCoverHeaderFrame == nil ? 12 : 0)
@@ -552,46 +559,27 @@ struct AgentChatSurfaceView: View {
                 }
             }
         }
-        .onWindowControlsHeightChange { windowControlsHeight = $0 }
-        .background {
-            // Keyboard geometry and the status bar inset follow this view's
-            // own window, not whichever window of the app is key. The reader
-            // also anchors the keyboard measurement to this screen's own
-            // bottom edge, which a tab bar can hold above the window's (see
-            // `TerminalKeyboardInset.contentBottomInset`).
-            WindowReader(
-                onWindow: { window in
-                    keyboardInset.attach(to: window)
-                    mountedWindow.attach(window)
-                },
-                onView: { window, view in
-                    keyboardInset.attach(to: window, contentAnchor: view)
-                }, onLayout: keyboardInset.contentEdgeDidChange)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        .background {
-            themeColors.background
-                .ignoresSafeArea(.all, edges: surfaceEdges)
-        }
-        .ignoresSafeArea(.container, edges: .top)
-        .navigationBarBackButtonHidden(true)
-        .interactivePopGestureEnabled(showsBackButton)
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color.clear, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(portraitCoverHeaderFrame == nil ? .visible : .hidden, for: .navigationBar)
-        .detailHeaderBarControls(
-            headerControlPlacement,
+        .agentDetailNavigationChrome(
+            keyboardInset: keyboardInset,
+            mountedWindow: mountedWindow,
+            windowControlsHeight: $windowControlsHeight,
+            surfaceBackground: themeColors.background,
+            surfaceEdges: surfaceEdges,
+            showsBackButton: showsBackButton,
+            portraitCoverHeaderFrame: portraitCoverHeaderFrame,
+            controlPlacement: headerControlPlacement,
             palette: themePalette,
-            isExpanded: $isBackHeaderExpanded,
+            isHeaderExpanded: $isBackHeaderExpanded,
             actions: backHeaderActions,
             surfaceSwitch: terminalSurfaceSwitch,
             onBack: showsBackButton ? { dismiss() } : nil,
             details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: sessionSettings),
-            attentionCount: console.attentionCount(excluding: agent.id))
-        .prioritizesVerticalDetailToolbar()
+            attentionCount: console.attentionCount(excluding: agent.id),
+            usageSummary: headerUsageSummary,
+            onRefreshUsage: refreshHeaderUsage,
+            onNextPillMaxXChange: { maxX in
+                if nextPillMaxX != maxX { nextPillMaxX = maxX }
+            })
     }
 
     /// The trajectory and scroll-to-latest controls float over the timeline without reserving a row.
@@ -1261,10 +1249,13 @@ struct AgentChatSurfaceView: View {
             headerSharesBar: headerSharesBar,
             barRow: barRow,
             portraitCoverHeaderFrame: portraitCoverHeaderFrame,
+            leadingAccessoryMaxX: nextPillMaxX,
+            actionQueueCount: console.actionQueueCount(excluding: agent.id),
             backHeaderTop: backHeaderTop,
             attentionCount: console.attentionCount(excluding: agent.id),
             headerStatus: headerStatus,
             sessionSettings: sessionSettings,
+            usageSummary: headerUsageSummary,
             isSessionControlsEnabled: isSessionControlsEnabled,
             switchingSettingRaw: switchingSetting?.rawValue,
             allowsBypassPermissions: session.settingOverrides.allowsBypassPermissions,
@@ -2036,16 +2027,15 @@ struct AgentChatSurfaceView: View {
 
     /// A Blocked Agent's dialog, answered in the Composer's place, or a sign
     /// that Chat is reading it (`showsBlockedCard`).
-    private var blockedCard: AnyView? {
+    private var blockedCard: BlockedCardView? {
         guard let chat, showsBlockedCard else { return nil }
-        return AnyView(
-            BlockedCardView(
-                store: chat.blocked,
-                // Leaves the conversation room above, keyboard up or not;
-                // the Background Work line comes out of the card's share.
-                maxHeight: max(
-                    120, (surfaceHeight - composerKeyboardLayout.contentInset) * 0.4 - backgroundWorkHeight),
-                openTerminal: { showAgentTerminal() }))
+        return BlockedCardView(
+            store: chat.blocked,
+            // Leaves the conversation room above, keyboard up or not;
+            // the Background Work line comes out of the card's share.
+            maxHeight: max(
+                120, (surfaceHeight - composerKeyboardLayout.contentInset) * 0.4 - backgroundWorkHeight),
+            openTerminal: { showAgentTerminal() })
     }
 
     // MARK: Background Work
@@ -2262,14 +2252,22 @@ struct AgentChatSurfaceView: View {
     /// At the same height as the terminal's, so swapping surfaces leaves
     /// the header's controls in place.
     private var backHeaderTop: CGFloat {
-        portraitCoverHeaderFrame?.minY ?? AgentDetailHeader.top(outputTop: topInset, barRow: barRow)
+        AgentDetailHeader.backHeaderTop(
+            portraitCoverHeaderFrame: portraitCoverHeaderFrame, outputTop: topInset, barRow: barRow)
     }
 
     private var headerSharesBar: Bool { AgentDetailHeader.levelsWithBar(barRow) }
 
     private var headerControlPlacement: AgentDetailHeaderControlPlacement {
-        AgentDetailHeaderControlPlacement(
-            headerSharesBar: headerSharesBar, usesVerticalToolbar: usesVerticalToolbar)
+        AgentDetailHeader.controlPlacement(barRow: barRow, usesVerticalToolbar: usesVerticalToolbar)
+    }
+
+    private var headerUsageSummary: AgentHeaderUsageSummary? {
+        console.headerUsageSummary(for: agent)
+    }
+
+    private var refreshHeaderUsage: (@MainActor () -> Void)? {
+        console.refreshHeaderUsageAction(for: agent.hostID)
     }
 
     private var terminalSurfaceSwitch: AgentDetailSurfaceSwitch {
@@ -2426,10 +2424,13 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var headerSharesBar: Bool
     var barRow: NavigationBarBand?
     var portraitCoverHeaderFrame: CGRect?
+    var leadingAccessoryMaxX: CGFloat?
+    var actionQueueCount: Int
     var backHeaderTop: CGFloat
     var attentionCount: Int
     var headerStatus: ChatCatchUp.Header
     var sessionSettings: AgentSessionSettings?
+    var usageSummary: AgentHeaderUsageSummary?
     var isSessionControlsEnabled: Bool
     var switchingSettingRaw: Int?
     var allowsBypassPermissions: Bool

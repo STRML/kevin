@@ -319,6 +319,7 @@ struct AgentTerminalView: View {
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
+    @State private var nextPillMaxX: CGFloat? = nil
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
     /// The window's own controls over this screen's top-leading corner, on
     /// a windowed iPad; see `onWindowControlsHeightChange`.
@@ -518,6 +519,7 @@ struct AgentTerminalView: View {
         screen.onSizeChanged = { cols, rows in
             attach.viewDidResize(cols: cols, rows: rows)
         }
+        screen.canDeliverSizeReport = { attach.canAcceptResize }
         screen.onViewportTextChanged = { [noticeEdge = $sizeNoticeEdge] text in
             attach.viewportTextDidChange(text)
             messageJump.deliverViewportText(text)
@@ -644,6 +646,9 @@ struct AgentTerminalView: View {
         // file when the Agent starts a fresh session, and the loop must follow
         // it instead of re-reading a file nothing writes to any more.
         .task(id: sessionUsageFollowKey) { await followSessionUsage() }
+        .task(id: agent.hostID) {
+            await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
+        }
         .modifier(ConsoleTerminalCommandRegistration(
             agentID: agent.id,
             isFocused: keyboardControl.isFirstResponder,
@@ -1209,7 +1214,10 @@ struct AgentTerminalView: View {
                     title: AgentDetailHeaderTitle(agent),
                     connectionStatusTitle: connectionRecoveryTitle,
                     attentionCount: console.attentionCount(excluding: agent.id),
-                    controlPlacement: headerControlPlacement)
+                    controlPlacement: headerControlPlacement,
+                    leadingAccessoryMaxX: nextPillMaxX,
+                    usageSummary: headerUsageSummary,
+                    onRefreshUsage: refreshHeaderUsage)
                 .environment(
                     \.colorScheme,
                     terminal.themes.selection(for: themeAppearance).chromeColorScheme(for: themeAppearance))
@@ -1220,64 +1228,34 @@ struct AgentTerminalView: View {
                 }
             }
         }
-        .onWindowControlsHeightChange { windowControlsHeight = $0 }
-        .background {
-            // Keyboard geometry and the status bar inset follow this view's
-            // own window, not whichever window of the app is key. The reader
-            // also anchors the keyboard measurement to this screen's own
-            // bottom edge, which a tab bar can hold above the window's (see
-            // `TerminalKeyboardInset.contentBottomInset`).
-            WindowReader(
-                onWindow: { window in
-                    keyboardInset.attach(to: window)
-                    mountedWindow.attach(window)
-                },
-                onView: { window, view in
-                    keyboardInset.attach(to: window, contentAnchor: view)
-                }, onLayout: keyboardInset.contentEdgeDidChange)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        // Through every safe-area region, not only the container's: SwiftUI
-        // can take the home-indicator inset for a keyboard's, and a
-        // container-only background then leaves it the app's own color.
-        .background {
-            terminal.themes.selection(for: themeAppearance)
-                .surfaceBackground(for: themeAppearance)
-                .ignoresSafeArea(.all, edges: surfaceEdges)
-        }
-        .ignoresSafeArea(.container, edges: .top)
-        .toolbarColorScheme(
-            terminal.themes.selection(for: themeAppearance)
+        .agentDetailNavigationChrome(
+            keyboardInset: keyboardInset,
+            mountedWindow: mountedWindow,
+            windowControlsHeight: $windowControlsHeight,
+            surfaceBackground: terminal.themes.selection(for: themeAppearance)
+                .surfaceBackground(for: themeAppearance),
+            surfaceEdges: surfaceEdges,
+            showsBackButton: showsBackButton,
+            portraitCoverHeaderFrame: portraitCoverHeaderFrame,
+            toolbarColorScheme: terminal.themes.selection(for: themeAppearance)
                 .chromeColorScheme(for: themeAppearance),
-            for: .navigationBar)
-        .navigationBarBackButtonHidden(true)
-        .interactivePopGestureEnabled(showsBackButton)
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        // `toolbarColorScheme` takes effect only while the bar background is
-        // visible. A clear visible background keeps the bar visually absent
-        // and the terminal unobscured while still applying status-bar contrast.
-        .toolbarBackground(Color.clear, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(portraitCoverHeaderFrame == nil ? .visible : .hidden, for: .navigationBar)
-        .detailHeaderBarControls(
-            headerControlPlacement,
+            controlPlacement: headerControlPlacement,
             palette: themePalette,
-            isExpanded: $isBackHeaderExpanded,
+            isHeaderExpanded: $isBackHeaderExpanded,
             actions: backHeaderActions,
             surfaceSwitch: chatSurfaceSwitch,
             onBack: showsBackButton ? { dismiss() } : nil,
             details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: nil),
-            attentionCount: console.attentionCount(excluding: agent.id))
-        .prioritizesVerticalDetailToolbar()
+            attentionCount: console.attentionCount(excluding: agent.id),
+            usageSummary: headerUsageSummary,
+            onRefreshUsage: refreshHeaderUsage,
+            onNextPillMaxXChange: { maxX in
+                if nextPillMaxX != maxX { nextPillMaxX = maxX }
+            })
     }
 
-    private var headerSharesBar: Bool { AgentDetailHeader.levelsWithBar(barRow) }
-
     private var headerControlPlacement: AgentDetailHeaderControlPlacement {
-        AgentDetailHeaderControlPlacement(
-            headerSharesBar: headerSharesBar, usesVerticalToolbar: usesVerticalToolbar)
+        AgentDetailHeader.controlPlacement(barRow: barRow, usesVerticalToolbar: usesVerticalToolbar)
     }
 
     private var terminalTopInset: CGFloat {
@@ -1285,7 +1263,16 @@ struct AgentTerminalView: View {
     }
 
     private var backHeaderTop: CGFloat {
-        portraitCoverHeaderFrame?.minY ?? AgentDetailHeader.top(outputTop: terminalTopInset, barRow: barRow)
+        AgentDetailHeader.backHeaderTop(
+            portraitCoverHeaderFrame: portraitCoverHeaderFrame, outputTop: terminalTopInset, barRow: barRow)
+    }
+
+    private var headerUsageSummary: AgentHeaderUsageSummary? {
+        console.headerUsageSummary(for: agent)
+    }
+
+    private var refreshHeaderUsage: (@MainActor () -> Void)? {
+        console.refreshHeaderUsageAction(for: agent.hostID)
     }
 
     @Environment(\.openAgentDisplay) private var openAgentDisplay

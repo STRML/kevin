@@ -11,6 +11,8 @@ struct DiffLineRow: View {
     /// Space before the first line number, inside the gutter.
     let gutterLeading: CGFloat
     let wordChanges: [Range<Int>]
+    /// Precomputed syntax highlight spans (UTF-16 offsets into `line.text`).
+    var syntaxSpans: [ChatCodeSyntaxHighlighter.Span] = []
     /// A side-by-side cell stretches to its taller neighbour.
     var fillsHeight = false
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
@@ -43,7 +45,12 @@ struct DiffLineRow: View {
                 .font(.footnote.monospaced().weight(.semibold))
                 .foregroundStyle(ink)
                 .frame(width: glyphWidth)
-            DiffCodeText(line: line, wordChanges: wordChanges, palette: palette)
+            DiffCodeText(
+                line: line,
+                wordChanges: wordChanges,
+                palette: palette,
+                syntaxSpans: syntaxSpans,
+                themeStyle: surface.themeStyle)
                 .padding(.trailing, DiffLayoutPolicy.trailingPadding)
         }
         .padding(.vertical, 0.5)
@@ -100,6 +107,45 @@ struct DiffHangingIndentLayout: Layout {
     }
 }
 
+/// Bounded syntax highlighting helpers shared by Chat and Changes diff models
+/// and row renderers. Tokenization runs off `@MainActor` inside diff builders.
+enum DiffSyntaxHighlighter {
+    /// Maximum UTF-16 length of a single diff line that receives syntax tokens.
+    static let maximumLineUTF16 = 1_024
+    /// Maximum total diff lines in a file/patch before skipping syntax tokens.
+    static let maximumDiffLines = 2_000
+
+    nonisolated static func family(forFileName fileName: String?) -> ChatCodeSyntaxHighlighter.Family? {
+        guard let fileName, !fileName.isEmpty else { return nil }
+        guard let family = ChatCodeSyntaxHighlighter.family(forFileName: fileName) else { return nil }
+        // Diff views already render gutters and washes for +/- lines; avoid
+        // re-highlighting raw diff prefixes inside `.diff`/`.patch` files.
+        return family == .diff ? nil : family
+    }
+
+    nonisolated static func spans(
+        for lineText: String,
+        family: ChatCodeSyntaxHighlighter.Family
+    ) -> [ChatCodeSyntaxHighlighter.Span] {
+        guard !lineText.isEmpty, lineText.utf16.count <= maximumLineUTF16 else { return [] }
+        return ChatCodeSyntaxHighlighter.tokenize(lineText, family: family)
+    }
+
+    /// Resolves a syntax token's foreground color for Light/Dark adaptation,
+    /// matching an explicit terminal theme polarity when `themeStyle` is set.
+    nonisolated static func color(
+        for kind: ChatCodeSyntaxHighlighter.TokenKind,
+        themeStyle: UIUserInterfaceStyle?
+    ) -> Color {
+        guard let themeStyle else {
+            return ChatCodeSyntaxHighlighter.color(for: kind)
+        }
+        let resolved = ChatCodeSyntaxHighlighter.uiColor(for: kind)
+            .resolvedColor(with: UITraitCollection(userInterfaceStyle: themeStyle))
+        return Color(uiColor: resolved)
+    }
+}
+
 /// A line's code in the label colour. Leading indentation is a fixed prefix,
 /// so a long line wraps under its own first character rather than the
 /// margin. Changed words carry a fill and a 1 pt outline.
@@ -107,8 +153,12 @@ struct DiffCodeText: View {
     let line: DiffLine
     let wordChanges: [Range<Int>]
     let palette: DiffPalette
+    /// Precomputed syntax highlight spans (UTF-16 offsets into `line.text`).
+    var syntaxSpans: [ChatCodeSyntaxHighlighter.Span] = []
+    /// Explicit Light/Dark style when drawn on a themed Chat surface; nil on system.
+    var themeStyle: UIUserInterfaceStyle? = nil
     /// Deeper indentation wraps with the text instead of starving it.
-    static let maximumHangingIndent = 32
+    nonisolated static let maximumHangingIndent = 32
 
     var body: some View {
         let parts = Self.split(line.text)
@@ -143,43 +193,163 @@ struct DiffCodeText: View {
             let upper = range.upperBound - offset
             return upper > lower ? lower..<upper : nil
         }
+        let shiftedSpans = Self.shiftSpans(
+            syntaxSpans, indentUTF16: parts.indent.utf16.count, codeUTF16Count: parts.code.utf16.count)
         if let change = palette.change(line.kind), !changes.isEmpty {
-            Self.text(parts.code, changes: changes)
+            Self.text(parts.code, changes: changes, syntaxSpans: shiftedSpans, themeStyle: themeStyle)
                 .textRenderer(DiffWordRenderer(
                     fill: Color(uiColor: change.word),
                     outline: Color(uiColor: change.ink).opacity(0.7)))
+        } else if !shiftedSpans.isEmpty {
+            Text(Self.attributedCode(parts.code, syntaxSpans: shiftedSpans, themeStyle: themeStyle))
         } else {
             Text(verbatim: parts.code.isEmpty && parts.indent.isEmpty ? " " : parts.code)
         }
     }
 
     /// The leading run of spaces and tabs, capped, and the rest of the line.
-    static func split(_ text: String) -> (indent: String, code: String) {
+    nonisolated static func split(_ text: String) -> (indent: String, code: String) {
         let indent = text.prefix { $0 == " " || $0 == "\t" }.prefix(maximumHangingIndent)
         // A blank line keeps its whitespace as code so the row keeps its height.
         guard indent.count < text.count else { return ("", text) }
         return (String(indent), String(text.dropFirst(indent.count)))
     }
 
-    /// The code with each changed range marked for `DiffWordRenderer`.
-    static func text(_ code: String, changes: [Range<Int>]) -> Text {
-        let characters = Array(code)
-        var result = Text(verbatim: "")
-        var cursor = 0
-        for range in changes where range.lowerBound >= cursor {
-            let upper = min(range.upperBound, characters.count)
-            guard range.lowerBound < upper else { continue }
-            if range.lowerBound > cursor {
-                let plain = Text(verbatim: String(characters[cursor..<range.lowerBound]))
+    /// Shifts UTF-16 syntax spans past a line's hanging indent prefix and clamps
+    /// them to `codeUTF16Count`.
+    nonisolated static func shiftSpans(
+        _ spans: [ChatCodeSyntaxHighlighter.Span],
+        indentUTF16: Int,
+        codeUTF16Count: Int
+    ) -> [ChatCodeSyntaxHighlighter.Span] {
+        guard !spans.isEmpty, codeUTF16Count > 0 else { return [] }
+        return spans.compactMap { span in
+            let lower = max(span.lowerUTF16 - indentUTF16, 0)
+            let upper = min(span.upperUTF16 - indentUTF16, codeUTF16Count)
+            guard lower < upper else { return nil }
+            return ChatCodeSyntaxHighlighter.Span(lowerUTF16: lower, upperUTF16: upper, kind: span.kind)
+        }
+    }
+
+    /// Builds an `AttributedString` for `code` with syntax foreground colors
+    /// applied from UTF-16 `syntaxSpans` (already shifted relative to `code`).
+    nonisolated static func attributedCode(
+        _ code: String,
+        syntaxSpans: [ChatCodeSyntaxHighlighter.Span],
+        themeStyle: UIUserInterfaceStyle? = nil
+    ) -> AttributedString {
+        var result = AttributedString(code)
+        guard !code.isEmpty, !syntaxSpans.isEmpty else { return result }
+        let utf16 = code.utf16
+        let utf16Count = utf16.count
+        let utf16Start = utf16.startIndex
+        var cursorOffset = 0
+        var cursorIndex = utf16Start
+        for span in syntaxSpans {
+            guard span.lowerUTF16 >= 0,
+                  span.upperUTF16 <= utf16Count,
+                  span.lowerUTF16 < span.upperUTF16
+            else { continue }
+            let loUTF16: String.UTF16View.Index
+            if span.lowerUTF16 >= cursorOffset {
+                loUTF16 = utf16.index(cursorIndex, offsetBy: span.lowerUTF16 - cursorOffset)
+            } else {
+                loUTF16 = utf16.index(utf16Start, offsetBy: span.lowerUTF16)
+            }
+            let hiUTF16 = utf16.index(loUTF16, offsetBy: span.upperUTF16 - span.lowerUTF16)
+            cursorIndex = hiUTF16
+            cursorOffset = span.upperUTF16
+            guard let loStr = loUTF16.samePosition(in: code),
+                  let hiStr = hiUTF16.samePosition(in: code),
+                  let loAttr = AttributedString.Index(loStr, within: result),
+                  let hiAttr = AttributedString.Index(hiStr, within: result),
+                  loAttr < hiAttr
+            else { continue }
+            result[loAttr..<hiAttr].foregroundColor = DiffSyntaxHighlighter.color(
+                for: span.kind, themeStyle: themeStyle)
+        }
+        return result
+    }
+
+    /// The code with each changed range marked for `DiffWordRenderer` and optional
+    /// syntax token foreground colors preserved across both unchanged and changed ranges.
+    static func text(
+        _ code: String,
+        changes: [Range<Int>],
+        syntaxSpans: [ChatCodeSyntaxHighlighter.Span] = [],
+        themeStyle: UIUserInterfaceStyle? = nil
+    ) -> Text {
+        guard !syntaxSpans.isEmpty else {
+            let characters = Array(code)
+            var result = Text(verbatim: "")
+            var cursor = 0
+            var groupID = 0
+            for range in changes where range.lowerBound >= cursor {
+                let upper = min(range.upperBound, characters.count)
+                guard range.lowerBound < upper else { continue }
+                if range.lowerBound > cursor {
+                    let plain = Text(verbatim: String(characters[cursor..<range.lowerBound]))
+                    result = Text("\(result)\(plain)")
+                }
+                let word = Text(verbatim: String(characters[range.lowerBound..<upper]))
+                    .customAttribute(DiffWordAttribute(groupID: groupID))
+                groupID += 1
+                result = Text("\(result)\(word)")
+                cursor = upper
+            }
+            if cursor < characters.count {
+                let plain = Text(verbatim: String(characters[cursor...]))
                 result = Text("\(result)\(plain)")
             }
-            let word = Text(verbatim: String(characters[range.lowerBound..<upper]))
-                .customAttribute(DiffWordAttribute())
-            result = Text("\(result)\(word)")
-            cursor = upper
+            return result
         }
-        if cursor < characters.count {
-            let plain = Text(verbatim: String(characters[cursor...]))
+
+        let attributed = attributedCode(code, syntaxSpans: syntaxSpans, themeStyle: themeStyle)
+        guard !changes.isEmpty else { return Text(attributed) }
+
+        var result = Text(verbatim: "")
+        var charOffset = 0
+        var strCursor = code.startIndex
+        let charCount = code.count
+        var groupID = 0
+
+        func advance(to targetOffset: Int) -> String.Index {
+            let delta = targetOffset - charOffset
+            if delta > 0 {
+                strCursor = code.index(strCursor, offsetBy: delta)
+                charOffset = targetOffset
+            }
+            return strCursor
+        }
+
+        func sliceText(_ start: String.Index, _ end: String.Index) -> Text {
+            if let lo = AttributedString.Index(start, within: attributed),
+               let hi = AttributedString.Index(end, within: attributed),
+               lo < hi
+            {
+                return Text(AttributedString(attributed[lo..<hi]))
+            }
+            return Text(verbatim: String(code[start..<end]))
+        }
+
+        for range in changes where range.lowerBound >= charOffset {
+            let upper = min(range.upperBound, charCount)
+            guard range.lowerBound < upper else { continue }
+            if range.lowerBound > charOffset {
+                let plainStart = strCursor
+                let plainEnd = advance(to: range.lowerBound)
+                let plain = sliceText(plainStart, plainEnd)
+                result = Text("\(result)\(plain)")
+            }
+            let wordStart = strCursor
+            let wordEnd = advance(to: upper)
+            let word = sliceText(wordStart, wordEnd)
+                .customAttribute(DiffWordAttribute(groupID: groupID))
+            groupID += 1
+            result = Text("\(result)\(word)")
+        }
+        if strCursor < code.endIndex {
+            let plain = sliceText(strCursor, code.endIndex)
             result = Text("\(result)\(plain)")
         }
         return result
@@ -187,27 +357,54 @@ struct DiffCodeText: View {
 }
 
 /// Marks a changed word for `DiffWordRenderer`.
-struct DiffWordAttribute: TextAttribute {}
+struct DiffWordAttribute: TextAttribute, Equatable, Sendable {
+    var groupID: Int = 0
+}
 
 /// Draws a rounded fill and outline behind each changed word, then the text.
-/// The outline is the second channel beside colour.
+/// The outline is the second channel beside colour. Contiguous runs belonging to
+/// the same changed word (split by syntax colors) merge into one box per line.
 struct DiffWordRenderer: TextRenderer {
     let fill: Color
     let outline: Color
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         for line in layout {
-            for run in line where run[DiffWordAttribute.self] != nil {
-                let shape = Path(
-                    roundedRect: run.typographicBounds.rect.insetBy(dx: -1, dy: 0),
-                    cornerRadius: 2)
-                context.fill(shape, with: .color(fill))
-                context.stroke(shape, with: .color(outline), lineWidth: 1)
+            var activeGroup: Int?
+            var activeRect: CGRect?
+            for run in line {
+                if let attr = run[DiffWordAttribute.self] {
+                    let rect = run.typographicBounds.rect
+                    if activeGroup == attr.groupID, let existing = activeRect {
+                        activeRect = existing.union(rect)
+                    } else {
+                        if let existing = activeRect {
+                            drawHighlight(existing, in: &context)
+                        }
+                        activeGroup = attr.groupID
+                        activeRect = rect
+                    }
+                } else if let existing = activeRect {
+                    drawHighlight(existing, in: &context)
+                    activeGroup = nil
+                    activeRect = nil
+                }
+            }
+            if let existing = activeRect {
+                drawHighlight(existing, in: &context)
             }
         }
         for line in layout {
             context.draw(line)
         }
+    }
+
+    private func drawHighlight(_ rect: CGRect, in context: inout GraphicsContext) {
+        let shape = Path(
+            roundedRect: rect.insetBy(dx: -1, dy: 0),
+            cornerRadius: 2)
+        context.fill(shape, with: .color(fill))
+        context.stroke(shape, with: .color(outline), lineWidth: 1)
     }
 }
 

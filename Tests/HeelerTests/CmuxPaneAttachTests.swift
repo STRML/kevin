@@ -1521,4 +1521,28 @@ extension CmuxPaneAttachTests {
         #expect(host.writes.filter { $0 == .viewport(40, 34) }.count == 2)
         await session.end()
     }
+
+    @Test(.timeLimit(.minutes(1))) func initialZeroSequenceMismatchAndPreExistingMismatchOnClaimBothConverge() async throws {
+        // Case 1: initial sequence == 0 snapshot disagrees with claimed size (idle prompt).
+        let host1 = Recorder()
+        let attach1 = host1.view(settle: .milliseconds(15))
+        let session1 = attach1.open(columns: 80, rows: 42, fitting: true)
+        let own1 = try #require(session1.sizeOwnership)
+        #expect(await own1.opened() == .taken)
+        attach1.receive(CmuxGrid(surfaceID: host1.pane, columns: 80, rows: 20), sequence: 0)
+        try await settles { host1.writes.contains(.viewport(80, 42)) }
+        attach1.receive(CmuxGrid(surfaceID: host1.pane, columns: 80, rows: 42), sequence: 1)
+        await session1.end()
+
+        // Case 2: hidden attach already holds a 80x20 server grid before becoming visible and claiming 80x42.
+        let host2 = Recorder()
+        let attach2 = host2.view(settle: .milliseconds(15))
+        let session2 = attach2.open(columns: 80, rows: 42, fitting: false)
+        let own2 = try #require(session2.sizeOwnership)
+        attach2.receive(CmuxGrid(surfaceID: host2.pane, columns: 80, rows: 20), sequence: 1)
+        #expect(await own2.fit() == .taken)
+        try await settles { host2.writes.contains(.viewport(80, 42)) }
+        attach2.receive(CmuxGrid(surfaceID: host2.pane, columns: 80, rows: 42), sequence: 2)
+        await session2.end()
+    }
 }

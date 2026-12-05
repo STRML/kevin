@@ -107,7 +107,7 @@ struct ChatRowActions {
     }
 }
 
-/// Computes minimal UIKit batch updates between two ordered `ChatRowID` arrays
+/// Computes minimal UIKit batch updates between two ordered `Hashable` ID arrays
 /// without `UICollectionViewDiffableDataSource` snapshot copies or full-list
 /// diffs. Monotonic timeline edits (tail appends, older-history prepends, fold
 /// open/close, and multi-region non-reordering edits) produce exact `deletes`
@@ -120,7 +120,7 @@ enum ChatTimelineDiff {
         case reload
     }
 
-    static func plan(from old: [ChatRowID], to new: [ChatRowID], maxBatchChanges: Int = 512) -> Plan {
+    static func plan<ID: Hashable>(from old: [ID], to new: [ID], maxBatchChanges: Int = 512) -> Plan {
         let oldCount = old.count
         let newCount = new.count
         let minCount = min(oldCount, newCount)
@@ -157,7 +157,7 @@ enum ChatTimelineDiff {
 
         // Check middle slices for surviving items so multi-region edits preserve
         // surviving cells without rebuilding them.
-        var newMidPosition: [ChatRowID: Int] = [:]
+        var newMidPosition: [ID: Int] = [:]
         newMidPosition.reserveCapacity(newMidCount)
         for index in prefix..<newMidEnd {
             newMidPosition[new[index]] = index
