@@ -2407,11 +2407,20 @@ actor ChatConversationEngine {
         }
     }
 
+    nonisolated static func transportError(for error: any Error) -> TransportError {
+        if let transport = error as? TransportError { return transport }
+        if let cmux = error as? CmuxFailure {
+            if case .notConnected = cmux {
+                return .sshUnreachable(detail: String(localized: "The cmux connection closed."))
+            }
+            return CmuxConsoleProjection.transportError(cmux)
+        }
+        return .channelFailed(detail: String(describing: type(of: error)))
+    }
+
     private func recordFailure(_ error: any Error) {
         if Self.isCancellation(error) { return }
-        let failure =
-            error as? TransportError
-            ?? .channelFailed(detail: String(describing: type(of: error)))
+        let failure = Self.transportError(for: error)
         update { $0.readFailure = failure }
     }
 

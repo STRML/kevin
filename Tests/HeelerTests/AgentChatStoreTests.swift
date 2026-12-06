@@ -5738,6 +5738,85 @@ struct AgentChatStoreTests {
         #expect(pool.entryCount == 0)
     }
 
+    @Test func awaitingSessionWithTranscriptReadFailureAutoRecoversWithoutSwitchingAgents() async throws {
+        actor EvidenceBox {
+            var next: ChatSessionEvidence
+            var reads = 0
+            init(initial: ChatSessionEvidence) { next = initial }
+            func set(_ value: ChatSessionEvidence) { next = value }
+            func check() -> ChatSessionEvidence {
+                reads += 1
+                return next
+            }
+        }
+
+        let files = VirtualHostFiles()
+        await files.write(NumberedChatReducer.lines(0..<3), at: Self.path(Self.first))
+        let clock = Clock()
+        let evidence = EvidenceBox(
+            initial: .bound(sessionID: Self.first, transcriptRoot: nil, directory: nil))
+        let agent = Self.agent(session: nil, program: .claude)
+        let store = AgentChatStore(
+            agentID: ConsoleAgent.ID(hostID: Self.host, paneID: agent.paneID),
+            agent: agent,
+            program: .claude,
+            source: AgentChatSource(
+                hostID: Self.host,
+                socketLocation: .defaultSession,
+                files: files.hostFiles(),
+                agentInfo: { agent },
+                cache: VolatileChatTranscriptCache(),
+                adapter: NumberedChatReducer.adapter(),
+                sessionEvidence: { await evidence.check() },
+                coreScope: "cmux/test"),
+            timing: AgentChatStore.Timing(
+                activeInterval: .milliseconds(5), idleInterval: .milliseconds(5), sessionRecheck: 5),
+            now: { clock.now })
+        defer { store.end() }
+
+        // Initial load follows the conversation cleanly.
+        await store.step()
+        #expect(store.conversation.phase == .following(path: Self.path(Self.first)))
+        #expect(store.conversation.readFailure == nil)
+
+        // While offline, a transient `.unavailable` evidence must not downgrade the followed
+        // conversation to "can't tell".
+        store.hostConnectionChanged(false)
+        await evidence.set(.unavailable(.cannotTellSession(.claude)))
+        store.sessionEvidenceMayHaveChanged()
+        await store.step()
+        #expect(store.conversation.phase == .following(path: Self.path(Self.first)))
+        store.hostConnectionChanged(true)
+
+        // Now reproduce the exact double-banner state: a CmuxFailure transcript drop followed by
+        // a connected `.unavailable(.cannotTellSession)` response.
+        await files.failNext(.status, with: CmuxFailure.notConnected)
+        await evidence.set(.bound(sessionID: Self.first, transcriptRoot: nil, directory: nil))
+        await store.step()
+        let readFailure = try #require(store.conversation.readFailure)
+        #expect(!readFailure.presentation.explanation.contains("CmuxFailure"))
+        if case .sshUnreachable = readFailure {} else {
+            Issue.record("Expected CmuxFailure.notConnected to map to sshUnreachable, got \(readFailure)")
+        }
+
+        await evidence.set(.unavailable(.cannotTellSession(.claude)))
+        store.sessionEvidenceMayHaveChanged()
+        await store.step()
+        #expect(store.conversation.phase == .unavailable(.cannotTellSession(.claude)))
+        #expect(store.conversation.readFailure != nil)
+        let readsWhileStuck = await evidence.reads
+
+        // Once the process evidence is readable again, periodic `sessionRecheck` breaks the
+        // `isAwaitingSession && transcriptReadFailure != nil` deadlock automatically without
+        // needing an agent switch or manual Retry.
+        await evidence.set(.bound(sessionID: Self.first, transcriptRoot: nil, directory: nil))
+        clock.now = clock.now.addingTimeInterval(6)
+        await store.step()
+        #expect(await evidence.reads > readsWhileStuck)
+        #expect(store.conversation.phase == .following(path: Self.path(Self.first)))
+        #expect(store.conversation.readFailure == nil)
+    }
+
     private static func savedIDs(_ cache: VolatileChatTranscriptCache, _ key: ChatCacheKey) async -> [String] {
         guard case .hit(let document) = await cache.load(key) else { return [] }
         return document.entries.map(\.id.rawValue)

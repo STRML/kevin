@@ -32,12 +32,30 @@ extension CmuxConsoleProjection {
     }
 
     func checkChatSession(paneID: String, program: ChatProgram) async throws -> ChatSessionEvidence {
+        guard status == .connected, transport != nil, inventory != nil else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection is not ready."))
+        }
         let epoch = connectionID
         guard let record = try? chatRecord(paneID, program: program) else { return .unavailable(chatCannotTell(program)) }
         let reader = try binder(paneID, program: program)
         let result = try await AsyncDeadline.run(for: chatDeadline) { try await reader.check(record) }
-        guard epoch == connectionID, record == (try? chatRecord(paneID, program: program)) else { throw CmuxFailure.notConnected }
-        return result
+        guard epoch == connectionID else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection restarted."))
+        }
+        if record == (try? chatRecord(paneID, program: program)) {
+            return result
+        }
+        // A pane's foreground PID or cwd can tick while the SSH process read is in flight.
+        // Retry once against the updated record on the same live connection before reporting a drop.
+        guard status == .connected, let freshRecord = try? chatRecord(paneID, program: program) else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The cmux pane changed while reading its session."))
+        }
+        let retryReader = try binder(paneID, program: program)
+        let retryResult = try await AsyncDeadline.run(for: chatDeadline) { try await retryReader.check(freshRecord) }
+        guard epoch == connectionID, freshRecord == (try? chatRecord(paneID, program: program)) else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection changed while reading its session."))
+        }
+        return retryResult
     }
 
     func chatInputTarget(paneID: String, program: ChatProgram) async throws -> DroidDialogTarget? {

@@ -1240,4 +1240,21 @@ extension CmuxChatProjectionTests {
             #expect(typed.isEmpty)
         }
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func checkChatSessionThrowsTransportErrorWhenDisconnectedInsteadOfCannotTell() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+
+        await p.suspend()
+        do {
+            let evidence = try await p.checkChatSession(paneID: f.pane, program: .omp)
+            Issue.record("Expected TransportError.sshUnreachable while disconnected, got \(evidence)")
+        } catch let error as TransportError {
+            if case .sshUnreachable = error {} else {
+                Issue.record("Expected TransportError.sshUnreachable, got \(error)")
+            }
+        }
+    }
 }

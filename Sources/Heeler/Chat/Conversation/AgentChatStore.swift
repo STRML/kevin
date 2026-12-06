@@ -2104,7 +2104,7 @@ final class AgentChatStore {
     // MARK: Session
 
     private var sessionRecheckIsDue: Bool {
-        if agentRefreshFailure != nil {
+        if agentRefreshFailure != nil || (isAwaitingSession && transcriptReadFailure != nil) {
             guard let lastAgentRefresh else { return true }
             return now().timeIntervalSince(lastAgentRefresh) >= timing.sessionRecheck
         }
@@ -2143,6 +2143,12 @@ final class AgentChatStore {
                     try await readEvidence(sessionEvidence)
                 }
                 guard !Task.isCancelled, recordRevision == sessionRecordRevision else { return nil }
+                // Never downgrade an already-followed conversation to "can't tell" while the
+                // host link is down; wait for reconnect and re-check against live state.
+                if !isHostConnected, followed != nil, case .unavailable = evidence {
+                    needsAgentRefresh = true
+                    return nil
+                }
                 agentRefreshFailure = nil
                 updateReadFailure()
                 adoptEvidence(evidence, droid: target)
@@ -2160,8 +2166,7 @@ final class AgentChatStore {
             guard !Task.isCancelled, recordRevision == sessionRecordRevision,
                 !(error is CancellationError), error as? TransportError != .cancelled
             else { return nil }
-            let failure = error as? TransportError
-                ?? .channelFailed(detail: String(describing: type(of: error)))
+            let failure = ChatConversationEngine.transportError(for: error)
             // A core Host's check never runs on a timer, so no second one would
             // come to say so: it says so now.
             if source.sessionEvidence == nil {
@@ -2590,9 +2595,7 @@ final class AgentChatStore {
             guard !Task.isCancelled, recordRevision == sessionRecordRevision,
                 !(error is CancellationError), error as? TransportError != .cancelled
             else { return }
-            transcriptReadFailure =
-                error as? TransportError
-                ?? .channelFailed(detail: String(describing: type(of: error)))
+            transcriptReadFailure = ChatConversationEngine.transportError(for: error)
             updateReadFailure()
         }
     }
