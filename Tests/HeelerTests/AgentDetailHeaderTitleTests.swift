@@ -995,4 +995,50 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentDirectInputPresentation.messageBoxSymbol == "character.textbox")
         #expect(AgentDirectInputPresentation.messageBoxSymbol != "text.bubble")
     }
+
+    @MainActor @Test func terminalStatusUsageParsesLiveStatuslineAndOverridesStaleHostUsage() throws {
+        let viewport = """
+        Some conversation text mentioning 5h 99% earlier in output
+        personal | local-llm: deepseek prefill... (main) | auto | Gemini 4 Neon (High) | 3 agents
+        ██░░░░░░ 22% | ⌛ 5h 7% (2h24m) 📅 7d 4% (6d8h)
+        """
+        let parsed = try #require(TerminalStatusUsage.parse(viewportText: viewport))
+        #expect(parsed.fiveHourPercent == 7)
+        #expect(parsed.fiveHourResetText == "2h24m")
+        #expect(parsed.sevenDayPercent == 4)
+        #expect(parsed.sevenDayResetText == "6d8h")
+        #expect(parsed.contextPercent == 22)
+        #expect(TerminalStatusUsage.parseResetDuration("2h24m") == 8640)
+        #expect(TerminalStatusUsage.parseResetDuration("6d8h") == 547_200)
+
+        // Narrow statusline without reset durations still parses when both windows are present.
+        let narrow = try #require(TerminalStatusUsage.parse(viewportText: "5h 11% 7d 9%"))
+        #expect(narrow.fiveHourPercent == 11)
+        #expect(narrow.sevenDayPercent == 9)
+        #expect(narrow.contextPercent == nil)
+
+        // Plain prose with a lone bare percentage must not false-positive.
+        #expect(TerminalStatusUsage.parse(viewportText: "It took 5h 10% longer than expected") == nil)
+
+        // Live terminal statusline overrides stale Host Helper summary while preserving other programs.
+        let stale = AgentHeaderUsageSummary(
+            rows: [
+                .init(id: "agy", title: "Antigravity", program: "agy", windows: [
+                    .init(id: "agy:gemini-5h", shortLabel: "Gemini · 5-hour", usedPercent: 2, resetsAt: nil, isExpired: false),
+                    .init(id: "agy:gemini-weekly", shortLabel: "Gemini · Weekly", usedPercent: 3, resetsAt: nil, isExpired: false),
+                ], primaryUsedPercent: 3),
+                .init(id: "codex", title: "Codex", program: "codex", windows: [
+                    .init(id: "primary", shortLabel: "7d", usedPercent: 38, resetsAt: nil, isExpired: false),
+                ], primaryUsedPercent: 38),
+            ],
+            badgeText: "5h 2% · 7d 3%",
+            pressureLevel: .normal)
+        let now = Date(timeIntervalSince1970: 1_796_565_000)
+        let merged = stale.applyingTerminalStatus(parsed, observedAt: now, agentKind: "agy", now: now)
+        #expect(merged.badgeText == "5h 7% · 7d 4%")
+        #expect(merged.rows.count == 2)
+        #expect(merged.rows.first?.program == "agy")
+        #expect(merged.rows.first?.windows.first?.resetsAt == now.addingTimeInterval(8640))
+        #expect(merged.rows.last?.program == "codex")
+    }
 }

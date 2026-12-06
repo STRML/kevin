@@ -50,6 +50,9 @@ final class ConsoleStore {
     /// The route each connected Host's current connection reached.
     private(set) var hostRouteIDs: [Host.ID: HostRoute.ID] = [:]
     private(set) var hostSyncErrors: [Host.ID: String] = [:]
+    /// Live subscription quota & context percentage scraped from each pane's
+    /// terminal statusline (e.g. `5h 7% · 7d 4%`, `22%`).
+    private(set) var terminalStatusUsage: [ConsoleAgent.ID: TerminalStatusUsage] = [:]
     /// Connected Hosts whose server inherited variables that break things.
     private(set) var hostCoreEnvironmentNotices: [Host.ID: HerdrCoreEnvironmentNotice] = [:]
     /// Why each core Agent reading Unknown does (ADR 0034). No Herdr TUI Agent is here.
@@ -721,6 +724,9 @@ final class ConsoleStore {
                 $0.key.hostID != id
             }
             chatPrefetchSyncedFollowing = chatPrefetchSyncedFollowing.filter {
+                $0.key.hostID != id
+            }
+            terminalStatusUsage = terminalStatusUsage.filter {
                 $0.key.hostID != id
             }
             chatCacheValidatedGenerations[id] = nil
@@ -1437,6 +1443,19 @@ final class ConsoleStore {
         return try await projection(for: hostID).promptAgent(params)
     }
 
+    func noteTerminalStatusUsage(
+        _ reading: TerminalStatusUsage.Reading,
+        for agentID: ConsoleAgent.ID,
+        now: Date = .now
+    ) {
+        guard terminalStatusUsage[agentID]?.reading != reading else { return }
+        terminalStatusUsage[agentID] = TerminalStatusUsage(reading: reading, observedAt: now)
+    }
+
+    func terminalStatusContextText(for agentID: ConsoleAgent.ID) -> String? {
+        terminalStatusUsage[agentID]?.reading.contextPercent.map { "\($0)%" }
+    }
+
     /// The Agent's screen as herdr renders it now, colors kept
     /// (`agent.read`). Chat reads it around a send instead of the Attach
     /// PTY, which it never touches.
@@ -1444,7 +1463,11 @@ final class ConsoleStore {
         _ paneID: String, on hostID: Host.ID, keepingTo corePin: TerminalCorePin? = nil
     ) async throws -> ANSIScreen {
         guard !hasLeftCore(corePin, on: hostID) else { throw leftCoreError(on: hostID) }
-        return try await projection(for: hostID).readAgentScreen(paneID)
+        let screen = try await projection(for: hostID).readAgentScreen(paneID)
+        if let reading = TerminalStatusUsage.parse(lines: screen.rows.map(\.text)) {
+            noteTerminalStatusUsage(reading, for: ConsoleAgent.ID(hostID: hostID, paneID: paneID))
+        }
+        return screen
     }
 
     /// A remembered or cached detail can mount before the new inventory arrives. The scene

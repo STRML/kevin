@@ -1012,15 +1012,31 @@ extension ConsoleStore {
 
     /// Reads the Host's existing Usage store for `agent` and projects any
     /// active subscription limits for `AgentDetailHeader`.
+    /// Reads the Host's existing Usage store for `agent` and overlays any
+    /// live terminal statusline reading captured directly from `agent`'s pane
+    /// so per-account `5h`/`7d` limits stay current to the second.
     func headerUsageSummary(
         for agent: ConsoleAgent,
         model: String? = nil,
         now: Date = .now
     ) -> AgentHeaderUsageSummary? {
-        guard let store = agentUsageStoreIfRead(for: agent.hostID),
-            case .available(let report) = store.state
-        else { return nil }
-        return AgentHeaderUsageSummary.from(report: report, agentKind: agent.agent.kind, model: model, now: now)
+        let hostSummary: AgentHeaderUsageSummary? =
+            if let store = agentUsageStoreIfRead(for: agent.hostID),
+               case .available(let report) = store.state
+            {
+                AgentHeaderUsageSummary.from(report: report, agentKind: agent.agent.kind, model: model, now: now)
+            } else {
+                nil
+            }
+        if let live = terminalStatusUsage[agent.id] {
+            if let hostSummary {
+                return hostSummary.applyingTerminalStatus(
+                    live.reading, observedAt: live.observedAt, agentKind: agent.agent.kind, now: now)
+            }
+            return AgentHeaderUsageSummary.fromTerminalStatus(
+                live.reading, observedAt: live.observedAt, agentKind: agent.agent.kind, now: now)
+        }
+        return hostSummary
     }
 
     /// Returns a refresh action for the Host's Usage store when Usage is enabled.
@@ -1028,6 +1044,22 @@ extension ConsoleStore {
         guard let store = agentUsageStoreIfRead(for: hostID) else { return nil }
         return {
             Task { await store.forceRefresh() }
+        }
+    }
+
+    /// Refreshes both the pane's live terminal statusline reading (instant)
+    /// and the Host Helper's Usage store.
+    func refreshHeaderUsageAction(for agent: ConsoleAgent) -> (@MainActor () -> Void)? {
+        let store = agentUsageStoreIfRead(for: agent.hostID)
+        let hasLiveStatus = terminalStatusUsage[agent.id] != nil
+        guard store != nil || hasLiveStatus else { return nil }
+        return { [weak self] in
+            Task { @MainActor in
+                if let self {
+                    _ = try? await self.readAgentScreen(agent.agent.paneID, on: agent.hostID)
+                }
+                await store?.forceRefresh()
+            }
         }
     }
 
@@ -1133,6 +1165,134 @@ private struct AgentDetailHeaderDetailItems: View {
             }
             .disabled(true)
         }
+    }
+}
+
+/// Live subscription quota and context percentage scraped from the bottom
+/// statusline of an agent's terminal screen (e.g. `agy-statusline.sh` or
+/// Claude Code `cship`: `22% | ⌛ 5h 7% (2h24m) 📅 7d 4% (6d8h)`).
+struct TerminalStatusUsage: Equatable, Sendable {
+    struct Reading: Equatable, Sendable {
+        let fiveHourPercent: Int?
+        let fiveHourResetText: String?
+        let sevenDayPercent: Int?
+        let sevenDayResetText: String?
+        let contextPercent: Int?
+    }
+
+    let reading: Reading
+    let observedAt: Date
+
+    private static let fiveHourRegex = try! NSRegularExpression(
+        pattern: #"(⌛\s*)?\b5h\s+(\d{1,3})%(?:\s*\(([0-9]+[dhm](?:[0-9]+[dhm])*)\))?"#,
+        options: [.caseInsensitive])
+    private static let sevenDayRegex = try! NSRegularExpression(
+        pattern: #"((?:📅|📆)\s*)?\b7d\s+(\d{1,3})%(?:\s*\(([0-9]+[dhm](?:[0-9]+[dhm])*)\))?"#,
+        options: [.caseInsensitive])
+    private static let contextBeforeSeparatorRegex = try! NSRegularExpression(
+        pattern: #"(?:^|[\s█▓▒░▆▅▄▃▂▁■□▪▫])(\d{1,3})%\s*[│|]"#)
+    private static let resetComponentRegex = try! NSRegularExpression(
+        pattern: #"(\d+)([dhm])"#,
+        options: [.caseInsensitive])
+
+    static func parse(viewportText: String) -> Reading? {
+        parse(lines: viewportText.components(separatedBy: .newlines))
+    }
+
+    static func parse(lines: [String]) -> Reading? {
+        let tail = lines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .suffix(8)
+        guard !tail.isEmpty else { return nil }
+
+        // Scan bottom-up so the statusline at the bottom of the screen always wins
+        // over any earlier conversation text.
+        for line in tail.reversed() {
+            if let reading = parseStatusLine(line) {
+                return reading
+            }
+        }
+        return nil
+    }
+
+    private static func parseStatusLine(_ line: String) -> Reading? {
+        let nsRange = NSRange(line.startIndex..., in: line)
+        let fiveMatch = firstMatch(fiveHourRegex, in: line, range: nsRange)
+        let sevenMatch = firstMatch(sevenDayRegex, in: line, range: nsRange)
+        guard fiveMatch != nil || sevenMatch != nil else { return nil }
+
+        let hasBoth = fiveMatch != nil && sevenMatch != nil
+        let hasSignal = (fiveMatch?.hasEmojiOrReset == true) || (sevenMatch?.hasEmojiOrReset == true)
+        guard hasBoth || hasSignal else { return nil }
+
+        let contextPct = parseContextPercent(in: line, range: nsRange)
+        return Reading(
+            fiveHourPercent: fiveMatch?.percent,
+            fiveHourResetText: fiveMatch?.resetText,
+            sevenDayPercent: sevenMatch?.percent,
+            sevenDayResetText: sevenMatch?.resetText,
+            contextPercent: contextPct)
+    }
+
+    private struct WindowMatch {
+        let percent: Int
+        let resetText: String?
+        let hasEmojiOrReset: Bool
+    }
+
+    private static func firstMatch(
+        _ regex: NSRegularExpression,
+        in line: String,
+        range: NSRange
+    ) -> WindowMatch? {
+        guard let match = regex.firstMatch(in: line, range: range),
+              let pctRange = Range(match.range(at: 2), in: line),
+              let pct = Int(line[pctRange]),
+              (0...100).contains(pct)
+        else { return nil }
+        let hasEmoji = match.range(at: 1).location != NSNotFound
+        let resetText: String? =
+            if match.range(at: 3).location != NSNotFound,
+               let resetRange = Range(match.range(at: 3), in: line)
+            {
+                String(line[resetRange])
+            } else {
+                nil
+            }
+        return WindowMatch(
+            percent: pct,
+            resetText: resetText,
+            hasEmojiOrReset: hasEmoji || resetText != nil)
+    }
+
+    private static func parseContextPercent(in line: String, range: NSRange) -> Int? {
+        guard let match = contextBeforeSeparatorRegex.firstMatch(in: line, range: range),
+              let pctRange = Range(match.range(at: 1), in: line),
+              let pct = Int(line[pctRange]),
+              (0...100).contains(pct)
+        else { return nil }
+        return pct
+    }
+
+    static func parseResetDuration(_ text: String) -> TimeInterval? {
+        let nsRange = NSRange(text.startIndex..., in: text)
+        let matches = resetComponentRegex.matches(in: text, range: nsRange)
+        guard !matches.isEmpty else { return nil }
+        var total: TimeInterval = 0
+        for match in matches {
+            guard let numRange = Range(match.range(at: 1), in: text),
+                  let unitRange = Range(match.range(at: 2), in: text),
+                  let value = Double(text[numRange])
+            else { continue }
+            switch text[unitRange].lowercased() {
+            case "d": total += value * 86_400
+            case "h": total += value * 3_600
+            case "m": total += value * 60
+            default: break
+            }
+        }
+        return total > 0 ? total : nil
     }
 }
 
@@ -1284,6 +1444,94 @@ struct AgentHeaderUsageSummary: Equatable, Sendable {
             return "1d \(window.usedPercent)%"
         }
         return window.compactText
+    }
+
+    func applyingTerminalStatus(
+        _ reading: TerminalStatusUsage.Reading,
+        observedAt: Date,
+        agentKind: String,
+        now: Date = .now
+    ) -> AgentHeaderUsageSummary {
+        let liveWindows = Self.terminalStatusWindows(from: reading, observedAt: observedAt)
+        guard !liveWindows.isEmpty else { return self }
+        let program = Self.normalizedProgram(for: agentKind) ?? "terminal"
+        let displayTitle = Self.terminalStatusTitle(for: program)
+        let liveRow = SubscriptionRow(
+            id: "\(program):terminal",
+            title: displayTitle,
+            program: program,
+            windows: liveWindows,
+            primaryUsedPercent: liveWindows.map(\.usedPercent).max() ?? 0)
+        var updatedRows = rows.filter { $0.program != program }
+        updatedRows.insert(liveRow, at: 0)
+        let badge = liveWindows.prefix(2).map(\.compactText).joined(separator: " · ")
+        let pressure = liveWindows.map(\.usedPercent).max() ?? 0
+        return AgentHeaderUsageSummary(
+            rows: updatedRows,
+            badgeText: badge,
+            pressureLevel: PressureLevel(usedPercent: pressure))
+    }
+
+    static func fromTerminalStatus(
+        _ reading: TerminalStatusUsage.Reading,
+        observedAt: Date,
+        agentKind: String,
+        now: Date = .now
+    ) -> AgentHeaderUsageSummary? {
+        let liveWindows = terminalStatusWindows(from: reading, observedAt: observedAt)
+        guard !liveWindows.isEmpty else { return nil }
+        let program = normalizedProgram(for: agentKind) ?? "terminal"
+        let row = SubscriptionRow(
+            id: "\(program):terminal",
+            title: terminalStatusTitle(for: program),
+            program: program,
+            windows: liveWindows,
+            primaryUsedPercent: liveWindows.map(\.usedPercent).max() ?? 0)
+        let badge = liveWindows.prefix(2).map(\.compactText).joined(separator: " · ")
+        let pressure = liveWindows.map(\.usedPercent).max() ?? 0
+        return AgentHeaderUsageSummary(
+            rows: [row],
+            badgeText: badge,
+            pressureLevel: PressureLevel(usedPercent: pressure))
+    }
+
+    private static func terminalStatusTitle(for program: String) -> String {
+        switch program {
+        case "agy": "Antigravity"
+        case "claude": "Claude"
+        case "codex": "Codex"
+        default: "Session"
+        }
+    }
+
+    private static func terminalStatusWindows(
+        from reading: TerminalStatusUsage.Reading,
+        observedAt: Date
+    ) -> [WindowSummary] {
+        var windows: [WindowSummary] = []
+        if let pct = reading.fiveHourPercent {
+            let resetsAt = reading.fiveHourResetText
+                .flatMap(TerminalStatusUsage.parseResetDuration)
+                .map { observedAt.addingTimeInterval($0) }
+            windows.append(WindowSummary(
+                id: "terminal:5h",
+                shortLabel: "5h",
+                usedPercent: pct,
+                resetsAt: resetsAt,
+                isExpired: false))
+        }
+        if let pct = reading.sevenDayPercent {
+            let resetsAt = reading.sevenDayResetText
+                .flatMap(TerminalStatusUsage.parseResetDuration)
+                .map { observedAt.addingTimeInterval($0) }
+            windows.append(WindowSummary(
+                id: "terminal:7d",
+                shortLabel: "7d",
+                usedPercent: pct,
+                resetsAt: resetsAt,
+                isExpired: false))
+        }
+        return windows
     }
 
     private static func activeWindows(

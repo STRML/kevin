@@ -421,8 +421,11 @@ struct AgentChatSurfaceView: View {
         .task(id: "\(program)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(console.isHostReadyForInput(agent.hostID))") {
             await loadAgyModels()
         }
-        .task(id: "\(agent.hostID)-\(console.hostStatuses[agent.hostID] == .connected)") {
+        .task(id: "\(agent.id)-\(agent.agent.status)-\(console.hostStatuses[agent.hostID] == .connected)") {
             await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
+            if console.isHostReadyForInput(agent.hostID) {
+                _ = try? await console.readAgentScreen(agent.agent.paneID, on: agent.hostID)
+            }
         }
     }
 
@@ -2288,7 +2291,8 @@ struct AgentChatSurfaceView: View {
             surfaceSwitch: terminalSurfaceSwitch,
             usageSummary: headerUsageSummary,
             onRefreshUsage: refreshHeaderUsage,
-            sessionContextText: chat?.conversation.transcript.contextTokens.map(AgentSessionUsage.compactTokens))
+            sessionContextText: chat?.conversation.transcript.contextTokens.map(AgentSessionUsage.compactTokens)
+                ?? console.terminalStatusContextText(for: agent.id))
     }
 
     /// At the same height as the terminal's, so swapping surfaces leaves
@@ -2309,7 +2313,7 @@ struct AgentChatSurfaceView: View {
     }
 
     private var refreshHeaderUsage: (@MainActor () -> Void)? {
-        console.refreshHeaderUsageAction(for: agent.hostID)
+        console.refreshHeaderUsageAction(for: agent)
     }
 
     private var terminalSurfaceSwitch: AgentDetailSurfaceSwitch {

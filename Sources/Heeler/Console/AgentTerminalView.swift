@@ -521,12 +521,15 @@ struct AgentTerminalView: View {
             attach.viewDidResize(cols: cols, rows: rows)
         }
         screen.canDeliverSizeReport = { attach.canAcceptResize }
-        screen.onViewportTextChanged = { [noticeEdge = $sizeNoticeEdge] text in
+        screen.onViewportTextChanged = { [noticeEdge = $sizeNoticeEdge, agentID = agent.id] text in
             attach.viewportTextDidChange(text)
             messageJump.deliverViewportText(text)
             interactionProbe?.value?.messageJumpDidReceiveViewportText(text)
             let edge = TerminalSizeNotice.edge(forViewport: text)
             if edge != noticeEdge.wrappedValue { noticeEdge.wrappedValue = edge }
+            if let reading = TerminalStatusUsage.parse(viewportText: text) {
+                console.noteTerminalStatusUsage(reading, for: agentID)
+            }
         }
         screen.onSend = { keystrokes in
             noteUserTyping?()
@@ -1253,7 +1256,7 @@ struct AgentTerminalView: View {
             surfaceSwitch: chatSurfaceSwitch,
             usageSummary: headerUsageSummary,
             onRefreshUsage: refreshHeaderUsage,
-            sessionContextText: sessionUsage.contextText)
+            sessionContextText: sessionUsage.contextText ?? console.terminalStatusContextText(for: agent.id))
     }
 
     private var backHeaderTop: CGFloat {
@@ -1266,7 +1269,7 @@ struct AgentTerminalView: View {
     }
 
     private var refreshHeaderUsage: (@MainActor () -> Void)? {
-        console.refreshHeaderUsageAction(for: agent.hostID)
+        console.refreshHeaderUsageAction(for: agent)
     }
 
     @Environment(\.openAgentDisplay) private var openAgentDisplay
