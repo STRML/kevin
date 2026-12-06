@@ -1644,6 +1644,8 @@ struct ChatTranscript: Equatable, Sendable {
     var effort: String? = nil
     /// The program's own permission mode (Claude Code's `permissionMode`).
     var permissionMode: String? = nil
+    /// Prompt tokens measured on the newest model reply (`input + cache_read`).
+    var contextTokens: Int? = nil
     /// True when the loaded lines need older history to be complete: the
     /// window does not start at the file's head, or the current branch's
     /// chain continues above it.

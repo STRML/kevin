@@ -1012,11 +1012,15 @@ extension ConsoleStore {
 
     /// Reads the Host's existing Usage store for `agent` and projects any
     /// active subscription limits for `AgentDetailHeader`.
-    func headerUsageSummary(for agent: ConsoleAgent, now: Date = .now) -> AgentHeaderUsageSummary? {
+    func headerUsageSummary(
+        for agent: ConsoleAgent,
+        model: String? = nil,
+        now: Date = .now
+    ) -> AgentHeaderUsageSummary? {
         guard let store = agentUsageStoreIfRead(for: agent.hostID),
             case .available(let report) = store.state
         else { return nil }
-        return AgentHeaderUsageSummary.from(report: report, agentKind: agent.agent.kind, now: now)
+        return AgentHeaderUsageSummary.from(report: report, agentKind: agent.agent.kind, model: model, now: now)
     }
 
     /// Returns a refresh action for the Host's Usage store when Usage is enabled.
@@ -1028,13 +1032,17 @@ extension ConsoleStore {
     }
 
     /// Triggers one opportunistic Usage refresh when opening an Agent on a
-    /// connected Host whose Usage store has not been read yet.
+    /// connected Host whose Usage store has not succeeded yet.
     func refreshIdleHeaderUsageIfConnected(for hostID: Host.ID) async {
         guard let store = agentUsageStoreIfRead(for: hostID),
-            store.state == .idle,
             hostStatuses[hostID] == .connected
         else { return }
-        await store.refresh()
+        switch store.state {
+        case .idle, .failed:
+            await store.refresh()
+        default:
+            break
+        }
     }
 }
 
@@ -1173,6 +1181,7 @@ struct AgentHeaderUsageSummary: Equatable, Sendable {
     static func from(
         report: AgentUsageReport?,
         agentKind: String,
+        model: String? = nil,
         now: Date = .now
     ) -> AgentHeaderUsageSummary? {
         guard let programs = report?.programs, !programs.isEmpty else { return nil }
@@ -1221,14 +1230,50 @@ struct AgentHeaderUsageSummary: Equatable, Sendable {
 
         let targetProgram = normalizedProgram(for: agentKind)
         let primaryRow = targetProgram.flatMap { target in rows.first { $0.program == target } }
-        let badgeText = primaryRow.map { row in
-            row.windows.prefix(2).map(\.compactText).joined(separator: " · ")
-        }
-        let pressurePercent = primaryRow?.primaryUsedPercent ?? rows.map(\.primaryUsedPercent).max() ?? 0
+        let badgeWindows: [WindowSummary] = primaryRow.map { row in
+            Self.badgeWindows(for: row, model: model)
+        } ?? []
+        let badgeText: String? = badgeWindows.isEmpty
+            ? nil
+            : badgeWindows.prefix(2).map { Self.badgeWindowText($0, program: primaryRow?.program ?? "") }
+                .joined(separator: " · ")
+        let pressurePercent = badgeWindows.map(\.usedPercent).max()
+            ?? primaryRow?.primaryUsedPercent
+            ?? rows.map(\.primaryUsedPercent).max() ?? 0
         return AgentHeaderUsageSummary(
             rows: rows,
             badgeText: badgeText,
             pressureLevel: PressureLevel(usedPercent: pressurePercent))
+    }
+
+    private static func badgeWindows(for row: SubscriptionRow, model: String?) -> [WindowSummary] {
+        guard row.program == "agy" else { return row.windows }
+        let lowered = model?.lowercased() ?? ""
+        let prefersThirdParty = lowered.contains("claude") || lowered.contains("opus")
+            || lowered.contains("sonnet") || lowered.contains("haiku")
+            || lowered.contains("gpt") || lowered.contains("codex")
+        let preferredPrefix = prefersThirdParty ? "agy:3p-" : "agy:gemini-"
+        let matched = row.windows.filter { $0.id.hasPrefix(preferredPrefix) }
+        let chosen = matched.isEmpty ? row.windows : matched
+        return chosen.sorted { lhs, rhs in
+            let lRank = lhs.id.hasSuffix("-5h") ? 0 : (lhs.id.hasSuffix("-weekly") ? 1 : 2)
+            let rRank = rhs.id.hasSuffix("-5h") ? 0 : (rhs.id.hasSuffix("-weekly") ? 1 : 2)
+            return lRank < rRank
+        }
+    }
+
+    private static func badgeWindowText(_ window: WindowSummary, program: String) -> String {
+        guard program == "agy" else { return window.compactText }
+        if window.id.hasSuffix("-5h") || window.shortLabel.localizedCaseInsensitiveContains("5-hour") {
+            return "5h \(window.usedPercent)%"
+        }
+        if window.id.hasSuffix("-weekly") || window.shortLabel.localizedCaseInsensitiveContains("weekly") {
+            return "7d \(window.usedPercent)%"
+        }
+        if window.shortLabel.localizedCaseInsensitiveContains("daily") {
+            return "1d \(window.usedPercent)%"
+        }
+        return window.compactText
     }
 
     private static func activeWindows(
@@ -1981,6 +2026,8 @@ struct AgentBottomControlBarModel {
     var surfaceSwitch: AgentDetailSurfaceSwitch? = nil
     var usageSummary: AgentHeaderUsageSummary? = nil
     var onRefreshUsage: (@MainActor () -> Void)? = nil
+    /// Compact per-session context readout (e.g. `273K` or `44.0%`).
+    var sessionContextText: String? = nil
 }
 
 /// All-bottom agent control bar living in the former quick-switcher row:
@@ -2355,14 +2402,26 @@ struct AgentBottomClosedFooter: View {
     static let fullUsageWidthThreshold: CGFloat = 360
     private static let touchSlop: CGFloat = 10
 
+    static func distanceToWindowBottom(
+        windowHeight: CGFloat,
+        outerMaxY: CGFloat,
+        fallbackBottomSafeArea: CGFloat
+    ) -> CGFloat {
+        guard windowHeight > 0, outerMaxY > 0 else { return fallbackBottomSafeArea }
+        return max(0, windowHeight - outerMaxY)
+    }
+
     static func safeAreaOverlap(bottomSafeArea: CGFloat, footerHeight: CGFloat = height) -> CGFloat {
+        // Only tuck into a bare home-indicator safe area (<= 44 pt). Larger
+        // bottom insets mean a floating bottom TabView bar sits underneath,
+        // where tucking downward would slide the footer behind the tab bar.
         let clearance: CGFloat = bottomSafeArea >= 30 ? 16 : 12
-        guard bottomSafeArea > clearance else { return 0 }
+        guard bottomSafeArea > clearance, bottomSafeArea <= 44 else { return 0 }
         return min(footerHeight, bottomSafeArea - clearance)
     }
 
     static func horizontalInset(bottomSafeArea: CGFloat) -> CGFloat {
-        bottomSafeArea >= 20 ? 22 : 12
+        (bottomSafeArea >= 20 && bottomSafeArea <= 44) ? 22 : 12
     }
 
     static func usageText(for summary: AgentHeaderUsageSummary, width: CGFloat) -> String? {
@@ -2426,14 +2485,19 @@ struct AgentBottomClosedFooter: View {
                     .layoutPriority(-1)
             }
             Spacer(minLength: 8)
+            if let contextText = model.sessionContextText, !contextText.isEmpty {
+                sessionContextItem(contextText)
+                    .layoutPriority(1)
+            }
             if let summary = model.usageSummary, let usageText {
+                if model.sessionContextText != nil { footerDivider }
                 usageItem(summary: summary, text: usageText)
                     .layoutPriority(1)
             }
             ClosedFooterTelemetrySlot(
                 fallback: hostTelemetry,
                 provider: hostTelemetryProvider,
-                showsLeadingDivider: usageText != nil,
+                showsLeadingDivider: usageText != nil || model.sessionContextText != nil,
                 chromeColorScheme: chromeColorScheme,
                 title: model.title,
                 onRefreshUsage: model.onRefreshUsage)
@@ -2564,6 +2628,68 @@ struct AgentBottomClosedFooter: View {
             content
                 .accessibilityIdentifier("agent.footer.changes")
         }
+    }
+
+    private func sessionContextItem(_ text: String) -> some View {
+        let label = HStack(spacing: 3.5) {
+            Image(systemName: "rectangle.stack")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(verbatim: text)
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color(uiColor: .label).opacity(0.76))
+                .lineLimit(1)
+        }
+        .fixedSize()
+        .padding(.vertical, Self.touchSlop)
+        .contentShape(Rectangle())
+        .padding(.vertical, -Self.touchSlop)
+
+        return Group {
+            if let summary = model.usageSummary {
+                Menu {
+                    Section("Current Session") {
+                        Button(action: {}) {
+                            Label("Context: \(text)", systemImage: "rectangle.stack")
+                        }
+                        .disabled(true)
+                    }
+                    AgentHeaderUsageMenuContent(summary: summary, onRefresh: model.onRefreshUsage)
+                } label: {
+                    label
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            } else if !details.isEmpty || controls != nil {
+                Menu {
+                    Section("Current Session") {
+                        Button(action: {}) {
+                            Label("Context: \(text)", systemImage: "rectangle.stack")
+                        }
+                        .disabled(true)
+                        AgentDetailHeaderDetailItems(lines: details)
+                    }
+                    if let controls {
+                        AgentHeaderModelMenu(
+                            controls: controls,
+                            settings: model.sessionSettings,
+                            isRecovering: model.connectionStatusTitle != nil)
+                    }
+                } label: {
+                    label
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            } else {
+                label
+            }
+        }
+        .accessibilityLabel("Session context")
+        .accessibilityValue(Text(verbatim: text))
+        .accessibilityIdentifier("agent.footer.context")
     }
 
     private func usageItem(summary: AgentHeaderUsageSummary, text: String) -> some View {

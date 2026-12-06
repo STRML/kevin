@@ -421,7 +421,7 @@ struct AgentChatSurfaceView: View {
         .task(id: "\(program)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(console.isHostReadyForInput(agent.hostID))") {
             await loadAgyModels()
         }
-        .task(id: agent.hostID) {
+        .task(id: "\(agent.hostID)-\(console.hostStatuses[agent.hostID] == .connected)") {
             await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
         }
     }
@@ -615,6 +615,15 @@ struct AgentChatSurfaceView: View {
             // Check Again's answer may fill the timeline under the held
             // placeholder; it shows when the hold eases to the answer.
             .modifier(HiddenConversation(isHidden: hidesConversation || checkAgain != nil))
+            if presentation == .timeline, activeTimeline.state.rows.isEmpty {
+                ProgressView {
+                    Text("Loading conversation…")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("chat.loading-rows")
+            }
             if presentation != .timeline, presentation != .readFailed {
                 GeometryReader { proxy in
                     ScrollView {
@@ -670,7 +679,12 @@ struct AgentChatSurfaceView: View {
     @ViewBuilder
     private var placeholder: some View {
         if chat?.isReadingSavedCopy == true, presentation != .timeline {
-            ProgressView()
+            ProgressView {
+                Text("Loading conversation…")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("chat.restoring-cache")
         } else {
             presentationPlaceholder
         }
@@ -884,6 +898,16 @@ struct AgentChatSurfaceView: View {
         if chat?.ampConnection?.isReadOnly == true, chat?.displayedAmpBinding != nil {
             banners.append(Banner(id: "rex-amp-read-only", systemImage: "eye", text: AmpChatProblem.readOnly.explanation,
                 actionTitle: AgentDetailSurface.terminal.showTitle, action: { showAgentTerminal() }))
+        }
+        if presentation == .timeline, !activeTimeline.state.rows.isEmpty,
+            chat?.conversation.isFromCache == true, isHostConnected,
+            chat?.conversation.readFailure == nil, banners.isEmpty
+        {
+            banners.append(Banner(
+                id: "chat-syncing-cached",
+                systemImage: "arrow.triangle.2.circlepath",
+                text: String(localized: "Syncing latest messages…"),
+                showsProgress: true))
         }
         return banners
     }
@@ -1283,7 +1307,8 @@ struct AgentChatSurfaceView: View {
             keyboardDismissRequest: composerKeyboardDismissRequest,
             keyboardIsLeaving: keyboardIsLeaving,
             hasSoftwareKeyboard: keyboardInset.height > 0,
-            bottomSafeAreaInset: windowBottomSafeArea)
+            bottomSafeAreaInset: windowBottomSafeArea,
+            windowHeight: windowBoundsHeight)
     }
 
     private var composerStatus: AgentStatus {
@@ -1317,6 +1342,7 @@ struct AgentChatSurfaceView: View {
             switcherProvider: { agentSwitcher },
             bottomBarProvider: { bottomBarModel },
             bottomSafeAreaInset: windowBottomSafeArea,
+            windowHeight: windowBoundsHeight,
             keyboardHandoff: keyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,
             hasSoftwareKeyboard: keyboardInset.height > 0,
@@ -2234,6 +2260,10 @@ struct AgentChatSurfaceView: View {
         (sceneWindow?.window ?? mountedWindow.window)?.safeAreaInsets.bottom ?? 0
     }
 
+    private var windowBoundsHeight: CGFloat {
+        (sceneWindow?.window ?? mountedWindow.window)?.bounds.height ?? 0
+    }
+
     private var topInset: CGFloat {
         max(statusBarInset, windowControlsHeight)
     }
@@ -2257,7 +2287,8 @@ struct AgentChatSurfaceView: View {
             actions: backHeaderActions,
             surfaceSwitch: terminalSurfaceSwitch,
             usageSummary: headerUsageSummary,
-            onRefreshUsage: refreshHeaderUsage)
+            onRefreshUsage: refreshHeaderUsage,
+            sessionContextText: chat?.conversation.transcript.contextTokens.map(AgentSessionUsage.compactTokens))
     }
 
     /// At the same height as the terminal's, so swapping surfaces leaves
@@ -2274,7 +2305,7 @@ struct AgentChatSurfaceView: View {
     }
 
     private var headerUsageSummary: AgentHeaderUsageSummary? {
-        console.headerUsageSummary(for: agent)
+        console.headerUsageSummary(for: agent, model: sessionSettings?.model)
     }
 
     private var refreshHeaderUsage: (@MainActor () -> Void)? {
@@ -2486,6 +2517,7 @@ private struct ComposerChromeKey: Equatable, Sendable {
     var keyboardIsLeaving: Bool
     var hasSoftwareKeyboard: Bool
     var bottomSafeAreaInset: CGFloat
+    var windowHeight: CGFloat
 }
 
 private struct ChatFloatingTimelineControlsOverlay: View {

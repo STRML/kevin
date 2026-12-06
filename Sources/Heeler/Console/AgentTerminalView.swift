@@ -650,7 +650,7 @@ struct AgentTerminalView: View {
         // file when the Agent starts a fresh session, and the loop must follow
         // it instead of re-reading a file nothing writes to any more.
         .task(id: sessionUsageFollowKey) { await followSessionUsage() }
-        .task(id: agent.hostID) {
+        .task(id: "\(agent.hostID)-\(console.hostStatuses[agent.hostID] == .connected)") {
             await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
         }
         .modifier(ConsoleTerminalCommandRegistration(
@@ -1252,7 +1252,8 @@ struct AgentTerminalView: View {
             actions: backHeaderActions,
             surfaceSwitch: chatSurfaceSwitch,
             usageSummary: headerUsageSummary,
-            onRefreshUsage: refreshHeaderUsage)
+            onRefreshUsage: refreshHeaderUsage,
+            sessionContextText: sessionUsage.contextText)
     }
 
     private var backHeaderTop: CGFloat {
@@ -1261,7 +1262,7 @@ struct AgentTerminalView: View {
     }
 
     private var headerUsageSummary: AgentHeaderUsageSummary? {
-        console.headerUsageSummary(for: agent)
+        console.headerUsageSummary(for: agent, model: sessionUsage.usage.model)
     }
 
     private var refreshHeaderUsage: (@MainActor () -> Void)? {
@@ -1461,6 +1462,7 @@ struct AgentTerminalView: View {
             switcher: agentSwitcher,
             bottomBarProvider: { bottomBarModel },
             bottomSafeAreaInset: (sceneWindow?.window ?? mountedWindow.window)?.safeAreaInsets.bottom ?? 0,
+            windowHeight: (sceneWindow?.window ?? mountedWindow.window)?.bounds.height ?? 0,
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,

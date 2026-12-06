@@ -28,6 +28,8 @@ struct ClaudeTranscriptIndex: Sendable {
     private var modelValue = Latest<String>()
     /// The newest model reply's effort, nil when that reply records none.
     private var effortValue = Latest<String?>()
+    /// Prompt tokens reported on the newest assistant reply.
+    private var contextTokensValue = Latest<Int>()
     private var relocatedCwd = Latest<String>()
     private var continuedIn = Latest<String>()
     /// Where the newest assistant record of the session itself starts.
@@ -80,6 +82,9 @@ struct ClaudeTranscriptIndex: Sendable {
             if record.teamName == nil, let model = record.model, !model.isEmpty, model != "<synthetic>" {
                 modelValue.offer(model, at: record.byteOffset)
                 effortValue.offer(record.effort.flatMap { $0.isEmpty ? nil : $0 }, at: record.byteOffset)
+                if let tokens = record.contextTokens {
+                    contextTokensValue.offer(tokens, at: record.byteOffset)
+                }
             }
         }
         switch record.kind {
@@ -120,6 +125,9 @@ struct ClaudeTranscriptIndex: Sendable {
 
     /// The effort of the session's newest model reply.
     var effort: String? { effortValue.value ?? nil }
+
+    /// Prompt tokens reported on the newest assistant reply.
+    var contextTokens: Int? { contextTokensValue.value }
 
     /// The newest `relocated` and `continued-in`. A hand-off the session
     /// wrote assistant messages after is history, not where the

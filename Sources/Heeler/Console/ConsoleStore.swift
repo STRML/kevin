@@ -299,6 +299,10 @@ final class ConsoleStore {
     @ObservationIgnored private var chatPrefetched: [ConsoleAgent.ID: String] = [:]
     /// Prefetches that found no conversation yet, by the key they ran for.
     @ObservationIgnored private var chatPrefetchRetries: [ConsoleAgent.ID: (key: String, count: Int)] = [:]
+    /// Tracks the last cleanly-followed status/seq synced in the background so
+    /// when a hidden agent finishes a new turn or enters the Action Queue its
+    /// transcript delta is automatically synced to the local cache.
+    @ObservationIgnored private var chatPrefetchSyncedFollowing: [ConsoleAgent.ID: (status: AgentStatus, stateChangeSeq: Int?)] = [:]
     /// Status recorded when a prefetch finished without reaching `.following`,
     /// so a status transition on a brand-new or missing session re-arms prefetch
     /// without re-prefetching already-followed conversations on status flips.
@@ -319,7 +323,7 @@ final class ConsoleStore {
     @ObservationIgnored private var agyDialogObservationTokens: [ConsoleAgent.ID: UUID] = [:]
     @ObservationIgnored private var chatStoreRecency: [ConsoleAgent.ID: UInt64] = [:]
     @ObservationIgnored private var chatStoreAccessSequence: UInt64 = 0
-    static let defaultMaximumHiddenChatStores = 2
+    static let defaultMaximumHiddenChatStores = 12
     @ObservationIgnored private let maximumHiddenChatStores: Int
     @ObservationIgnored private var prioritizedColdOpenAgentID: ConsoleAgent.ID?
     @ObservationIgnored private var projectedTranscriptClients: [Host.ID: ProjectedTranscriptClient] = [:]
@@ -331,6 +335,7 @@ final class ConsoleStore {
     #if DEBUG
     var liveChatStoreCountForTesting: Int { chatStores.count }
     var liveChatStoreIDsForTesting: Set<ConsoleAgent.ID> { Set(chatStores.keys) }
+    var hasActiveChatPrefetchForTesting: Bool { !chatPrefetchTasks.isEmpty }
     func existingChatStoreForTesting(_ id: ConsoleAgent.ID) -> AgentChatStore? { chatStores[id] }
     #endif
     @ObservationIgnored private var foregroundChatLoadWaiters: [Host.ID: [UUID: CheckedContinuation<Void, Never>]] = [:]
@@ -713,6 +718,9 @@ final class ConsoleStore {
             chatPrefetched = chatPrefetched.filter { $0.key.hostID != id }
             chatPrefetchRetries = chatPrefetchRetries.filter { $0.key.hostID != id }
             chatPrefetchAwaitingTurnStatus = chatPrefetchAwaitingTurnStatus.filter {
+                $0.key.hostID != id
+            }
+            chatPrefetchSyncedFollowing = chatPrefetchSyncedFollowing.filter {
                 $0.key.hostID != id
             }
             chatCacheValidatedGenerations[id] = nil
@@ -2003,7 +2011,8 @@ final class ConsoleStore {
 
     private func pruneHiddenChatStores(limit: Int, excluding excludedID: ConsoleAgent.ID? = nil) {
         let shownIDs = Set(agentViewers.values.map(\.agent))
-        let eligible = chatStores.compactMap { id, store -> (id: ConsoleAgent.ID, store: AgentChatStore, recency: UInt64)? in
+        let backlogIDs = Set(actionQueue.items.map(\.id))
+        let eligible = chatStores.compactMap { id, store -> (id: ConsoleAgent.ID, store: AgentChatStore, isBacklog: Bool, recency: UInt64)? in
             guard id != excludedID,
                 !store.isVisible,
                 !shownIDs.contains(id),
@@ -2011,10 +2020,14 @@ final class ConsoleStore {
                 !store.hasRunningBackgroundWork,
                 !hasInFlightSendOrPendingEcho(for: id, store: store)
             else { return nil }
-            return (id, store, chatStoreRecency[id] ?? 0)
+            return (id, store, backlogIDs.contains(id), chatStoreRecency[id] ?? 0)
         }
         guard eligible.count > limit else { return }
-        let ordered = eligible.sorted { $0.recency < $1.recency }
+        // Evict non-backlog chats first so stepping through the Action Queue hits warm stores.
+        let ordered = eligible.sorted { lhs, rhs in
+            if lhs.isBacklog != rhs.isBacklog { return !lhs.isBacklog }
+            return lhs.recency < rhs.recency
+        }
         for entry in ordered.prefix(eligible.count - limit) {
             shedHiddenChatStore(entry.id, store: entry.store)
         }
@@ -4100,6 +4113,14 @@ final class ConsoleStore {
         if let store = agentUsageStores[hostID] { return store }
         let store = AgentUsageStore(hostID: hostID, reader: .init { [weak self] timeZone, claudeLimits, codexLimits, agyLimits in
             guard let self else { throw TransportError.cancelled }
+            if let host = self.cmuxHost(hostID) {
+                return try await self.withCmuxHelperConnection(host) { helperHost, _ in
+                    try await AgentUsageStore.reading(
+                        overHelper: helperHost, session: "",
+                        timeZone: timeZone, claudeLimits: claudeLimits,
+                        codexLimits: codexLimits, agyLimits: agyLimits)
+                }
+            }
             if let host = self.coreHost(hostID) {
                 return try await self.withCoreConnection(host) { transport in
                     try await AgentUsageStore.reading(
@@ -4196,7 +4217,7 @@ final class ConsoleStore {
     }
 
     private static func readsUsageOverHostHelper(_ record: Host) -> Bool {
-        record.serverKind == .herdrCore || record.serverKind == .tmux || record.serverKind == .rex
+        record.serverKind == .herdrCore || record.serverKind == .tmux || record.serverKind == .rex || record.serverKind == .cmux
     }
 
     func agentUsageEntries(for records: [Host]) -> [AgentUsageHostEntry] {
@@ -4222,7 +4243,7 @@ final class ConsoleStore {
 
     private func usageHasConnection(_ host: Host, state: AgentUsageStore.State) -> Bool {
         if hostStatuses[host.id] == .connected { return true }
-        return (host.serverKind == .herdrCore || host.serverKind == .tmux || host.serverKind == .rex) && !state.couldNotReachHost
+        return (host.serverKind == .herdrCore || host.serverKind == .tmux || host.serverKind == .rex || host.serverKind == .cmux) && !state.couldNotReachHost
     }
 
     func hostAccountsStore(for hostID: Host.ID) -> HostAccountsStore {
@@ -4323,7 +4344,7 @@ final class ConsoleStore {
             return AgentUsageWidgetReading(
                 id: host.id, name: host.name, state: state, readAt: store?.readAt,
                 isConnected: usageHasConnection(record, state: state),
-                keepsLastAnswerUntilRead: record.serverKind == .herdrCore || record.serverKind == .tmux || record.serverKind == .rex)
+                keepsLastAnswerUntilRead: record.serverKind == .herdrCore || record.serverKind == .tmux || record.serverKind == .rex || record.serverKind == .cmux)
         })
     }
 
@@ -5386,6 +5407,9 @@ final class ConsoleStore {
                 chatPrefetchAwaitingTurnStatus = chatPrefetchAwaitingTurnStatus.filter {
                     $0.key.hostID != host.id
                 }
+                chatPrefetchSyncedFollowing = chatPrefetchSyncedFollowing.filter {
+                    $0.key.hostID != host.id
+                }
                 continue
             }
             guard hostPlatforms[host.id] == .posix else { continue }
@@ -5397,10 +5421,21 @@ final class ConsoleStore {
                     chatPrefetched[agent.id] = nil
                     chatPrefetchRetries[agent.id] = nil
                 }
+                if let synced = chatPrefetchSyncedFollowing[agent.id] {
+                    let enteredAttention = agent.agent.status != synced.status
+                        && (agent.agent.status == .done || agent.agent.status == .blocked || agent.agent.status == .error)
+                    let advancedSeq = agent.agent.stateChangeSeq != nil
+                        && agent.agent.stateChangeSeq != synced.stateChangeSeq
+                    if enteredAttention || advancedSeq {
+                        chatPrefetchSyncedFollowing[agent.id] = nil
+                        chatPrefetched[agent.id] = nil
+                        chatPrefetchRetries[agent.id] = nil
+                    }
+                }
             }
             guard chatPrefetchTasks[host.id] == nil else { continue }
             let generation = projection.transportGeneration
-            let candidates = projection.agentsByPane.values.filter { agent in
+            let rawCandidates = projection.agentsByPane.values.filter { agent in
                 let offered =
                     processBound
                     ? backgroundChatProgram(for: agent) != nil
@@ -5410,11 +5445,16 @@ final class ConsoleStore {
                 else { return false }
                 return chatPrefetched[agent.id] != chatPrefetchKey(agent, generation: generation, scope: scope)
             }
-            guard !candidates.isEmpty else { continue }
+            guard !rawCandidates.isEmpty else { continue }
+            let actionQueueOrder = Dictionary(
+                uniqueKeysWithValues: actionQueue.items.enumerated().map { ($0.element.id, $0.offset) })
+            let pinnedIDs = Set(rawCandidates.filter { pins.isPinned(hostID: $0.hostID, paneID: $0.agent.paneID) }.map(\.id))
+            let candidates = Self.prioritizedChatPrefetchCandidates(
+                rawCandidates, actionQueueOrder: actionQueueOrder, pinnedIDs: pinnedIDs)
             chatPrefetchTasks[host.id] = Task { [weak self, weak projection] in
                 guard let self, let projection else { return }
                 var needsRetry = false
-                for agent in candidates {
+                for (index, agent) in candidates.enumerated() {
                     guard !Task.isCancelled, isActive, projections[host.id] === projection,
                         projection.status == .connected, !projection.isAwaitingSnapshot,
                         projection.transportGeneration == generation, projection.chatCacheScope == scope else { break }
@@ -5438,9 +5478,16 @@ final class ConsoleStore {
                     let key = chatPrefetchKey(agent, generation: generation, scope: scope)
                     chatPrefetched[agent.id] = key
                     chatPrefetchActiveAgent[host.id] = agent.id
+                    let shouldWarmTimeline = actionQueueOrder[agent.id] != nil || index < 6
                     let read = PerfTrace.beginInterval("chat.prefetch", "pane=\(agent.agent.paneID)")
                     let outcome: AgentChatStore.BindingPrefetch =
-                        if processBound { await chat.prefetchBinding() } else { .read(await chat.prefetch()) }
+                        if chat.isFollowingLiveTranscript {
+                            .read(await chat.syncFollowedDelta(warmTimeline: shouldWarmTimeline))
+                        } else if processBound {
+                            await chat.prefetchBinding(warmTimeline: shouldWarmTimeline)
+                        } else {
+                            .read(await chat.prefetch(warmTimeline: shouldWarmTimeline))
+                        }
                     PerfTrace.endInterval(
                         read, "outcome=\(outcome) entries=\(chat.conversation.transcript.entries.count)")
                     if chatPrefetchActiveAgent[host.id] == agent.id {
@@ -5469,9 +5516,15 @@ final class ConsoleStore {
                         continue
                     }
                     let snapshot = chat.conversation
+                    let latestAgent = projection.agentsByPane[agent.agent.paneID]?.agent ?? agent.agent
                     if prefetched != nil {
                         chatPrefetchAwaitingTurnStatus[agent.id] =
                             Self.chatPrefetchRearmsOnStatusChange(snapshot) ? latestStatus : nil
+                        if snapshot.readFailure == nil, case .following = snapshot.phase {
+                            chatPrefetchSyncedFollowing[agent.id] = (
+                                status: latestAgent.status,
+                                stateChangeSeq: latestAgent.stateChangeSeq)
+                        }
                     }
                     let retries = chatPrefetchRetries[agent.id].flatMap { $0.key == key ? $0.count : nil } ?? 0
                     if prefetched != true {
@@ -5504,6 +5557,29 @@ final class ConsoleStore {
     }
 
     nonisolated static let processBoundPrefetchRetries = 3
+
+    /// Orders background prefetch candidates so Action Queue backlog chats
+    /// (blocked, error, done/unread) sync and warm their timelines first,
+    /// followed by pinned and active agents.
+    nonisolated static func prioritizedChatPrefetchCandidates(
+        _ candidates: [ConsoleAgent],
+        actionQueueOrder: [ConsoleAgent.ID: Int],
+        pinnedIDs: Set<ConsoleAgent.ID>
+    ) -> [ConsoleAgent] {
+        func tier(_ agent: ConsoleAgent) -> (Int, Int, String) {
+            if let queueRank = actionQueueOrder[agent.id] {
+                return (0, queueRank, agent.agent.paneID)
+            }
+            if pinnedIDs.contains(agent.id) {
+                return (1, 0, agent.agent.paneID)
+            }
+            if agent.agent.status == .working || agent.agent.status == .blocked || agent.agent.status == .error {
+                return (2, 0, agent.agent.paneID)
+            }
+            return (3, 0, agent.agent.paneID)
+        }
+        return candidates.sorted { tier($0) < tier($1) }
+    }
 
     nonisolated static func chatPrefetchBindsAfterATurn(_ evidence: ChatSessionEvidence) -> Bool {
         switch evidence {
@@ -5735,6 +5811,14 @@ extension ConsoleStore: NotificationTransportProvider {
         _ operation: @escaping @Sendable (any HostServices & HostNotificationFiles) async throws -> Void
     ) async throws {
         defer { invalidateCachedAccountDirectories(on: hostID) }
+        if let host = cmuxHost(hostID) {
+            try await withCmuxHelperConnection(host) { helperHost, services in
+                try await operation(HostHelperUsageHost(
+                    services: services,
+                    files: HostHelperFiles(host: helperHost, session: "")))
+            }
+            return
+        }
         if let host = coreHost(hostID) {
             try await withCoreConnection(host) { transport in
                 try await operation(HostHelperUsageHost(
@@ -5834,6 +5918,28 @@ extension ConsoleStore: NotificationTransportProvider {
 
     fileprivate func tmuxHost(_ hostID: Host.ID) -> Host? {
         catalog.first { $0.id == hostID && $0.serverKind == .tmux }
+    }
+
+    fileprivate func cmuxHost(_ hostID: Host.ID) -> Host? {
+        catalog.first { $0.id == hostID && $0.serverKind == .cmux }
+    }
+
+    fileprivate func withCmuxHelperConnection<Value: Sendable>(
+        _ host: Host,
+        _ operation: @escaping @Sendable (any HostHelperHost, any HostServices) async throws -> Value
+    ) async throws -> Value {
+        if let live = (projections[host.id] as? CmuxConsoleProjection)?.transport, await live.isConnected {
+            return try await operation(live.hostHelperHost, live.hostServices)
+        }
+        let link = try await connectCmux(host, CmuxViewportLedger())
+        do {
+            let value = try await operation(link.hostHelperHost, link.hostServices)
+            try? await link.close()
+            return value
+        } catch {
+            try? await link.close()
+            throw error
+        }
     }
 
     fileprivate func rexHost(_ hostID: Host.ID) -> Host? {

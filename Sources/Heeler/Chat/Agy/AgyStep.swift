@@ -65,6 +65,8 @@ struct AgyStep: Sendable {
     let createdAt: Date?
     /// The model slug recorded on a `PLANNER_RESPONSE` step (agy 1.5.9+).
     let model: String?
+    /// Prompt tokens measured on a `PLANNER_RESPONSE` step (`input_tokens + cache_read_tokens`).
+    let contextTokens: Int?
     let content: String?
     let thinking: String?
     let calls: [Call]
@@ -141,10 +143,13 @@ struct AgyStep: Sendable {
                 }
             let thinking = raw.thinking.map { capUTF8($0, bytes: thinkingContentCap) }
             let error = raw.error.map { capUTF8($0, bytes: noticeContentCap) }
+            let promptTotal = (raw.inputTokens ?? 0) + (raw.cacheReadTokens ?? 0)
+            let contextTokens = kind == .plannerResponse && promptTotal > 0 ? promptTotal : nil
             return AgyStep(
                 offset: line.offset, length: line.length, isTruncated: line.isTruncated,
                 stepIndex: raw.stepIndex, kind: kind, status: Self.status(raw.status),
                 createdAt: raw.createdAt.flatMap(Self.date), model: raw.model,
+                contextTokens: contextTokens,
                 content: content, thinking: thinking, calls: calls,
                 error: error, media: media)
         }
@@ -330,6 +335,8 @@ struct AgyStep: Sendable {
         var status: String?
         var createdAt: String?
         var model: String?
+        var inputTokens: Int?
+        var cacheReadTokens: Int?
         var content: String?
         var thinking: String?
         var toolCalls: [RawCall]?
@@ -341,6 +348,8 @@ struct AgyStep: Sendable {
             case type, status
             case createdAt = "created_at"
             case model, content, thinking
+            case inputTokens = "input_tokens"
+            case cacheReadTokens = "cache_read_tokens"
             case toolCalls = "tool_calls"
             case error, media
         }
@@ -363,6 +372,8 @@ struct AgyStep: Sendable {
                 media = (try? c.decodeIfPresent(CodexLossyArray<RawMedia>.self, forKey: .media))?.elements
             case "PLANNER_RESPONSE":
                 model = try? c.decodeIfPresent(String.self, forKey: .model)
+                inputTokens = try? c.decodeIfPresent(Int.self, forKey: .inputTokens)
+                cacheReadTokens = try? c.decodeIfPresent(Int.self, forKey: .cacheReadTokens)
                 content = try? c.decodeIfPresent(String.self, forKey: .content)
                 thinking = try? c.decodeIfPresent(String.self, forKey: .thinking)
                 toolCalls = (try? c.decodeIfPresent(CodexLossyArray<RawCall>.self, forKey: .toolCalls))?.elements

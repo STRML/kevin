@@ -84,6 +84,8 @@ struct ClaudeRecord: Sendable, Equatable {
     var model: String?
     /// The reasoning effort the reply ran at (top-level `effort`, 2.1.3xx).
     var effort: String?
+    /// Prompt tokens reported on `message.usage` (`input + cache_read + cache_creation`).
+    var contextTokens: Int?
     var apiBlockIndex: Int?
     var thinkingDurationMilliseconds: Int?
     var isAPIError = false
@@ -422,6 +424,7 @@ extension ClaudeRecord {
             messageID = raw.message?.id
             model = raw.message?.model
             effort = raw.effort
+            contextTokens = raw.message?.contextTokens
             apiBlockIndex = raw.apiBlockIndex
             thinkingDurationMilliseconds = raw.thinkingDurationMs
             isAPIError = raw.isApiErrorMessage ?? false
@@ -825,19 +828,47 @@ private struct RawOrigin: Decodable {
     }
 }
 
+private struct RawUsage: Decodable {
+    var inputTokens: Int?
+    var cacheReadInputTokens: Int?
+    var cacheCreationInputTokens: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case inputTokens = "input_tokens"
+        case cacheReadInputTokens = "cache_read_input_tokens"
+        case cacheCreationInputTokens = "cache_creation_input_tokens"
+    }
+
+    init(from decoder: any Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        inputTokens = c.lenient(Int.self, .inputTokens)
+        cacheReadInputTokens = c.lenient(Int.self, .cacheReadInputTokens)
+        cacheCreationInputTokens = c.lenient(Int.self, .cacheCreationInputTokens)
+    }
+
+    var contextTokens: Int? {
+        let total = (inputTokens ?? 0) + (cacheReadInputTokens ?? 0) + (cacheCreationInputTokens ?? 0)
+        return total > 0 ? total : nil
+    }
+}
+
 /// A message's content: a string, or an array of blocks.
 private struct RawMessage: Decodable {
     var id: String?
     var model: String?
     var content: [RawBlock] = []
+    var usage: RawUsage?
 
-    private enum CodingKeys: String, CodingKey { case id, model, content }
+    var contextTokens: Int? { usage?.contextTokens }
+
+    private enum CodingKeys: String, CodingKey { case id, model, content, usage }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.lenient(String.self, .id)
         model = c.lenient(String.self, .model)
         content = RawBlock.blocks(in: c, .content) ?? []
+        usage = c.lenient(RawUsage.self, .usage)
     }
 }
 

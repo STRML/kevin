@@ -1214,6 +1214,7 @@ struct TerminalAgentSwitcherRow: View {
     /// and reveals the quiet single-line metadata footer beneath the bar.
     var hidesKeyboardButtonWhenClosed = false
     var bottomSafeAreaInset: CGFloat = 0
+    var windowHeight: CGFloat = 0
     var chromeColorScheme: ColorScheme = .dark
     var changes: AgentDetailChanges? = nil
     var hostTelemetry: HostTelemetryPresentation? = nil
@@ -1230,6 +1231,7 @@ struct TerminalAgentSwitcherRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.agentSwitcherScroll) private var scroll
     @State private var measuredBottomSafeArea: CGFloat = 0
+    @State private var measuredOuterMaxY: CGFloat = 0
 
     private var hairline: CGFloat { 1 / max(displayScale, 1) }
 
@@ -1255,7 +1257,11 @@ struct TerminalAgentSwitcherRow: View {
     }
 
     private var effectiveBottomSafeArea: CGFloat {
-        max(bottomSafeAreaInset, measuredBottomSafeArea)
+        let fallback = max(bottomSafeAreaInset, measuredBottomSafeArea)
+        return AgentBottomClosedFooter.distanceToWindowBottom(
+            windowHeight: windowHeight,
+            outerMaxY: measuredOuterMaxY,
+            fallbackBottomSafeArea: fallback)
     }
 
     private var footerOverlap: CGFloat {
@@ -1300,6 +1306,9 @@ struct TerminalAgentSwitcherRow: View {
         .padding(.bottom, -footerOverlap)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
             if abs(inset - measuredBottomSafeArea) > 0.5 { measuredBottomSafeArea = inset }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { maxY in
+            if abs(maxY - measuredOuterMaxY) > 0.5 { measuredOuterMaxY = maxY }
         }
         .background(alignment: .top) {
             Rectangle()

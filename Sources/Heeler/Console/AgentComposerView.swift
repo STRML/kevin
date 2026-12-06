@@ -263,6 +263,7 @@ struct AgentComposerView<InputReplacement: View>: View {
     /// Window bottom safe-area inset so the closed footer can occupy the upper
     /// band of the home-indicator area without shrinking the conversation above.
     var bottomSafeAreaInset: CGFloat = 0
+    var windowHeight: CGFloat = 0
     let keyboardHandoff: TerminalKeyboardHandoff
     /// False for the placeholder Agent detail builds before its retained
     /// terminal is prepared: that instance is torn down a moment later, and
@@ -384,6 +385,7 @@ struct AgentComposerView<InputReplacement: View>: View {
                 bottomBarFallback: bottomBar, bottomBarProvider: bottomBarProvider,
                 hidesKeyboardButtonWhenClosed: hidesKeyboardButtonWhenClosed,
                 bottomSafeAreaInset: bottomSafeAreaInset,
+                windowHeight: windowHeight,
                 chromeColorScheme: chromeColorScheme,
                 changes: changes,
                 hostTelemetry: hostTelemetry,
@@ -1073,6 +1075,7 @@ extension AgentComposerView where InputReplacement == EmptyView {
         bottomBar: AgentBottomControlBarModel? = nil,
         bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)? = nil,
         bottomSafeAreaInset: CGFloat = 0,
+        windowHeight: CGFloat = 0,
         keyboardHandoff: TerminalKeyboardHandoff,
         inheritsKeyboardHandoff: Bool = true,
         keyboardHeight: CGFloat,
@@ -1113,6 +1116,7 @@ extension AgentComposerView where InputReplacement == EmptyView {
             bottomBar: bottomBar,
             bottomBarProvider: bottomBarProvider,
             bottomSafeAreaInset: bottomSafeAreaInset,
+            windowHeight: windowHeight,
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: keyboardHeight,
@@ -1174,6 +1178,7 @@ private struct ComposerSwitcherSlot: View {
     let bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)?
     let hidesKeyboardButtonWhenClosed: Bool
     let bottomSafeAreaInset: CGFloat
+    let windowHeight: CGFloat
     let chromeColorScheme: ColorScheme
     let changes: AgentDetailChanges?
     let hostTelemetry: HostTelemetryPresentation?
@@ -1209,6 +1214,7 @@ private struct ComposerSwitcherSlot: View {
             bottomBar: bottomBarProvider?() ?? bottomBarFallback,
             hidesKeyboardButtonWhenClosed: hidesKeyboardButtonWhenClosed,
             bottomSafeAreaInset: bottomSafeAreaInset,
+            windowHeight: windowHeight,
             chromeColorScheme: chromeColorScheme,
             changes: changes,
             hostTelemetry: hostTelemetry,

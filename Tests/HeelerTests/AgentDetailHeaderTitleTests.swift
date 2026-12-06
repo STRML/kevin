@@ -895,6 +895,10 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 0) == 0)
         #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 12) == 0)
         #expect(AgentBottomClosedFooter.horizontalInset(bottomSafeArea: 0) == 12)
+        // Floating bottom TabView bar (Duo Large Portrait): distance > 44 pt disables tucking so tab bar never occludes footer.
+        #expect(AgentBottomClosedFooter.distanceToWindowBottom(windowHeight: 960, outerMaxY: 870, fallbackBottomSafeArea: 34) == 90)
+        #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 90) == 0)
+        #expect(AgentBottomClosedFooter.horizontalInset(bottomSafeArea: 90) == 12)
 
         let summary = AgentHeaderUsageSummary(
             rows: [],
@@ -903,5 +907,63 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentBottomClosedFooter.usageText(for: summary, width: 320) == "5h 34%")
         #expect(AgentBottomClosedFooter.usageText(for: summary, width: 360) == "5h 34% · 7d 61%")
         #expect(AgentBottomClosedFooter.usageText(for: summary, width: 0) == "5h 34% · 7d 61%")
+    }
+
+    @MainActor @Test func agyUsageSummarySelectsActiveModelGroupAndCompactLabels() throws {
+        let json = """
+        {
+          "version": 1,
+          "runtime": "cmux",
+          "generatedAt": "2026-12-05T19:00:00Z",
+          "timeZone": "UTC",
+          "programs": [
+            {
+              "program": "agy",
+              "tokenUsage": { "state": "noData" },
+              "usageLimits": {
+                "state": "ok",
+                "windows": [
+                  { "id": "agy:gemini-weekly", "label": "Gemini · Weekly", "durationMinutes": 10080, "usedPercent": 0.62, "expired": false },
+                  { "id": "agy:gemini-5h", "label": "Gemini · 5-hour", "durationMinutes": 300, "usedPercent": 2.26, "expired": false },
+                  { "id": "agy:3p-weekly", "label": "Claude & GPT · Weekly", "durationMinutes": 10080, "usedPercent": 52.4, "expired": false },
+                  { "id": "agy:3p-5h", "label": "Claude & GPT · 5-hour", "durationMinutes": 300, "usedPercent": 0, "expired": false }
+                ]
+              }
+            }
+          ]
+        }
+        """
+        let report = try JSONDecoder().decode(AgentUsageReport.self, from: Data(json.utf8))
+        let gemini = AgentHeaderUsageSummary.from(report: report, agentKind: "agy", model: "gemini-4-neon")
+        #expect(gemini?.badgeText == "5h 2% · 7d 1%")
+
+        let claude = AgentHeaderUsageSummary.from(report: report, agentKind: "agy", model: "claude-opus-5-5")
+        #expect(claude?.badgeText == "5h 0% · 7d 52%")
+    }
+
+    @MainActor @Test func chatPrefetchPrioritizesActionQueueBacklogThenPinnedThenActive() {
+        let hostID = UUID()
+        func make(_ pane: String, status: AgentStatus) -> ConsoleAgent {
+            let agent = Agent(
+                terminalID: pane, kind: "agy", title: pane, status: status,
+                workspaceID: "w1", tabID: "t1", paneID: pane, cwd: "/tmp", revision: 1)
+            return ConsoleAgent(
+                hostID: hostID,
+                hostName: "mac",
+                agent: agent,
+                workspaceLabel: "ws",
+                repositoryCheckout: nil)
+        }
+        let idle = make("p1", status: .idle)
+        let working = make("p2", status: .working)
+        let pinned = make("p3", status: .idle)
+        let queueSecond = make("p4", status: .done)
+        let queueFirst = make("p5", status: .blocked)
+
+        let ordered = ConsoleStore.prioritizedChatPrefetchCandidates(
+            [idle, working, pinned, queueSecond, queueFirst],
+            actionQueueOrder: [queueFirst.id: 0, queueSecond.id: 1],
+            pinnedIDs: [pinned.id])
+        #expect(ordered.map(\.agent.paneID) == ["p5", "p4", "p3", "p2", "p1"])
     }
 }

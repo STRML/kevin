@@ -164,14 +164,14 @@ struct AgentSessionUsage: Equatable, Sendable {
     /// `11.0%/272K`, since a phone strip has no room for it.
     func contextText(window: Int?) -> String? {
         guard let contextTokens else { return nil }
-        guard let window, window > 0 else { return Self.compact(contextTokens) }
+        guard let window, window > 0 else { return Self.compactTokens(contextTokens) }
         return String(format: "%.1f%%", Double(contextTokens) / Double(window) * 100)
     }
 
     /// The shape an Agent's own status line uses: one decimal below ten
     /// thousand and from one million up, whole thousands in between, rounding
     /// rather than truncating.
-    private static func compact(_ value: Int) -> String {
+    static func compactTokens(_ value: Int) -> String {
         if value < 1_000 { return "\(value)" }
         if value < 10_000 { return "\(trimmed(Double(value) / 1_000))K" }
         if value < 1_000_000 { return "\(Int((Double(value) / 1_000).rounded()))K" }

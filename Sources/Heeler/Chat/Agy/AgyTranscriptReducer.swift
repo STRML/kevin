@@ -693,6 +693,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 transcript.model = resolved.model
                 transcript.effort = resolved.effort
             }
+            if let contextTokens = step.contextTokens {
+                transcript.contextTokens = contextTokens
+            }
             ensureOpen()
             note(step)
             // Calls an earlier response left without a result never get one.

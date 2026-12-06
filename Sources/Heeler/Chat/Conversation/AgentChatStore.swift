@@ -1160,15 +1160,64 @@ final class AgentChatStore {
         return !Task.isCancelled && !task.isCancelled
     }
 
+    var isFollowingLiveTranscript: Bool {
+        guard engine != nil, followed != nil, conversation.readFailure == nil else { return false }
+        if case .following = conversation.phase { return true }
+        return false
+    }
+
+    /// Pulls the latest transcript delta for a hidden chat that is already
+    /// following its file, without re-querying `agent.get`, re-scanning host
+    /// processes, or re-relocating the file.
+    @discardableResult
+    func syncFollowedDelta(warmTimeline: Bool = false) async -> Bool {
+        guard !hasEnded, !isSuspended, !Task.isCancelled else { return false }
+        if isVisible { return loop.map { !$0.isCancelled } ?? false }
+        guard loop == nil, let engine, case .following = conversation.phase else { return false }
+        let previous = finishing
+        let id = UUID()
+        loopID = id
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            if !Task.isCancelled, let currentEngine = self.engine, currentEngine === engine {
+                let snapshot = await currentEngine.poll(context: self.projectionContext)
+                if !Task.isCancelled, self.engine === currentEngine {
+                    self.apply(snapshot, from: currentEngine)
+                    await currentEngine.save(force: true)
+                    if warmTimeline, !Task.isCancelled {
+                        await self.warmTimelineFromPrefetch()
+                    }
+                }
+            }
+            guard self.loopID == id else { return }
+            self.loop = nil
+            self.loopID = nil
+            self.startLoop(afterPause: !self.isVisible)
+        }
+        loop = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        return !Task.isCancelled && !task.isCancelled
+    }
+
     enum BindingPrefetch: Equatable {
         case read(Bool)
         case unchecked
         case unbound(ChatSessionEvidence)
     }
 
-    func prefetchBinding() async -> BindingPrefetch {
+    func prefetchBinding(warmTimeline: Bool = false) async -> BindingPrefetch {
         guard let sessionEvidence = source.sessionEvidence, !isVisible, !isWatchingWhileHidden else {
-            return .read(await prefetch())
+            return .read(await prefetch(warmTimeline: warmTimeline))
+        }
+        // Already bound to a live transcript from an earlier prefetch or cache:
+        // pull the latest delta directly without repeating the slow process scan.
+        if engine != nil, followed != nil, !needsAgentRefresh {
+            return .read(await prefetch(refreshingAgent: false, warmTimeline: warmTimeline))
         }
         if let finishing { await finishing.value }
         guard !hasEnded, !isSuspended, !Task.isCancelled, !isVisible, loop == nil else { return .unchecked }
@@ -1194,7 +1243,7 @@ final class AgentChatStore {
         updateReadFailure()
         adoptEvidence(evidence, droid: target)
         needsAgentRefresh = false
-        return .read(await prefetch(refreshingAgent: false))
+        return .read(await prefetch(refreshingAgent: false, warmTimeline: warmTimeline))
     }
 
     // MARK: Requests
@@ -1681,7 +1730,19 @@ final class AgentChatStore {
             lateEvidenceCheckAt = nil
             if evidenceReason != nil { needsAgentRefresh = true }
         }
-        if !backingOff, needsAgentRefresh || sessionRecheckIsDue, let fresh = await refreshAgent() {
+        // Fast-path: when opening a cached process-bound chat, sync the known
+        // transcript delta BEFORE blocking on the slower SSH process check,
+        // then wake immediately on the next beat to confirm process binding.
+        let defersProcessRefreshForCachedSync =
+            runningVisible
+            && engine != nil
+            && followed != nil
+            && source.sessionEvidence != nil
+            && conversation.isFromCache
+            && needsAgentRefresh
+        if !backingOff, !defersProcessRefreshForCachedSync, needsAgentRefresh || sessionRecheckIsDue,
+            let fresh = await refreshAgent()
+        {
             guard !Task.isCancelled else { return }
             await checkStartScreen(fresh)
         }
@@ -1777,6 +1838,9 @@ final class AgentChatStore {
             if !snapshot.hasUnreadRecords { readToEndStartedAt = readStart }
             ChatOpenTrace.mark(.current, agentID)
             updateCatchUp { $0.readSucceeded(at: now()) }
+        }
+        if defersProcessRefreshForCachedSync, needsAgentRefresh {
+            wake()
         }
         matchSends()
         if startSendReadBack() { matchSends() }
