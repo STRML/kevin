@@ -685,6 +685,10 @@ final class AgentChatStore {
     @ObservationIgnored private var stepReadTheHost = false
     @ObservationIgnored private var lastActivity: Date?
     @ObservationIgnored private var isSuspended = false
+    /// When returning to an already-followed process-bound Chat via `show()` or
+    /// `resume()`, poll the known transcript once before blocking on the slower
+    /// SSH process check, then wake immediately to confirm process binding.
+    @ObservationIgnored private var prefersPollBeforeProcessRefresh = false
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var loopID: UUID?
     @ObservationIgnored private var isWatchingWhileHidden = false
@@ -952,6 +956,9 @@ final class AgentChatStore {
         ChatOpenTrace.mark(.shown, agentID)
         noteDiagnosticsBreadcrumb()
         if viewers.count == 1 { beginCatchUp() }
+        if case .following = conversation.phase, source.sessionEvidence != nil {
+            prefersPollBeforeProcessRefresh = true
+        }
         needsAgentRefresh = true
         needsLaunchCheck = true
         needsAgyScreenCheck = true
@@ -1035,6 +1042,9 @@ final class AgentChatStore {
     func resume() {
         isSuspended = false
         if isVisible { beginCatchUp() }
+        if case .following = conversation.phase, source.sessionEvidence != nil {
+            prefersPollBeforeProcessRefresh = true
+        }
         consecutiveAgentRefreshLinkFailures = 0
         needsAgentRefresh = true
         needsLaunchCheck = true
@@ -1614,6 +1624,7 @@ final class AgentChatStore {
     /// step checks its process again, however many arrived by then.
     func sessionEvidenceMayHaveChanged() {
         guard source.sessionEvidence != nil else { return }
+        prefersPollBeforeProcessRefresh = false
         needsAgentRefresh = true
         wake()
     }
@@ -1730,16 +1741,22 @@ final class AgentChatStore {
             lateEvidenceCheckAt = nil
             if evidenceReason != nil { needsAgentRefresh = true }
         }
-        // Fast-path: when opening a cached process-bound chat, sync the known
+        // Fast-path: when opening a cached process-bound chat, or returning to
+        // an already-followed chat via show()/resume(), sync the known
         // transcript delta BEFORE blocking on the slower SSH process check,
         // then wake immediately on the next beat to confirm process binding.
+        let isFollowingKnownTranscript: Bool
+        if case .following = conversation.phase { isFollowingKnownTranscript = true } else { isFollowingKnownTranscript = false }
         let defersProcessRefreshForCachedSync =
             runningVisible
             && engine != nil
             && followed != nil
             && source.sessionEvidence != nil
-            && conversation.isFromCache
+            && (conversation.isFromCache || (prefersPollBeforeProcessRefresh && isFollowingKnownTranscript))
             && needsAgentRefresh
+        if defersProcessRefreshForCachedSync {
+            prefersPollBeforeProcessRefresh = false
+        }
         if !backingOff, !defersProcessRefreshForCachedSync, needsAgentRefresh || sessionRecheckIsDue,
             let fresh = await refreshAgent()
         {
@@ -2631,6 +2648,7 @@ final class AgentChatStore {
         sendReadBackStart = nil
         pollsBeforeNextOlderPage = false
         needsRelocate = false
+        prefersPollBeforeProcessRefresh = false
         nextOpen = nil
         failedOpens = 0
         timeoutRetry = nil

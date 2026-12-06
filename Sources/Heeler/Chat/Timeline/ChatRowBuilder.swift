@@ -25,7 +25,10 @@ struct ChatTimelineInput: Equatable, Sendable {
         guard lhs.older == rhs.older, lhs.pending == rhs.pending, lhs.entries.count == rhs.entries.count else {
             return false
         }
-        if let lRev = lhs.entriesRevision, let rRev = rhs.entriesRevision, lRev == rRev {
+        if let lRev = lhs.entriesRevision, let rRev = rhs.entriesRevision, lRev == rRev,
+            lhs.entries.first?.id == rhs.entries.first?.id,
+            lhs.entries.last?.id == rhs.entries.last?.id
+        {
             return true
         }
         if lhs.entries.last != rhs.entries.last {

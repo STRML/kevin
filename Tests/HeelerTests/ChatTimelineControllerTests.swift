@@ -415,5 +415,52 @@ struct ChatTimelineControllerPlanTests {
         try? await Task.sleep(for: .milliseconds(20))
         #expect(abs(view.contentOffset.y - view.maxOffsetY) <= 0.25)
     }
+
+    @MainActor @Test func entriesMemoRemountNeverCollidesWithPersistedTimelineModelRevision() async {
+        let model = ChatTimelineModel()
+        let firstVisitEntries = [
+            ChatEntry(id: ChatEntryID("e-1"), sourceOffset: 10, content: .assistant(ChatAssistantMessage(text: "PR #930 merged"))),
+            ChatEntry(id: ChatEntryID("e-2"), sourceOffset: 20, content: .assistant(ChatAssistantMessage(text: "Draft PR #923"))),
+        ]
+        let secondVisitEntries = [
+            ChatEntry(id: ChatEntryID("e-2"), sourceOffset: 20, content: .assistant(ChatAssistantMessage(text: "Draft PR #923"))),
+            ChatEntry(id: ChatEntryID("e-3"), sourceOffset: 30, content: .assistant(ChatAssistantMessage(text: "Accounting channel brief"))),
+        ]
+
+        // Visit 1: mount Chat surface memo and populate persisted ChatTimelineModel.
+        let memo1 = ChatTimelineEntriesMemo()
+        let resolved1 = memo1.resolve(
+            generation: 1, revision: 1, history: BlockedHistory(), outputs: ChatToolOutputs(),
+            rawEntries: firstVisitEntries)
+        model.updateIfNeeded(
+            conversation: 1,
+            input: ChatTimelineInput(
+                entries: resolved1.entries, pending: [], older: .available, entriesRevision: resolved1.entriesRevision),
+            isReady: true)
+        await model.settled()
+        #expect(model.state.rows.last?.id == .entry(ChatEntryID("e-2")))
+
+        // Visit 2: brand-new memo (simulating Chat -> Terminal -> Chat remount) with same entry count (2)
+        // but newer tail entry must produce a distinct monotonic entriesRevision and update the model.
+        let memo2 = ChatTimelineEntriesMemo()
+        let resolved2 = memo2.resolve(
+            generation: 1, revision: 2, history: BlockedHistory(), outputs: ChatToolOutputs(),
+            rawEntries: secondVisitEntries)
+        #expect(resolved2.entriesRevision != resolved1.entriesRevision)
+
+        model.updateIfNeeded(
+            conversation: 1,
+            input: ChatTimelineInput(
+                entries: resolved2.entries, pending: [], older: .available, entriesRevision: resolved2.entriesRevision),
+            isReady: true)
+        await model.settled()
+        #expect(model.state.rows.last?.id == .entry(ChatEntryID("e-3")))
+
+        // Even if two inputs accidentally shared an entriesRevision with matching count,
+        // ChatTimelineInput equality still catches a changed tail entry ID.
+        let collidedA = ChatTimelineInput(entries: firstVisitEntries, entriesRevision: 99)
+        let collidedB = ChatTimelineInput(entries: secondVisitEntries, entriesRevision: 99)
+        #expect(collidedA != collidedB)
+    }
 }
 

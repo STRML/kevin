@@ -1001,4 +1001,235 @@ struct ProjectedTranscriptSourceTests {
         #expect(qReq.questions.map(\.text) == ["Which target should we deploy?"])
         #expect(qReq.questions.first?.options.map(\.label) == ["TestFlight", "Local"])
     }
+
+    @Test func hydratedOneIndexedAgyStepAlignsStepIndexSoSubsequentSynthesizedStepIsNotDropped() async throws {
+        let sftp = FakeSFTPFiles()
+        let files = await sftp.hostFiles()
+        // Raw transcript_full.jsonl uses 1-indexed step_index (seq 12 -> step_index 13).
+        let rawPlanner = """
+        {"step_index":13,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-06T18:58:57Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo ok","toolSummary":"Echo ok"}}]}
+        """
+        let rawBlob = Data((rawPlanner + "\n").utf8)
+        let pollPhase = Mutex(0)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9025}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.agyPath)",
+                      "fileSize": \(1000 + rawBlob.count),
+                      "totalRows": 13,
+                      "nextSeq": 13,
+                      "rows": [
+                        {"seq": 11, "byteOff": 500, "byteLen": 80, "type": "USER_INPUT", "role": "user", "ts": "2026-12-06T18:58:56Z", "text": "Run echo"},
+                        {"seq": 12, "byteOff": 1000, "byteLen": \(rawBlob.count - 1), "type": "PLANNER_RESPONSE", "role": "assistant", "ts": "2026-12-06T18:58:57Z", "tools": [{"name": "run_command", "summary": "echo ok"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    return .init(statusCode: 200, body: rawBlob)
+                case "/v1/since":
+                    let step = pollPhase.withLock { v -> Int in v += 1; return v }
+                    if step == 1 {
+                        // seq 13 is the GENERIC result whose synthesized step_index is 13.
+                        // Without alignment, raw step_index 13 on seq 12 collides and drops seq 13!
+                        let json = """
+                        {
+                          "path": "\(Self.agyPath)",
+                          "fileSize": 2000,
+                          "totalRows": 15,
+                          "nextSeq": 15,
+                          "reset": false,
+                          "rows": [
+                            {"seq": 13, "byteOff": 1400, "byteLen": 90, "type": "GENERIC", "role": "tool", "ts": "2026-12-06T18:59:02Z", "text": "ok"},
+                            {"seq": 14, "byteOff": 1500, "byteLen": 120, "type": "PLANNER_RESPONSE", "role": "assistant", "ts": "2026-12-06T18:59:03Z", "text": "Brief ready for accounting."}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
+                    return .init(
+                        statusCode: 200,
+                        body: Data(#"{"path":"\#(Self.agyPath)","fileSize":2000,"totalRows":15,"nextSeq":15,"reset":false,"rows":[]}"#.utf8)
+                    )
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .agy,
+            sessionID: Self.agyCoordinatorID,
+            explicitPath: Self.agyPath,
+            client: client
+        )
+        let initial = try #require(try await source.open(files))
+        var reducer = AgyTranscriptReducer()
+        reducer.append(initial)
+        _ = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .working))
+
+        let change = try await source.poll(files)
+        guard case .appended(let appended) = change else {
+            Issue.record("Expected appended steps after gated tool completed, got \(change)")
+            return
+        }
+        reducer.append(appended)
+        let transcript = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .idle))
+
+        // Tool at seq 12 must pair with GENERIC result at seq 13 (status .succeeded),
+        // and final assistant reply at seq 14 must populate cleanly.
+        let toolStatuses = transcript.entries.compactMap { entry -> ChatToolActivity.Status? in
+            if case .tool(let tool) = entry.content { return tool.status }
+            return nil
+        }
+        #expect(toolStatuses == [.succeeded])
+        let assistantTexts = transcript.entries.compactMap { entry -> String? in
+            if case .assistant(let msg) = entry.content { return msg.text }
+            return nil
+        }
+        #expect(assistantTexts == ["Brief ready for accounting."])
+    }
+
+    @Test func returningToFollowedProcessBoundChatPollsTranscriptBeforeSlowProcessEvidenceCheck() async throws {
+        let sftp = FakeSFTPFiles()
+        let events = Mutex<[String]>([])
+        let pollCount = Mutex(0)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9026}"#.utf8))
+                case "/v1/tail":
+                    events.withLock { $0.append("tail") }
+                    let json = """
+                    {
+                      "path": "\(Self.agyPath)",
+                      "fileSize": 500,
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 120, "type": "PLANNER_RESPONSE", "role": "assistant", "text": "PR #930 merged"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let count = pollCount.withLock { v -> Int in v += 1; return v }
+                    events.withLock { $0.append("since-\(count)") }
+                    if count == 1 {
+                        let json = """
+                        {
+                          "path": "\(Self.agyPath)",
+                          "fileSize": 1000,
+                          "totalRows": 2,
+                          "nextSeq": 2,
+                          "reset": false,
+                          "rows": [
+                            {"seq": 1, "byteOff": 121, "byteLen": 140, "type": "PLANNER_RESPONSE", "role": "assistant", "text": "Accounting brief ready"}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
+                    return .init(
+                        statusCode: 200,
+                        body: Data(#"{"path":"\#(Self.agyPath)","fileSize":1000,"totalRows":2,"nextSeq":2,"reset":false,"rows":[]}"#.utf8)
+                    )
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        let agent = Agent(
+            terminalID: "term-agy-revisit",
+            kind: ChatProgram.agy.rawValue,
+            title: "dealer-credit",
+            status: .idle,
+            workspaceID: "w1",
+            tabID: "t1",
+            paneID: "w1:p2",
+            cwd: "/home/dev/proj",
+            revision: 1,
+            agentSession: nil
+        )
+        let adapter = try #require(ChatTranscriptAdapter.standard(for: .agy))
+        let cache = VolatileChatTranscriptCache()
+        let reference = ConversationReference(program: .agy, sessionID: Self.agyCoordinatorID)
+        await cache.save(
+            ChatCacheDocument(
+                key: ChatCacheKey(hostID: Self.hostID, socketLocation: .defaultSession, reference: reference, coreScope: "cmux/test"),
+                adapterRevision: adapter.revision,
+                transcriptPath: Self.agyPath,
+                head: Data(),
+                coverageStart: 0,
+                coverageEnd: 0,
+                reachedStart: true,
+                title: nil,
+                entries: [],
+                savedAt: Self.nowDate
+            )
+        )
+
+        var source = AgentChatSource(
+            hostID: Self.hostID,
+            socketLocation: .defaultSession,
+            files: await sftp.hostFiles(),
+            agentInfo: { agent },
+            cache: cache,
+            adapter: adapter,
+            sessionEvidence: {
+                events.withLock { $0.append("evidence") }
+                return .bound(sessionID: Self.agyCoordinatorID, transcriptRoot: nil, directory: "/home/dev/proj")
+            },
+            coreScope: "cmux/test"
+        )
+        source.resolveProjectedTranscriptClient = { client }
+
+        let store = AgentChatStore(
+            agentID: ConsoleAgent.ID(hostID: Self.hostID, paneID: agent.paneID),
+            agent: agent,
+            program: .agy,
+            source: source,
+            dismissedLaunchNotices: ChatLaunchNoticeDismissalStore(defaults: UserDefaults(suiteName: "proj-revisit-\(UUID())") ?? .standard),
+            timing: AgentChatStore.Timing(activeInterval: .seconds(60), idleInterval: .seconds(60)),
+            now: { Self.nowDate }
+        )
+        defer { store.end() }
+
+        // Initial bind + open via step().
+        await store.step()
+        #expect(store.conversation.transcript.entries.count == 1)
+
+        // Simulate hiding Chat (switching to Terminal) and returning to Chat via show().
+        // Keep the background loop suspended so step() drives every beat deterministically.
+        store.suspend()
+        let viewer = UUID()
+        store.show(viewer)
+        store.hide(viewer)
+        events.withLock { $0.removeAll() }
+
+        store.show(viewer)
+        await store.step()
+
+        let recordedEvents = events.withLock { $0 }
+        #expect(recordedEvents == ["since-1"])
+        let texts = store.conversation.transcript.entries.compactMap { entry -> String? in
+            if case .assistant(let msg) = entry.content { return msg.text }
+            return nil
+        }
+        #expect(texts == ["PR #930 merged", "Accounting brief ready"])
+
+        // Next beat confirms process evidence without deferring again.
+        await store.step()
+        let afterSecondBeat = events.withLock { $0 }
+        #expect(afterSecondBeat.contains("evidence"))
+    }
 }

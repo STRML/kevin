@@ -45,6 +45,7 @@ struct AgentChatSurfaceView: View {
     @State private var stageExit: Task<Void, Never>?
     @State private var floatingControls = ChatFloatingControlsState()
     @State private var entriesMemo = ChatTimelineEntriesMemo()
+    @State private var feedSync = ChatTimelineFeedSync()
     /// The banners' height over the timeline's top edge.
     @State private var bannerHeight: CGFloat = 0
     /// Where the Composer and what sits on it begin, in the global space,
@@ -190,6 +191,9 @@ struct AgentChatSurfaceView: View {
 
     var body: some View {
         let _ = PerfTrace.count("AgentChatSurfaceView.body")
+        let currentFeed = timelineFeed
+        let _ = scheduleFallbackTimelineSyncIfNeeded(currentFeed)
+        let _ = ensureChatVisibleIfOnStage()
         AgentDetailViewport(window: sceneWindow?.window ?? mountedWindow.window) {
             presentedSurface
                 .environment(\.agentDisplayDensity, density)
@@ -336,24 +340,7 @@ struct AgentChatSurfaceView: View {
             watchStageExit()
         }
         .onChange(of: timelineFeed, initial: true) { _, feed in
-            let span = PerfTrace.begin("chat.surface.feed")
-            defer { PerfTrace.end(span) }
-            let transcript = chat?.conversation.transcript
-            let resolved = entriesMemo.resolve(
-                generation: feed.generation,
-                revision: feed.revision,
-                history: feed.history,
-                outputs: feed.outputs,
-                rawEntries: transcript?.entries ?? [])
-            activeTimeline.updateIfNeeded(
-                conversation: feed.generation,
-                input: ChatTimelineInput(
-                    entries: resolved.entries,
-                    pending: feed.pending,
-                    older: feed.older,
-                    entriesRevision: resolved.entriesRevision),
-                turns: transcript?.turns ?? [], precedingTurnEnd: transcript?.precedingTurnEnd, signals: feed.signals,
-                isReady: feed.isReady)
+            applyTimelineFeed(feed)
         }
         .onChange(of: sentMessages, initial: true) { previous, messages in
             chat?.updateSends(messages)
@@ -989,7 +976,7 @@ struct AgentChatSurfaceView: View {
 
     /// What the timeline is rebuilt from; anything else it shows comes
     /// with these.
-    private struct TimelineFeed: Equatable {
+    fileprivate struct TimelineFeed: Equatable {
         var generation: Int
         var revision: Int
         var older: ChatOlderHistory
@@ -1001,6 +988,72 @@ struct AgentChatSurfaceView: View {
         /// What decides whether a turn runs or folds.
         var signals: ChatTurnSignals
         var isReady: Bool
+    }
+
+    private func applyTimelineFeed(_ feed: TimelineFeed) {
+        let span = PerfTrace.begin("chat.surface.feed")
+        defer { PerfTrace.end(span) }
+        feedSync.markSynced(feed)
+        let transcript = chat?.conversation.transcript
+        let resolved = entriesMemo.resolve(
+            generation: feed.generation,
+            revision: feed.revision,
+            history: feed.history,
+            outputs: feed.outputs,
+            rawEntries: transcript?.entries ?? [])
+        activeTimeline.updateIfNeeded(
+            conversation: feed.generation,
+            input: ChatTimelineInput(
+                entries: resolved.entries,
+                pending: feed.pending,
+                older: feed.older,
+                entriesRevision: resolved.entriesRevision),
+            turns: transcript?.turns ?? [], precedingTurnEnd: transcript?.precedingTurnEnd, signals: feed.signals,
+            isReady: feed.isReady)
+    }
+
+    /// Ensures timeline updates still reach `activeTimeline` even if SwiftUI's
+    /// iPhone spurious `onDisappear` silences `.onChange(of: timelineFeed)`
+    /// while Chat remains on stage.
+    private func scheduleFallbackTimelineSyncIfNeeded(_ feed: TimelineFeed) {
+        guard feedSync.shouldScheduleFallback(for: feed) else { return }
+        let timeline = activeTimeline
+        let memo = entriesMemo
+        let sync = feedSync
+        let transcript = chat?.conversation.transcript
+        Task { @MainActor in
+            guard sync.consumePendingFallback(matching: feed) else { return }
+            let resolved = memo.resolve(
+                generation: feed.generation,
+                revision: feed.revision,
+                history: feed.history,
+                outputs: feed.outputs,
+                rawEntries: transcript?.entries ?? [])
+            timeline.updateIfNeeded(
+                conversation: feed.generation,
+                input: ChatTimelineInput(
+                    entries: resolved.entries,
+                    pending: feed.pending,
+                    older: feed.older,
+                    entriesRevision: resolved.entriesRevision),
+                turns: transcript?.turns ?? [], precedingTurnEnd: transcript?.precedingTurnEnd, signals: feed.signals,
+                isReady: feed.isReady)
+        }
+    }
+
+    /// Recovers polling if `.onAppear` ran while `isOnStage()` was transiently
+    /// false during a navigation or surface transition.
+    private func ensureChatVisibleIfOnStage() {
+        guard let chat, stageExit == nil, isOnStage(), !chat.viewerTokens.contains(viewerID) else { return }
+        guard feedSync.beginShowRecovery() else { return }
+        let viewer = viewerID
+        let onStage = isOnStage
+        let sync = feedSync
+        Task { @MainActor in
+            sync.endShowRecovery()
+            guard onStage(), !chat.viewerTokens.contains(viewer) else { return }
+            chat.show(viewer)
+        }
     }
 
     private var timelineFeed: TimelineFeed {
@@ -2421,17 +2474,60 @@ private final class ChatFloatingControlsState {
     var canCollapseTrajectory = false
 }
 
+/// Tracks the last `TimelineFeed` delivered to `ChatTimelineModel` without
+/// participating in SwiftUI `@Observable` invalidation, so `body` can schedule
+/// a fallback sync if a spurious `onDisappear` disables `.onChange`.
+@MainActor
+private final class ChatTimelineFeedSync {
+    private var syncedFeed: AgentChatSurfaceView.TimelineFeed?
+    private var scheduledFeed: AgentChatSurfaceView.TimelineFeed?
+    private var isRecoveringShow = false
+
+    func markSynced(_ feed: AgentChatSurfaceView.TimelineFeed) {
+        syncedFeed = feed
+        scheduledFeed = nil
+    }
+
+    func shouldScheduleFallback(for feed: AgentChatSurfaceView.TimelineFeed) -> Bool {
+        guard feed != syncedFeed, feed != scheduledFeed else { return false }
+        scheduledFeed = feed
+        return true
+    }
+
+    func consumePendingFallback(matching feed: AgentChatSurfaceView.TimelineFeed) -> Bool {
+        guard scheduledFeed == feed, syncedFeed != feed else { return false }
+        syncedFeed = feed
+        scheduledFeed = nil
+        return true
+    }
+
+    func beginShowRecovery() -> Bool {
+        guard !isRecoveringShow else { return false }
+        isRecoveringShow = true
+        return true
+    }
+
+    func endShowRecovery() {
+        isRecoveringShow = false
+    }
+}
+
 /// Memoizes marked `ChatEntry` overlays (`BlockedHistory` + `ChatToolOutputs`)
 /// across `timelineFeed` updates so signal-only or pending-echo-only ticks skip
 /// O(N) entry marking and O(N) `ChatTimelineInput` equality on `@MainActor`.
 @MainActor
-private final class ChatTimelineEntriesMemo {
+final class ChatTimelineEntriesMemo {
     private struct Key: Equatable {
         var generation: Int
         var revision: Int
         var history: BlockedHistory
         var outputs: ChatToolOutputs
     }
+
+    /// Globally monotonic across view remounts so a freshly mounted
+    /// `AgentChatSurfaceView` can never emit an `entriesRevision` that collides
+    /// with a persisted `AgentChatStore.timeline` / `ChatRowBuilder` cache.
+    private static var nextRevision = 0
 
     private var lastKey: Key?
     private var lastEntries: [ChatEntry] = []
@@ -2448,7 +2544,8 @@ private final class ChatTimelineEntriesMemo {
         if lastKey == key, lastEntries.count == rawEntries.count {
             return (lastEntries, entriesRevision)
         }
-        entriesRevision &+= 1
+        Self.nextRevision &+= 1
+        entriesRevision = Self.nextRevision
         let marked = outputs.marking(history.marking(rawEntries))
         lastKey = key
         lastEntries = marked

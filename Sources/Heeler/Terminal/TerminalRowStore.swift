@@ -136,6 +136,10 @@ struct TerminalRowStore: Sendable {
     /// In `.primary` mode, always `max(0, bodyRows.count - viewportRows)`.
     /// In `.alternate` mode, moves up/down as the remote TUI scrolls inside the stitched canvas.
     private(set) var liveWindowStart = 0
+    /// Remaining lines below the remote viewport reported by an alternate-screen
+    /// TUI's own downward scroll indicator (e.g. `↓ 51 lines` -> `51`,
+    /// `↓ Scroll to bottom` -> `1`), or `nil` when none is shown.
+    private(set) var remoteScrollBackLines: Int?
 
     // Primary-screen incremental merge state.
     private var rowSpaceRevision: UInt64?
@@ -173,6 +177,7 @@ struct TerminalRowStore: Sendable {
         pinnedTopRows = []
         pinnedBottomRows = []
         liveWindowStart = 0
+        remoteScrollBackLines = nil
         rowSpaceRevision = nil
         historyTotal = nil
         lastLiveRows = []
@@ -305,6 +310,7 @@ struct TerminalRowStore: Sendable {
         lastLiveRows = []
         bodyRows = combined
         liveWindowStart = max(0, bodyRows.count - rows)
+        remoteScrollBackLines = nil
         return TerminalRowStoreUpdate(
             dirtyRowRange: 0..<bodyRows.count,
             pinnedBandsChanged: hadPinned,
@@ -321,12 +327,13 @@ struct TerminalRowStore: Sendable {
         geometryChanged: Bool,
         preserveHistoryOnUnmatched: Bool
     ) -> TerminalRowStoreUpdate {
+        remoteScrollBackLines = Self.detectRemoteScrollBackLines(in: live)
         if geometryChanged || bodyRows.isEmpty || lastLiveRows.count != live.count {
             return resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
         }
 
-        let oldPlain = lastLiveRows.map(\.plainText)
-        let newPlain = live.map(\.plainText)
+        let oldPlain = lastLiveRows.map { Self.rowMatchKey($0, columns: cols) }
+        let newPlain = live.map { Self.rowMatchKey($0, columns: cols) }
         if oldPlain == newPlain {
             // Only styles/cursor changed: patch in place without moving the canvas.
             return patchAlternateInPlace(live: live)
@@ -362,20 +369,34 @@ struct TerminalRowStore: Sendable {
             // Before treating the frame as unmatched, try anchoring `newBody` directly against
             // the already-stitched `bodyRows` around `liveWindowStart` (recovers cleanly from
             // a skipped intermediate frame or a jump back into previously cached history).
-            if bodyRows.count > newBody.count,
-               let anchoredStart = Self.matchWindowStart(
-                   newBody: newBody,
-                   in: bodyRows,
-                   near: liveWindowStart)
-            {
-                let shift = liveWindowStart - anchoredStart
-                if shift != 0 {
-                    return applyAlternateShift(
-                        shift: shift,
-                        bands: effectiveBands,
-                        live: live)
+            // Also try adapting `top` if a sticky top prompt header appeared or disappeared
+            // across the jump.
+            var candidateBandList: [TerminalPinnedBands] = [effectiveBands]
+            let newStickyTop = Self.stickyTopHeaderRowCount(in: newPlain)
+            if newStickyTop != effectiveBands.top, newStickyTop + effectiveBands.bottom <= newPlain.count - 2 {
+                candidateBandList.append(TerminalPinnedBands(top: newStickyTop, bottom: effectiveBands.bottom))
+            } else if effectiveBands.top > 0, newStickyTop == 0 {
+                candidateBandList.append(TerminalPinnedBands(top: 0, bottom: effectiveBands.bottom))
+            }
+            for candidateBands in candidateBandList {
+                let candidateBody = Self.sliceBody(newPlain, bands: candidateBands)
+                if bodyRows.count > candidateBody.count,
+                   let anchoredStart = Self.matchWindowStart(
+                       newBody: candidateBody,
+                       in: bodyRows,
+                       columns: cols,
+                       near: liveWindowStart)
+                {
+                    let deltaTop = candidateBands.top - activeBands.top
+                    let shift = liveWindowStart - anchoredStart + deltaTop
+                    if shift != 0 || candidateBands != activeBands {
+                        return applyAlternateShift(
+                            shift: shift,
+                            bands: candidateBands,
+                            live: live)
+                    }
+                    return patchAlternateInPlace(live: live)
                 }
-                return patchAlternateInPlace(live: live)
             }
             if preserveHistoryOnUnmatched && bodyRows.count > visibleBodyRowCount {
                 // Keep the user's scrolled history canvas AND `lastLiveRows` anchor intact
@@ -384,8 +405,12 @@ struct TerminalRowStore: Sendable {
                 var update = TerminalRowStoreUpdate()
                 let nextTop = Array(live.prefix(activeBands.top))
                 let nextBottom = activeBands.bottom > 0 ? Array(live.suffix(activeBands.bottom)) : []
-                if nextTop != pinnedTopRows || nextBottom != pinnedBottomRows {
-                    pinnedTopRows = nextTop
+                let keepTopUpdate = activeBands.top == 0
+                    || nextTop == pinnedTopRows
+                    || Self.stickyTopHeaderRowCount(in: newPlain) == activeBands.top
+                let resolvedTop = keepTopUpdate ? nextTop : pinnedTopRows
+                if resolvedTop != pinnedTopRows || nextBottom != pinnedBottomRows {
+                    pinnedTopRows = resolvedTop
                     pinnedBottomRows = nextBottom
                     update.pinnedBandsChanged = true
                 }
@@ -412,7 +437,7 @@ struct TerminalRowStore: Sendable {
         activeBands = TerminalPinnedBands()
         pinnedTopRows = []
         pinnedBottomRows = []
-        bodyRows = live
+        bodyRows = live.map { Self.sanitizeBodyRow($0, columns: cols) }
         liveWindowStart = 0
         lastLiveRows = live
         return TerminalRowStoreUpdate(
@@ -432,7 +457,7 @@ struct TerminalRowStore: Sendable {
         }
         let body = Self.sliceBody(live, bands: activeBands)
         let end = min(bodyRows.count, liveWindowStart + body.count)
-        let isScrolledBack = distanceFromLiveBottom > 0
+        let isScrolledBack = distanceFromLiveBottom > 0 || remoteScrollBackLines != nil
         var firstDirty: Int?
         var lastDirty: Int?
         for offset in 0..<max(0, end - liveWindowStart) {
@@ -440,13 +465,16 @@ struct TerminalRowStore: Sendable {
             let incoming = body[offset]
             let existing = bodyRows[idx]
             guard existing != incoming else { continue }
+            let incomingKey = Self.rowMatchKey(incoming, columns: columns)
+            let incomingIsBadge = Self.isTransientScrollIndicator(incomingKey)
+            // Never stamp an ephemeral `↓ NN lines` scroll badge into `bodyRows`.
+            if incomingIsBadge { continue }
             if isScrolledBack {
-                let existingIsBadge = Self.isTransientScrollIndicator(existing.plainText)
-                let incomingIsBadge = Self.isTransientScrollIndicator(incoming.plainText)
-                // While viewing history, never overwrite a clean captured transcript row
-                // with a transient scroll-back badge or mismatched edge overlay.
-                if incomingIsBadge && !existingIsBadge { continue }
-                if existing.plainText != incoming.plainText && !existingIsBadge { continue }
+                let existingKey = Self.rowMatchKey(existing, columns: columns)
+                let existingIsBadge = Self.isTransientScrollIndicator(existingKey)
+                let existingIsBlank = existingKey.isEmpty
+                // While viewing history, keep captured transcript rows intact (only heal blanks/badges).
+                if existingKey != incomingKey && !existingIsBadge && !existingIsBlank { continue }
             }
             bodyRows[idx] = incoming
             firstDirty = firstDirty ?? idx
@@ -475,15 +503,35 @@ struct TerminalRowStore: Sendable {
         if bands != activeBands {
             let deltaTop = bands.top - activeBands.top
             var removedAtLiveStart = 0
+            let oldKeys = lastLiveRows.map { Self.rowMatchKey($0, columns: columns) }
+            let newKeys = live.map { Self.rowMatchKey($0, columns: columns) }
+            let oldStickyTop = Self.stickyTopHeaderRowCount(in: oldKeys)
+            func wasTopChrome(_ r: Int) -> Bool {
+                guard r < oldKeys.count else { return false }
+                let oldText = oldKeys[r]
+                let newText = r < newKeys.count ? newKeys[r] : ""
+                return oldText == newText
+                    || r < oldStickyTop
+                    || Self.isTransientScrollIndicator(oldText)
+            }
             if activeBands.isEmpty, bodyRows.count == lastLiveRows.count, liveWindowStart == 0 {
-                bodyRows = Self.sliceBody(bodyRows, bands: bands)
-                removedAtLiveStart = bands.top
+                // Only strip top rows that were ALREADY chrome on the previous frame; if a
+                // sticky top header just appeared on this frame, `old[0..<bands.top]` were real
+                // transcript rows that must remain at the top of `bodyRows`.
+                var topChromeCount = 0
+                while topChromeCount < bands.top, wasTopChrome(topChromeCount) {
+                    topChromeCount += 1
+                }
+                let end = max(topChromeCount, bodyRows.count - bands.bottom)
+                bodyRows = Array(bodyRows[topChromeCount..<min(end, bodyRows.count)])
+                removedAtLiveStart = topChromeCount
             } else {
                 if deltaTop > 0, liveWindowStart == 0 {
                     var cursor = 0
                     for r in activeBands.top..<bands.top {
-                        guard cursor < bodyRows.count, r < lastLiveRows.count else { break }
-                        if bodyRows[cursor].plainText == lastLiveRows[r].plainText {
+                        guard cursor < bodyRows.count, r < oldKeys.count else { break }
+                        let bodyKey = Self.rowMatchKey(bodyRows[cursor], columns: columns)
+                        if bodyKey == oldKeys[r], wasTopChrome(r) {
                             bodyRows.remove(at: cursor)
                             removedAtLiveStart += 1
                         } else {
@@ -501,11 +549,11 @@ struct TerminalRowStore: Sendable {
                         var idx = cutEnd - 1
                         var lastRowIdx = viewportRows - activeBands.bottom - 1
                         while idx >= cutStart, lastRowIdx >= viewportRows - bands.bottom {
-                            if lastRowIdx < lastLiveRows.count,
-                               bodyRows[idx].plainText == lastLiveRows[lastRowIdx].plainText
+                            if lastRowIdx < oldKeys.count,
+                               Self.rowMatchKey(bodyRows[idx], columns: columns) == oldKeys[lastRowIdx]
                             {
-                                let oldText = lastLiveRows[lastRowIdx].plainText
-                                let newText = lastRowIdx < live.count ? live[lastRowIdx].plainText : ""
+                                let oldText = oldKeys[lastRowIdx]
+                                let newText = lastRowIdx < newKeys.count ? newKeys[lastRowIdx] : ""
                                 let wasChrome = oldText == newText
                                     || Self.isTransientScrollIndicator(oldText)
                                     || Self.isLiveSpinnerStatusRow(oldText)
@@ -540,7 +588,9 @@ struct TerminalRowStore: Sendable {
 
         if targetStart < 0 {
             let prependCount = -targetStart
-            let prepended = Array(newBody.prefix(min(prependCount, newBody.count)))
+            let prepended = newBody.prefix(min(prependCount, newBody.count)).map {
+                Self.sanitizeBodyRow($0, columns: columns)
+            }
             let padding = Array(repeating: TerminalStyledRow.empty, count: max(0, prependCount - prepended.count))
             bodyRows.insert(contentsOf: prepended + padding, at: 0)
             update.prependedTopRows = prependCount
@@ -561,17 +611,21 @@ struct TerminalRowStore: Sendable {
             newlyAppendedStart = bodyRows.count
         }
 
-        // Write newly revealed rows unconditionally, and preserve already-captured clean
+        // Write newly revealed rows unconditionally (sanitizing ephemeral scroll badges to
+        // blank placeholders that heal when scrolled past), and preserve already-captured clean
         // transcript rows in the overlap region so ephemeral edge overlays (such as agy's
         // right-aligned `↓ NN lines` scroll badge or bottom-edge blanking) can never stamp
         // over real history rows that were already captured.
+        // Exclude prompt-prefix lines (`> ...` / `❯ ...`) from `pinnedPlainSet` so a real
+        // in-transcript user prompt matching the sticky top header is never treated as leaked chrome.
         let pinnedPlainSet = Set(
-            (pinnedTopRows + pinnedBottomRows)
-                .map(\.plainText)
-                .filter { !$0.allSatisfy(\.isWhitespace) })
+            (pinnedBottomRows.map { Self.rowMatchKey($0, columns: columns) }
+                + pinnedTopRows.map { Self.rowMatchKey($0, columns: columns) }.filter { !Self.isPromptPrefixLine($0) })
+                .filter { !$0.isEmpty })
+        let lastBodyKey = newBody.last.map { Self.rowMatchKey($0, columns: columns) } ?? ""
         let atLiveBottom = shift < 0
             && requiredEnd >= previousBodyCount
-            && !Self.isTransientScrollIndicator(newBody.last?.plainText ?? "")
+            && !Self.isTransientScrollIndicator(lastBodyKey)
         var firstDirty: Int?
         var lastDirty: Int?
         for (offset, incoming) in newBody.enumerated() {
@@ -583,6 +637,13 @@ struct TerminalRowStore: Sendable {
                 lastDirty = idx + 1
                 continue
             }
+            let incomingKey = Self.rowMatchKey(incoming, columns: columns)
+            let incomingIsBadge = Self.isTransientScrollIndicator(incomingKey)
+            // Never stamp an ephemeral `↓ NN lines` scroll badge into `bodyRows` (newly appended
+            // slots stay `.empty` and heal cleanly as soon as the real row scrolls into view).
+            if incomingIsBadge {
+                continue
+            }
             let existing = bodyRows[idx]
             if isNewlyAppended {
                 if existing != incoming {
@@ -590,11 +651,6 @@ struct TerminalRowStore: Sendable {
                     firstDirty = firstDirty ?? idx
                     lastDirty = idx + 1
                 }
-                continue
-            }
-            let incomingIsBadge = Self.isTransientScrollIndicator(incoming.plainText)
-            let existingIsBadge = Self.isTransientScrollIndicator(existing.plainText)
-            if incomingIsBadge && !existingIsBadge {
                 continue
             }
             if atLiveBottom {
@@ -607,16 +663,18 @@ struct TerminalRowStore: Sendable {
                 }
             } else {
                 // Overlap with already-captured history: keep clean existing text intact,
-                // refresh styles when plainText matches, and self-heal any earlier badge,
-                // blanked row, or leaked sticky chrome row.
-                let existingIsBlank = existing.plainText.allSatisfy(\.isWhitespace)
-                let incomingIsBlank = incoming.plainText.allSatisfy(\.isWhitespace)
-                let existingIsLeakedChrome = pinnedPlainSet.contains(existing.plainText)
-                    && !pinnedPlainSet.contains(incoming.plainText)
+                // refresh styles when content matches, and self-heal any earlier badge,
+                // blanked row, or leaked non-prompt chrome row.
+                let existingKey = Self.rowMatchKey(existing, columns: columns)
+                let existingIsBadge = Self.isTransientScrollIndicator(existingKey)
+                let existingIsBlank = existingKey.isEmpty
+                let incomingIsBlank = incomingKey.isEmpty
+                let existingIsLeakedChrome = pinnedPlainSet.contains(existingKey)
+                    && !pinnedPlainSet.contains(incomingKey)
                 let canOverwrite = existingIsBadge
                     || (existingIsBlank && !incomingIsBlank)
                     || existingIsLeakedChrome
-                    || existing.plainText == incoming.plainText
+                    || existingKey == incomingKey
                 if canOverwrite, existing != incoming {
                     bodyRows[idx] = incoming
                     firstDirty = firstDirty ?? idx
@@ -729,16 +787,39 @@ struct TerminalRowStore: Sendable {
             return nil
         }
 
+        // Detect sticky top prompt headers (`> prompt` + `────` rule) in `old` and `new`,
+        // guarding against real transcript prompts that shift intact as a unit with the body.
+        let rawOldStickyTop = stickyTopHeaderRowCount(in: old)
+        let rawNewStickyTop = stickyTopHeaderRowCount(in: new)
+        let oldStickyTop: Int
+        if rawOldStickyTop > 0, candidateShift > 0, rawOldStickyTop + candidateShift <= count,
+           (0..<rawOldStickyTop).allSatisfy({ old[$0] == new[$0 + candidateShift] })
+        {
+            oldStickyTop = 0
+        } else {
+            oldStickyTop = rawOldStickyTop
+        }
+        let newStickyTop: Int
+        if rawNewStickyTop > 0, candidateShift < 0, rawNewStickyTop - candidateShift <= count,
+           (0..<rawNewStickyTop).allSatisfy({ old[$0 - candidateShift] == new[$0] })
+        {
+            newStickyTop = 0
+        } else {
+            newStickyTop = rawNewStickyTop
+        }
+
         // Find the outermost rows that actually shifted by `candidateShift`.
+        // Skip rows inside a detected sticky top header so a 1-line in-transcript user prompt
+        // scrolling into or out of the sticky top banner can never collapse `bands.top` to 0.
         // Prefer strict pairs where both endpoints changed (`old[oldIdx] != new[oldIdx]`
         // and `old[newIdx] != new[newIdx]`) so stationary chrome rows (such as repeated
         // horizontal rules `────` in sticky headers or footers) can never pull the scroll
         // boundary into a pinned band when a transcript rule scrolls past.
         var movedOldMin = Int.max
         var movedOldMax = Int.min
-        for oldIdx in 0..<count {
+        for oldIdx in oldStickyTop..<count {
             let newIdx = oldIdx + candidateShift
-            guard (0..<count).contains(newIdx) else { continue }
+            guard (newStickyTop..<count).contains(newIdx) else { continue }
             let text = old[oldIdx]
             guard !text.allSatisfy(\.isWhitespace),
                   !isTransientScrollIndicator(text),
@@ -749,9 +830,9 @@ struct TerminalRowStore: Sendable {
             movedOldMax = max(movedOldMax, oldIdx)
         }
         if movedOldMin > movedOldMax {
-            for oldIdx in 0..<count {
+            for oldIdx in oldStickyTop..<count {
                 let newIdx = oldIdx + candidateShift
-                guard (0..<count).contains(newIdx) else { continue }
+                guard (newStickyTop..<count).contains(newIdx) else { continue }
                 let text = old[oldIdx]
                 guard !text.allSatisfy(\.isWhitespace),
                       !isTransientScrollIndicator(text),
@@ -764,7 +845,8 @@ struct TerminalRowStore: Sendable {
         }
         guard movedOldMin <= movedOldMax else { return nil }
 
-        let scrollTopLimit = min(movedOldMin, movedOldMin + candidateShift)
+        let movedNewMin = movedOldMin + candidateShift
+        let scrollTopLimit = min(movedOldMin, movedNewMin)
         let scrollBottomLimit = max(movedOldMax, movedOldMax + candidateShift) + 1
         guard scrollBottomLimit - scrollTopLimit >= 2 else { return nil }
 
@@ -792,6 +874,7 @@ struct TerminalRowStore: Sendable {
         for oldIdx in scrollTopLimit..<scrollBottomLimit {
             let newIdx = oldIdx + candidateShift
             guard (scrollTopLimit..<scrollBottomLimit).contains(newIdx) else { continue }
+            if oldIdx < oldStickyTop || newIdx < newStickyTop { continue }
             let o = old[oldIdx]
             let n = new[newIdx]
             if isTransientScrollIndicator(o) || isTransientScrollIndicator(n) { continue }
@@ -832,12 +915,27 @@ struct TerminalRowStore: Sendable {
             return true
         }
 
-        // Only shrink an existing band if a row inside it actually participated in the shift;
-        // grow it whenever stationary chrome sits outside `[scrollTopLimit, scrollBottomLimit)`.
-        var newTop = min(currentBands.top, scrollTopLimit)
-        if scrollTopLimit > 0 {
-            for r in 0..<scrollTopLimit where isStationaryChrome(r, inExistingBand: r < currentBands.top) {
-                newTop = max(newTop, r + 1)
+        // Compute `newTop` in `0...movedNewMin`:
+        // - If `new` has an explicit sticky top prompt header (`> prompt` + `────`) above
+        //   `movedNewMin`, its closing rule marks the exact bottom of the top band so a shrinking
+        //   header (e.g. 3 -> 2) drops freed rows back to the body immediately and a transcript
+        //   rule directly underneath cannot be swallowed into `pinnedTopRows`.
+        // - Otherwise include stationary top chrome above `movedNewMin`.
+        var newTop: Int
+        if newStickyTop > 0, newStickyTop <= movedNewMin {
+            newTop = newStickyTop
+        } else {
+            var stationaryTop = 0
+            if movedNewMin > 0 {
+                for r in 0..<movedNewMin where isStationaryChrome(r, inExistingBand: r < currentBands.top) {
+                    stationaryTop = max(stationaryTop, r + 1)
+                }
+            }
+            newTop = stationaryTop
+            if newTop == 0, currentBands.top > 0, currentBands.top <= movedNewMin,
+               isPromptPrefixLine(new[0])
+            {
+                newTop = currentBands.top
             }
         }
 
@@ -878,7 +976,9 @@ struct TerminalRowStore: Sendable {
     /// Public shift helper for remote-wheel crediting (`CmuxWheel`) on alternate-screen TUIs
     /// whose pinned header/footer chrome would otherwise outvote the scrolling body at delta 0.
     static func detectAlternateScrollShift(old: [String], new: [String], maximumShift: Int) -> Int? {
-        guard let detected = detectShiftAndBands(old: old, new: new, currentBands: TerminalPinnedBands()),
+        let normalizedOld = old.map { stripTrailingScrollbarGlyph($0) }
+        let normalizedNew = new.map { stripTrailingScrollbarGlyph($0) }
+        guard let detected = detectShiftAndBands(old: normalizedOld, new: normalizedNew, currentBands: TerminalPinnedBands()),
               abs(detected.shift) <= maximumShift
         else { return nil }
         return detected.shift
@@ -911,7 +1011,7 @@ struct TerminalRowStore: Sendable {
     /// including both standalone badges (`↓ 56 lines`, `↑ 12 lines`, `↓ Scroll to bottom`) and
     /// composite status+scroll rows (`⠏ 5/6 steps · Running command... 8s          ↓ 51 lines`).
     static func isTransientScrollIndicator(_ plainText: String) -> Bool {
-        let trimmed = plainText.trimmingCharacters(in: .whitespaces)
+        let trimmed = stripTrailingScrollbarGlyph(plainText).trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return false }
         if isScrollBadgePhrase(trimmed[...]) {
             return true
@@ -936,6 +1036,164 @@ struct TerminalRowStore: Sendable {
         return false
     }
 
+    /// Parses the downward scroll-back line count from a TUI scroll indicator row
+    /// (e.g. `↓ 51 lines` -> `51`, `⠏ 5/6 steps ... ↓ 12 lines` -> `12`,
+    /// `↓ Scroll to bottom` -> `1`). Returns `nil` for upward indicators or normal text.
+    static func downwardScrollIndicatorLines(_ plainText: String) -> Int? {
+        let trimmed = stripTrailingScrollbarGlyph(plainText).trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        func parseDownward(_ phrase: Substring) -> Int? {
+            guard phrase.hasPrefix("↓"), isScrollBadgePhrase(phrase) else { return nil }
+            let rest = phrase.dropFirst().trimmingCharacters(in: .whitespaces)
+            var digits = ""
+            for ch in rest {
+                if ch.isNumber {
+                    digits.append(ch)
+                } else if !digits.isEmpty {
+                    break
+                } else {
+                    break
+                }
+            }
+            if let value = Int(digits), value > 0 { return value }
+            return 1
+        }
+        if let count = parseDownward(trimmed[...]) {
+            return count
+        }
+        var searchEnd = trimmed.endIndex
+        while let arrowIdx = trimmed[..<searchEnd].lastIndex(of: "↓") {
+            let suffix = trimmed[arrowIdx...]
+            if let count = parseDownward(suffix) {
+                let before = trimmed[..<arrowIdx]
+                if before.hasSuffix("  ") { return count }
+                if before.hasSuffix(" ") {
+                    let afterArrow = suffix.dropFirst().trimmingCharacters(in: .whitespaces)
+                    if afterArrow.first?.isNumber == true { return count }
+                }
+            }
+            searchEnd = arrowIdx
+        }
+        return nil
+    }
+
+    private static func detectRemoteScrollBackLines(in rows: [TerminalStyledRow]) -> Int? {
+        for row in rows.reversed() {
+            if let count = downwardScrollIndicatorLines(row.plainText) {
+                return count
+            }
+        }
+        return nil
+    }
+
+    private static func sanitizeBodyRow(_ row: TerminalStyledRow, columns: Int) -> TerminalStyledRow {
+        let key = rowMatchKey(row, columns: columns)
+        if isTransientScrollIndicator(key) {
+            return .empty
+        }
+        return row
+    }
+
+    private static let rightEdgeScrollbarScalars: Set<Unicode.Scalar> = [
+        "│", "┃", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█", "▐", "▕", "░", "▒", "▓",
+    ]
+
+    private static let boxBorderLeadingScalars: Set<Unicode.Scalar> = [
+        "│", "┃", "║", "┌", "└", "├", "╭", "╰", "╔", "╚", "╠", "┏", "┗", "┣",
+    ]
+
+    private static func stripTrailingScrollbarGlyph(_ text: String) -> String {
+        var end = text.endIndex
+        while end > text.startIndex {
+            let prev = text.index(before: end)
+            if text[prev] == " " || text[prev] == "\t" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        guard end > text.startIndex else { return "" }
+        let lastIdx = text.index(before: end)
+        let lastChar = text[lastIdx]
+        if lastChar.unicodeScalars.count == 1,
+           let scalar = lastChar.unicodeScalars.first,
+           rightEdgeScrollbarScalars.contains(scalar)
+        {
+            let firstNonSpace = text[..<lastIdx].first { !$0.isWhitespace }
+            let startsWithBoxBorder = firstNonSpace?.unicodeScalars.first.map {
+                boxBorderLeadingScalars.contains($0)
+            } ?? false
+            let precededBySpace = lastIdx == text.startIndex || text[text.index(before: lastIdx)].isWhitespace
+            if !startsWithBoxBorder, precededBySpace {
+                end = lastIdx
+                while end > text.startIndex {
+                    let prev = text.index(before: end)
+                    if text[prev] == " " || text[prev] == "\t" {
+                        end = prev
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+        return String(text[..<end])
+    }
+
+    /// Normalizes a row's plain text for shift/chrome matching by stripping trailing spaces and
+    /// any right-edge TUI scrollbar cell (e.g. `agy`'s vertical thumb/track at `col = columns - 1`)
+    /// so moving scrollbar thumbs never break row equality across frames.
+    static func rowMatchKey(_ row: TerminalStyledRow, columns: Int) -> String {
+        guard !row.runs.isEmpty else { return "" }
+        if columns >= 8,
+           let lastRun = row.runs.last,
+           lastRun.column + lastRun.width == columns,
+           lastRun.width == 1,
+           lastRun.text.unicodeScalars.count == 1,
+           let scalar = lastRun.text.unicodeScalars.first,
+           rightEdgeScrollbarScalars.contains(scalar) || scalar == " "
+        {
+            let firstNonSpace = row.plainText.first { !$0.isWhitespace }
+            let startsWithBoxBorder = firstNonSpace?.unicodeScalars.first.map {
+                boxBorderLeadingScalars.contains($0)
+            } ?? false
+            if !startsWithBoxBorder {
+                let withoutLast = TerminalStyledRow(runs: Array(row.runs.dropLast())).plainText
+                return stripTrailingScrollbarGlyph(withoutLast)
+            }
+        }
+        return stripTrailingScrollbarGlyph(row.plainText)
+    }
+
+    private static func isPromptPrefixLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return trimmed.hasPrefix("> ") || trimmed.hasPrefix("❯ ") || trimmed == ">" || trimmed == "❯"
+    }
+
+    private static func isHorizontalRule(_ text: String) -> Bool {
+        let trimmed = stripTrailingScrollbarGlyph(text).trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 8 else { return false }
+        return trimmed.allSatisfy { ch in
+            ch == "─" || ch == "━" || ch == "═" || ch == "┄" || ch == "┅" || ch == "┈" || ch == "┉"
+        }
+    }
+
+    /// Detects an alt-screen TUI sticky top input prompt header (e.g. `agy`'s `> <prompt>` +
+    /// horizontal rule `────` shown at rows `0...r` whenever scrolled up into a turn).
+    static func stickyTopHeaderRowCount(in rows: [String]) -> Int {
+        guard rows.count >= 4, isPromptPrefixLine(rows[0]) else { return 0 }
+        let maxRuleRow = min(3, rows.count - 3)
+        guard maxRuleRow >= 1 else { return 0 }
+        for r in 1...maxRuleRow {
+            if isHorizontalRule(rows[r]) {
+                return r + 1
+            }
+            if rows[r].allSatisfy(\.isWhitespace) {
+                return 0
+            }
+        }
+        return 0
+    }
+
     /// Detects a live in-progress Braille spinner status bar (e.g. `⠋ 5/6 steps · Running command... 8s`).
     private static func isLiveSpinnerStatusRow(_ plainText: String) -> Bool {
         let trimmed = plainText.trimmingCharacters(in: .whitespaces)
@@ -949,6 +1207,7 @@ struct TerminalRowStore: Sendable {
     private static func matchWindowStart(
         newBody: [String],
         in bodyRows: [TerminalStyledRow],
+        columns: Int,
         near anchor: Int
     ) -> Int? {
         let bodyLen = newBody.count
@@ -957,7 +1216,7 @@ struct TerminalRowStore: Sendable {
         let searchEnd = min(bodyRows.count, anchor + bodyLen * 3)
         guard searchEnd - searchStart >= 2 else { return nil }
 
-        let slicePlain = bodyRows[searchStart..<searchEnd].map(\.plainText)
+        let slicePlain = bodyRows[searchStart..<searchEnd].map { rowMatchKey($0, columns: columns) }
         let existingUnique = uniqueSubstantiveRows(slicePlain)
         let incomingUnique = uniqueSubstantiveRows(newBody)
         guard !existingUnique.isEmpty, !incomingUnique.isEmpty else { return nil }

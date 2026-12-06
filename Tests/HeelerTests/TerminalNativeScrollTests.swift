@@ -950,4 +950,383 @@ struct TerminalNativeScrollTests {
         #expect(host.isHidden)
         #expect(!host.isViewingHistory)
     }
+
+    @Test("Downward scroll indicator parser extracts agy line counts and ignores non-badges")
+    func downwardScrollIndicatorLinesParsesAgyIndicators() {
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("                     ↓ 51 lines") == 51)
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("⠏ 5/6 steps · Running command... 8s     ↓ 12 lines") == 12)
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("↓ 1 line") == 1)
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("↓ Scroll to bottom") == 1)
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("↑ 5 lines") == nil)
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("Normal transcript prose discussing ↓ arrows in markdown") == nil)
+    }
+
+    @MainActor
+    @Test("Pulling past bottom on an already scrolled-up agy pane drives remote scroll down even when maxY is zero")
+    func alternateScreenBottomRubberBandDrivesScrolledUpAgyDown() async {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let transcript = (0..<80).map { "agy-row-\(String(format: "%03d", $0)) content payload" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            var body = Array(transcript[top..<bottom])
+            if scrollUp > 0 {
+                body[body.count - 1] = "                     ↓ \(scrollUp) lines"
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 48,
+                rows: body + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        // Attach while agy is ALREADY scrolled up 18 lines on the Mac (maxOffsetY == 0, distanceFromLiveBottom == 0).
+        var remoteScrollUp = 18
+        host.ingest(frame(scrollUp: remoteScrollUp))
+        #expect(host.maxOffsetY == 0)
+        #expect(host.store.distanceFromLiveBottom == 0)
+        #expect(host.store.remoteScrollBackLines == 18)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { [weak host] older, lines in
+            requests.append((older, lines))
+            guard !older, remoteScrollUp > 0 else { return }
+            remoteScrollUp = max(0, remoteScrollUp - lines * 3)
+            Task { @MainActor in
+                host?.ingest(frame(scrollUp: remoteScrollUp))
+            }
+        }
+
+        // Rubber-band pull past the bottom edge must send wheel-down (older: false) and catch all the way up.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: 12)
+        host.scrollViewDidScroll(host.scrollView)
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while (remoteScrollUp > 0 || host.store.remoteScrollBackLines != nil), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(requests.contains(where: { !$0.older && $0.lines >= 1 }))
+        #expect(!requests.contains(where: { $0.older }))
+        #expect(remoteScrollUp == 0)
+        #expect(host.store.remoteScrollBackLines == nil)
+    }
+
+    @MainActor
+    @Test("Dragging downward across small stitched history never fires upward older prefetch")
+    func alternateScreenDownwardDragOnSmallHistoryNeverPrefetchesOlder() {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let transcript = (0..<60).map { "small-hist-\(String(format: "%03d", $0)) text" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 48,
+                rows: Array(transcript[top..<bottom]) + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        // Stitch only 4 rows above live bottom so maxOffsetY (64 pt) <= topThreshold (8 * 16 = 128 pt).
+        host.ingest(frame(scrollUp: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.ingest(frame(scrollUp: 4))
+        host.scrollView.contentOffset = .zero
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+        #expect(host.maxOffsetY == 64)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        // Drag DOWNWARD from y = 0 toward y = 64: must NEVER send `older: true`.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        for y in stride(from: CGFloat(8), through: CGFloat(64), by: 8) {
+            host.scrollView.contentOffset = CGPoint(x: 0, y: y)
+            host.scrollViewDidScroll(host.scrollView)
+        }
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+
+        #expect(!requests.contains(where: { $0.older }))
+        #expect(requests.contains(where: { !$0.older }))
+    }
+
+    @MainActor
+    @Test("Unmatched live-bottom frame while settled at phone bottom resets cleanly instead of freezing stale history")
+    func alternateScreenUnmatchedLiveBottomFrameResetsInsteadOfFreezing() {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let oldTranscript = (0..<60).map { "old-line-\(String(format: "%03d", $0))" }
+        let brandNewTranscript = (100..<(100 + bodyHeight)).map { "brand-new-stream-\($0)" }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        // Scroll up 10 lines into old history, then drag all the way to the phone bottom.
+        host.ingest(Self.makeGrid(
+            screen: .alternate, columns: 48,
+            rows: Array(oldTranscript[(60 - bodyHeight)..<60]) + footer, tracksMouse: true))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.ingest(Self.makeGrid(
+            screen: .alternate, columns: 48,
+            rows: Array(oldTranscript[(50 - bodyHeight)..<50]) + footer, tracksMouse: true))
+        host.scrollView.contentOffset = CGPoint(x: 0, y: host.maxOffsetY)
+        host.scrollViewDidScroll(host.scrollView)
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+        #expect(host.store.distanceFromLiveBottom == 10)
+
+        // Now agy streams completely new output (0 overlap with oldTranscript) at the live bottom.
+        host.ingest(Self.makeGrid(
+            screen: .alternate, columns: 48,
+            rows: brandNewTranscript + footer, tracksMouse: true))
+
+        #expect(host.store.distanceFromLiveBottom == 0)
+        // After an unmatched reset, activeBands is cleared until the next scrolling frame
+        // re-establishes stationary chrome, so bodyRows holds the full live frame cleanly.
+        #expect(host.store.bodyRows.map(\.plainText) == brandNewTranscript + footer)
+        #expect(host.isHidden)
+    }
+
+    @MainActor
+    @Test("scrollToLiveBottom drives agy down past remoteScrollBackLines badge until cleared")
+    func scrollToLiveBottomClearsRemoteScrollBackIndicator() async {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let transcript = (0..<80).map { "jump-row-\(String(format: "%03d", $0))" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            var body = Array(transcript[top..<bottom])
+            if scrollUp > 0 {
+                body[body.count - 1] = "                     ↓ \(scrollUp) lines"
+            }
+            return Self.makeGrid(
+                screen: .alternate, columns: 48, rows: body + footer, tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        var remoteScrollUp = 15
+        host.ingest(frame(scrollUp: remoteScrollUp))
+        #expect(host.store.remoteScrollBackLines == 15)
+
+        host.onRequestRemoteScroll = { [weak host] older, lines in
+            guard !older, remoteScrollUp > 0 else { return }
+            remoteScrollUp = max(0, remoteScrollUp - lines * 3)
+            Task { @MainActor in
+                host?.ingest(frame(scrollUp: remoteScrollUp))
+            }
+        }
+
+        host.scrollToLiveBottom()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while (remoteScrollUp > 0 || host.store.remoteScrollBackLines != nil), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(remoteScrollUp == 0)
+        #expect(host.store.remoteScrollBackLines == nil)
+    }
+
+    @MainActor
+    @Test("agy first scroll-up pins sticky prompt header immediately and crossing matching in-transcript prompt never collapses bands")
+    func agyStickyPromptHeaderFirstScrollAndTurnBoundaryCrossingNeverMangle() {
+        let rule = String(repeating: "─", count: 60)
+        let promptA = "> First user prompt in agy session"
+        let promptB = "> we're constantly hitting permission prompts on rsync"
+        let footer = [
+            rule,
+            "> ",
+            rule,
+            "● [14:28:33] 4m timer running",
+            "sigint | Kevin (main) | auto | Neon (H) | 50%",
+        ]
+        let viewportRows = 22
+        let baseBodyHeight = viewportRows - footer.count // 17 rows
+
+        // Build a realistic 2-turn transcript where `promptB` sits inside the transcript body
+        // with a horizontal rule ABOVE it (exact agy layout).
+        var transcript: [String] = []
+        transcript.append(promptA)
+        for i in 0..<24 {
+            transcript.append("turn-A output line \(String(format: "%02d", i))")
+        }
+        transcript.append("")
+        transcript.append(rule)
+        let promptBIndex = transcript.count
+        transcript.append(promptB)
+        transcript.append("")
+        for i in 0..<30 {
+            transcript.append("turn-B output line \(String(format: "%02d", i))")
+        }
+
+        func frame(scrollOffset: Int, withScrollbar: Bool = true) -> CmuxGrid {
+            let bodyEnd = transcript.count - scrollOffset
+            let fullStart = max(0, bodyEnd - baseBodyHeight)
+            let stickyPrompt: String?
+            if scrollOffset == 0 {
+                stickyPrompt = nil
+            } else if fullStart > promptBIndex {
+                stickyPrompt = promptB
+            } else {
+                stickyPrompt = promptA
+            }
+            let header: [String] = stickyPrompt.map { [$0, rule] } ?? []
+            var visibleBody = Array(transcript[fullStart..<bodyEnd].dropFirst(header.count))
+            if scrollOffset > 0, !visibleBody.isEmpty {
+                visibleBody[visibleBody.count - 1] = "                                         ↓ \(scrollOffset) lines"
+            }
+            let scrollRegion = header + visibleBody
+            // Paint a moving right-edge scrollbar thumb (`┃` vs `│`) at column 63 (like agy).
+            let thumbTop = max(0, min(scrollRegion.count - 4, (scrollRegion.count - 4) * max(0, 40 - scrollOffset) / 40))
+            let decoratedRegion: [String] = scrollRegion.enumerated().map { idx, row in
+                guard withScrollbar else { return row }
+                let pad = max(1, 63 - row.count)
+                let glyph = (thumbTop..<(thumbTop + 4)).contains(idx) ? "┃" : "│"
+                return row + String(repeating: " ", count: pad) + glyph
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 64,
+                rows: decoratedRegion + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 420, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 6.5, height: 16),
+            columns: 64,
+            rows: viewportRows,
+            fontSize: 10,
+            fontFamily: nil,
+            theme: .default)
+
+        // Frame 0: live bottom.
+        host.ingest(frame(scrollOffset: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+
+        // Single first upward scroll (+3): sticky header must pin IMMEDIATELY on Frame 1,
+        // never leaking `> we're constantly hitting...` or `────` into `bodyRows`.
+        host.ingest(frame(scrollOffset: 3))
+        #expect(host.store.pinnedTopRows.count == 2)
+        #expect(host.store.pinnedBottomRows.count == footer.count)
+        let afterFirstScroll = host.store.bodyRows.map { TerminalRowStore.rowMatchKey($0, columns: 64) }
+        #expect(!afterFirstScroll.contains(promptB))
+        #expect(!afterFirstScroll.contains(where: { $0.contains("↓") }))
+
+        // Scroll UP right across `promptBIndex` (where `old[0] == promptB` matches `new[k] == promptB`!)
+        // and verify `pinnedTopRows` NEVER collapses from 2 to 0 and `bodyRows` stays exact.
+        var offset = 3
+        while offset < 36 {
+            offset += 3
+            host.ingest(frame(scrollOffset: offset))
+            #expect(host.store.pinnedTopRows.count == 2)
+            #expect(host.store.pinnedBottomRows.count == footer.count)
+            let bodyKeys = host.store.bodyRows.map { TerminalRowStore.rowMatchKey($0, columns: 64) }
+            #expect(!bodyKeys.contains(where: { $0.contains("↓") }))
+            // `promptB` may appear at most once (its real in-transcript line), never duplicated by sticky chrome.
+            #expect(bodyKeys.filter { $0 == promptB }.count <= 1)
+        }
+
+        // Scroll DOWN right back across `promptBIndex` (where `old[k] == promptB` matches `new[0] == promptB`!)
+        // all the way to live bottom (`offset == 0`).
+        while offset > 0 {
+            offset = max(0, offset - 3)
+            host.ingest(frame(scrollOffset: offset))
+            if offset > 0 {
+                #expect(host.store.pinnedTopRows.count == 2)
+            } else {
+                #expect(host.store.pinnedTopRows.isEmpty)
+            }
+            #expect(host.store.pinnedBottomRows.count == footer.count)
+        }
+
+        let finalKeys = host.store.bodyRows.map { TerminalRowStore.rowMatchKey($0, columns: 64) }
+        let expectedTop = transcript.count - 36 - baseBodyHeight + 2
+        #expect(finalKeys == Array(transcript[expectedTop..<transcript.count]))
+    }
+
+    @Test("Pre-existing or newly appended ↓ NN lines scroll indicator never leaks into bodyRows")
+    func agyDownwardScrollIndicatorNeverStaysInBodyRowsOnUpOrDownScroll() {
+        let rule = String(repeating: "─", count: 52)
+        let footer = [rule, "> ", "sigint | Kevin | 50%"]
+        let viewportRows = 20
+        let baseBodyHeight = viewportRows - footer.count
+        let transcript = (0..<80).map { "transcript-row-\(String(format: "%03d", $0))" }
+
+        func frame(scrollOffset: Int) -> CmuxGrid {
+            let bodyEnd = transcript.count - scrollOffset
+            let fullStart = max(0, bodyEnd - baseBodyHeight)
+            let header = scrollOffset > 0 ? ["> earlier prompt", rule] : []
+            var visibleBody = Array(transcript[fullStart..<bodyEnd].dropFirst(header.count))
+            if scrollOffset > 0, !visibleBody.isEmpty {
+                visibleBody[visibleBody.count - 1] = "                             ↓ \(scrollOffset) lines"
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 56,
+                rows: header + visibleBody + footer,
+                tracksMouse: true)
+        }
+
+        // Attach while ALREADY scrolled up 24 lines, then scroll UP 6 lines, then DOWN 9 lines
+        // (appending unseen rows while `↓ NN lines` is still visible), then UP 3 lines again.
+        var store = TerminalRowStore()
+        _ = store.ingest(frame(scrollOffset: 24))
+        #expect(store.remoteScrollBackLines == 24)
+        #expect(!store.bodyRows.contains(where: { $0.plainText.contains("↓") }))
+
+        for nextOffset in [27, 30, 27, 21, 15, 18] {
+            _ = store.ingest(frame(scrollOffset: nextOffset), preserveHistoryOnUnmatched: true)
+            #expect(store.remoteScrollBackLines == nextOffset)
+            #expect(!store.bodyRows.contains(where: { $0.plainText.contains("↓") }))
+            #expect(!store.bodyRows.contains(where: { $0.plainText.contains("> earlier prompt") }))
+        }
+    }
 }

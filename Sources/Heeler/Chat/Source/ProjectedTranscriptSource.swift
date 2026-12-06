@@ -775,8 +775,10 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     lines.append(line)
                 }
             case .agy:
-                if let rawData = hydratedBySeq[row.seq] {
-                    lines.append(ChatLine(offset: row.byteOff, data: rawData))
+                if let rawData = hydratedBySeq[row.seq],
+                   let aligned = Self.alignHydratedAgyLine(rawData, seq: row.seq)
+                {
+                    lines.append(ChatLine(offset: row.byteOff, data: aligned))
                 } else if let line = synthesizeAgyLine(for: row) {
                     lines.append(line)
                 }
@@ -816,6 +818,19 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 }
             }
         }
+        return try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+    }
+
+    /// Keeps a hydrated raw Antigravity step aligned with the 0-indexed `row.seq`
+    /// namespace used by `synthesizeAgyLine(for:)`. Raw `transcript_full.jsonl`
+    /// steps are typically 1-indexed (or higher in forked conversations), so
+    /// leaving raw `step_index` untouched would collide with the next synthesized
+    /// row's `step_index` in `AgyTranscriptReducer.seenSteps` and drop it.
+    private static func alignHydratedAgyLine(_ rawData: Data, seq: Int) -> Data? {
+        guard var obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
+            return nil
+        }
+        obj["step_index"] = seq
         return try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
     }
 

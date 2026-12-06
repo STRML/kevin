@@ -409,6 +409,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private var requestedOlderAtRowCount: Int?
     /// From a drag's start until the finger lifts.
     private var isPulling = false
+    /// True between `scrollViewShouldScrollToTop` and `scrollViewDidScrollToTop`.
+    private var isScrollToTopAnimating = false
     /// The drag pulled the list past its top far enough to load earlier
     /// history when the finger lifts.
     private var isPullArmed = false
@@ -662,6 +664,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         PerfTrace.setContext("chat", "shown")
+        reconcileStaleUserScrollSessionIfNeeded()
+        releaseHoldIfBack()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -669,6 +673,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         projectionCache.removeAll()
         ChatMarkdownRenderCache.shared.removeAll()
         isHoldingTopJump = false
+        isPulling = false
+        isScrollToTopAnimating = false
         cancelTopJumpHoldLoad()
         pendingTopJumpLoad = nil
         topJumpHoldSawFailure = false
@@ -726,6 +732,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         loadViewIfNeeded()
         guard cellRegistration != nil else { return }
         if olderPull.phase == .requested, !Self.offersOlderHistory(state) { olderRequestHasShown = true }
+        reconcileStaleUserScrollSessionIfNeeded()
         // Applying rows clamps an offset past the end to the new end, which
         // the drag or bounce then undoes on its next frame. Past the start
         // it puts the reader's row back at the start itself, which ends the
@@ -2350,6 +2357,21 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             isDecelerating: collectionView.isDecelerating)
     }
 
+    /// Reconciles `latch.isUserScrolling` if UIKit cancelled a momentum or
+    /// rubber-band scroll (e.g. during an app switch or view transition)
+    /// without firing `scrollViewDidEndDecelerating`, so `heldState` never
+    /// stays frozen indefinitely.
+    private func reconcileStaleUserScrollSessionIfNeeded() {
+        guard latch.isUserScrolling,
+            !isPulling,
+            !isScrollToTopAnimating,
+            !collectionView.isTracking,
+            !collectionView.isDecelerating
+        else { return }
+        latch.userScrollEnded(isAtEnd: disclosureAnchor == nil && isAtEnd)
+        noteFollowing()
+    }
+
     /// Catches up on what the list held while it was past its start or end,
     /// or while the user was actively dragging or coasting.
     private func releaseHoldIfBack() {
@@ -2416,6 +2438,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         activeMessageJumpTarget = nil
         isPulling = true
         isPullArmed = false
+        isScrollToTopAnimating = false
         if olderPull.phase != .requested {
             olderPull.phase = .idle
         }
@@ -2468,12 +2491,14 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         isJumpAnimating = false
         isTopJumpAnimating = false
         activeMessageJumpTarget = nil
+        isScrollToTopAnimating = true
         latch.userScrollBegan()
         noteFollowing()
         return true
     }
 
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        isScrollToTopAnimating = false
         latch.userScrollEnded(isAtEnd: disclosureAnchor == nil && isAtEnd)
         noteFollowing()
         releaseHoldIfBack()
