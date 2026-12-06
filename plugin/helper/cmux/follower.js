@@ -150,7 +150,12 @@ function summaryItems(notifier, records) {
   return [...records].flatMap(([address, pane]) => {
     const turns = terminals.get(address)?.turns;
     if (turns === undefined || pane.kind === null || pane.excluded || pane.unsure) return [];
-    const status = turns.agentStatus === "unknown" ? statusOfEntry(pane.entry) : turns.agentStatus;
+    const entryStatus = statusOfEntry(pane.entry);
+    const fallbackStatus =
+      pane.kind === "agy" && pane.programState === "working" && pane.entry?.hookEvent !== "Stop"
+        ? "working"
+        : entryStatus;
+    const status = turns.agentStatus === "unknown" ? fallbackStatus : turns.agentStatus;
     return [{ surface: pane.surface, status, counters: [turns.turn, turns.episode], pane }];
   });
 }

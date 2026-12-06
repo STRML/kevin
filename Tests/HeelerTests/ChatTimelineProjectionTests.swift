@@ -154,6 +154,7 @@ struct ChatTimelineProjectionTests {
     }
 
     @Test func foldingCanBeTurnedOff() {
+        #expect(ChatFoldSettings.defaultValue == false)
         var signals = Self.idle
         signals.foldsFinishedTurns = false
         let output = Self.project(Self.finished, turns: [Self.turn("u1")], signals: signals)

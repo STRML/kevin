@@ -71,4 +71,10 @@ import Testing
         #expect(!program.contains("defaults write"))
         #expect(!program.contains("settings."))
     }
+
+    @Test func theProgramPromotesHelperWorkingStatusWhenCmuxReportsNoneOrIdle() {
+        let program = CmuxHostLoop.program
+        #expect(program.contains("def is_cmux_attention_state(state):"))
+        #expect(program.contains(#"elif (helper_status == "working""#))
+    }
 }

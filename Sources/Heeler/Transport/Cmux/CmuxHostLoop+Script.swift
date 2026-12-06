@@ -495,11 +495,26 @@ def is_agy_terminal(terminal):
     return isinstance(exe, str) and os.path.basename(exe).lower() in AGY_SOURCES
 
 
+CMUX_ATTENTION_WORDS = (
+    "blocked", "awaiting approval", "waiting for input", "needs input",
+    "error", "failed", "rate limit", "auth error", "network error",
+)
+
+
 def is_cmux_working_state(state):
     if not isinstance(state, str):
         return False
     words = [w for w in re.split(r"[^a-z]+", state.lower()) if w]
     return bool(words) and words[0] in CMUX_WORKING_WORDS
+
+
+def is_cmux_attention_state(state):
+    if not isinstance(state, str):
+        return False
+    words = " ".join(w for w in re.split(r"[^a-z]+", state.lower()) if w)
+    if not words or is_cmux_working_state(state):
+        return False
+    return any(words == phrase or words.endswith(" " + phrase) for phrase in CMUX_ATTENTION_WORDS)
 
 
 def peek_boot(connect, timeout):
@@ -1337,6 +1352,10 @@ class Loop:
                 helper_status = self.occupied_status(terminal)
                 if helper_status in ("blocked", "error"):
                     terminal["agent_state"] = helper_status
+                elif (helper_status == "working"
+                      and not is_cmux_working_state(terminal.get("agent_state"))
+                      and not is_cmux_attention_state(terminal.get("agent_state"))):
+                    terminal["agent_state"] = "working"
                 elif (helper_status == "idle" and is_agy_terminal(terminal)
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"

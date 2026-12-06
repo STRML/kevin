@@ -99,7 +99,7 @@ struct AgentChatSurfaceView: View {
     @State private var checkAgainTask: Task<Void, Never>?
     /// Shared with the terminal: one reading preference across surfaces.
     @AppStorage("agent.back-header-expanded") private var isBackHeaderExpanded = false
-    @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = true
+    @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = ChatFoldSettings.defaultValue
     @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = true
     @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue

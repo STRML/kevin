@@ -1093,7 +1093,7 @@ final class AgentChatStore {
         let transcript = conversation.transcript
         let markedEntries = outputs.marking(blocked.history.marking(transcript.entries))
         let foldsFinishedTurns =
-            (UserDefaults.standard.object(forKey: ChatFoldSettings.defaultsKey) as? Bool) ?? true
+            (UserDefaults.standard.object(forKey: ChatFoldSettings.defaultsKey) as? Bool) ?? ChatFoldSettings.defaultValue
         var isReady = !transcript.entries.isEmpty
         if case .locating = conversation.phase {} else { isReady = true }
         let signals = ChatTurnSignals(

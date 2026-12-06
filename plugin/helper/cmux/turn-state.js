@@ -163,7 +163,12 @@ export class CmuxTurnState {
       this.since = Math.max(this.since, entryAt);
       return;
     }
-    if (this.phase !== "working") return;
+    if (this.phase !== "working") {
+      if (!ATTENTION.has(this.phase) && programState === "working" && programAt > this.since) {
+        this.#move("working", programAt);
+      }
+      return;
+    }
     if ((programState === "done" || programState === "idle") && programAt > this.since) {
       this.phase = null;
       this.#settledIdle = true;
@@ -173,7 +178,10 @@ export class CmuxTurnState {
       if (entry.hookEvent === "Stop" && entryAt >= this.since) {
         this.phase = null;
         this.#settledIdle = true;
-      } else if (Math.max(strongAt, weakAt, programAt, this.since) < Date.now() - STALE_AGY_ACTIVITY_MS) {
+      } else if (
+        programState !== "working" &&
+        Math.max(strongAt, weakAt, programAt, this.since) < Date.now() - STALE_AGY_ACTIVITY_MS
+      ) {
         this.phase = null;
         this.#settledIdle = true;
       }

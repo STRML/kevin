@@ -1099,4 +1099,25 @@ suite("antigravity attention and done notifications", () => {
     await settle();
     assert.deepEqual(sent.map(({ payload }) => payload.status), ["blocked"]);
   });
+
+  test("keeps agy working while programState is working and wakes idle agy on programState working", async () => {
+    cmux.addPane("a", { source: "antigravity" });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+
+    // Start working via PreInvocation, then settle to idle.
+    cmux.hook("a", "PreInvocation", 100, "antigravity");
+    await settle();
+    assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "working");
+
+    cmux.program("a", "idle");
+    await settle();
+    assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "idle");
+
+    // Background wake sets programState to "working" without UserPromptSubmit -> status must become working.
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "working");
+  });
 });

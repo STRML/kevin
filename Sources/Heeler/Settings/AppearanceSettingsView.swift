@@ -107,16 +107,18 @@ private struct TerminalAppearanceSection: View {
     }
 }
 
-/// Where Fold Finished Turns is kept. On by default.
+/// Where Fold Finished Turns is kept. Off by default so assistant prose stays
+/// inline while tool runs and reasoning still collapse cleanly.
 enum ChatFoldSettings {
     static let defaultsKey = "chat.fold-finished-turns"
+    static let defaultValue = false
 }
 
 /// The conversation's font and text size with a sample in them, and Fold
 /// Finished Turns, which is how a turn reads once it ends.
 private struct ChatAppearanceSection: View {
     @AppStorage(ChatTextSettings.fontKey) private var font = ChatFontOption.system
-    @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = true
+    @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = ChatFoldSettings.defaultValue
 
     var body: some View {
         Section {
