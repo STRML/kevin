@@ -393,6 +393,12 @@ struct AgentChatSurfaceView: View {
             guard opensMenu, let skills else { return }
             Task { await skills.loadIfNeeded() }
         }
+        .task(id: "\(agent.hostID)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(isHostConnected)") {
+            guard isHostConnected, let skills else { return }
+            await waitForInitialTranscriptLoad()
+            guard !Task.isCancelled else { return }
+            await skills.loadIfNeeded()
+        }
         .onChange(of: skillNames, initial: true) { _, names in
             chat?.skillsDidLoad(names)
         }
@@ -1406,8 +1412,9 @@ struct AgentChatSurfaceView: View {
             attachLinksPopover: AttachLinksPopover(
                 origin: .composerChip, presentedOrigin: .constant(nil), links: [],
                 open: { _ in }, copy: { _ in }),
-            // The `/` menu takes the inline Skill suggestions' place.
-            skills: nil,
+            // The `/` menu takes the inline Skill suggestions' place; passing
+            // the store lets the menu show loading/retry status while probing.
+            skills: skills,
             keyboardPresentation: $composerKeyboardPresentation,
             prepareKeyboardPresentation: prepareComposerKeyboardPresentation,
             sendPolicy: sendPolicy,

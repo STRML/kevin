@@ -50,6 +50,23 @@ struct SkillsPaneStoreTests {
         #expect(store.skills.map(\.name) == ["back"])
     }
 
+    @Test func retryableFailureRetriesAutomaticallyOnNextLoadIfNeeded() async {
+        var attempts = 0
+        let store = SkillsPaneStore { forceRefresh in
+            #expect(!forceRefresh)
+            attempts += 1
+            if attempts == 1 { throw TransportError.timedOut }
+            return [Self.skill("session-close-sweep")]
+        }
+        await store.loadIfNeeded()
+        #expect(store.phase == .failed("The Host did not answer in time."))
+
+        await store.loadIfNeeded()
+        #expect(attempts == 2)
+        #expect(store.phase == .loaded)
+        #expect(store.skills.map(\.name) == ["session-close-sweep"])
+    }
+
     @Test func unavailableHostFeatureExplainsTheSkillListFailure() async {
         var calls: [Bool] = []
         let failure = TransportError.hostFeatureUnavailable(feature: "Skills on native Windows")

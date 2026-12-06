@@ -2265,13 +2265,22 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
     }
 
+    private var currentInterfaceOrientation: UIInterfaceOrientation? {
+        guard let scene = window?.windowScene else { return nil }
+        let orientation: UIInterfaceOrientation
+        if #available(iOS 26, *) {
+            orientation = scene.effectiveGeometry.interfaceOrientation
+        } else {
+            orientation = scene.interfaceOrientation
+        }
+        return orientation == .unknown ? nil : orientation
+    }
+
     /// Detects portrait/landscape transitions (via `UIDevice` or `windowScene`)
     /// and schedules post-animation refit + Ghostty surface redraw + Host grid
     /// delivery so rotating the device fits the terminal without switching agents.
     private func reconcileInterfaceOrientationIfChanged(force: Bool) {
-        guard let orientation = window?.windowScene?.interfaceOrientation,
-              orientation != .unknown
-        else { return }
+        guard let orientation = currentInterfaceOrientation else { return }
         let changed = lastInterfaceOrientation != nil && lastInterfaceOrientation != orientation
         lastInterfaceOrientation = orientation
         guard changed || force else { return }
@@ -2281,7 +2290,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         rotationRedrawTask?.cancel()
         rotationRedrawTask = Task { @MainActor [weak self] in
             var elapsed: TimeInterval = 0
-            for delay in [0.18, 0.45] {
+            for delay in [0.18, 0.45, 0.75] {
                 try? await Task.sleep(for: .seconds(delay - elapsed))
                 elapsed = delay
                 guard !Task.isCancelled, let self, self.window != nil,
@@ -2289,6 +2298,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 else { return }
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
+                self.fitToSize()
                 self.setNeedsDisplay()
                 self.layer.setNeedsDisplay()
                 self.requestFit()
@@ -2921,6 +2931,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 guard !Task.isCancelled, let self, self.window != nil else { return }
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
+                self.fitToSize()
                 self.reportCurrentGridIfNeeded()
             }
         }
@@ -2964,6 +2975,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             guard !Task.isCancelled, let self else { return }
             keyboardGridReportTask = nil
             windowResizeGridIsPending = false
+            if self.window != nil, self.bounds.width > 0, self.bounds.height > 0 {
+                self.fitToSize()
+            }
             if hasTerminalGridMetrics {
                 // Ghostty reports a grid only when it changes, so a burst
                 // that returns to a grid it already passed through produces
@@ -2991,7 +3005,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             surfaceScaleSettleTask = nil
             rotationRedrawTask?.cancel()
             rotationRedrawTask = nil
-            if windowResizeGridIsPending {
+            if windowResizeGridIsPending || callbackBridge.gridReportPhase != .live {
                 keyboardGridReportTask?.cancel()
                 keyboardGridReportTask = nil
                 windowResizeGridIsPending = false
@@ -3006,7 +3020,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             viewportSnapshotDeadline = nil
         } else {
             DiagnosticsBreadcrumbs.setTerminal(owner)
-            lastInterfaceOrientation = window?.windowScene?.interfaceOrientation
+            reconcileInterfaceOrientationIfChanged(force: false)
             inheritKeyboard()
             setNeedsLayout()
             if bounds.width > 0 && bounds.height > 0 {
@@ -3015,6 +3029,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.window != nil, self.bounds.width > 0, self.bounds.height > 0 else { return }
                 self.layoutIfNeeded()
+                self.fitToSize()
                 self.reportCurrentGridIfNeeded()
             }
             if hasPendingViewportSnapshot {
@@ -4016,6 +4031,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         surfaceScaleSettleTask = nil
         keyboardGridReportTask?.cancel()
         keyboardGridReportTask = nil
+        if windowResizeGridIsPending || callbackBridge.gridReportPhase != .live {
+            windowResizeGridIsPending = false
+            callbackBridge.cancelSizeReportDeferral()
+            callbackBridge.clearDeliveredGridSize()
+        }
         forgetTypedLine()
     }
 

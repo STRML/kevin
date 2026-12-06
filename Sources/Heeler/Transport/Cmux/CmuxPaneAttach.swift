@@ -472,6 +472,7 @@ final class CmuxPaneAttach {
         guard columns > 0, rows > 0 else { return }
         let grid = TerminalSizeReport.Grid(columns: columns, rows: rows)
         let changed = grid != size
+        let serverMismatch = report.server != nil && report.server != grid
         size = grid
         if changed {
             convergenceRetries = 0
@@ -481,7 +482,9 @@ final class CmuxPaneAttach {
         }
         report.local = grid
         reports.continuation.yield(report)
-        if changed, holdsSize { settle(after: sizeSettle) }
+        if (changed || (serverMismatch && settling == nil)), holdsSize {
+            settle(after: sizeSettle)
+        }
     }
 
     private func settle(after delay: Duration) {

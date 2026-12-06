@@ -30,6 +30,10 @@ final class SkillsPaneStore {
     /// Flipped synchronously before the first await so a re-selected pane
     /// racing a manual refresh cannot dispatch a second probe.
     private var isFetching = false
+    /// Permanent host-feature unavailability stays sticky across automatic
+    /// `loadIfNeeded()` calls; transient SSH/timeout failures retry on the
+    /// next open or reconnect.
+    private var lastErrorWasRetryable = true
 
     init(
         commandPrefixes: [String] = ["/"],
@@ -70,10 +74,18 @@ final class SkillsPaneStore {
     }
 
     /// The pane's appearance hook: loads once, then reuses what is loaded
-    /// (the ConsoleStore caches per connection underneath).
+    /// (the ConsoleStore caches per connection underneath). Transient failures
+    /// retry automatically on the next trigger; host-feature unavailability
+    /// stays settled until an explicit refresh.
     func loadIfNeeded() async {
-        guard phase == .idle else { return }
-        await load(forceRefresh: false)
+        switch phase {
+        case .idle:
+            await load(forceRefresh: false)
+        case .failed where lastErrorWasRetryable:
+            await load(forceRefresh: false)
+        case .loading, .loaded, .failed:
+            return
+        }
     }
 
     func refresh() async {
@@ -87,13 +99,24 @@ final class SkillsPaneStore {
         phase = .loading
         do {
             skills = try await fetch(forceRefresh).filter(include)
+            lastErrorWasRetryable = true
             phase = .loaded
         } catch is CancellationError {
             // The pane went away mid-load; the next appearance starts fresh.
             phase = .idle
         } catch {
+            lastErrorWasRetryable = Self.isRetryable(error)
             phase = .failed(Self.message(for: error))
         }
+    }
+
+    private static func isRetryable(_ error: any Error) -> Bool {
+        if let transportError = error as? TransportError,
+            case .hostFeatureUnavailable = transportError
+        {
+            return false
+        }
+        return true
     }
 
     private static func message(for error: any Error) -> String {

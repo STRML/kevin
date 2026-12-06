@@ -501,7 +501,14 @@ final class AttachTerminalStore {
     /// change (rotation, split view, keyboard). The first report opens the
     /// session; later changes ride the live channel as window-change.
     func viewDidResize(cols: Int, rows: Int) {
-        guard cols > 0, rows > 0, cols != self.cols || rows != self.rows else { return }
+        guard cols > 0, rows > 0 else { return }
+        let changed = cols != self.cols || rows != self.rows
+        let grid = TerminalSizeReport.Grid(columns: cols, rows: rows)
+        let needsServerConvergence = status == .live && isShowing && sizeShowing.fitsOnItsOwn
+            && session?.sizeOwnership != nil
+            && (sizeReport?.owner != sizeReport?.client
+                || (sizeReport?.server != nil && sizeReport?.server != grid))
+        guard changed || needsServerConvergence else { return }
         self.cols = cols
         self.rows = rows
         if runTask == nil {

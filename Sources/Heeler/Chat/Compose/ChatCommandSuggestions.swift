@@ -6,6 +6,8 @@ import SwiftUI
 struct ChatCommandSuggestions: View {
     @Environment(\.chatFonts) private var chatFonts
     let commands: [ChatCommand]
+    var skillsPhase: SkillsPaneStore.Phase? = nil
+    var onRetrySkills: (() -> Void)? = nil
     let onSelect: (ChatCommand) -> Void
     let onDismiss: () -> Void
     /// Sized to the rows so one match does not reserve the whole cap.
@@ -20,6 +22,13 @@ struct ChatCommandSuggestions: View {
                     .font(chatFonts.caption.weight(.semibold))
                     .textCase(.uppercase)
                     .foregroundStyle(.secondary)
+                if skillsPhase == .loading {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if case .failed = skillsPhase, let onRetrySkills {
+                    Button("Retry", action: onRetrySkills)
+                        .font(chatFonts.caption)
+                }
                 Spacer(minLength: 0)
                 Button {
                     onDismiss()
@@ -33,22 +42,36 @@ struct ChatCommandSuggestions: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss Commands")
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(commands) { @Sendable command in
-                        MainActorContent {
-                            row(for: command)
+            if case .failed(let message) = skillsPhase {
+                Text(message)
+                    .font(chatFonts.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(.bottom, commands.isEmpty ? 6 : 2)
+            }
+            if !commands.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(commands) { @Sendable command in
+                            MainActorContent {
+                                row(for: command)
+                            }
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { height in
+                        listHeight = height
+                    }
                 }
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { height in
-                    listHeight = height
-                }
+                .frame(height: min(listHeight, Self.maximumListHeight))
+                .scrollBounceBehavior(.basedOnSize)
+            } else if skillsPhase == .loading {
+                Text("Loading skills…")
+                    .font(chatFonts.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
             }
-            .frame(height: min(listHeight, Self.maximumListHeight))
-            .scrollBounceBehavior(.basedOnSize)
             Divider()
         }
         .accessibilityElement(children: .contain)

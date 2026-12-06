@@ -146,11 +146,10 @@ enum SkillSourceCatalog {
         case .antigravity:
             // Skills double as slash commands (`/name`), and a bare
             // markdown file in the workspace root also counts
-            // (`.agents/skills/lint.md` → `/lint`). Global discovery is
-            // messy across the AGY flavours: the CLI's `/skills` reports
-            // `~/.gemini/antigravity-cli/skills`, while
-            // `~/.gemini/config/skills` is the one location every flavour
-            // recognises — probe both.
+            // (`.agents/skills/lint.md` → `/lint`). Global discovery spans
+            // `~/.agents/skills` (shared Agent Skills root),
+            // `~/.gemini/antigravity-cli/skills`, `~/.gemini/config/skills`,
+            // and the CLI's built-in skills directory.
             [
                 SkillSource(
                     root: .project, relativePath: ".agents/skills",
@@ -158,6 +157,9 @@ enum SkillSourceCatalog {
                 SkillSource(
                     root: .project, relativePath: ".agents/skills",
                     layout: .markdownFiles),
+                SkillSource(
+                    root: .home, relativePath: ".agents/skills",
+                    layout: .skillDirectories),
                 SkillSource(
                     root: .home, relativePath: ".gemini/antigravity-cli/skills",
                     layout: .skillDirectories),

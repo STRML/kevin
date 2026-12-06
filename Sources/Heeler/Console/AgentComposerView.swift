@@ -472,7 +472,11 @@ struct AgentComposerView<InputReplacement: View>: View {
         }
         .onChange(of: store.draft) { _, _ in
             if commandMenu != nil {
-                if commandSuggestions == nil { isSuggestionsDismissed = false }
+                if commandMenuMatches == nil {
+                    isSuggestionsDismissed = false
+                } else if !isSuggestionsDismissed, let skills {
+                    Task { await skills.loadIfNeeded() }
+                }
                 return
             }
             guard let skills else { return }
@@ -555,11 +559,15 @@ struct AgentComposerView<InputReplacement: View>: View {
         if let commands = commandSuggestions, isInputFocused, !isSuggestionsDismissed {
             ChatCommandSuggestions(
                 commands: commands,
+                skillsPhase: skills?.phase,
+                onRetrySkills: skills.map { store in
+                    { Task { await store.refresh() } }
+                },
                 onSelect: { command in
                     store.replaceDraft(with: "/\(command.name) ")
                 },
                 onDismiss: { isSuggestionsDismissed = true })
-        } else if let skills, let trigger = suggestionTrigger,
+        } else if commandMenu == nil, let skills, let trigger = suggestionTrigger,
             isInputFocused, !isSuggestionsDismissed
         {
             AgentComposerSkillSuggestions(
@@ -1010,13 +1018,25 @@ struct AgentComposerView<InputReplacement: View>: View {
         keyboardPresentation = presentation
     }
 
-    /// The `/` menu's matches for the draft, while it is open.
+    /// The `/` menu's matches for the draft while a leading `/` query is open,
+    /// including an empty array while skills are loading or failed.
+    private var commandMenuMatches: [ChatCommand]? {
+        guard let commandMenu else { return nil }
+        return ChatCommandMenu.suggestions(for: store.draft, in: commandMenu)
+    }
+
+    /// The `/` menu's visible entries, staying open while skills are loading
+    /// or failed so typing a skill name during a cold fetch does not close it.
     private var commandSuggestions: [ChatCommand]? {
-        guard let commandMenu,
-            let matches = ChatCommandMenu.suggestions(for: store.draft, in: commandMenu),
-            !matches.isEmpty
-        else { return nil }
-        return matches
+        guard let matches = commandMenuMatches else { return nil }
+        if !matches.isEmpty { return matches }
+        guard let skills else { return nil }
+        switch skills.phase {
+        case .loading, .failed:
+            return matches
+        case .idle, .loaded:
+            return nil
+        }
     }
 
     /// Blocked delivery types into Attach without Enter; the tools keyboard

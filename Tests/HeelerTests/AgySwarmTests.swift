@@ -322,6 +322,7 @@ struct AgySwarmTests {
             sources.map { "\($0.scope.rawValue):\($0.relativePath)" } == [
                 "project:.agents/skills",
                 "project:.agents/skills",
+                "global:.agents/skills",
                 "global:.gemini/antigravity-cli/skills",
                 "global:.gemini/config/skills",
                 "global:.gemini/antigravity-cli/builtin/skills",
@@ -329,7 +330,13 @@ struct AgySwarmTests {
 
         let swarmSkill = AgentSkill(
             scope: .global, name: "swarm", description: "Run a swarm", commandPrefix: "/")
-        let commands = ChatCommandMenu.commands(skills: [swarmSkill], agentIsIdle: true, program: .agy)
+        let sweepSkill = AgentSkill(
+            scope: .global, name: "session-close-sweep", description: "Audit open work before stopping",
+            commandPrefix: "/")
+        let commands = ChatCommandMenu.commands(
+            skills: [swarmSkill, sweepSkill], agentIsIdle: true, program: .agy)
+        #expect(
+            ChatCommandMenu.suggestions(for: "/session", in: commands)?.map(\.name) == ["session-close-sweep"])
         let rules = ChatSendRules(program: .agy, commands: commands)
 
         #expect(rules.validate("/swarm audit the auth flow with two workers") == nil)

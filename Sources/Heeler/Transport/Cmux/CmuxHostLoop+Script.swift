@@ -604,6 +604,14 @@ def restore(call, surface, participant, fresh=False, reset_policy=False):
     """
     if reset_policy:
         try:
+            call("terminal.size_counts.set", {
+                "surface_id": surface,
+                "participant_id": "mobile:" + participant,
+                "counts": None,
+            })
+        except Failure:
+            pass
+        try:
             call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
         except Failure:
             pass
@@ -1476,6 +1484,8 @@ class Loop:
             else:
                 columns, rows = attachment.size
                 params.update(client_id=attachment.participant, viewport_columns=columns, viewport_rows=rows)
+                if attachment.policy_set:
+                    params["counts_override"] = True
         try:
             result = self.call("mobile.terminal.replay", params)
         except Failure as error:
@@ -1525,22 +1535,35 @@ class Loop:
             return
         target_id = "mobile:" + attachment.participant
         priority_key = None
+        mobile_counts = True
         for participant in participants:
             if isinstance(participant, dict) and participant.get("id") == target_id:
                 priority_key = participant.get("priority_key") or participant.get("id")
+                mobile_counts = participant.get("counts") is not False
                 break
         if not priority_key:
             return
         policy = size_state.get("policy") or {}
-        if policy.get("mode") == "priority" and (policy.get("priority") or [None])[0] == priority_key:
+        has_priority = policy.get("mode") == "priority" and (policy.get("priority") or [None])[0] == priority_key
+        if has_priority and mobile_counts:
             return
-        try:
-            self.call("terminal.size_policy.set", {
-                "surface_id": surface,
-                "policy": {"mode": "priority", "priority": [priority_key]},
-            })
-        except Failure:
-            return
+        if not mobile_counts or not has_priority:
+            try:
+                self.call("terminal.size_counts.set", {
+                    "surface_id": surface,
+                    "participant_id": target_id,
+                    "counts": True,
+                })
+            except Failure:
+                pass
+        if not has_priority:
+            try:
+                self.call("terminal.size_policy.set", {
+                    "surface_id": surface,
+                    "policy": {"mode": "priority", "priority": [priority_key]},
+                })
+            except Failure:
+                return
         key = (attachment.surface, attachment.participant)
         attachment.policy_set = True
         self.policy_held.add(key)

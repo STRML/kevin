@@ -656,6 +656,9 @@ struct AgentTerminalView: View {
         .task(id: sessionUsageFollowKey) { await followSessionUsage() }
         .task(id: "\(agent.hostID)-\(console.hostStatuses[agent.hostID] == .connected)") {
             await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
+            if console.hostStatuses[agent.hostID] == .connected, let skills {
+                await skills.loadIfNeeded()
+            }
         }
         .modifier(ConsoleTerminalCommandRegistration(
             agentID: agent.id,
