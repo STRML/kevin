@@ -63,18 +63,18 @@ struct HostHelperScript: Sendable, Equatable {
         /// is framed and capped, so a cut-off report can never read as complete.
         case usageQuery(
             timeZone: String, claudeLimits: Bool, codexLimits: Bool = true,
-            agyLimits: Bool = true, session: String)
+            agyLimits: Bool = true, session: String, force: Bool = false)
         /// Runs the Helper's own Usage query for a tmux server, whose stored
         /// paths live under `tmux/<socket>`, and writes `storedPaths` there when
         /// the Helper is installed so it comes to follow that server too. Makes
         /// no core session folder.
         case tmuxUsageQuery(
             timeZone: String, claudeLimits: Bool, codexLimits: Bool = true,
-            agyLimits: Bool = true, socket: String, storedPaths: String? = nil)
+            agyLimits: Bool = true, socket: String, storedPaths: String? = nil, force: Bool = false)
         case refreshTmuxPaths(socket: String, storedPaths: String)
         case rexUsageQuery(
             timeZone: String, claudeLimits: Bool, codexLimits: Bool = true,
-            agyLimits: Bool = true, socketPath: String? = nil)
+            agyLimits: Bool = true, socketPath: String? = nil, force: Bool = false)
         case refreshRexSocket(socketPath: String)
     }
 
@@ -265,12 +265,12 @@ struct HostHelperScript: Sendable, Equatable {
             }
         case .tidyInterruptedInstall(let directory, let record, let quietMinutes):
             lines = tidy(directory: directory, record: record, quietMinutes: quietMinutes)
-        case .usageQuery(let timeZone, let claudeLimits, let codexLimits, let agyLimits, let session):
+        case .usageQuery(let timeZone, let claudeLimits, let codexLimits, let agyLimits, let session, let force):
             lines = usageQuery(
                 timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits,
-                agyLimits: agyLimits, folder: "sessions", flag: "--session",
+                agyLimits: agyLimits, force: force, folder: "sessions", flag: "--session",
                 name: session, prepare: ["  mkdir -p -- \"$__h_target\" || return 1"], nonce: nonce)
-        case .tmuxUsageQuery(let timeZone, let claudeLimits, let codexLimits, let agyLimits, let socket, let storedPaths):
+        case .tmuxUsageQuery(let timeZone, let claudeLimits, let codexLimits, let agyLimits, let socket, let storedPaths, let force):
             let prepare: [String] =
                 if let storedPaths, !storedPaths.isEmpty {
                     writeStoredTmuxPaths(storedPaths, nonce: nonce, failCommand: nil)
@@ -279,7 +279,7 @@ struct HostHelperScript: Sendable, Equatable {
                 }
             lines = usageQuery(
                 timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits,
-                agyLimits: agyLimits, folder: "tmux", flag: "--tmux",
+                agyLimits: agyLimits, force: force, folder: "tmux", flag: "--tmux",
                 name: socket, prepare: prepare, nonce: nonce)
         case .refreshTmuxPaths(let socket, let storedPaths):
             lines = [
@@ -293,7 +293,7 @@ struct HostHelperScript: Sendable, Equatable {
             ] + writeStoredTmuxPaths(storedPaths, nonce: nonce, failCommand: "exit 1") + [
                 "fi",
             ]
-        case .rexUsageQuery(let timeZone, let claudeLimits, let codexLimits, let agyLimits, let socketPath):
+        case .rexUsageQuery(let timeZone, let claudeLimits, let codexLimits, let agyLimits, let socketPath, let force):
             var prepare = [
                 "  [ -f \"$__h_app/rex/follower.js\" ] || { printf 'helper-outdated\\n'; return 0; }",
                 "  mkdir -p -- \"$__h_target\" || return 1",
@@ -303,7 +303,7 @@ struct HostHelperScript: Sendable, Equatable {
             }
             lines = usageQuery(
                 timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits,
-                agyLimits: agyLimits, folder: "rex", flag: "--rex",
+                agyLimits: agyLimits, force: force, folder: "rex", flag: "--rex",
                 name: nil, prepare: prepare, nonce: nonce)
         case .refreshRexSocket(let socketPath):
             if let stored = storedRexSocketText(path: socketPath) {
@@ -411,6 +411,7 @@ struct HostHelperScript: Sendable, Equatable {
 
     private static func usageQuery(
         timeZone: String, claudeLimits: Bool, codexLimits: Bool, agyLimits: Bool,
+        force: Bool = false,
         folder: String, flag: String, name: String?,
         prepare: [String], nonce: String
     ) -> [String] {
@@ -427,7 +428,7 @@ struct HostHelperScript: Sendable, Equatable {
         var setupExtra: [String] = []
         let runRecorded: [String]
         let runService: [String]
-        if codexLimits && agyLimits {
+        if codexLimits && agyLimits && !force {
             runRecorded = ["  \"$__h_node\" \(query)"]
             runService = ["      \"$__h_service_node\" \(query)"]
         } else {
@@ -440,6 +441,11 @@ struct HostHelperScript: Sendable, Equatable {
             if !agyLimits {
                 setupExtra.append(
                     "  grep -q 'no-agy-limits' \"$__h_app/usage-query.js\" 2>/dev/null && __h_extra=\"$__h_extra --no-agy-limits\""
+                )
+            }
+            if force {
+                setupExtra.append(
+                    "  grep -q 'force' \"$__h_app/usage-query.js\" 2>/dev/null && __h_extra=\"$__h_extra --force\""
                 )
             }
             runRecorded = ["  \"$__h_node\" \(query)$__h_extra"]

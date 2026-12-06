@@ -55,7 +55,7 @@ export async function readAgyLimitsInDesktop(runtime, directory, version, { conf
   try {
     await launchctl(["bootout", service]);
     if (!await launchctl(["bootstrap", domain, plist])) return null;
-    for (let attempt = 0; attempt < 250; attempt++) {
+    for (let attempt = 0; attempt < 300; attempt++) {
       const answer = readJSON(join(directory, AGY_READING));
       if (answer?.token === token && typeof answer.reading?.state === "string") return answer.reading;
       await wait();

@@ -59,7 +59,7 @@ struct AgentDirectInputTests {
     @Test func theInputModeToggleNamesTheStateItIsInAndNeverSharesTheQuickKeysGlyph() {
         #expect(AgentDirectInputPresentation.typingIntoTerminalSymbol == "text.cursor")
         #expect(AgentDirectInputPresentation.typingIntoTerminalLabel == "Type into terminal")
-        #expect(AgentDirectInputPresentation.messageBoxSymbol == "text.bubble")
+        #expect(AgentDirectInputPresentation.messageBoxSymbol == "character.textbox")
         #expect(AgentDirectInputPresentation.messageBoxLabel == "Message box")
         #expect(AgentDirectInputPresentation.typingIntoTerminalHint.contains("draft"))
         #expect(AgentDirectInputPresentation.messageBoxHint.contains("iOS keyboard"))

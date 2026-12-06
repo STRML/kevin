@@ -37,7 +37,7 @@ struct AgentUsageHostHelperTests {
 
     private func queries(_ helper: ScriptedHelperHost) async -> [(limits: Bool, session: String)] {
         await helper.steps.compactMap { step in
-            guard case .usageQuery(_, let limits, _, _, let session) = step else { return nil }
+            guard case .usageQuery(_, let limits, _, _, let session, _) = step else { return nil }
             return (limits, session)
         }
     }
@@ -264,7 +264,7 @@ struct AgentUsageHostHelperTests {
 
         #expect(store.state == .available(try AgentUsageFixture.report()))
         let sockets = await tmux.helper.steps.compactMap { step -> String? in
-            guard case .tmuxUsageQuery(_, _, _, _, let socket, _) = step else { return nil }
+            guard case .tmuxUsageQuery(_, _, _, _, let socket, _, _) = step else { return nil }
             return socket
         }
         #expect(sockets == ["work", "work"])

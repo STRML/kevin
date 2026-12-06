@@ -55,10 +55,12 @@ export async function runUsageWorker({ readClaudeLimitsElsewhere = null, readAgy
       "claude-limits": { type: "boolean", default: false },
       "no-codex-limits": { type: "boolean", default: false },
       "no-agy-limits": { type: "boolean", default: false },
+      force: { type: "boolean", default: false },
     },
   });
   const codexLimitsEnabled = !values["no-codex-limits"];
   const agyLimitsEnabled = !values["no-agy-limits"];
+  const forceLimits = values.force;
   try { setPriority(10); } catch { /* Lower priority is best effort on the Host. */ }
   const runtime = readUsageRuntime(values.config);
   if (!runtime) return;
@@ -389,7 +391,7 @@ export async function runUsageWorker({ readClaudeLimitsElsewhere = null, readAgy
     snapshot(!pendingPrefix, true);
     // Reserve each program's cadence before starting it, so a worker that dies
     // mid-read still throttles the next one.
-    if (codexLimitsEnabled && (!limits.codex || !Number.isFinite(limits.codex.nextAllowedAt) || Date.now() >= limits.codex.nextAllowedAt)) {
+    if (codexLimitsEnabled && (forceLimits || !limits.codex || !Number.isFinite(limits.codex.nextAllowedAt) || Date.now() >= limits.codex.nextAllowedAt)) {
       limits.codex = { ...limits.codex, nextAllowedAt: Date.now() + 60_000 };
       writeJSON(join(directory, "limits.json"), limits);
       limits.codex = { service: await readCodexLimits(runtime, directory), nextAllowedAt: Date.now() + 60_000 };
@@ -398,7 +400,7 @@ export async function runUsageWorker({ readClaudeLimitsElsewhere = null, readAgy
     // An added Codex Account runs Codex with its own CODEX_HOME, on its own cadence.
     for (const account of codexLimitsEnabled ? addedCodexAccounts : []) {
       const entry = limits.codexAccounts[account.id];
-      if (Number.isFinite(entry?.nextAllowedAt) && Date.now() < entry.nextAllowedAt) continue;
+      if (!forceLimits && Number.isFinite(entry?.nextAllowedAt) && Date.now() < entry.nextAllowedAt) continue;
       limits.codexAccounts[account.id] = { ...entry, nextAllowedAt: Date.now() + 60_000 };
       writeJSON(join(directory, "limits.json"), limits);
       limits.codexAccounts[account.id] = { service: await readCodexLimits(codexAccountRuntime(runtime, account), directory),
@@ -410,7 +412,7 @@ export async function runUsageWorker({ readClaudeLimitsElsewhere = null, readAgy
     let version;
     for (const account of values["claude-limits"] ? accounts : []) {
       const entry = limits.claude[account.id];
-      if (Number.isFinite(entry?.nextAllowedAt) && Date.now() < entry.nextAllowedAt) continue;
+      if (!forceLimits && Number.isFinite(entry?.nextAllowedAt) && Date.now() < entry.nextAllowedAt) continue;
       limits.claude[account.id] = { ...entry, nextAllowedAt: Date.now() + 60_000 };
       writeJSON(join(directory, "limits.json"), limits);
       if (version === undefined) {
@@ -423,7 +425,7 @@ export async function runUsageWorker({ readClaudeLimitsElsewhere = null, readAgy
       limits.claude[account.id] = cacheClaudeLimits(limits.claude[account.id], reading);
       heartbeat();
     }
-    if (agyLimitsEnabled && (!limits.agy || !Number.isFinite(limits.agy.nextAllowedAt) || Date.now() >= limits.agy.nextAllowedAt)) {
+    if (agyLimitsEnabled && (forceLimits || !limits.agy || !Number.isFinite(limits.agy.nextAllowedAt) || Date.now() >= limits.agy.nextAllowedAt)) {
       limits.agy = { ...limits.agy, nextAllowedAt: Date.now() + 60_000 };
       writeJSON(join(directory, "limits.json"), limits);
       const agyVer = await agyVersion(runtime, directory, limits.agyVersion);

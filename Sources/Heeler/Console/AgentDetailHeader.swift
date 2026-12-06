@@ -1027,19 +1027,29 @@ extension ConsoleStore {
     func refreshHeaderUsageAction(for hostID: Host.ID) -> (@MainActor () -> Void)? {
         guard let store = agentUsageStoreIfRead(for: hostID) else { return nil }
         return {
-            Task { await store.refresh() }
+            Task { await store.forceRefresh() }
         }
     }
 
     /// Triggers one opportunistic Usage refresh when opening an Agent on a
-    /// connected Host whose Usage store has not succeeded yet.
+    /// connected Host whose Usage store has not succeeded yet or whose last
+    /// reading is stale / has expired windows.
     func refreshIdleHeaderUsageIfConnected(for hostID: Host.ID) async {
         guard let store = agentUsageStoreIfRead(for: hostID),
-            hostStatuses[hostID] == .connected
+            hostStatuses[hostID] == .connected,
+            !store.isLoading
         else { return }
         switch store.state {
         case .idle, .failed:
             await store.refresh()
+        case .available(let report):
+            let isStale = store.readAt.map { Date.now.timeIntervalSince($0) >= 90 } ?? true
+            let hasExpiredWindow = (report.programs ?? []).contains { program in
+                (program.usageLimits.windows ?? []).contains(where: \.expired)
+            }
+            if isStale || report.refreshing == true || hasExpiredWindow {
+                await store.refresh()
+            }
         default:
             break
         }
@@ -2205,32 +2215,45 @@ struct AgentBottomControlBar: View {
 
     private var titlePillMenu: some View {
         let primary = model.connectionStatusTitle ?? model.title.title
-        let lines = details
         let spokenStatus: String? = switch model.catchUp {
         case .updating where model.connectionStatusTitle == nil: String(localized: "Updating…")
         case .upToDate where model.connectionStatusTitle == nil: String(localized: "Up to date")
         default: nil
         }
-        let spokenValue = ([primary, spokenStatus].compactMap { $0 } + lines.map(\.text)).joined(separator: ", ")
-        let label: LocalizedStringKey = controls == nil ? "Agent details" : "Agent settings"
+        let spokenValue = ([primary, spokenStatus].compactMap { $0 }).joined(separator: ", ")
 
-        return Menu {
-            if !lines.isEmpty {
-                Section(model.title.title) {
-                    AgentDetailHeaderDetailItems(lines: lines)
-                }
+        let pillLabel = HStack(spacing: 5) {
+            titleStatusIndicator
+            Text(verbatim: primary)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Color(uiColor: .label))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let inlineModel = inlineModelTitle {
+                Text(verbatim: "· \(inlineModel)")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            if let usageSummary = model.usageSummary {
-                AgentHeaderUsageMenuSection(summary: usageSummary, onRefresh: model.onRefreshUsage)
-            }
-            if let controls {
-                AgentHeaderModelMenu(
-                    controls: controls,
-                    settings: model.sessionSettings,
-                    isRecovering: model.connectionStatusTitle != nil)
-            }
+            Spacer(minLength: 0)
             if switcher.items.count > 1 {
-                Menu("Switch Agent", systemImage: "rectangle.stack") {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .frame(height: Self.controlHeight)
+        .background(pillFill, in: Capsule())
+        .overlay(Capsule().strokeBorder(pillBorder, lineWidth: hairline))
+        .contentShape(.capsule)
+
+        return Group {
+            if switcher.items.count > 1 {
+                Menu {
                     ForEach(switcher.items, id: \.id) { item in
                         Button {
                             switcher.onSelect(item.id)
@@ -2238,49 +2261,37 @@ struct AgentBottomControlBar: View {
                             Label {
                                 Text(verbatim: item.qualifier.map { "\(item.title) · \($0)" } ?? item.title)
                             } icon: {
-                                Image(systemName: item.id == switcher.selectedID ? "checkmark" : "circle.fill")
+                                Image(systemName: switcherItemIcon(item))
                             }
                         }
                     }
+                } label: {
+                    pillLabel
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .menuOrder(.fixed)
+                .accessibilityLabel("Switch agent")
+                .accessibilityValue(Text(verbatim: spokenValue))
+                .accessibilityHint("Switches between open agents")
+            } else {
+                pillLabel
+                    .accessibilityLabel("Agent")
+                    .accessibilityValue(Text(verbatim: spokenValue))
             }
-        } label: {
-            HStack(spacing: 5) {
-                titleStatusIndicator
-                Text(verbatim: primary)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color(uiColor: .label))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let inlineModel = inlineModelTitle {
-                    Text(verbatim: "· \(inlineModel)")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 10)
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .frame(height: Self.controlHeight)
-            .background(pillFill, in: Capsule())
-            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: hairline))
-            .contentShape(.capsule)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .menuOrder(.fixed)
         .frame(minWidth: 0, maxWidth: .infinity)
-        .accessibilityLabel(label)
-        .accessibilityValue(Text(verbatim: spokenValue))
-        .accessibilityHint("Shows folder, model, usage and agent switcher for \(model.title.title)")
         .accessibilityIdentifier("agent-header-model")
+    }
+
+    private func switcherItemIcon(_ item: TerminalAgentSwitcherItem) -> String {
+        if item.id == switcher.selectedID { return "checkmark" }
+        switch item.status {
+        case .blocked, .error: return "exclamationmark.circle"
+        case .working: return "circle.fill"
+        default: return "circle"
+        }
     }
 
     @ViewBuilder

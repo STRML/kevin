@@ -386,9 +386,9 @@ actor ScriptedHelperHost: HostHelperHost {
             removeTree(path, keeping: keeping)
         case .tidyInterruptedInstall(let directory, let record, let quietMinutes):
             lines = tidy(directory: directory, record: record, waitsForQuiet: quietMinutes != nil)
-        case .usageQuery(_, _, _, _, let session):
+        case .usageQuery(_, _, _, _, let session, _):
             lines = ["__HEELER_USAGE_BEGIN_\(script.nonce)", usageBody(session: session), "__HEELER_USAGE_END_\(script.nonce):0"]
-        case .tmuxUsageQuery(_, _, _, _, let socket, let storedPaths):
+        case .tmuxUsageQuery(_, _, _, _, let socket, let storedPaths, _):
             lines = [
                 "__HEELER_USAGE_BEGIN_\(script.nonce)",
                 tmuxUsageBody(socket: socket, storedPaths: storedPaths),
@@ -396,7 +396,7 @@ actor ScriptedHelperHost: HostHelperHost {
             ]
         case .refreshTmuxPaths(let socket, let storedPaths):
             refreshTmuxPaths(socket: socket, storedPaths: storedPaths)
-        case .rexUsageQuery(_, _, _, _, let socketPath):
+        case .rexUsageQuery(_, _, _, _, let socketPath, _):
             lines = [
                 "__HEELER_USAGE_BEGIN_\(script.nonce)",
                 rexUsageBody(socketPath: socketPath),
@@ -813,8 +813,8 @@ actor ScriptedHelperHost: HostHelperHost {
         case .removeEmptyFolders(let paths): "removeEmptyFolders \(paths.joined(separator: " "))"
         case .removeTree(let path, _): "removeTree \(path)"
         case .tidyInterruptedInstall(_, _, let quietMinutes): quietMinutes == nil ? "tidy" : "tidy when quiet"
-        case .usageQuery(_, _, _, _, let session): "usageQuery \(session)"
-        case .tmuxUsageQuery(_, _, _, _, let socket, _): "tmuxUsageQuery \(socket)"
+        case .usageQuery(_, _, _, _, let session, _): "usageQuery \(session)"
+        case .tmuxUsageQuery(_, _, _, _, let socket, _, _): "tmuxUsageQuery \(socket)"
         case .refreshTmuxPaths(let socket, _): "refreshTmuxPaths \(socket)"
         case .rexUsageQuery: "rexUsageQuery"
         case .refreshRexSocket: "refreshRexSocket"

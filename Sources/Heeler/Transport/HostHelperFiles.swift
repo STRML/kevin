@@ -45,7 +45,8 @@ struct HostHelperFiles: HostNotificationFiles {
     /// The Helper's report for this target. Throws `AgentUsageHostHelperNeed`
     /// when no Helper here can answer.
     func readUsage(
-        timeZone: String, claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true
+        timeZone: String, claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true,
+        force: Bool = false
     ) async throws -> AgentUsageReport {
         guard AgentUsageProbe.isQueryableTimeZone(timeZone) else {
             throw TransportError.malformedResponse(String(localized: "The Usage query arguments are invalid."))
@@ -55,7 +56,7 @@ struct HostHelperFiles: HostNotificationFiles {
         case .coreSession(let session):
             step = .usageQuery(
                 timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits,
-                agyLimits: agyLimits, session: HerdrCoreSessionName.normalized(session))
+                agyLimits: agyLimits, session: HerdrCoreSessionName.normalized(session), force: force)
         case .tmuxSocket(let socket, let paths):
             let normalized = TmuxSocketName.normalized(socket)
             let storedPaths = paths.flatMap {
@@ -65,11 +66,11 @@ struct HostHelperFiles: HostNotificationFiles {
             }
             step = .tmuxUsageQuery(
                 timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits,
-                agyLimits: agyLimits, socket: normalized, storedPaths: storedPaths)
+                agyLimits: agyLimits, socket: normalized, storedPaths: storedPaths, force: force)
         case .rex(let socketPath):
             step = .rexUsageQuery(
                 timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits,
-                agyLimits: agyLimits, socketPath: socketPath)
+                agyLimits: agyLimits, socketPath: socketPath, force: force)
         }
         let script = HostHelperScript(step, nonce: nonce())
         let result = try await host.runHostHelperScript(script)

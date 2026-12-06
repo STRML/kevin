@@ -966,4 +966,33 @@ struct AgentDetailHeaderUsageTests {
             pinnedIDs: [pinned.id])
         #expect(ordered.map(\.agent.paneID) == ["p5", "p4", "p3", "p2", "p1"])
     }
+
+    @MainActor @Test func usageForceRefreshPassesForceFlagAndIconsAreDistinct() async throws {
+        let normal = HostHelperScript(.usageQuery(timeZone: "UTC", claudeLimits: false, session: "default"), nonce: "n1")
+        #expect(!normal.text.contains("--force"))
+
+        let forced = HostHelperScript(.usageQuery(timeZone: "UTC", claudeLimits: false, session: "default", force: true), nonce: "n2")
+        #expect(forced.text.contains("--force"))
+
+        var observedForces: [Bool] = []
+        let refreshingJSON = """
+        {"version":1,"runtime":"cmux","refreshing":true,"programs":[]}
+        """
+        let settledJSON = """
+        {"version":1,"runtime":"cmux","refreshing":false,"programs":[]}
+        """
+        let refreshingReport = try JSONDecoder().decode(AgentUsageReport.self, from: Data(refreshingJSON.utf8))
+        let settledReport = try JSONDecoder().decode(AgentUsageReport.self, from: Data(settledJSON.utf8))
+        let store = AgentUsageStore(
+            hostID: UUID(),
+            reader: .init { _, _, _, _, force in
+                observedForces.append(force)
+                return .init(state: .available(observedForces.count == 1 ? refreshingReport : settledReport), pluginVersion: nil)
+            },
+            sleep: { _ in })
+        await store.forceRefresh(timeZone: "UTC")
+        #expect(observedForces == [true, false])
+        #expect(AgentDirectInputPresentation.messageBoxSymbol == "character.textbox")
+        #expect(AgentDirectInputPresentation.messageBoxSymbol != "text.bubble")
+    }
 }

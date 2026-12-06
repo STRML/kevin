@@ -150,7 +150,7 @@ final class AgentUsageStore {
     /// Whether a failed refresh is retried without another pull.
     var isRetryingRefresh: Bool { refreshFailure != nil && pollingInterval != nil }
 
-    @ObservationIgnored private let read: @MainActor (String, Bool, Bool, Bool) async throws -> Reading
+    @ObservationIgnored private let read: @MainActor (String, Bool, Bool, Bool, Bool) async throws -> Reading
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var request: UUID?
     @ObservationIgnored private var lastRead: ContinuousClock.Instant?
@@ -198,20 +198,26 @@ final class AgentUsageStore {
     /// Claude Code, Codex, and Antigravity limits in, a reading out. Not a bare
     /// closure, so a trailing closure always means the read-only `read:`.
     struct Reader {
-        let read: @MainActor (String, Bool, Bool, Bool) async throws -> Reading
+        let read: @MainActor (String, Bool, Bool, Bool, Bool) async throws -> Reading
 
-        init(_ read: @escaping @MainActor (String, Bool, Bool, Bool) async throws -> Reading) {
+        init(_ read: @escaping @MainActor (String, Bool, Bool, Bool, Bool) async throws -> Reading) {
             self.read = read
         }
 
+        init(_ read: @escaping @MainActor (String, Bool, Bool, Bool) async throws -> Reading) {
+            self.read = { timeZone, claudeLimits, codexLimits, agyLimits, _ in
+                try await read(timeZone, claudeLimits, codexLimits, agyLimits)
+            }
+        }
+
         init(_ read: @escaping @MainActor (String, Bool, Bool) async throws -> Reading) {
-            self.read = { timeZone, claudeLimits, _, agyLimits in
+            self.read = { timeZone, claudeLimits, _, agyLimits, _ in
                 try await read(timeZone, claudeLimits, agyLimits)
             }
         }
 
         init(_ read: @escaping @MainActor (String, Bool) async throws -> Reading) {
-            self.read = { timeZone, claudeLimits, _, _ in
+            self.read = { timeZone, claudeLimits, _, _, _ in
                 try await read(timeZone, claudeLimits)
             }
         }
@@ -244,7 +250,31 @@ final class AgentUsageStore {
         while request == id && !Task.isCancelled {
             guard await readOnce(
                 id: id, timeZone: timeZone, claudeLimits: claudeLimits,
-                codexLimits: codexLimits, agyLimits: agyLimits),
+                codexLimits: codexLimits, agyLimits: agyLimits, force: false),
+                let interval = pollingInterval
+            else { return }
+            await pause(for: interval)
+        }
+    }
+
+    /// Forces the Host Helper to kick off a fresh usage & limits read right now
+    /// (bypassing cooldowns and stale windows), then polls until the worker
+    /// finishes so fresh numbers land immediately.
+    func forceRefresh(timeZone: String = TimeZone.current.identifier) async {
+        let claudeLimits = limits.claude
+        let codexLimits = limits.codex
+        let agyLimits = limits.agy
+        guard !Task.isCancelled else { return }
+        pendingPause?.cancel()
+        let id = beginRefresh()
+        defer { finishRefresh(id) }
+        var isFirstRead = true
+        while request == id && !Task.isCancelled {
+            let force = isFirstRead
+            isFirstRead = false
+            guard await readOnce(
+                id: id, timeZone: timeZone, claudeLimits: claudeLimits,
+                codexLimits: codexLimits, agyLimits: agyLimits, force: force),
                 let interval = pollingInterval
             else { return }
             await pause(for: interval)
@@ -269,7 +299,7 @@ final class AgentUsageStore {
         defer { finishRefresh(id) }
         guard await readOnce(
             id: id, timeZone: timeZone, claudeLimits: claudeLimits,
-            codexLimits: codexLimits, agyLimits: agyLimits)
+            codexLimits: codexLimits, agyLimits: agyLimits, force: true)
         else { return }
         if pollingInterval != nil { refreshGeneration += 1 }
     }
@@ -352,39 +382,41 @@ final class AgentUsageStore {
     /// one bounded exec. A native Windows Host has no Helper and runs nothing.
     nonisolated static func reading(
         overHelper host: any HostHelperHost, session: String, timeZone: String,
-        claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true
+        claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true, force: Bool = false
     ) async throws -> Reading {
         try await reading(
             overHelper: host, files: HostHelperFiles(host: host, session: session),
             waiting: .waitingForCore, timeZone: timeZone, claudeLimits: claudeLimits,
-            codexLimits: codexLimits, agyLimits: agyLimits)
+            codexLimits: codexLimits, agyLimits: agyLimits, force: force)
     }
 
     /// A tmux Host's read: its Helper's report for the Host's tmux socket, from
     /// one bounded exec.
     nonisolated static func reading(
         overHelper host: any HostHelperHost, tmuxSocket: String, tmuxPaths: TmuxPaths? = nil,
-        timeZone: String, claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true
+        timeZone: String, claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true,
+        force: Bool = false
     ) async throws -> Reading {
         try await reading(
             overHelper: host, files: HostHelperFiles(host: host, tmuxSocket: tmuxSocket, tmuxPaths: tmuxPaths),
             waiting: .waitingForTmux, timeZone: timeZone, claudeLimits: claudeLimits,
-            codexLimits: codexLimits, agyLimits: agyLimits)
+            codexLimits: codexLimits, agyLimits: agyLimits, force: force)
     }
 
     nonisolated static func reading(
         overHelper host: any HostHelperHost, rexSocket: RexSocket? = nil,
-        timeZone: String, claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true
+        timeZone: String, claudeLimits: Bool, codexLimits: Bool = true, agyLimits: Bool = true,
+        force: Bool = false
     ) async throws -> Reading {
         try await reading(
             overHelper: host, files: HostHelperFiles(host: host, rexSocket: rexSocket),
             waiting: .waitingForRex, timeZone: timeZone, claudeLimits: claudeLimits,
-            codexLimits: codexLimits, agyLimits: agyLimits)
+            codexLimits: codexLimits, agyLimits: agyLimits, force: force)
     }
 
     private nonisolated static func reading(
         overHelper host: any HostHelperHost, files: HostHelperFiles, waiting: AgentUsageHostHelperNeed,
-        timeZone: String, claudeLimits: Bool, codexLimits: Bool, agyLimits: Bool
+        timeZone: String, claudeLimits: Bool, codexLimits: Bool, agyLimits: Bool, force: Bool = false
     ) async throws -> Reading {
         guard try await host.hostPlatform() == .posix else {
             return Reading(state: .hostHelper(.notOnWindows), pluginVersion: nil)
@@ -393,7 +425,7 @@ final class AgentUsageStore {
         do {
             report = try await files.readUsage(
                 timeZone: timeZone, claudeLimits: claudeLimits,
-                codexLimits: codexLimits, agyLimits: agyLimits)
+                codexLimits: codexLimits, agyLimits: agyLimits, force: force)
         } catch {
             // A Host reading over the Helper has no plugin to blame or update.
             guard Self.state(for: error) == .failed(pluginFailureMessage) else { throw error }
@@ -472,13 +504,14 @@ final class AgentUsageStore {
     /// One read, applied unless a newer request or the caller's cancellation
     /// superseded it. false stops the caller's loop.
     private func readOnce(
-        id: UUID, timeZone: String, claudeLimits: Bool, codexLimits: Bool, agyLimits: Bool
+        id: UUID, timeZone: String, claudeLimits: Bool, codexLimits: Bool, agyLimits: Bool,
+        force: Bool = false
     ) async -> Bool {
         readsStarted += 1
         let number = readsStarted
         let reading: Reading
         do {
-            reading = try await read(timeZone, claudeLimits, codexLimits, agyLimits)
+            reading = try await read(timeZone, claudeLimits, codexLimits, agyLimits, force)
         } catch {
             reading = Reading(state: Self.state(for: error), pluginVersion: nil)
         }

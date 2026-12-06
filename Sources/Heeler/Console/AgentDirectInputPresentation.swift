@@ -50,11 +50,11 @@ struct AgentDirectInputPresentation: Equatable, Sendable {
     }
 
     /// The input-mode toggle shows the state the terminal is in: the cursor while typing goes straight to
-    /// the terminal, the bubble while the message box is up. A tap switches to the other.
+    /// the terminal, the textbox while the message box is up. A tap switches to the other.
     static let typingIntoTerminalSymbol = "text.cursor"
     static let typingIntoTerminalLabel = String(localized: "Type into terminal")
     static let typingIntoTerminalHint = String(localized: "Opens the message box. The draft is unchanged.")
-    static let messageBoxSymbol = "text.bubble"
+    static let messageBoxSymbol = "character.textbox"
     static let messageBoxLabel = String(localized: "Message box")
     static let messageBoxHint = String(localized: "Types straight into the terminal with the iOS keyboard.")
 
