@@ -1700,8 +1700,11 @@ private struct AgentDetailNavigationChromeModifier: ViewModifier {
     let onRefreshUsage: (@MainActor () -> Void)?
     let onNextPillMaxXChange: (@MainActor (CGFloat?) -> Void)?
     let hidesTopDetailBar: Bool
+    @Environment(\.isDuoInnerLandscape) private var isDuoInnerLandscape
 
     func body(content: Content) -> some View {
+        let ignoredContainerEdges: Edge.Set =
+            (hidesTopDetailBar && isDuoInnerLandscape) ? [.top, .horizontal] : .top
         let base = content
             .onWindowControlsHeightChange { windowControlsHeight = $0 }
             .background {
@@ -1729,7 +1732,7 @@ private struct AgentDetailNavigationChromeModifier: ViewModifier {
                 surfaceBackground
                     .ignoresSafeArea(.all, edges: surfaceEdges)
             }
-            .ignoresSafeArea(.container, edges: .top)
+            .ignoresSafeArea(.container, edges: ignoredContainerEdges)
             .modifier(OptionalNavigationBarColorScheme(colorScheme: toolbarColorScheme))
             .navigationBarBackButtonHidden(true)
             .interactivePopGestureEnabled(showsBackButton)
@@ -1928,6 +1931,32 @@ extension EnvironmentValues {
     @Entry var usesVerticalToolbar = false
     @Entry var fitsAgentDetailToWindow = false
     @Entry var portraitCoverHeaderFrame: CGRect? = nil
+    /// Whether the Agent detail is on the unfolded Duo inner display in portrait,
+    /// where only the top-right corner holds the status cluster (no Dynamic Island
+    /// across the top).
+    @Entry var isDuoInnerPortrait = false
+    /// Whether the Agent detail is on the unfolded Duo inner display in landscape,
+    /// where iOS 27 otherwise reserves a ~64 pt vertical side rail even when the
+    /// detail controls live in the bottom bar.
+    @Entry var isDuoInnerLandscape = false
+}
+
+/// Computes the top inset for `AgentTerminalView` so compact notched phones and
+/// windowed iPads keep full status/control clearance while Duo Large Portrait
+/// reclaims the ~82 pt dead band above line 1 (matching Chat mode).
+enum AgentTerminalTopInset {
+    static let duoInnerPortraitInset: CGFloat = 4
+
+    static func resolve(
+        statusBarInset: CGFloat,
+        windowControlsHeight: CGFloat,
+        isDuoInnerPortrait: Bool
+    ) -> CGFloat {
+        if isDuoInnerPortrait {
+            return max(windowControlsHeight, duoInnerPortraitInset)
+        }
+        return max(statusBarInset, windowControlsHeight)
+    }
 }
 
 extension UIWindow {
@@ -1938,6 +1967,14 @@ extension UIWindow {
         let size = display.nativeBounds.size
         let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
         return traitCollection.userInterfaceIdiom == .phone && coverPanel
+    }
+
+    /// Whether the window is on the unfolded Duo inner panel (2007 x 2853 native pixels).
+    var isDuoInnerDisplay: Bool {
+        guard let display = windowScene?.screen else { return false }
+        let size = display.nativeBounds.size
+        let innerPanel = min(size.width, size.height) == 2007 && max(size.width, size.height) == 2853
+        return traitCollection.userInterfaceIdiom == .phone && innerPanel
     }
 }
 
@@ -1989,11 +2026,12 @@ private struct OuterDisplayHorizontalToolbar: ViewModifier {
 
 @available(iOS 27.1, *)
 private struct AgentDetailToolbar: ViewModifier {
-    @Environment(\.usesVerticalToolbar) private var verticalToolbar
     @Environment(\.detailBarRow) private var parentBand
     @Environment(\.detailTopChromeInset) private var parentTop
     @State private var mounted = WindowReference()
     @State private var outerDisplay = false
+    @State private var innerPortrait = false
+    @State private var innerLandscape = false
     @State private var portraitHeaderFrame: CGRect?
     @State private var band: NavigationBarBand?
 
@@ -2001,17 +2039,26 @@ private struct AgentDetailToolbar: ViewModifier {
         let nativeBand = outerDisplay ? band ?? parentBand : parentBand
         let nativeInset = outerDisplay ? max(parentTop, nativeBand?.bottom ?? 0) : parentTop
         content
-            .environment(\.usesVerticalToolbar, !outerDisplay && verticalToolbar)
+            // Agent detail controls live in the bottom bar on every display, so
+            // never reserve iOS 27's ~64-76 pt vertical side toolbar rail.
+            .environment(\.usesVerticalToolbar, false)
             .environment(\.fitsAgentDetailToWindow, outerDisplay)
+            .environment(\.isDuoInnerPortrait, innerPortrait)
+            .environment(\.isDuoInnerLandscape, innerLandscape)
             .environment(\.portraitCoverHeaderFrame, portraitHeaderFrame)
             .environment(\.detailBarRow, portraitHeaderFrame == nil ? nativeBand : nil)
             .environment(\.detailTopChromeInset, portraitHeaderFrame.map { AgentDetailHeader.contentClearance(top: $0.minY) } ?? nativeInset)
-            .toolbarVerticalBehavior(outerDisplay ? .disabled : .automatic)
+            .toolbarVerticalBehavior(.disabled)
             .background {
                 WindowReader(onWindow: mounted.attach, onLayout: {
                     guard let window = mounted.window else { return }
                     let outer = window.isDuoOuterDisplay
                     if outerDisplay != outer { outerDisplay = outer }
+                    let inner = window.isDuoInnerDisplay
+                    let isInnerPort = inner && window.bounds.height > window.bounds.width
+                    let isInnerLand = inner && window.bounds.width > window.bounds.height
+                    if innerPortrait != isInnerPort { innerPortrait = isInnerPort }
+                    if innerLandscape != isInnerLand { innerLandscape = isInnerLand }
                     let frame = outer && window.bounds.height > window.bounds.width ? Self.statusBandRow(in: window) : nil
                     if portraitHeaderFrame != frame { portraitHeaderFrame = frame }
                 })
@@ -2044,9 +2091,11 @@ struct AgentDetailViewport<Content: View>: View {
     let window: UIWindow?
     @ViewBuilder let content: () -> Content
     @Environment(\.fitsAgentDetailToWindow) private var fitsWindow
+    @Environment(\.isDuoInnerLandscape) private var isDuoInnerLandscape
     @Environment(\.layoutDirection) private var direction
 
     var body: some View {
+        let ignoredEdges: Edge.Set = fitsWindow ? .all : (isDuoInnerLandscape ? .horizontal : [])
         GeometryReader { proxy in
             let frame = proxy.frame(in: .global)
             let safe = fitsWindow ? window.map { $0.bounds.inset(by: $0.safeAreaInsets) } : nil
@@ -2058,7 +2107,7 @@ struct AgentDetailViewport<Content: View>: View {
                        height: max(0, proxy.size.height - bottom), alignment: .top)
                 .padding(.leading, direction == .leftToRight ? left : right)
         }
-        .ignoresSafeArea(.container, edges: fitsWindow ? .all : [])
+        .ignoresSafeArea(.container, edges: ignoredEdges)
     }
 }
 

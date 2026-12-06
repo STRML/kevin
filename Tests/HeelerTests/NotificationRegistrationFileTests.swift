@@ -425,6 +425,24 @@ struct NotificationRegistrationFileTests {
         #expect(original.normalized(for: host(Data(count: 32), session: "x")) == original)
     }
 
+    @Test func normalizingMigratesRotatedDeviceTokenForOwnKeyKeepingFlagsAndLiveActivity() throws {
+        let original = try rawFile(
+            device(
+                key, session: "cmux", done: true,
+                extra: #","live_activity":{"token":"la1","started_at":"t"}"#),
+            #"{"token":"ffff","key":"zz","env":"production","session":"cmux","notify":{"blocked":true,"done":true}}"#)
+        let rotatedOwner = NotificationRegistrationOwner(
+            deviceToken: "new-rotated-token", key: key, session: "cmux")
+
+        let normalized = original.normalized(for: rotatedOwner)
+
+        #expect(normalized.preferences(for: rotatedOwner) == NotificationTriggerPreferences(blocked: true, done: true))
+        #expect(normalized.liveActivity(for: rotatedOwner)?.token == "la1")
+        #expect(normalized.devices.count == 2)
+        #expect(normalized.devices.contains { $0["token"]?.stringValue == "ffff" })
+        #expect(normalized.normalized(for: rotatedOwner) == normalized)
+    }
+
     @Test func registeringTakesTheSlotAndDropsOwnDuplicatesButKeepsOtherSessions() throws {
         let original = try rawFile(
             device(otherKey, session: "work"),

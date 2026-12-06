@@ -1041,4 +1041,10 @@ struct AgentDetailHeaderUsageTests {
         #expect(merged.rows.first?.windows.first?.resetsAt == now.addingTimeInterval(8640))
         #expect(merged.rows.last?.program == "codex")
     }
+
+    @MainActor @Test func duoInnerPortraitReclaimsTopTerminalDeadSpaceWhileKeepingWindowControls() {
+        #expect(AgentTerminalTopInset.resolve(statusBarInset: 59, windowControlsHeight: 0, isDuoInnerPortrait: false) == 59)
+        #expect(AgentTerminalTopInset.resolve(statusBarInset: 82, windowControlsHeight: 0, isDuoInnerPortrait: true) == 4)
+        #expect(AgentTerminalTopInset.resolve(statusBarInset: 82, windowControlsHeight: 38, isDuoInnerPortrait: true) == 38)
+    }
 }

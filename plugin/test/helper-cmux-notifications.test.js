@@ -1087,4 +1087,16 @@ suite("antigravity attention and done notifications", () => {
     await settle();
     assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "idle");
   });
+
+  test("classifies empty-subtitle permission notices from body text", async () => {
+    cmux.addPane("a", { source: "claude" });
+    startHelper();
+    await settle();
+
+    cmux.hook("a", "UserPromptSubmit", 100, "claude");
+    await settle();
+    cmux.notify("a", "", { body: "Claude needs your permission" });
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["blocked"]);
+  });
 });

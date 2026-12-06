@@ -206,14 +206,15 @@ struct ChatBackgroundWork: Equatable, Sendable {
 }
 
 /// What the strip over the Composer keeps of the Background Work Chat lists: a
-/// row the user swiped away stays away for that task's id, and a finished row
-/// leaves by itself a few seconds after the strip first saw it finished. It
-/// changes only what the strip shows. The sheet lists everything, and nothing
-/// here stops work on the Host. A failure stays until it is swiped, since a
-/// failure that left unseen would say nothing.
+/// row the user swiped away stays away for that task's id, and finished rows
+/// leave by themselves after the strip first saw them end (5s for completed or
+/// stopped work, 60s for failed work). It changes only what the strip shows.
+/// The sheet lists everything, and nothing here stops work on the Host.
 struct ChatBackgroundWorkDismissals: Equatable, Sendable {
-    /// How long a finished row stays in the strip.
+    /// How long a completed or stopped row stays in the strip.
     static let finishedLinger: TimeInterval = 5
+    /// How long a failed row stays in the strip before retiring automatically.
+    static let failedLinger: TimeInterval = 60
 
     private(set) var dismissed: Set<String> = []
     /// When the strip first saw each finished row finished, by id, on this
@@ -259,11 +260,13 @@ struct ChatBackgroundWorkDismissals: Equatable, Sendable {
         return expiry <= now
     }
 
-    /// Only a finished row without a failure has one.
+    /// Completed and stopped rows retire after `finishedLinger`; failed rows
+    /// retire automatically after `failedLinger`. Running work never expires.
     private func expiry(of row: ChatBackgroundWork.Row) -> Date? {
         switch row.item.state {
-        case .running, .failed: nil
+        case .running: nil
         case .completed, .stopped: finishedSeen[row.id].map { $0.addingTimeInterval(Self.finishedLinger) }
+        case .failed: finishedSeen[row.id].map { $0.addingTimeInterval(Self.failedLinger) }
         }
     }
 }

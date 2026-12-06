@@ -53,9 +53,20 @@ function hookActivity(payload) {
 
 export const agentKindNamed = (name) => AGENT_KINDS.get(name) ?? null;
 
-export function noticeClass(subtitle) {
+const BODY_NOTICE_PATTERNS = [
+  [/\b(?:needs? your permission|permission required|requires? permission|approval required|needs? approval|approve )\b/i, "permission"],
+  [/\b(?:needs? your input|waiting for input|needs? input)\b/i, "waiting"],
+  [/\b(?:has a question|asking a question)\b/i, "question"],
+];
+
+export function noticeClass(subtitle, body = null) {
   const text = typeof subtitle === "string" ? subtitle.trim().toLowerCase() : "";
-  return NOTICE_WORDS.find(([word]) => text.startsWith(word))?.[1] ?? null;
+  const fromSubtitle = NOTICE_WORDS.find(([word]) => text.startsWith(word))?.[1] ?? null;
+  if (fromSubtitle !== null || typeof body !== "string" || body.trim() === "") return fromSubtitle;
+  const trimmedBody = body.trim();
+  const bodyPrefix = NOTICE_WORDS.find(([word]) => trimmedBody.toLowerCase().startsWith(word))?.[1] ?? null;
+  if (bodyPrefix !== null) return bodyPrefix;
+  return BODY_NOTICE_PATTERNS.find(([pattern]) => pattern.test(trimmedBody))?.[1] ?? null;
 }
 
 const instant = (value) => {
@@ -183,7 +194,7 @@ export function noticesBySurface(notifications) {
     if (surface === null || createdAt === null || typeof entry.id !== "string") continue;
     const notice = {
       id: entry.id,
-      class: noticeClass(entry.subtitle),
+      class: noticeClass(entry.subtitle, entry.body),
       subtitle: typeof entry.subtitle === "string" ? entry.subtitle : null,
       createdAt,
       read: entry.is_read === true,

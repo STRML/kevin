@@ -352,13 +352,22 @@ struct ChatBackgroundWorkDismissalsTests {
         #expect(Self.ids(dismissals.visible(done, at: opened.addingTimeInterval(6))).isEmpty)
     }
 
-    @Test func runningWorkAndAFailureNeverLeaveByThemselves() {
+    @Test func runningWorkNeverLeavesAndFailuresAutoRetireAfterSixtySeconds() {
         var dismissals = ChatBackgroundWorkDismissals()
         let mixed = Self.work([Self.row("run"), Self.row("broke", .failed), Self.row("done", .completed)])
         dismissals.note(mixed, at: Self.start)
 
+        // Completed retires at 5s; failed stays through 59s and retires at 60s; running never retires.
+        #expect(Self.ids(dismissals.visible(mixed, at: Self.start.addingTimeInterval(5))) == ["run", "broke"])
+        #expect(Self.ids(dismissals.visible(mixed, at: Self.start.addingTimeInterval(59.9))) == ["run", "broke"])
+        #expect(Self.ids(dismissals.visible(mixed, at: Self.start.addingTimeInterval(60))) == ["run"])
+        #expect(dismissals.expiries(in: mixed, at: Self.start.addingTimeInterval(1)) == [
+            Self.start.addingTimeInterval(5),
+            Self.start.addingTimeInterval(60),
+        ])
+
         let hour = Self.start.addingTimeInterval(3_600)
-        #expect(Self.ids(dismissals.visible(mixed, at: hour)) == ["run", "broke"])
+        #expect(Self.ids(dismissals.visible(mixed, at: hour)) == ["run"])
     }
 
     @Test func aRowThatRunsAgainStartsItsFiveSecondsOverWhenItFinishesAgain() {
@@ -399,7 +408,7 @@ struct ChatBackgroundWorkDismissalsTests {
         #expect(dismissals.expiries(in: rows, at: Self.start.addingTimeInterval(6)) == [Self.start.addingTimeInterval(7)])
     }
 
-    @Test func theCountLineOpensTheSheetWhenTheRowsLeaveOutTasks() {
+    @Test func theCountLineAlwaysAllowsFoldingWhenNotCondensed() {
         func role(
             condensed: Bool = false, foldable: Bool = true, folded: Bool = false, overflow: Int = 0
         ) -> ChatBackgroundWorkSummaryRole? {
@@ -407,22 +416,21 @@ struct ChatBackgroundWorkDismissalsTests {
                 isCondensed: condensed, isFoldable: foldable, isFolded: folded, overflow: overflow)
         }
 
-        // Unfolded with every task listed, the line folds them.
+        // Unfolded rows can always be minimized, even when overflow > 0 (sheet is opened via the +N pill).
         #expect(role() == .folds)
-        // With more tasks than rows, there is no "+N more" row: the line opens the sheet, over the rows.
-        #expect(role(overflow: 2) == .opensSheetOverRows)
+        #expect(role(overflow: 2) == .folds)
         #expect(role(folded: true, overflow: 2) == .unfolds)
+        #expect(role(folded: true, overflow: 0) == .unfolds)
         #expect(role(condensed: true, overflow: 2) == .opensSheet)
         #expect(role(condensed: true) == .opensSheet)
         #expect(role(foldable: false) == nil)
         #expect(role(foldable: false, overflow: 0) == nil)
-        #expect(ChatBackgroundWorkSummaryRole.opensSheetOverRows.showsRows)
         #expect(ChatBackgroundWorkSummaryRole.folds.showsRows)
         #expect(!ChatBackgroundWorkSummaryRole.unfolds.showsRows)
         #expect(!ChatBackgroundWorkSummaryRole.opensSheet.showsRows)
         #expect(ChatBackgroundWorkSummaryRole.opensSheet.opensSheet)
-        #expect(ChatBackgroundWorkSummaryRole.opensSheetOverRows.opensSheet)
         #expect(!ChatBackgroundWorkSummaryRole.folds.opensSheet)
+        #expect(!ChatBackgroundWorkSummaryRole.unfolds.opensSheet)
     }
 
     @Test func theCountLineStandsForOneTaskOnlyWhenOneRowIsShown() {

@@ -319,6 +319,7 @@ struct AgentTerminalView: View {
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
+    @Environment(\.isDuoInnerPortrait) private var isDuoInnerPortrait
     @State private var nextPillMaxX: CGFloat? = nil
     @Environment(\.noteUserTyping) private var noteUserTyping
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
@@ -1236,7 +1237,10 @@ struct AgentTerminalView: View {
     }
 
     private var terminalTopInset: CGFloat {
-        max(statusBarInset, windowControlsHeight)
+        AgentTerminalTopInset.resolve(
+            statusBarInset: statusBarInset,
+            windowControlsHeight: windowControlsHeight,
+            isDuoInnerPortrait: isDuoInnerPortrait)
     }
 
     private var bottomBarModel: AgentBottomControlBarModel {

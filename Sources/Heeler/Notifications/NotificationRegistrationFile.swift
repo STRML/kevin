@@ -188,21 +188,34 @@ struct NotificationRegistrationFile: Sendable, Equatable {
             devices: devices.filter { $0["key"]?.stringValue != encoded })
     }
 
-    /// Moves the Host's own entry to the session the Host targets now. An
-    /// entry from an older app (no `session`) or from before a session edit
-    /// is rewritten in place, keeping `live_activity` and unknown fields —
-    /// unless another Host already holds this device's slot in that
-    /// session, in which case the stale own entry is dropped and the Host
-    /// reads as unregistered. Duplicate own entries collapse to one. A nil
+    /// Moves the Host's own entry to the current APNs device token and the
+    /// session the Host targets now. An entry carrying this Host's Notification
+    /// Key under an older APNs token (after iOS token rotation) or an older
+    /// session is rewritten in place, keeping `notify`, `live_activity`, and
+    /// unknown fields, unless another Host already holds this device's slot in
+    /// that session (in which case the stale own entry is dropped and the Host
+    /// reads as unregistered). Duplicate own entries collapse to one. A nil
     /// session or a missing own entry changes nothing.
     func normalized(for owner: NotificationRegistrationOwner) -> NotificationRegistrationFile {
-        guard let session = owner.session, let own = ownIndex(of: owner) else { return self }
+        guard let session = owner.session else { return self }
+        let encodedKey = owner.key.base64URLEncodedString()
+        let keyMatches: (JSONValue) -> Bool = { $0["key"]?.stringValue == encodedKey }
+        let own = ownIndex(of: owner) ?? {
+            let byKey = devices.indices.filter { keyMatches(devices[$0]) }
+            return byKey.first(where: { devices[$0]["session"]?.stringValue == session }) ?? byKey.first
+        }()
+        guard let own else { return self }
         var updated = devices.indices
-            .filter { $0 == own || !owner.owns(devices[$0]) }
+            .filter { $0 == own || !keyMatches(devices[$0]) }
             .map { devices[$0] }
-        guard let index = updated.firstIndex(where: owner.owns),
-            updated[index]["session"]?.stringValue != session
-        else { return NotificationRegistrationFile(devices: updated) }
+        guard let index = updated.firstIndex(where: keyMatches) else {
+            return NotificationRegistrationFile(devices: updated)
+        }
+        let tokenChanged = updated[index]["token"]?.stringValue != owner.deviceToken
+        let sessionChanged = updated[index]["session"]?.stringValue != session
+        guard tokenChanged || sessionChanged else {
+            return NotificationRegistrationFile(devices: updated)
+        }
         let slotTaken = updated.indices.contains { other in
             other != index
                 && updated[other]["token"]?.stringValue == owner.deviceToken
@@ -211,7 +224,12 @@ struct NotificationRegistrationFile: Sendable, Equatable {
         if slotTaken {
             updated.remove(at: index)
         } else {
-            updated[index].setKey("session", to: .string(session))
+            if tokenChanged {
+                updated[index].setKey("token", to: .string(owner.deviceToken))
+            }
+            if sessionChanged {
+                updated[index].setKey("session", to: .string(session))
+            }
         }
         return NotificationRegistrationFile(devices: updated)
     }

@@ -38,8 +38,8 @@ struct ChatBackgroundWorkStrip: View {
         !work.rows.isEmpty && (showsFinishedWork || work.hasUnfinished)
     }
 
-    /// A lone row has no line to fold into.
-    private var isFoldable: Bool { showsWork && work.rows.count > 1 }
+    /// Every non-empty strip can be minimized down to its one-line summary bar.
+    private var isFoldable: Bool { showsWork }
 
     var body: some View {
         if swarm != nil || showsWork {
@@ -89,14 +89,30 @@ struct ChatBackgroundWorkStrip: View {
         let isLed = swarm != nil
         let role = ChatBackgroundWorkSummaryRole.resolve(
             isCondensed: isCondensed, isFoldable: isFoldable, isFolded: isFolded, overflow: presentation.overflow)
+        let dismissVisible: (() -> Void)? =
+            if let sole = presentation.soleRowID {
+                { dismiss(sole) }
+            } else if !presentation.rows.isEmpty {
+                {
+                    for row in presentation.rows {
+                        dismiss(row.id)
+                    }
+                }
+            } else {
+                nil
+            }
         return VStack(spacing: 0) {
             if let role, let summary = presentation.summary {
-                ChatBackgroundWorkSummaryLine(summary: summary, role: role, isLed: isLed) {
-                    if role.opensSheet { open(nil) } else { toggleFold() }
-                }
-                // One task alone, in the line that stands for the rows, is
-                // still that task: it can be swiped away as its row can.
-                .dismissing(presentation.soleRowID.map { id -> () -> Void in { dismiss(id) } })
+                ChatBackgroundWorkSummaryLine(
+                    summary: summary,
+                    role: role,
+                    isLed: isLed,
+                    overflowCount: presentation.overflow,
+                    openSheet: presentation.overflow > 0 && !role.opensSheet ? { open(nil) } : nil,
+                    action: {
+                        if role.opensSheet { open(nil) } else { toggleFold() }
+                    },
+                    onDismiss: dismissVisible)
             }
             if role?.showsRows ?? true {
                 ChatBackgroundWorkRows(
@@ -110,22 +126,20 @@ struct ChatBackgroundWorkStrip: View {
 
 /// What the strip's count line does, from the state of the strip.
 enum ChatBackgroundWorkSummaryRole: Equatable {
-    /// Over the rows, which it folds.
+    /// Over the rows, which it minimizes into a single bar.
     case folds
-    /// In the rows' place by the user's choice, which it undoes.
+    /// In the rows' place by the user's choice, which it expands back.
     case unfolds
     /// In the rows' place while the Composer is open or a Blocked card stands
     /// in its place.
     case opensSheet
-    /// Over rows that leave out some tasks: with no "+N more" row to say so,
-    /// the line opens the sheet, which lists them all.
+    /// Legacy alias retained for callers that treat overflow as sheet-opening.
     case opensSheetOverRows
 
     static func resolve(isCondensed: Bool, isFoldable: Bool, isFolded: Bool, overflow: Int) -> Self? {
         if isCondensed { return .opensSheet }
         guard isFoldable else { return nil }
-        if isFolded { return .unfolds }
-        return overflow > 0 ? .opensSheetOverRows : .folds
+        return isFolded ? .unfolds : .folds
     }
 
     /// Whether the rows stand under the line.
@@ -150,7 +164,9 @@ enum ChatBackgroundWorkStyle {
     static let foldedDefaultsKey = "chat.background-work-folded"
     static let hint = String(localized: "Shows all background work.")
     /// How far a swipe has to go, in points, to take a row off the strip.
-    static let swipeThreshold: CGFloat = 72
+    static let swipeThreshold: CGFloat = 56
+    /// Predicted flick distance that also commits a quick swipe.
+    static let swipeFlickThreshold: CGFloat = 120
     /// How far a strip row stands in from the strip's edge.
     static let rowInset: CGFloat = 14
     /// Between a row's glyph and its text.
@@ -225,18 +241,20 @@ private struct ChatBackgroundWorkRows: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(presentation.stripRows.enumerated()), id: \.element.id) { index, row in
                 MainActorContent {
-                    Button { open(row.id) } label: {
+                    ChatSwipeableStripRow(
+                        onTap: { open(row.id) },
+                        onDismiss: { dismiss(row.id) }
+                    ) {
                         ChatBackgroundWorkRowLabel(row: row, glyphColumn: glyphColumn)
                             .modifier(ChatStripRow(glyphColumn: glyphColumn, isDivided: isLed || index > 0))
                     }
-                    .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityHint(ChatBackgroundWorkStyle.hint)
                     .accessibilityAddTraits(row.status == .running ? [.isButton, .updatesFrequently] : .isButton)
+                    .accessibilityAction(.default) { open(row.id) }
                     .accessibilityIdentifier("chat.background-work.\(row.id)")
-                    .modifier(ChatStripSwipeToDismiss { dismiss(row.id) })
                 }
                 .transition(.opacity)
             }
@@ -248,51 +266,84 @@ private struct ChatBackgroundWorkRows: View {
     }
 }
 
-extension View {
-    /// A swipe, and VoiceOver's Dismiss, run `action`; nothing when it is nil.
-    @ViewBuilder
-    fileprivate func dismissing(_ action: (() -> Void)?) -> some View {
-        if let action {
-            modifier(ChatStripSwipeToDismiss(dismiss: action))
-        } else {
-            self
-        }
-    }
-}
-
-/// A swipe either way takes a strip row away, and so does the row's Dismiss
-/// action for VoiceOver. The tap that opens the row's sheet still works; a
-/// swipe that stops short springs back.
-private struct ChatStripSwipeToDismiss: ViewModifier {
-    let dismiss: () -> Void
+/// A strip row that supports both tap and reliable horizontal swipe-to-dismiss
+/// without fighting a `Button` tap recognizer or firing a tap on release.
+private struct ChatSwipeableStripRow<Content: View>: View {
+    let onTap: () -> Void
+    let onDismiss: (() -> Void)?
+    @ViewBuilder let content: () -> Content
 
     @State private var offset: CGFloat = 0
+    @State private var isHorizontalDrag = false
 
-    func body(content: Content) -> some View {
-        content
-            .offset(x: offset)
-            .opacity(1 - min(abs(offset) / 240, 0.5))
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 16)
-                    .onChanged { value in
-                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                        offset = value.translation.width
+    var body: some View {
+        ZStack {
+            if onDismiss != nil, abs(offset) > 8 {
+                HStack {
+                    if offset > 0 {
+                        dismissCue
+                            .padding(.leading, ChatBackgroundWorkStyle.rowInset)
+                        Spacer()
+                    } else {
+                        Spacer()
+                        dismissCue
+                            .padding(.trailing, ChatBackgroundWorkStyle.rowInset)
                     }
-                    .onEnded { value in
-                        let travelled = value.translation.width
-                        guard abs(travelled) >= ChatBackgroundWorkStyle.swipeThreshold,
-                            abs(travelled) > abs(value.translation.height)
-                        else {
-                            withAnimation(.snappy) { offset = 0 }
-                            return
-                        }
-                        withAnimation(.snappy) {
-                            offset = travelled > 0 ? 320 : -320
-                            dismiss()
-                        }
+                }
+                .opacity(min(1, abs(offset) / ChatBackgroundWorkStyle.swipeThreshold))
+            }
+            content()
+                .offset(x: offset)
+                .opacity(1 - min(abs(offset) / 240, 0.5))
+                .contentShape(.rect)
+                .onTapGesture {
+                    guard !isHorizontalDrag, abs(offset) < 2 else { return }
+                    onTap()
+                }
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    guard onDismiss != nil else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if !isHorizontalDrag {
+                        guard abs(dx) > abs(dy) * 1.15 else { return }
+                        isHorizontalDrag = true
                     }
-            )
-            .accessibilityAction(named: Text("Dismiss")) { dismiss() }
+                    offset = dx
+                }
+                .onEnded { value in
+                    guard onDismiss != nil else { return }
+                    let wasHorizontal = isHorizontalDrag
+                    isHorizontalDrag = false
+                    let travelled = value.translation.width
+                    let predicted = value.predictedEndTranslation.width
+                    let shouldDismiss = wasHorizontal && (
+                        abs(travelled) >= ChatBackgroundWorkStyle.swipeThreshold
+                            || abs(predicted) >= ChatBackgroundWorkStyle.swipeFlickThreshold
+                    )
+                    guard shouldDismiss else {
+                        withAnimation(.snappy) { offset = 0 }
+                        return
+                    }
+                    withAnimation(.snappy) {
+                        offset = (travelled == 0 ? predicted : travelled) > 0 ? 320 : -320
+                        onDismiss?()
+                    }
+                },
+            including: onDismiss == nil ? .subviews : .all
+        )
+        .accessibilityAction(named: Text("Dismiss")) {
+            onDismiss?()
+        }
+    }
+
+    private var dismissCue: some View {
+        Image(systemName: "xmark.circle.fill")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color(uiColor: .secondaryLabel))
+            .accessibilityHidden(true)
     }
 }
 
@@ -390,13 +441,16 @@ private struct ChatBackgroundWorkSummaryLine: View {
     let role: Role
     /// Whether the Swarm's line stands over this one.
     let isLed: Bool
+    var overflowCount: Int = 0
+    var openSheet: (() -> Void)? = nil
     let action: () -> Void
+    var onDismiss: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var glyphColumn = ChatBackgroundWorkStyle.glyphColumn
 
     var body: some View {
-        Button(action: action) {
+        ChatSwipeableStripRow(onTap: action, onDismiss: onDismiss) {
             HStack(spacing: 0) {
                 // The rows under a heading each show their own. It shrinks
                 // into the line's edge as the counts take its place, so
@@ -412,21 +466,38 @@ private struct ChatBackgroundWorkSummaryLine: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                // Down where it unfolds, up where it folds, as every
-                // disclosure here; right where it leaves for the sheet.
+                if let openSheet, overflowCount > 0 {
+                    Button(action: openSheet) {
+                        HStack(spacing: 3) {
+                            Text("+\(overflowCount)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show all background work")
+                    .padding(.leading, 8)
+                }
+                // Down when expanded (minimize), up when minimized (expand),
+                // right when tapping opens the sheet.
                 ChatStripChevron()
-                    .rotationEffect(.degrees(role == .unfolds ? 90 : role == .folds ? -90 : 0))
+                    .rotationEffect(.degrees(role == .folds ? 90 : role == .unfolds ? -90 : 0))
                     .padding(.leading, ChatBackgroundWorkStyle.glyphSpacing)
             }
-            .modifier(ChatStripRow(glyphColumn: glyphColumn, isDivided: isLed, minHeight: role.showsRows ? 36 : 44))
+            .modifier(ChatStripRow(glyphColumn: glyphColumn, isDivided: isLed, minHeight: role.showsRows ? 34 : 38))
         }
-        .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Background work")
         .accessibilityValue(spokenValue)
         .accessibilityHint(role.opensSheet ? ChatBackgroundWorkStyle.hint : "")
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, action)
         .accessibilityIdentifier(role.opensSheet ? "chat.background-work.summary" : "chat.background-work.fold")
     }
 
