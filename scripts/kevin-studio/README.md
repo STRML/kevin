@@ -44,3 +44,6 @@ The UI tests read the accessibility frames from the real app. Inside each simula
 - iOS 27.2 refuses ad hoc signing for device builds. An unsigned archive exported as is loses `aps-environment` and the shared app group, so always run `mac-sign-archive.sh` before export.
 - `mac-sign-archive.sh` signs each bundle from its source file, `Sources/<executable>/<executable>.entitlements`, so a capability a change adds reaches the build. A bundle without that file stops the script. A new key in the entitlements comparison is then expected; a missing key is a failure.
 - A test wait without a deadline hangs the suite and keeps group A borrowed. The watchdog in `studio-test.sh` stops the run after 25 minutes.
+- Run remote `xcodebuild` builds, tests, and archives at `nice -n 20` on the build host so compilation does not perturb other workloads.
+- `cmux` `TerminalSizingEngine.counts()` defers handheld participants under `priority` mode unless `terminal.size_counts.set(counts: True)` is also set for `mobile:<participant>` (and cleared on restore).
+- On iOS 26+, `UIWindow(windowScene:)` pins `window.bounds` to the scene and ignores direct `window.frame` assignments; window-resize and rotation tests must drive `scene.requestGeometryUpdate`.
