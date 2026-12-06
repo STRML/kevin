@@ -213,6 +213,10 @@ enum AgentLayoutTokensEditing {
             String(localized: "Server backend (cmux, core, tui, rex, tmux)")
         case .status:
             String(localized: "Agent Status as text")
+        case .repo:
+            String(localized: "Git repository name")
+        case .folder:
+            String(localized: "Subfolder inside the repository, or working directory")
         case .directory:
             String(localized: "Working directory name")
         case .path:

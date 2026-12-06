@@ -178,7 +178,7 @@ function runAgyUsageCommand(executable, runtime, directory) {
       child.stderr.destroy();
       resolve(result);
     };
-    const timer = setTimeout(() => finish(failed("timeout")), 15_000);
+    const timer = setTimeout(() => finish(failed("timeout")), 25_000);
     child.stdout.on("error", () => finish(failed("requestFailed")));
     child.stderr.on("error", () => finish(failed("requestFailed")));
     child.on("error", error => finish(

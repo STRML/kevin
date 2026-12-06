@@ -40,6 +40,9 @@ protocol CmuxTransport: HostHelperConnection {
     /// Tears down an unresponsive or superseded connection without waiting
     /// for graceful protocol shutdown over a dead link.
     func abandon() async
+
+    /// Proves the live host loop responds within `timeout`.
+    func probe(timeout: Duration) async -> Bool
 }
 
 extension CmuxTransport {
@@ -51,6 +54,10 @@ extension CmuxTransport {
     @discardableResult
     func send(_ command: CmuxCommand) async throws -> CmuxReply {
         try await send(command, generation: nil)
+    }
+
+    func probe(timeout: Duration) async -> Bool {
+        await isConnected
     }
 }
 
@@ -135,6 +142,11 @@ actor CmuxSSHTransport: CmuxTransport {
         // The channel cannot be closed politely over a dead link.
         await connection.abandon()
         await session.stop()
+    }
+
+    func probe(timeout: Duration) async -> Bool {
+        guard !closed else { return false }
+        return await session.probe(timeout: timeout)
     }
 }
 

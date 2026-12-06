@@ -246,6 +246,44 @@ struct AppActivityCoordinatorTests {
         #expect(await events.next() == .activated)
     }
 
+    @Test func dynamicRemainingTimeHoldsConnectionPastDefaultGraceUntilTeardownReserve() async throws {
+        var clock = ContinuousClock.now
+        let granter = FakeBackgroundExecutionGranter()
+        granter.remaining = 25.0
+        let coordinator = AppActivityCoordinator(
+            gracePeriod: .milliseconds(50),
+            granter: granter,
+            now: { clock },
+            backgroundPollInterval: .milliseconds(15))
+
+        coordinator.didEnterBackground()
+        try await Task.sleep(for: .milliseconds(120))
+        // Still plenty of OS background budget (> 6s reserve), so stay active past 50ms gracePeriod.
+        #expect(coordinator.phase == .active)
+        #expect(granter.liveTokenCount == 1)
+
+        // Advance clock past gracePeriod while background ticks kept running, then return:
+        // process was not frozen and never suspended.
+        clock = clock.advanced(by: .milliseconds(20))
+        coordinator.didBecomeActive()
+        #expect(coordinator.phase == .active)
+        #expect(!coordinator.lastAbsenceMayHaveSuspended)
+
+        // Now background again and drop OS budget below teardown reserve -> clean suspend.
+        granter.remaining = 20.0
+        coordinator.didEnterBackground()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(coordinator.phase == .active)
+
+        granter.remaining = AppActivityCoordinator.backgroundTeardownReserve
+        try await waitUntil("dropping into teardown reserve should suspend") {
+            coordinator.phase == .suspended
+        }
+        #expect(granter.liveTokenCount == 1)
+        coordinator.didFinishSuspending()
+        #expect(granter.liveTokenCount == 0)
+    }
+
     /// Polls until `condition` holds, yielding so the coordinator's grace
     /// task progresses.
     private func waitUntil(
@@ -264,6 +302,7 @@ struct AppActivityCoordinatorTests {
 @MainActor
 private final class FakeBackgroundExecutionGranter: BackgroundExecutionGranting {
     var grantsTime = true
+    var remaining: TimeInterval? = nil
     private(set) var beginCount = 0
     private var live: [BackgroundExecutionToken: @MainActor @Sendable () -> Void] = [:]
     private var nextRawValue = 1
@@ -283,6 +322,10 @@ private final class FakeBackgroundExecutionGranter: BackgroundExecutionGranting 
 
     func end(_ token: BackgroundExecutionToken) {
         live[token] = nil
+    }
+
+    func remainingTime() -> TimeInterval? {
+        remaining
     }
 
     /// Stands in for the system reclaiming its background time.

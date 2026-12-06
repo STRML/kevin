@@ -15,7 +15,7 @@ const sameAccounts = (before, now) => Array.isArray(before) && before.length ===
  * Start one detached worker unless another holds the lock; true while one runs.
  * Throws when no worker can start (an unwritable cache, a full disk).
  */
-function startWorker(runtime, directory, claudeLimits, codexLimits, agyLimits, worker) {
+function startWorker(runtime, directory, claudeLimits, codexLimits, agyLimits, worker, force = false) {
   const lock = reserveWorker(directory);
   if (!lock) return Boolean(activeLock(directory));
   try {
@@ -27,6 +27,7 @@ function startWorker(runtime, directory, claudeLimits, codexLimits, agyLimits, w
       ...(claudeLimits ? ["--claude-limits"] : []),
       ...(!codexLimits ? ["--no-codex-limits"] : []),
       ...(!agyLimits ? ["--no-agy-limits"] : []),
+      ...(force ? ["--force"] : []),
     ], {
       detached: true, stdio: "ignore", env: {
         ...Object.fromEntries(Object.entries(runtime.env).filter(([, value]) => typeof value === "string")),
@@ -53,7 +54,7 @@ function startWorker(runtime, directory, claudeLimits, codexLimits, agyLimits, w
  * `accountDirectory` the Account file, and `worker` says how to start the
  * worker: its `path`, the `args` naming those directories, and any added `env`.
  */
-export function usageReport({ timeZone, claudeLimits, codexLimits = true, agyLimits = true, runtimeDirectory, accountDirectory, worker }) {
+export function usageReport({ timeZone, claudeLimits, codexLimits = true, agyLimits = true, force = false, runtimeDirectory, accountDirectory, worker }) {
   if (!timeZone || !/^[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)*$/.test(timeZone)) {
     throw new Error("invalid time zone");
   }
@@ -82,12 +83,12 @@ export function usageReport({ timeZone, claudeLimits, codexLimits = true, agyLim
     refreshing = Boolean(activeLock(directory));
     // Claude Code's next read is the earliest over the Accounts the last run
     // counted; an Account added since then makes the snapshot stale.
-    if (!refreshing && !failures.paused && (stale
+    if (!refreshing && (force || (!failures.paused && (stale
         || snapshot.limitsVersion !== 1
         || (codexLimits && (!snapshot.nextLimitsAt || Date.now() >= snapshot.nextLimitsAt))
         || (claudeLimits && (!snapshot.nextClaudeLimitsAt || Date.now() >= snapshot.nextClaudeLimitsAt))
-        || (agyLimits && (!snapshot.nextAgyLimitsAt || Date.now() >= snapshot.nextAgyLimitsAt)))) {
-      refreshing = startWorker(runtime, directory, claudeLimits, codexLimits, agyLimits, worker);
+        || (agyLimits && (!snapshot.nextAgyLimitsAt || Date.now() >= snapshot.nextAgyLimitsAt)))))) {
+      refreshing = startWorker(runtime, directory, claudeLimits, codexLimits, agyLimits, worker, force);
     }
   } catch {
     // The cache cannot be written (read-only, a full disk), so no worker runs.

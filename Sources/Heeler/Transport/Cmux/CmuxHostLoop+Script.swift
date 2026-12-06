@@ -2032,6 +2032,9 @@ class Loop:
         except (ValueError, AttributeError):
             return
         if identifier is None:
+            if name == "ping":
+                self.alive_at = time.monotonic() + self.timing["heartbeat"]
+                self.emit("alive", now=host_now())
             return
         try:
             self.admit(command)

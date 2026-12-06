@@ -1303,4 +1303,24 @@ final class SteppedClock: Sendable {
         _ = try await started.next()
         #expect(ledger.attachments.isEmpty)
     }
+
+    @Test func probeSendsImmediatePingAndDetectsLiveOrSilentLinks() async throws {
+        let started = try await start(pingInterval: .seconds(60))
+        try await connect(started)
+
+        // Live link: probe writes a ping and resolves true as soon as alive arrives.
+        let session = started.session
+        let probing = Task { await session.probe(timeout: .seconds(2)) }
+        try await eventually("probe writes a ping") { await started.channel.pings() >= 1 }
+        await started.channel.emit(#"{"t":"alive","now":505}"#)
+        #expect(await probing.value == true)
+
+        // Silent link: probe expires false at the requested timeout without hanging for silenceLimit.
+        let silent = await session.probe(timeout: .milliseconds(40))
+        #expect(silent == false)
+
+        // Closed link: probe returns false immediately.
+        await session.stop()
+        #expect(await session.probe(timeout: .seconds(2)) == false)
+    }
 }

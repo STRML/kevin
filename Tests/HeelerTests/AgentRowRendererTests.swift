@@ -258,4 +258,76 @@ struct AgentRowRendererTests {
                                            .init(.terminalTitle), .init(.terminalTitleStripped), .init(.agent)]])
         #expect(AgentRowRenderer.render(layout: layout, agent: row).map { $0.map(\.text).joined() } == ["codex"])
     }
+
+    @Test func repoAndFolderRenderGitRepoSubfolderWorktreesAndNonGitFallback() {
+        func makeAgent(
+            repo: String?,
+            repoRoot: String = "/work/demo-repo",
+            checkoutPath: String? = nil,
+            cwd: String
+        ) -> ConsoleAgent {
+            let checkout = repo.map {
+                RepositoryCheckout(
+                    repoKey: "\(repoRoot)/.git",
+                    repoName: $0,
+                    repoRoot: repoRoot,
+                    checkoutPath: checkoutPath ?? repoRoot,
+                    isLinkedWorktree: checkoutPath != nil)
+            }
+            return ConsoleAgent(
+                hostID: UUID(),
+                hostName: "MacBook",
+                agent: Agent(
+                    terminalID: "term_repo", kind: "claude", title: "Repo", status: .working,
+                    workspaceID: "w1", tabID: "t1", paneID: "p1", cwd: cwd, revision: 1),
+                workspaceLabel: "Backend",
+                repositoryCheckout: checkout)
+        }
+
+        let layout = AgentRowLayout(rows: [[.init(.repo), .init(.folder)]])
+        // Subdir inside main checkout
+        #expect(
+            AgentRowRenderer.render(
+                layout: layout,
+                agent: makeAgent(repo: "demo-repo", cwd: "/work/demo-repo/Sources/Server")
+            ).map { $0.map(\.text).joined() } == ["demo-repo · Server"])
+        // Repo root omits redundant folder
+        #expect(
+            AgentRowRenderer.render(
+                layout: layout,
+                agent: makeAgent(repo: "demo-repo", cwd: "/work/demo-repo")
+            ).map { $0.map(\.text).joined() } == ["demo-repo"])
+        // Linked worktree root omits folder instead of falling through to repoRoot
+        #expect(
+            AgentRowRenderer.render(
+                layout: layout,
+                agent: makeAgent(
+                    repo: "Heeler",
+                    repoRoot: "/work/Heeler",
+                    checkoutPath: "/work/Heeler/.claude/worktrees/b78",
+                    cwd: "/work/Heeler/.claude/worktrees/b78")
+            ).map { $0.map(\.text).joined() } == ["Heeler"])
+        // Linked worktree subdir renders relative subfolder
+        #expect(
+            AgentRowRenderer.render(
+                layout: layout,
+                agent: makeAgent(
+                    repo: "Heeler",
+                    repoRoot: "/work/Heeler",
+                    checkoutPath: "/work/Heeler/.claude/worktrees/b78",
+                    cwd: "/work/Heeler/.claude/worktrees/b78/Packages/HeelerSSH")
+            ).map { $0.map(\.text).joined() } == ["Heeler · HeelerSSH"])
+        // Non-git directory renders leaf folder
+        #expect(
+            AgentRowRenderer.render(
+                layout: layout,
+                agent: makeAgent(repo: nil, cwd: "/work/scratch/drafts")
+            ).map { $0.map(\.text).joined() } == ["drafts"])
+        // Root and home omit folder
+        #expect(
+            AgentRowRenderer.render(
+                layout: layout,
+                agent: makeAgent(repo: nil, cwd: "/")
+            ).isEmpty)
+    }
 }

@@ -77,6 +77,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private let onChange: @MainActor @Sendable () -> Void
     private let onActivityChange: @MainActor @Sendable () -> Void
     private var run: Task<Void, Never>?
+    private var revalidationTask: Task<Void, Never>?
     private var activation = UUID()
     private var ended = false
     private(set) var transport: (any CmuxTransport)?
@@ -199,6 +200,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     /// How long a view's retry waits for the Host to list its terminals again.
     private static let inventoryWait = Duration.seconds(60)
+    /// How long a foreground or path-change liveness probe waits before redialing.
+    static let defaultRevalidationProbeTimeout = Duration.milliseconds(1500)
+    let revalidationProbeTimeout: Duration
 
     private var reattaches: [String: [ContinuousClock.Instant]] = [:]
     /// When the Host last sent anything: a screen, a list, or the line it sends every five seconds.
@@ -213,10 +217,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private var paneInputs: [String: CmuxPaneInput] = [:]
 
     init(host: Host, connect: @escaping Connect, chatDeadline: Duration = .seconds(10),
+         revalidationProbeTimeout: Duration = CmuxConsoleProjection.defaultRevalidationProbeTimeout,
          onActivityChange: @escaping @MainActor @Sendable () -> Void = {},
          onChange: @escaping @MainActor @Sendable () -> Void) {
         self.host = host
         self.chatDeadline = chatDeadline
+        self.revalidationProbeTimeout = revalidationProbeTimeout
         self.connect = connect
         self.onChange = onChange
         self.onActivityChange = onActivityChange
@@ -517,20 +523,71 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     func resume() async { start(isActive: true) }
-    /// A dial on its way is left to finish; foregrounding asks right after resuming.
+    /// A dial on its way is left to finish; foregrounding probes live links
+    /// non-blockingly and immediately redials failed or reconnecting hosts.
     func revalidate() async {
         switch status {
-        case .failed, .reconnecting: await retry()
-        default: break
+        case .failed, .reconnecting:
+            abandonAndRetry()
+        case .connected:
+            startRevalidation(timeout: revalidationProbeTimeout)
+        default:
+            break
         }
     }
+
+    func handleNetworkPathChange() async {
+        switch status {
+        case .connected:
+            startRevalidation(timeout: revalidationProbeTimeout)
+        case .connecting, .reconnecting, .failed:
+            abandonAndRetry()
+        default:
+            break
+        }
+    }
+
+    private func startRevalidation(timeout: Duration) {
+        guard let link = transport, status == .connected else { return }
+        let token = activation
+        revalidationTask?.cancel()
+        revalidationTask = Task { [weak self] in
+            let alive = await link.probe(timeout: timeout)
+            guard !Task.isCancelled, let self else { return }
+            guard self.activation == token, self.status == .connected else { return }
+            if !alive {
+                self.abandonAndRetry()
+            }
+        }
+    }
+
     func suspend() async { await stop(.suspended) }
     func cancelConnecting() async { await stop(.suspended) }
-    func retry() async { await stop(.suspended); start(isActive: true) }
+    func retry() async { abandonAndRetry() }
+
+    private func abandonAndRetry() {
+        let old = transport
+        activation = UUID()
+        revalidationTask?.cancel()
+        revalidationTask = nil
+        run?.cancel()
+        run = nil
+        transport = nil
+        invalidate(CmuxFailure.notConnected)
+        standingFailure = nil
+        status = .suspended
+        onChange()
+        if let old {
+            Task { await old.abandon() }
+        }
+        start(isActive: true)
+    }
 
     private func stop(_ state: EventsSessionStatus) async {
         let old = transport
         activation = UUID()
+        revalidationTask?.cancel()
+        revalidationTask = nil
         run?.cancel()
         run = nil
         transport = nil
@@ -546,6 +603,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         // Mark the projection retired before another main-actor call can type.
         let old = transport
         activation = UUID()
+        revalidationTask?.cancel()
+        revalidationTask = nil
         run?.cancel()
         run = nil
         transport = nil

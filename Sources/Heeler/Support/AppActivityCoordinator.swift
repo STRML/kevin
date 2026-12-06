@@ -55,6 +55,14 @@ protocol BackgroundExecutionGranting: AnyObject {
     ) -> BackgroundExecutionToken?
 
     func end(_ token: BackgroundExecutionToken)
+
+    /// Remaining background execution time reported by the OS, if available.
+    /// Returning `nil` falls back to the fixed `gracePeriod` (used by unit tests).
+    func remainingTime() -> TimeInterval?
+}
+
+extension BackgroundExecutionGranting {
+    func remainingTime() -> TimeInterval? { nil }
 }
 
 @MainActor
@@ -78,6 +86,10 @@ final class UIKitBackgroundExecutionGranter: BackgroundExecutionGranting {
         UIApplication.shared.endBackgroundTask(
             UIBackgroundTaskIdentifier(rawValue: token.rawValue))
     }
+
+    func remainingTime() -> TimeInterval? {
+        UIApplication.shared.backgroundTimeRemaining
+    }
 }
 
 /// Turns scene-phase edges into `AppActivityPhase`, holding a background
@@ -98,6 +110,11 @@ final class AppActivityCoordinator {
     /// it 5 to 6: on a weak network the SSH and overlay teardown overran
     /// that, and the process froze mid-close (#474).
     static let defaultGracePeriod: Duration = .seconds(15)
+    /// Seconds reserved before UIKit's background-execution deadline so SSH
+    /// and overlay teardown complete cleanly without racing the OS freeze.
+    static let backgroundTeardownReserve: TimeInterval = 6.0
+    /// Poll interval while dynamically riding UIKit's `backgroundTimeRemaining`.
+    static let backgroundPollInterval: Duration = .seconds(2)
 
     private(set) var phase: AppActivityPhase = .active
 
@@ -146,16 +163,20 @@ final class AppActivityCoordinator {
     @ObservationIgnored private var token: BackgroundExecutionToken?
     @ObservationIgnored private var graceTask: Task<Void, Never>?
     @ObservationIgnored private var leftForegroundAt: ContinuousClock.Instant?
+    @ObservationIgnored private var lastBackgroundTickAt: ContinuousClock.Instant?
     @ObservationIgnored private var observedSuspensionDuringAbsence = false
+    @ObservationIgnored private let backgroundPollInterval: Duration
 
     init(
         gracePeriod: Duration = AppActivityCoordinator.defaultGracePeriod,
         granter: any BackgroundExecutionGranting = UIKitBackgroundExecutionGranter(),
-        now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
+        backgroundPollInterval: Duration = AppActivityCoordinator.backgroundPollInterval
     ) {
         self.gracePeriod = gracePeriod
         self.granter = granter
         self.now = now
+        self.backgroundPollInterval = backgroundPollInterval
         (events, eventsContinuation) = AsyncStream.makeStream(
             of: AppActivityEvent.self, bufferingPolicy: .unbounded)
     }
@@ -166,13 +187,17 @@ final class AppActivityCoordinator {
         releaseBackgroundExecution()
         phase = .active
         // Reported before `activationCount`, which is what observers key off.
-        let absenceDuration = leftForegroundAt.map { now() - $0 }
+        let current = now()
+        let absenceDuration = leftForegroundAt.map { current - $0 }
+        let unfrozenReference = lastBackgroundTickAt ?? leftForegroundAt
+        let unfrozenGap = unfrozenReference.map { current - $0 }
         lastAbsenceMayHaveSuspended = observedSuspensionDuringAbsence
-            || absenceDuration.map { $0 >= gracePeriod } == true
+            || unfrozenGap.map { $0 >= gracePeriod } == true
         #if DEBUG
         lastAbsenceDuration = absenceDuration
         #endif
         leftForegroundAt = nil
+        lastBackgroundTickAt = nil
         observedSuspensionDuringAbsence = false
         activationCount &+= 1
         eventsContinuation.yield(.activated)
@@ -181,6 +206,7 @@ final class AppActivityCoordinator {
     func didEnterBackground() {
         guard phase == .active, graceTask == nil else { return }
         leftForegroundAt = now()
+        lastBackgroundTickAt = nil
         token = granter.begin { [weak self] in self?.backgroundTimeDidExpire() }
         guard token != nil else {
             // Without background time the process is about to freeze, so a
@@ -190,13 +216,46 @@ final class AppActivityCoordinator {
         }
         graceTask = Task { [weak self] in
             guard let self else { return }
-            do {
-                try await Task.sleep(for: gracePeriod)
-            } catch {
-                return
+            if let initialRemaining = granter.remainingTime() {
+                await waitForDynamicBackgroundGrace(initialRemaining: initialRemaining)
+            } else {
+                do {
+                    try await Task.sleep(for: gracePeriod)
+                } catch {
+                    return
+                }
             }
             guard !Task.isCancelled else { return }
             suspend()
+        }
+    }
+
+    /// Holds live connections for the full background budget iOS actually
+    /// grants, stopping `backgroundTeardownReserve` seconds before expiration
+    /// so teardown finishes cleanly before freeze.
+    private func waitForDynamicBackgroundGrace(initialRemaining: TimeInterval) async {
+        let start = now()
+        var remaining = initialRemaining
+        while !Task.isCancelled {
+            let tick = now()
+            lastBackgroundTickAt = tick
+            if remaining.isFinite, remaining < 3_600 {
+                let budget = remaining - Self.backgroundTeardownReserve
+                if budget <= 0 { return }
+                let budgetStep = Duration.milliseconds(max(100, Int((budget * 1000).rounded(.down))))
+                let step = min(backgroundPollInterval, budgetStep)
+                do { try await Task.sleep(for: step) } catch { return }
+            } else {
+                // UIKit can briefly report `.greatestFiniteMagnitude` right as
+                // the app enters background (or indefinitely in Simulator).
+                let elapsed = tick - start
+                if elapsed >= gracePeriod { return }
+                let left = gracePeriod - elapsed
+                let step = min(min(backgroundPollInterval, .seconds(1)), max(.milliseconds(100), left))
+                do { try await Task.sleep(for: step) } catch { return }
+            }
+            guard !Task.isCancelled, let next = granter.remainingTime() else { return }
+            remaining = next
         }
     }
 

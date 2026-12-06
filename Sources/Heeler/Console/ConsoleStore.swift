@@ -812,8 +812,10 @@ final class ConsoleStore {
             isActive = true
             for store in chatStores.values { store.resume() }
             let projections = Array(self.projections.values)
-            for projection in projections {
-                await projection.resume()
+            await withTaskGroup(of: Void.self) { group in
+                for projection in projections {
+                    group.addTask { await projection.resume() }
+                }
             }
             agyTitles.bumpRefreshEpoch()
             reconcileAgyAnnotationTitles()

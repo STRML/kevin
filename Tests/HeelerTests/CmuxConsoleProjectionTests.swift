@@ -350,8 +350,19 @@ actor RecordingCmuxTransport: CmuxTransport {
     static func held(_ surface: String) -> CmuxAttachment {
         CmuxAttachment(surfaceID: surface, id: "held")
     }
+    private var probeOutcome = true
+    private(set) var probeCount = 0
+    private(set) var abandonCount = 0
+    func setProbeOutcome(_ alive: Bool) { probeOutcome = alive }
+    func probe(timeout: Duration) async -> Bool {
+        probeCount += 1
+        return probeOutcome
+    }
     func close() { eventsPipe.continuation.finish() }
-    func abandon() { close() }
+    func abandon() {
+        abandonCount += 1
+        close()
+    }
 }
 
 extension CmuxConsoleProjectionTests {
@@ -1950,224 +1961,7 @@ struct AgentCardViewCompactLayoutTests {
         #expect(!labels.contains(where: { $0.contains("IgnoredSpace") }))
     }
 
-    @Test func compactMetadataSegmentsDeriveRepoSubfolderAndDedupeWorkspace() {
-        func makeAgent(
-            workspace: String?,
-            repo: String? = "demo-repo",
-            repoRoot: String = "/Users/dev/git/demo-repo",
-            checkoutPath: String? = nil,
-            cwd: String
-        ) -> ConsoleAgent {
-            let checkout = repo.map {
-                RepositoryCheckout(
-                    repoKey: "\(repoRoot)/.git",
-                    repoName: $0,
-                    repoRoot: repoRoot,
-                    checkoutPath: checkoutPath ?? repoRoot,
-                    isLinkedWorktree: checkoutPath != nil)
-            }
-            return ConsoleAgent(
-                hostID: UUID(),
-                hostName: "MacBook",
-                agent: Agent(
-                    terminalID: "term_meta",
-                    kind: "claude",
-                    title: "Meta Row",
-                    status: .working,
-                    workspaceID: "w1",
-                    tabID: "t1",
-                    paneID: "p1",
-                    cwd: cwd,
-                    revision: 1),
-                workspaceLabel: workspace,
-                repositoryCheckout: checkout)
-        }
-
-        // Distinct workspace + repo + subfolder
-        let distinct = AgentCardMetadataSegments.resolve(
-            for: makeAgent(workspace: "Backend", cwd: "/Users/dev/git/demo-repo/server"))
-        #expect(distinct == AgentCardMetadataSegments(
-            workspace: "Backend", repo: "demo-repo", folder: "server", host: "MacBook"))
-
-        // Case-insensitive workspace == repo dedupes repo, keeps subfolder
-        let deduped = AgentCardMetadataSegments.resolve(
-            for: makeAgent(
-                workspace: "heeler",
-                repo: "Heeler",
-                repoRoot: "/work/Heeler",
-                cwd: "/work/Heeler/Sources/Console"))
-        #expect(deduped == AgentCardMetadataSegments(
-            workspace: "heeler", repo: nil, folder: "Console", host: "MacBook"))
-
-        // Worktree root yields nil folder; worktree subdir yields relative folder
-        let wtRoot = AgentCardMetadataSegments.resolve(
-            for: makeAgent(
-                workspace: "Track 4",
-                repo: "Heeler",
-                repoRoot: "/work/Heeler",
-                checkoutPath: "/work/Heeler/.claude/worktrees/b55",
-                cwd: "/work/Heeler/.claude/worktrees/b55"))
-        #expect(wtRoot == AgentCardMetadataSegments(
-            workspace: "Track 4", repo: "Heeler", folder: nil, host: "MacBook"))
-
-        let wtSubdir = AgentCardMetadataSegments.resolve(
-            for: makeAgent(
-                workspace: "Track 4",
-                repo: "Heeler",
-                repoRoot: "/work/Heeler",
-                checkoutPath: "/work/Heeler/.claude/worktrees/b55",
-                cwd: "/work/Heeler/.claude/worktrees/b55/Packages/HeelerSSH"))
-        #expect(wtSubdir == AgentCardMetadataSegments(
-            workspace: "Track 4", repo: "Heeler", folder: "HeelerSSH", host: "MacBook"))
-
-        // Missing git root keeps directory fallback in workspace when workspaceLabel is nil
-        let noRepo = AgentCardMetadataSegments.resolve(
-            for: makeAgent(workspace: nil, repo: nil, cwd: "/work/scratch"),
-            showsHost: false)
-        #expect(noRepo == AgentCardMetadataSegments(
-            workspace: "scratch", repo: nil, folder: nil, host: nil))
-
-        // Nil workspace with repo avoids duplicating subfolder as workspace
-        let nilWorkspaceWithRepo = AgentCardMetadataSegments.resolve(
-            for: makeAgent(workspace: nil, repo: "Heeler", repoRoot: "/work/Heeler", cwd: "/work/Heeler/scripts"),
-            hiding: [.host])
-        #expect(nilWorkspaceWithRepo == AgentCardMetadataSegments(
-            workspace: nil, repo: "Heeler", folder: "scripts", host: nil))
-    }
-
-    @Test(arguments: [CGSize(width: 466, height: 678), CGSize(width: 669, height: 844)])
-    func defaultRowShowsRepoAndFolderAlongsideWorkspaceHostLinesAndStatusWhenRoomAllows(size: CGSize) async throws {
-        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
-        let wire = try JSONSerialization.data(
-            withJSONObject: ["k": "said", "text": "Updated metadata layout.", "at": nowMs] as [String: Any])
-        let message = try JSONDecoder().decode(CmuxAgentSummary.self, from: wire)
-        let member = AgentListMessageMember(cell: AgentListMessageCell(message), status: .working, name: "Meta")
-        let agent = ConsoleAgent(
-            hostID: UUID(),
-            hostName: "MacBook",
-            agent: Agent(
-                terminalID: "term_repo",
-                kind: "claude",
-                title: "Line 2 Layout",
-                status: .working,
-                workspaceID: "w1",
-                tabID: "t1",
-                paneID: "p1",
-                cwd: "/work/widget-api/plugin",
-                revision: 1,
-                terminalTitleStripped: "Line 2 Layout"),
-            workspaceLabel: "Work",
-            repositoryCheckout: RepositoryCheckout(
-                repoKey: "/work/widget-api/.git",
-                repoName: "widget-api",
-                repoRoot: "/work/widget-api",
-                checkoutPath: "/work/widget-api",
-                isLinkedWorktree: false))
-        let changes = ChangesBadge(totals: ChangesTotals(trackedFiles: 2, untrackedItems: 0, added: 18, removed: 4))
-        let view = AgentCardView(
-            agent: agent, layout: .consoleDefault, sampleChanges: changes, lead: .row, messageMember: member)
-            .padding(.horizontal, 16)
-            .frame(width: size.width, alignment: .leading)
-
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKey = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = UIHostingController(rootView: view)
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKey?.makeKey()
-        }
-
-        var labels: [String] = []
-        for _ in 0..<100 {
-            window.layoutIfNeeded()
-            let current = collectLabels(in: window)
-            if current.contains(where: { $0.contains("Updated metadata layout.") }) {
-                labels = current
-                break
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let joined = labels.joined(separator: " | ")
-        #expect(labels.contains(where: { $0.contains("Work") }), "Missing workspace: \(joined)")
-        #expect(labels.contains(where: { $0.contains("widget-api") }), "Missing repo: \(joined)")
-        #expect(labels.contains(where: { $0.contains("plugin") }), "Missing folder: \(joined)")
-        #expect(labels.contains(where: { $0.contains("MacBook") }), "Missing host: \(joined)")
-        #expect(labels.contains(where: { $0.contains("18") && $0.contains("4") }), "Missing lines: \(joined)")
-        #expect(labels.contains(where: { $0.contains("Working") }), "Missing status: \(joined)")
-
-        let sizing = UIHostingController(rootView: view.ignoresSafeArea()).sizeThatFits(in: CGSize(width: size.width, height: 300))
-        #expect(sizing.height <= 76)
-    }
-
-    @Test func compactMetadataTrimsLinesBeforeWorkspaceRepoHostOrStatus() async throws {
-        let size = CGSize(width: 375, height: 667)
-        let agent = ConsoleAgent(
-            hostID: UUID(),
-            hostName: "MacBook",
-            agent: Agent(
-                terminalID: "term_tight",
-                kind: "agy",
-                title: "Tight Width Row",
-                status: .blocked,
-                workspaceID: "w1",
-                tabID: "t1",
-                paneID: "p1",
-                cwd: "/work/accounting-ops/packages/reporting-engine",
-                revision: 1,
-                terminalTitleStripped: "Tight Width Row"),
-            workspaceLabel: "Accounting Workspace",
-            repositoryCheckout: RepositoryCheckout(
-                repoKey: "/work/accounting-ops/.git",
-                repoName: "accounting-ops",
-                repoRoot: "/work/accounting-ops",
-                checkoutPath: "/work/accounting-ops",
-                isLinkedWorktree: false))
-        let changes = ChangesBadge(totals: ChangesTotals(trackedFiles: 12, untrackedItems: 3, added: 1842, removed: 917))
-        let view = AgentCardView(
-            agent: agent, layout: .consoleDefault, sampleChanges: changes, lead: .row, messageMember: nil)
-            .padding(.horizontal, 16)
-            .frame(width: size.width, alignment: .leading)
-
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKey = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = UIHostingController(rootView: view)
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKey?.makeKey()
-        }
-
-        var labels: [String] = []
-        for _ in 0..<100 {
-            window.layoutIfNeeded()
-            let current = collectLabels(in: window)
-            if current.contains(where: { $0.contains("Blocked") }) {
-                labels = current
-                break
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let joined = labels.joined(separator: " | ")
-        #expect(labels.contains(where: { $0.contains("Accounting Workspace") }), "Missing workspace: \(joined)")
-        #expect(labels.contains(where: { $0.contains("accounting-ops") }), "Missing repo: \(joined)")
-        #expect(labels.contains(where: { $0.contains("MacBook") }), "Missing host: \(joined)")
-        #expect(labels.contains(where: { $0.contains("Blocked") }), "Missing status: \(joined)")
-        // Git line totals are trimmed before workspace/repo/host/status under tight width.
-        #expect(!labels.contains(where: { $0.contains("1842") || $0.contains("1,842") || $0.contains("917") }),
-                "Lines should drop first on tight width: \(joined)")
-
-        let sizing = UIHostingController(rootView: view.ignoresSafeArea()).sizeThatFits(in: CGSize(width: size.width, height: 300))
-        #expect(sizing.height <= 76)
-    }
-
-    @Test(.timeLimit(.minutes(1))) func cmuxInventoryPopulatesRepositoryCheckoutAndRendersLine2RepoFolderAndNonGitFallback() async throws {
+    @Test(.timeLimit(.minutes(1))) func cmuxInventoryPopulatesRepositoryCheckoutAndConfiguredFieldsRenderRepoFolderAndMessage() async throws {
         let workspaceID = UUID().uuidString
         let repoPane = UUID().uuidString
         let nonGitPane = UUID().uuidString
@@ -2235,35 +2029,28 @@ struct AgentCardViewCompactLayoutTests {
             checkoutPath: "/work/widget-api",
             isLinkedWorktree: false))
 
-        let repoSegments = AgentCardMetadataSegments.resolve(for: repoAgent)
-        #expect(repoSegments == AgentCardMetadataSegments(
-            workspace: "Backend", repo: "widget-api", folder: "Server", host: "MacBook"))
-
         let nonGitAgent = try #require(projection.agentsByPane[nonGitPane])
         #expect(nonGitAgent.repositoryCheckout == nil)
-        let nonGitSegments = AgentCardMetadataSegments.resolve(for: nonGitAgent)
-        #expect(nonGitSegments == AgentCardMetadataSegments(
-            workspace: "Backend", repo: nil, folder: "drafts", host: "MacBook"))
 
-        // Duplicate workspace == folder name still omits folder in non-git directories.
-        let dupNonGit = ConsoleAgent(
-            hostID: UUID(), hostName: "MacBook",
-            agent: Agent(
-                terminalID: "dup", kind: "codex", title: "Dup", status: .idle,
-                workspaceID: "w1", tabID: "t1", paneID: "p_dup", cwd: "/work/Backend", revision: 1),
-            workspaceLabel: "Backend", repositoryCheckout: nil)
-        #expect(AgentCardMetadataSegments.resolve(for: dupNonGit) == AgentCardMetadataSegments(
-            workspace: "Backend", repo: nil, folder: nil, host: "MacBook"))
-
-        // Saved equivalent default layout (e.g. from withHeelerRow([])) still shows compact line 2 alongside summary.
-        let savedEquivalentDefault = AgentRowLayout.consoleDefault.withHeelerRow([])
+        // Agent List Fields layout controls every field rendered (including repo, folder, status badge, and last message).
+        let configuredLayout = AgentRowLayout(
+            rows: [
+                [.init(.terminalTitleStripped)],
+                [.init(.workspace), .init(.repo), .init(.folder)],
+            ],
+            trailing: [
+                [.init(.host)],
+                [.init(.changes), .init(.statusBadge)],
+                [],
+            ])
+        let changes = ChangesBadge(totals: ChangesTotals(trackedFiles: 2, untrackedItems: 0, added: 18, removed: 4))
         let size = CGSize(width: 466, height: 678)
         let view = VStack(alignment: .leading, spacing: 8) {
             AgentCardView(
-                agent: repoAgent, layout: savedEquivalentDefault, lead: .row,
+                agent: repoAgent, layout: configuredLayout, sampleChanges: changes, lead: .row,
                 messageMember: store.listMessageMember(for: repoAgent))
             AgentCardView(
-                agent: nonGitAgent, layout: .consoleDefault, lead: .row,
+                agent: nonGitAgent, layout: configuredLayout, lead: .row,
                 messageMember: store.listMessageMember(for: nonGitAgent))
         }
         .padding(.horizontal, 16)
@@ -2298,74 +2085,52 @@ struct AgentCardViewCompactLayoutTests {
         #expect(labels.contains(where: { $0.contains("Server") }), "Missing repo folder: \(joined)")
         #expect(labels.contains(where: { $0.contains("drafts") }), "Missing non-git folder: \(joined)")
         #expect(labels.contains(where: { $0.contains("MacBook") }), "Missing host: \(joined)")
-        #expect(labels.contains(where: { $0.contains("Patched handler.") }), "Missing summary line 3: \(joined)")
+        #expect(labels.contains(where: { $0.contains("Working") }), "Missing status badge: \(joined)")
+        #expect(labels.contains(where: { $0.contains("Patched handler.") }), "Missing summary: \(joined)")
     }
 
-    @Test func legacyPluginLayoutAndWorkspaceCardLeadRenderCompactLine2RepoAndFolder() async throws {
-        let agent = ConsoleAgent(
-            hostID: UUID(),
-            hostName: "Studio Mac",
-            agent: Agent(
-                terminalID: "term_card",
-                kind: "claude",
-                title: "Refactor checkout flow",
-                status: .working,
-                workspaceID: "w1",
-                tabID: "w1:t1",
-                paneID: "p_card",
-                cwd: "/work/storefront/checkout",
-                revision: 1,
-                terminalTitle: "Refactor checkout flow",
-                terminalTitleStripped: "Refactor checkout flow"),
-            workspaceLabel: "Commerce",
-            repositoryCheckout: RepositoryCheckout(
-                repoKey: "/work/storefront/.git",
-                repoName: "storefront",
-                repoRoot: "/work/storefront",
-                checkoutPath: "/work/storefront",
-                isLinkedWorktree: false))
+    @Test(.timeLimit(.minutes(1))) func revalidateProbesConnectedCmuxLinkAndImmediatelyRedialsDeadSockets() async throws {
+        let first = RecordingCmuxTransport()
+        let second = RecordingCmuxTransport()
+        let dialBox = Mutex([first, second])
+        let dialCount = Mutex(0)
+        let host = Host(name: "MacBook", address: "MacBook", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(
+            host: host,
+            connect: {
+                dialCount.withLock { $0 += 1 }
+                return dialBox.withLock { $0.removeFirst() }
+            },
+            revalidationProbeTimeout: .milliseconds(100),
+            onChange: {})
+        defer { project.end() }
 
-        let legacyPluginLayout = AgentRowLayout(rows: [
-            [.init(.workspace)],
-            [.init(.terminalTitleStripped)],
-            [.init(.agent)],
-        ])
-        let size = CGSize(width: 466, height: 678)
-        let view = VStack(alignment: .leading, spacing: 12) {
-            AgentCardView(agent: agent, layout: legacyPluginLayout, lead: .row)
-            AgentCardView(
-                agent: agent, layout: .consoleDefault,
-                hiddenTokens: [.workspace], lead: .card)
+        project.start(isActive: true)
+        for event in [#"{"t":"connected","gen":1,"socket":"test.sock"}"#,
+                      #"{"t":"inventory","gen":1,"groups":[],"workspaces":[]}"#] {
+            first.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(event.utf8))))
         }
-        .padding(.horizontal, 16)
-        .frame(width: size.width, alignment: .leading)
+        while project.status != .connected { try await Task.sleep(for: .milliseconds(5)) }
 
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKey = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = UIHostingController(rootView: view)
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKey?.makeKey()
-        }
+        // Live link stays connected after revalidate probe succeeds.
+        await project.revalidate()
+        while await first.probeCount < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(dialCount.withLock { $0 } == 1)
+        #expect(project.status == .connected)
 
-        var labels: [String] = []
-        for _ in 0..<100 {
-            window.layoutIfNeeded()
-            let current = collectLabels(in: window)
-            labels = current
-            if current.filter({ $0.contains("storefront") }).count >= 2
-                && current.filter({ $0.contains("checkout") }).count >= 2 {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(20))
+        // Dead link triggers immediate abandon + redial on revalidate.
+        await first.setProbeOutcome(false)
+        await project.revalidate()
+        while dialCount.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        while await first.abandonCount < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        for event in [#"{"t":"connected","gen":2,"socket":"test.sock"}"#,
+                      #"{"t":"inventory","gen":2,"groups":[],"workspaces":[]}"#] {
+            second.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(event.utf8))))
         }
-        let joined = labels.joined(separator: " | ")
-        #expect(labels.filter({ $0.contains("Refactor checkout flow") }).count >= 2, "Missing title on both rows: \(joined)")
-        #expect(labels.filter({ $0.contains("storefront") }).count >= 2, "Missing repo on both rows: \(joined)")
-        #expect(labels.filter({ $0.contains("checkout") }).count >= 2, "Missing folder on both rows: \(joined)")
+        while project.generation != 2 || project.status != .connected {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(project.status == .connected)
     }
 }

@@ -47,8 +47,6 @@ struct AgentCardView: View {
     /// A list row's avatar and the gap after it.
     private static let rowAvatarDiameter: CGFloat = 34
     private static let rowLeadSpacing: CGFloat = 12
-    private static let compactAvatarDiameter: CGFloat = 30
-    private static let compactLeadSpacing: CGFloat = 10
     /// Row 1 on a Workspace card.
     fileprivate static let cardTitleFont = Font.subheadline
 
@@ -67,45 +65,12 @@ struct AgentCardView: View {
     /// has no capsule.
     private var showsStatusBadge: Bool { saved == nil && agent.agent.status.displayTitle != nil }
 
-    private static let standardDefaultRowPatterns: [[AgentRow]] = [
-        AgentRowLayout.consoleDefault.rows,
-        [[.init(.workspace)], [.init(.terminalTitleStripped)]],
-        [[.init(.workspace)], [.init(.terminalTitleStripped)], [.init(.agent)]],
-    ]
-
-    private var isStandardDefaultLayout: Bool {
-        if layout == .consoleDefault { return true }
-        let trimmedRows = Self.trimmingEmptyTrailingRows(layout.rows)
-        return Self.standardDefaultRowPatterns.contains(trimmedRows)
-            && Self.trimmingEmptyTrailingRows(layout.effectiveTrailing)
-                == Self.trimmingEmptyTrailingRows(AgentRowLayout.defaultTrailing)
-            && layout.rowGap == 0
-            && layout.rowsByAgent.isEmpty
-    }
-
-    private var isCompactDefaultLayout: Bool {
-        guard isStandardDefaultLayout else { return false }
-        return lead == .row || heading == nil
-    }
-
-    private static func trimmingEmptyTrailingRows(_ rows: [AgentRow]) -> [AgentRow] {
-        Array(rows.reversed().drop(while: \.isEmpty).reversed())
-    }
-
-    private var showsCompactStatusBadge: Bool {
-        guard saved == nil else { return false }
-        switch agent.agent.status {
-        case .blocked, .error, .working, .done: return true
-        default: return false
-        }
-    }
-
     var body: some View {
         let _ = PerfTrace.count("AgentCardView.body")
         let presentation = presentation
         let lines = resolvedLines(for: presentation)
         // The ring says the status unless the row's capsule does.
-        let speaksStatus = isCompactDefaultLayout ? !showsCompactStatusBadge : !lines.places(.statusBadge)
+        let speaksStatus = !lines.places(.statusBadge)
         Group {
             if let heading, lead == .card {
                 // A card of its own: its checkout's symbol on the heading's
@@ -125,51 +90,27 @@ struct AgentCardView: View {
                     }
                     HStack(alignment: .center, spacing: cardColumn.spacing) {
                         markView(side: cardColumn.value, speaksStatus: speaksStatus)
-                        if isStandardDefaultLayout {
-                            VStack(alignment: .leading, spacing: 2) {
-                                compactTitleLine(presentation)
-                                compactMetadataLine
-                                if let messageMember, messageMember.message != nil {
-                                    lastMessage
-                                }
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 6) {
-                                let first = lines.details.firstIndex { !$0.leading.isEmpty }
-                                detailLineViews(lines.details, titleLine: first)
-                                if first == nil { lastMessage }
-                            }
-                        }
-                    }
-                }
-            } else if isCompactDefaultLayout {
-                HStack(alignment: .center, spacing: Self.compactLeadSpacing) {
-                    markView(side: Self.compactAvatarDiameter, speaksStatus: speaksStatus)
-                    VStack(alignment: .leading, spacing: 2) {
-                        compactTitleLine(presentation)
-                        compactMetadataLine
-                        if let messageMember, messageMember.message != nil {
-                            lastMessage
+                        VStack(alignment: .leading, spacing: 4) {
+                            let first = lines.details.firstIndex { !$0.leading.isEmpty }
+                            detailLineViews(lines.details, titleLine: first)
+                            if first == nil { lastMessage }
                         }
                     }
                 }
             } else {
                 HStack(alignment: .center, spacing: lead == .card ? cardColumn.spacing : Self.rowLeadSpacing) {
                     markView(side: leadSide, speaksStatus: speaksStatus)
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         titleLine(presentation, trailing: lines.title)
-                        // One secondary line: the last message when there is one, else the
-                        // detail. A layout that asks for several detail rows gets them all.
-                        if messageMember?.message != nil, !lines.hasSeveralDetailRows {
+                        detailLineViews(lines.details)
+                        if messageMember?.message != nil {
                             lastMessage
-                        } else {
-                            detailLineViews(lines.details)
                         }
                     }
                 }
             }
         }
-        .padding(.vertical, isCompactDefaultLayout ? 2 : 4)
+        .padding(.vertical, 4)
         .overlay(alignment: .leading) { unreadDot }
         // Terminal blank rows become bounded extra card spacing on a phone.
         .padding(.bottom, CGFloat(min(layout.rowGap, 3)) * 8)
@@ -209,183 +150,6 @@ struct AgentCardView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: [mark.label, spoken, isUnread ? String(localized: "Unread") : nil]
                 .compactMap { $0 }.joined(separator: ", ")))
-    }
-
-    /// Line 1 of the compact default row: title, pin, and right-aligned timestamp.
-    private func compactTitleLine(_ presentation: AgentCardPresentation) -> some View {
-        let titleTokens: [RenderedToken]
-        if let firstRow = layout.rows.first,
-           firstRow.map(\.token) == [.workspace],
-           presentation.rows.count > 1,
-           !presentation.rows[1].isEmpty
-        {
-            titleTokens = presentation.rows[1]
-        } else {
-            titleTokens = presentation.rows.first ?? []
-        }
-        return HStack(alignment: .center, spacing: 4) {
-            AgentCardTitle(
-                tokens: titleTokens, qualifier: qualifier, isSaved: saved != nil,
-                isCompactDefault: true)
-            if isPinned {
-                Image(systemName: "pin.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .layoutPriority(1)
-                    .accessibilityLabel("Pinned")
-            }
-            Spacer(minLength: 6)
-            if let messageMember { AgentListMemberTime(member: messageMember) }
-            if saved != nil {
-                SavedChatBadge()
-                    .fixedSize()
-            }
-        }
-    }
-
-    /// Line 2 of the compact default row: `<workspace> · <repo>/<folder> · <host>` + `<lines> <status>`.
-    /// Line counts (`+N -M`) always yield first before workspace, repo, folder, host, or status badge
-    /// truncate on narrow widths (such as the split sidebar).
-    @ViewBuilder
-    private var compactMetadataLine: some View {
-        let segments = AgentCardMetadataSegments.resolve(
-            for: agent, showsHost: showsHostText, hiding: hiddenTokens)
-        let hasLines = showsTotals
-        let hasTrailing = hasLines || showsCompactStatusBadge
-        if segments.hasLeftContent || hasTrailing {
-            Group {
-                if hasLines && segments.hasLeftContent {
-                    ViewThatFits(in: .horizontal) {
-                        compactMetadataVariant(
-                            segments: segments,
-                            showsFolder: segments.folder != nil,
-                            showsLines: true,
-                            truncatesLeft: false)
-                        compactMetadataVariant(
-                            segments: segments,
-                            showsFolder: segments.folder != nil,
-                            showsLines: false,
-                            truncatesLeft: false)
-                        if segments.folder != nil {
-                            compactMetadataVariant(
-                                segments: segments,
-                                showsFolder: false,
-                                showsLines: false,
-                                truncatesLeft: false)
-                        }
-                        compactMetadataVariant(
-                            segments: segments,
-                            showsFolder: segments.folder != nil,
-                            showsLines: false,
-                            truncatesLeft: true)
-                    }
-                } else {
-                    compactMetadataVariant(
-                        segments: segments,
-                        showsFolder: segments.folder != nil,
-                        showsLines: hasLines,
-                        truncatesLeft: true)
-                }
-            }
-            .lineLimit(1)
-        }
-    }
-
-    private func compactMetadataVariant(
-        segments: AgentCardMetadataSegments,
-        showsFolder: Bool,
-        showsLines: Bool,
-        truncatesLeft: Bool
-    ) -> some View {
-        let visibleFolder = showsFolder ? segments.folder : nil
-        let hasRepoBlock = segments.repo != nil || visibleFolder != nil
-        let hasTrailing = (showsLines && showsTotals) || showsCompactStatusBadge
-        return HStack(alignment: .center, spacing: 6) {
-            if segments.hasLeftContent {
-                compactMetadataLeftCluster(
-                    segments: segments, visibleFolder: visibleFolder, hasRepoBlock: hasRepoBlock, truncatesLeft: truncatesLeft)
-            }
-            Spacer(minLength: 4)
-            if hasTrailing {
-                HStack(alignment: .center, spacing: 5) {
-                    if showsLines, let totalsSource {
-                        ChangesRowTotals(source: totalsSource, font: .caption2)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if showsCompactStatusBadge {
-                        AgentStatusBadge(status: agent.agent.status, isCompact: true)
-                            .fixedSize()
-                    }
-                }
-                .layoutPriority(1)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func compactMetadataLeftCluster(
-        segments: AgentCardMetadataSegments,
-        visibleFolder: String?,
-        hasRepoBlock: Bool,
-        truncatesLeft: Bool
-    ) -> some View {
-        let hasFolderPrefixSlash = segments.repo != nil || (segments.workspace != nil && agent.repositoryCheckout != nil)
-        let cluster = HStack(alignment: .center, spacing: 0) {
-            if let workspace = segments.workspace {
-                Text(verbatim: workspace)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(
-                        Color.primary.opacity(0.11),
-                        in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .padding(.trailing, hasRepoBlock || segments.host != nil ? 5 : 0)
-                    .layoutPriority(0.8)
-            }
-            if let repo = segments.repo {
-                Text(verbatim: repo)
-                    .font(.system(.caption2, design: .monospaced).weight(.medium))
-                    .foregroundStyle(.primary.opacity(0.84))
-                    .lineLimit(1)
-                    .layoutPriority(0.9)
-            }
-            if let visibleFolder {
-                Text(verbatim: hasFolderPrefixSlash ? "/\(visibleFolder)" : visibleFolder)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(hasFolderPrefixSlash ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
-                    .lineLimit(1)
-                    .layoutPriority(0.3)
-            }
-            if segments.host != nil, hasRepoBlock {
-                Text(verbatim: RenderedToken.separator.text)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-            if segments.host != nil {
-                compactHostText
-                    .layoutPriority(0.5)
-            }
-        }
-        .lineLimit(1)
-        if truncatesLeft {
-            cluster
-        } else {
-            cluster.fixedSize(horizontal: true, vertical: false)
-        }
-    }
-
-    @ViewBuilder
-    private var compactHostText: some View {
-        if saved != nil {
-            hostText(font: .caption2)
-        } else {
-            Text(verbatim: agent.hostName)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-        }
     }
 
     /// Row 1, or the heading in its place, with the pin, its right side,
@@ -594,11 +358,9 @@ private struct AgentCardTitle: View {
     /// A saved entry's title recedes, so it never reads as a running Agent.
     var isSaved = false
     var isOnCard = false
-    var isCompactDefault = false
 
     private var font: Font {
         if isOnCard { return AgentCardView.cardTitleFont }
-        if isCompactDefault { return isSaved ? .subheadline.weight(.medium) : .subheadline.weight(.semibold) }
         return isSaved ? .body.weight(.medium) : .headline
     }
 
@@ -1030,115 +792,5 @@ struct AgentPreviewAge: DiscreteFormatStyle {
         if seconds >= 86_400 { return 86_400 }
         if seconds >= 3_600 { return 3_600 }
         return 60
-    }
-}
-
-/// Line 2 metadata tokens for compact `AgentCardView` rows: `<workspace>`, `<repo>`,
-/// optional relative `<folder>`, and `<host>`.
-struct AgentCardMetadataSegments: Equatable, Sendable {
-    let workspace: String?
-    let repo: String?
-    let folder: String?
-    let host: String?
-
-    var hasLeftContent: Bool {
-        workspace != nil || repo != nil || folder != nil || host != nil
-    }
-
-    static func resolve(
-        for agent: ConsoleAgent,
-        showsHost: Bool = true,
-        hiding hiddenTokens: Set<AgentRowToken> = []
-    ) -> AgentCardMetadataSegments {
-        let rawRepo = nonemptyTrimmed(agent.repositoryCheckout?.repoName)
-        let workspace = hiddenTokens.contains(.workspace)
-            ? nil
-            : resolvedWorkspace(for: agent, hasRepo: rawRepo != nil)
-        let repo: String? = if let rawRepo, let workspace,
-            workspace.caseInsensitiveCompare(rawRepo) == .orderedSame {
-            nil
-        } else {
-            rawRepo
-        }
-        let folder = resolvedFolder(for: agent, repoName: rawRepo, workspace: workspace)
-        let host = showsHost && !hiddenTokens.contains(.host) ? nonemptyTrimmed(agent.hostName) : nil
-        return AgentCardMetadataSegments(workspace: workspace, repo: repo, folder: folder, host: host)
-    }
-
-    private static func resolvedWorkspace(for agent: ConsoleAgent, hasRepo: Bool) -> String? {
-        if let label = nonemptyTrimmed(agent.workspaceLabel) { return label }
-        guard !hasRepo, let dir = nonemptyTrimmed(agent.directory) else { return nil }
-        return nonemptyTrimmed(RemoteHostPath.lastComponent(of: dir))
-    }
-
-    private static func resolvedFolder(
-        for agent: ConsoleAgent,
-        repoName: String?,
-        workspace: String?
-    ) -> String? {
-        guard let rawDir = nonemptyTrimmed(agent.directory) ?? nonemptyTrimmed(agent.agent.cwd) else {
-            return nil
-        }
-        let cleanDir = strippingTrailingSeparators(rawDir)
-        guard !cleanDir.isEmpty else { return nil }
-        guard let checkout = agent.repositoryCheckout,
-              let repo = repoName ?? nonemptyTrimmed(checkout.repoName) else {
-            // Non-git or pre-checkout fallback: derive leaf folder when meaningful and distinct from workspace.
-            guard cleanDir != "/", cleanDir != "~" else { return nil }
-            guard let leaf = nonemptyTrimmed(RemoteHostPath.lastComponent(of: cleanDir)),
-                  leaf != "/", leaf != "\\" else { return nil }
-            if let workspace, workspace.caseInsensitiveCompare(leaf) == .orderedSame {
-                return nil
-            }
-            return leaf
-        }
-        if let checkoutPath = nonemptyTrimmed(checkout.checkoutPath) {
-            let cleanCheckout = strippingTrailingSeparators(checkoutPath)
-            if cleanDir == cleanCheckout { return nil }
-            if let relative = relativeSubpath(of: cleanDir, under: cleanCheckout) {
-                return formatRelativeFolder(relative, repoName: repo)
-            }
-        }
-        if let repoRoot = nonemptyTrimmed(checkout.repoRoot) {
-            let cleanRepoRoot = strippingTrailingSeparators(repoRoot)
-            if cleanDir != cleanRepoRoot, let relative = relativeSubpath(of: cleanDir, under: cleanRepoRoot) {
-                return formatRelativeFolder(relative, repoName: repo)
-            }
-        }
-        return nil
-    }
-
-    private static func relativeSubpath(of cleanDir: String, under cleanRoot: String) -> String? {
-        guard !cleanRoot.isEmpty, cleanDir != cleanRoot else { return nil }
-        let prefix = cleanRoot.hasSuffix("/") || cleanRoot.hasSuffix("\\") ? cleanRoot : cleanRoot + "/"
-        let altPrefix = cleanRoot.contains("\\") ? cleanRoot + "\\" : prefix
-        let matchedPrefix: String? =
-            cleanDir.hasPrefix(prefix) ? prefix : (cleanDir.hasPrefix(altPrefix) ? altPrefix : nil)
-        guard let matchedPrefix else { return nil }
-        let relative = strippingTrailingSeparators(String(cleanDir.dropFirst(matchedPrefix.count)))
-        return relative.isEmpty ? nil : relative
-    }
-
-    private static func formatRelativeFolder(_ relative: String, repoName: String) -> String? {
-        let leaf = RemoteHostPath.lastComponent(of: relative)
-        if leaf.caseInsensitiveCompare(repoName) == .orderedSame {
-            return relative.count <= 28 ? relative : nil
-        }
-        return leaf
-    }
-
-    private static func strippingTrailingSeparators(_ path: String) -> String {
-        var result = path
-        while result.count > 1, let last = result.last, last == "/" || last == "\\" {
-            result.removeLast()
-        }
-        return result
-    }
-
-    private static func nonemptyTrimmed(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
     }
 }

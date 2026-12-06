@@ -106,6 +106,7 @@ actor CmuxHostLoopSession {
         var isWriting = false
         var writing: (id: Int?, task: Task<Void, any Error>)?
         var pinging: Task<Void, Never>?
+        var probeWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
         init(channel: any WindowsTerminalExecChannel) {
             self.channel = channel
@@ -189,6 +190,36 @@ actor CmuxHostLoopSession {
     func stop() async {
         openings += 1
         if let live { await close(live.id) }
+    }
+
+    /// Proves the live host loop responds within `timeout` by sending an
+    /// immediate ping and waiting for any inbound frame. Returns `false` if no
+    /// loop is live, the loop ends, or `timeout` elapses silently.
+    func probe(timeout: Duration = .milliseconds(1500)) async -> Bool {
+        guard let current = live else { return false }
+        let session = current.id
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, let live = self.live, live.id == session else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                live.probeWaiters[waiterID] = continuation
+                self.ping(session)
+                Task { [weak self] in
+                    guard (try? await Task.sleep(for: timeout)) != nil else { return }
+                    await self?.expireProbe(waiterID, of: session)
+                }
+            }
+        } onCancel: {
+            Task { await self.expireProbe(waiterID, of: session) }
+        }
+    }
+
+    private func expireProbe(_ id: UUID, of session: UUID) {
+        guard let current = live, current.id == session else { return }
+        current.probeWaiters.removeValue(forKey: id)?.resume(returning: false)
     }
 
     private func isWanted(_ opening: Int) -> Bool {
@@ -424,6 +455,11 @@ actor CmuxHostLoopSession {
     /// Notes what an event changes, and gives what the caller is told of it.
     private func receive(_ event: CmuxEvent, of session: UUID) -> CmuxEvent? {
         guard let current = live, current.id == session else { return nil }
+        if !current.probeWaiters.isEmpty {
+            let waiters = current.probeWaiters
+            current.probeWaiters.removeAll()
+            for waiter in waiters.values { waiter.resume(returning: true) }
+        }
         // Until the loop speaks, the shell may still be reading its input.
         if current.pinging == nil { current.pinging = pings(session) }
         switch event {
@@ -512,6 +548,8 @@ actor CmuxHostLoopSession {
         }
         current.pending = [:]
         current.unwritten = []
+        for waiter in current.probeWaiters.values { waiter.resume(returning: false) }
+        current.probeWaiters.removeAll()
     }
 }
 

@@ -134,11 +134,69 @@ enum AgentRowRenderer {
         case .host: nonempty(row.hostName)
         case .backend: row.backend?.rawValue
         case .status: row.agent.status.displayTitle.flatMap(nonempty)
+        case .repo: row.repositoryCheckout.flatMap { nonempty($0.repoName) }
+        case .folder: relativeFolder(for: row)
         case .directory: nonempty(row.agent.cwd).map(RemoteHostPath.lastComponent(of:))
         case .path: nonempty(row.displayCwd)
         case .statusBadge, .changes: nil // The card draws these, never as text.
         case .custom(let name), .label(let name): row.agent.tokens[name]
         }
+    }
+
+    private static func relativeFolder(for row: ConsoleAgent) -> String? {
+        guard let rawDir = row.directory.flatMap(nonempty) ?? nonempty(row.agent.cwd) else {
+            return nil
+        }
+        let cleanDir = strippingTrailingSeparators(rawDir)
+        guard !cleanDir.isEmpty else { return nil }
+        guard let checkout = row.repositoryCheckout,
+              let repo = nonempty(checkout.repoName) else {
+            guard cleanDir != "/", cleanDir != "~" else { return nil }
+            guard let leaf = nonempty(RemoteHostPath.lastComponent(of: cleanDir)),
+                  leaf != "/", leaf != "\\" else { return nil }
+            return leaf
+        }
+        if let checkoutPath = nonempty(checkout.checkoutPath) {
+            let cleanCheckout = strippingTrailingSeparators(checkoutPath)
+            if cleanDir == cleanCheckout { return nil }
+            if let relative = relativeSubpath(of: cleanDir, under: cleanCheckout) {
+                return formatRelativeFolder(relative, repoName: repo)
+            }
+        }
+        if let repoRoot = nonempty(checkout.repoRoot) {
+            let cleanRepoRoot = strippingTrailingSeparators(repoRoot)
+            if cleanDir != cleanRepoRoot, let relative = relativeSubpath(of: cleanDir, under: cleanRepoRoot) {
+                return formatRelativeFolder(relative, repoName: repo)
+            }
+        }
+        return nil
+    }
+
+    private static func relativeSubpath(of cleanDir: String, under cleanRoot: String) -> String? {
+        guard !cleanRoot.isEmpty, cleanDir != cleanRoot else { return nil }
+        let prefix = cleanRoot.hasSuffix("/") || cleanRoot.hasSuffix("\\") ? cleanRoot : cleanRoot + "/"
+        let altPrefix = cleanRoot.contains("\\") ? cleanRoot + "\\" : prefix
+        let matchedPrefix: String? =
+            cleanDir.hasPrefix(prefix) ? prefix : (cleanDir.hasPrefix(altPrefix) ? altPrefix : nil)
+        guard let matchedPrefix else { return nil }
+        let relative = strippingTrailingSeparators(String(cleanDir.dropFirst(matchedPrefix.count)))
+        return relative.isEmpty ? nil : relative
+    }
+
+    private static func formatRelativeFolder(_ relative: String, repoName: String) -> String? {
+        let leaf = RemoteHostPath.lastComponent(of: relative)
+        if leaf.caseInsensitiveCompare(repoName) == .orderedSame {
+            return relative.count <= 28 ? relative : nil
+        }
+        return leaf
+    }
+
+    private static func strippingTrailingSeparators(_ path: String) -> String {
+        var result = path
+        while result.count > 1, let last = result.last, last == "/" || last == "\\" {
+            result.removeLast()
+        }
+        return result
     }
 
     private static func nonempty(_ value: String) -> String? {

@@ -9,7 +9,7 @@ import Foundation
 struct AgentUsageBackgroundRefresh {
     nonisolated static let identifier = AppIdentity.qualified("usage-refresh")
     /// The earliest next run after one is scheduled.
-    nonisolated static let interval: TimeInterval = 30 * 60
+    nonisolated static let interval: TimeInterval = 15 * 60
     /// Re-reads while the plugin's worker is refreshing, within the about 30
     /// seconds iOS grants the task. A Helper left quiet for half an hour took
     /// 13 seconds to refresh; six re-reads wait up to 18.
