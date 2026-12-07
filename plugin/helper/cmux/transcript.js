@@ -28,7 +28,7 @@ export async function reached(root, path) {
   return status;
 }
 
-const stampOf = (status) => `${status.size}:${status.mtimeMs}`;
+const stampOf = (status) => `${status.dev}:${status.ino}:${status.size}:${status.mtimeMs}`;
 
 /**
  * The JSON lines at the end of `path` with a stamp of the file as read, or null
@@ -164,7 +164,7 @@ export async function claudeTail({ configDir, sessionId, cwd, known = null, byte
     const tail = await readTail(projects, path, { known: stamp, bytes });
     return tail === null ? null : { ...tail, path };
   };
-  if (known?.path) {
+  if (sessionId !== null && known?.path) {
     const again = await read(known.path, known.stamp);
     if (again !== null) return again;
   }
@@ -202,7 +202,7 @@ export async function codexTail({ codexHome, sessionId, known = null, bytes }) {
     const tail = await readTail(sessions, path, { known: stamp, bytes });
     return tail === null ? null : { ...tail, path };
   };
-  if (known?.path) {
+  if (sessionId !== null && known?.path) {
     const again = await read(known.path, known.stamp);
     if (again !== null) return again;
   }
@@ -362,7 +362,7 @@ export async function ompTail({ ompHome, home = null, sessionId = null, cwd = nu
     const tail = await readTail(sessions, path, { known: stamp, bytes });
     return tail === null ? null : { ...tail, path };
   };
-  if (known?.path) {
+  if (sessionId !== null && known?.path) {
     const again = await read(known.path, known.stamp);
     if (again !== null) return again;
   }
@@ -427,7 +427,7 @@ export async function ompTail({ ompHome, home = null, sessionId = null, cwd = nu
     }
     candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const candidate of candidates) {
-      const found = await read(candidate.path, null);
+      const found = await read(candidate.path, candidate.path === known?.path ? known.stamp : null);
       if (found !== null) return found;
     }
   }

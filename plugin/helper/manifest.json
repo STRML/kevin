@@ -47,7 +47,7 @@
     },
     {
       "path": "cmux/transcript.js",
-      "sha256": "8702e4ef6bc8398dffaab0e52ab2155d7600612c804774e518f50ac264f0644b"
+      "sha256": "fdc5d16410c8d64c460d90e55135031b9f8ceff8996eaf9ed3ad2c5f2a8064b0"
     },
     {
       "path": "cmux/turn-state.js",

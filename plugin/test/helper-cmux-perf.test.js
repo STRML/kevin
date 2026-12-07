@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 
 import { hookSessions } from "../helper/cmux/hook-sessions.js";
-import { agyBrainHomes, agyTail, invalidateAgyBrainHomesCache, readTail } from "../helper/cmux/transcript.js";
+import { agyBrainHomes, agyTail, invalidateAgyBrainHomesCache, ompTail, readTail } from "../helper/cmux/transcript.js";
 
 function makeTempDir(t, prefix = "heeler-cmux-perf-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -208,5 +208,61 @@ suite("cmux transcript caching and incremental agyTail", () => {
     });
     assert.equal(capped.incremental, false);
     assert.equal(capped.size - capped.from <= 120, true);
+  });
+
+  test("readTail detects equal-size file replacement at identical mtime via ino/dev", async (t) => {
+    const home = makeTempDir(t);
+    const file = join(home, "chat.jsonl");
+    const replacement = join(home, "chat.jsonl.next");
+    const lineA = JSON.stringify({ msg: "alpha-1234" }) + "\n";
+    const lineB = JSON.stringify({ msg: "bravo-5678" }) + "\n";
+    assert.equal(lineA.length, lineB.length);
+    writeFileSync(file, lineA);
+    const origStat = statSync(file);
+
+    const first = await readTail(home, file);
+    assert.equal(first.entries[0].msg, "alpha-1234");
+
+    // Replace with equal-size file on a new inode and restore exact same mtime/atime.
+    writeFileSync(replacement, lineB);
+    utimesSync(replacement, origStat.atime, origStat.mtime);
+    renameSync(replacement, file);
+
+    const second = await readTail(home, file, { known: first.stamp });
+    assert.equal(second.unchanged, false);
+    assert.equal(second.entries[0].msg, "bravo-5678");
+  });
+
+  test("ompTail without sessionId switches to a newer session file in project dir", async (t) => {
+    const home = makeTempDir(t);
+    const ompHome = join(home, ".omp", "agent");
+    const cwd = "/work/api";
+    const projectDir = join(ompHome, "sessions", "--work-api--");
+    mkdirSync(projectDir, { recursive: true });
+
+    const older = join(projectDir, "2026-12-06T00-00-00_11111111-1111-4111-8111-111111111111.jsonl");
+    const newer = join(projectDir, "2026-12-06T00-05-00_22222222-2222-4222-8222-222222222222.jsonl");
+    writeFileSync(older, JSON.stringify({ type: "message", message: { role: "user", content: "old task" } }) + "\n");
+    const oldTime = new Date("2026-12-06T00:00:00Z");
+    utimesSync(older, oldTime, oldTime);
+
+    const first = await ompTail({ ompHome, home, sessionId: null, cwd });
+    assert.equal(first.path, older);
+    assert.equal(first.entries[0].message.content, "old task");
+
+    // Same newest file returns unchanged: true when stamp matches.
+    const same = await ompTail({ ompHome, home, sessionId: null, cwd, known: { path: first.path, stamp: first.stamp } });
+    assert.equal(same.unchanged, true);
+    assert.equal(same.path, older);
+
+    // Newer session file appears in the same project directory -> ompTail switches to it.
+    writeFileSync(newer, JSON.stringify({ type: "message", message: { role: "user", content: "new task" } }) + "\n");
+    const newTime = new Date("2026-12-06T00:05:00Z");
+    utimesSync(newer, newTime, newTime);
+
+    const switched = await ompTail({ ompHome, home, sessionId: null, cwd, known: { path: first.path, stamp: first.stamp } });
+    assert.equal(switched.unchanged, false);
+    assert.equal(switched.path, newer);
+    assert.equal(switched.entries[0].message.content, "new task");
   });
 });
