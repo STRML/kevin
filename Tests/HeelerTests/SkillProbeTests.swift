@@ -394,4 +394,23 @@ struct SkillProbeTests {
         #expect(!sources.isEmpty)
         #expect(sources.allSatisfy { $0.commandPrefix == "$" })
     }
+
+    @Test func decompressesGzippedProbeOutputIgnoringLoginNoise() throws {
+        let plain = """
+            \(marker(0))/home/dev/.agents/skills/session-close-sweep/SKILL.md
+            ---
+            name: session-close-sweep
+            description: Close out a session cleanly.
+            ---
+            \(SkillProbe.endMarker)
+            """
+        let compressed = try ProjectedGzipCodec.gzip(Data(plain.utf8))
+        var framed = Data("Welcome to fish\n\(SkillProbe.gzipMarker)\n".utf8)
+        framed.append(compressed)
+
+        let files = SkillProbe.probedFiles(in: framed)
+        #expect(files.count == 1)
+        #expect(files[0].path == "/home/dev/.agents/skills/session-close-sweep/SKILL.md")
+        #expect(files[0].content.contains("name: session-close-sweep"))
+    }
 }

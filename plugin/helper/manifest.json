@@ -115,7 +115,7 @@
     },
     {
       "path": "kevind/router.js",
-      "sha256": "ea15769df8cd6ec0a602ed1fbe6a6d9c91036ef9dfea2c70f87f5c963f1c7ac1"
+      "sha256": "b736e40ed03aabbf37ba1b8a2cad662d790da7ea550b190d4dd8fb258bb25d8e"
     },
     {
       "path": "kevind/unread.js",
@@ -127,7 +127,7 @@
     },
     {
       "path": "kevind/ws.js",
-      "sha256": "5e7ce46e7b7d7b655f7a85d6146531c65e9cec10c630379a916859c6032f4fc3"
+      "sha256": "d0f61904fb8aa43c2e9ae207c6e71d9b3cee99b69387ad688bd35b9d57d34ca4"
     },
     {
       "path": "main.js",
@@ -391,7 +391,7 @@
     },
     {
       "path": "transcript-index/server.js",
-      "sha256": "af6864cf42dfa7ee02da6e129b6e7f4a5f9b11b88309a313e02b53090baca892"
+      "sha256": "38e567c7122df23fa25958e19c00193ce830cf77b51d31591b51ab72cf09766a"
     },
     {
       "path": "transcript-index/store.js",
@@ -399,7 +399,7 @@
     },
     {
       "path": "transcript-index/swarm.js",
-      "sha256": "dabb439c0e266262b5512c233dc27257b717f391f7903e4522e9de66d4f31b39"
+      "sha256": "3649878f48547b213465e9fdccc1c646a4b1f72112f35070a831341b99f135bf"
     },
     {
       "path": "usage-agy-reader.js",

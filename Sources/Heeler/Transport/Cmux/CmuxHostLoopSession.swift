@@ -410,7 +410,9 @@ actor CmuxHostLoopSession {
     ) -> AsyncThrowingStream<CmuxEvent, any Error> {
         let queue = CmuxEventQueue()
         Task { [weak self, silenceLimit] in
-            var reader = CmuxHostLoop.Reader()
+            var reader = CmuxHostLoop.Reader(gridDecoder: { line, previous in
+                try? CmuxGrid.decodeWireEnvelope(from: line, previous: previous as? CmuxGrid)
+            })
             var failure: (any Error)?
             do {
                 while let bytes = try await channel.read(maximumBytes: 64 * 1024, timeout: silenceLimit) {

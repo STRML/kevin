@@ -1,10 +1,18 @@
 import Foundation
+import Synchronization
 
 /// Notification and Usage files on a herdr-core or tmux Host, rooted at the Host
 /// Helper's directory and never at the plugin's configuration directory (ADRs
-/// 0033 and 0046). Each file call finds the directory afresh, in one small exec,
-/// and a Usage read runs the Helper's own query in one bounded exec.
+/// 0033 and 0046). Caches the `.locate` layout per live transport object so
+/// repeated reads/writes avoid redundant SSH exec round-trips.
 struct HostHelperFiles: HostNotificationFiles {
+    private struct LayoutCacheEntry: Sendable {
+        let layout: HostHelperLayout
+        let expiresAt: ContinuousClock.Instant
+    }
+
+    private static let layoutCacheTTL: Duration = .seconds(60)
+    private static let layoutCache = Mutex<[ObjectIdentifier: LayoutCacheEntry]>([:])
     enum Target: Sendable, Equatable {
         case coreSession(String)
         case tmuxSocket(String, TmuxPaths?)
@@ -119,7 +127,7 @@ struct HostHelperFiles: HostNotificationFiles {
     }
 
     func readHelperApnsStatus() async throws -> HostHelperApnsReading? {
-        let layout = try await layout()
+        let layout = try await layout(allowCache: false)
         let data = try await host.readHostHelperFile(
             at: layout.file(named: HostHelperLayout.apnsStatusFileName), privateDirectory: layout.directory)
         return HostHelperApnsReading(data: data, macNow: layout.hostNow)
@@ -163,13 +171,42 @@ struct HostHelperFiles: HostNotificationFiles {
             contents, at: layout.file(named: name), privateDirectory: layout.directory)
     }
 
-    private func layout() async throws -> HostHelperLayout {
+    private func layout(allowCache: Bool = true) async throws -> HostHelperLayout {
+        let cacheKey: ObjectIdentifier? = (type(of: host) is AnyClass)
+            ? ObjectIdentifier(host as AnyObject)
+            : nil
+        let now = ContinuousClock.now
+        if allowCache, let cacheKey,
+            let cached = Self.layoutCache.withLock({ entries -> HostHelperLayout? in
+                guard let entry = entries[cacheKey], entry.expiresAt > now else {
+                    entries.removeValue(forKey: cacheKey)
+                    return nil
+                }
+                return entry.layout
+            })
+        {
+            return cached
+        }
         let script = HostHelperScript(.locate, nonce: nonce())
         let result = try await host.runHostHelperScript(script)
         do {
             let lines = try HostHelperProbe.framedLines(stdout: result.stdout, nonce: script.nonce)
-            return HostHelperLayout(locations: try HostHelperProbe.parseLocations(lines))
+            let resolved = HostHelperLayout(locations: try HostHelperProbe.parseLocations(lines))
+            if let cacheKey {
+                Self.layoutCache.withLock { entries in
+                    if entries.count > 64 {
+                        entries = entries.filter { $0.value.expiresAt > now }
+                    }
+                    entries[cacheKey] = LayoutCacheEntry(
+                        layout: resolved,
+                        expiresAt: now.advanced(by: Self.layoutCacheTTL))
+                }
+            }
+            return resolved
         } catch {
+            if let cacheKey {
+                Self.layoutCache.withLock { $0.removeValue(forKey: cacheKey) }
+            }
             throw HostHelperError.unreadableHost
         }
     }

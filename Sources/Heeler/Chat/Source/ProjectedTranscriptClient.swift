@@ -190,6 +190,8 @@ struct ProjectedSwarmResponse: Codable, Equatable, Sendable {
     let channels: [ProjectedSwarmChannel]?
     let posts: [ProjectedSwarmPost]
     let overview: JSONValue?
+    let metaHash: String?
+    let metaUnchanged: Bool
 
     init(
         brain: String? = nil,
@@ -201,7 +203,9 @@ struct ProjectedSwarmResponse: Codable, Equatable, Sendable {
         members: [ProjectedSwarmMember] = [],
         channels: [ProjectedSwarmChannel]? = nil,
         posts: [ProjectedSwarmPost] = [],
-        overview: JSONValue? = nil
+        overview: JSONValue? = nil,
+        metaHash: String? = nil,
+        metaUnchanged: Bool = false
     ) {
         self.brain = brain
         self.swarmDir = swarmDir
@@ -213,6 +217,8 @@ struct ProjectedSwarmResponse: Codable, Equatable, Sendable {
         self.channels = channels
         self.posts = posts
         self.overview = overview
+        self.metaHash = metaHash
+        self.metaUnchanged = metaUnchanged
     }
 
     init(from decoder: any Decoder) throws {
@@ -227,6 +233,8 @@ struct ProjectedSwarmResponse: Codable, Equatable, Sendable {
         channels = try container.decodeIfPresent([ProjectedSwarmChannel].self, forKey: .channels)
         posts = try container.decodeIfPresent([ProjectedSwarmPost].self, forKey: .posts) ?? []
         overview = try container.decodeIfPresent(JSONValue.self, forKey: .overview)
+        metaHash = try container.decodeIfPresent(String.self, forKey: .metaHash)
+        metaUnchanged = try container.decodeIfPresent(Bool.self, forKey: .metaUnchanged) ?? false
     }
 }
 
@@ -384,18 +392,20 @@ actor ProjectedTranscriptClient {
         case http(baseURL: URL, session: URLSession = .shared, bearerToken: String? = nil)
         case bridge(TransportBridge)
 
-        /// Bridges requests as raw HTTP/1.1 bytes over a single-exchange socket tunnel
+        /// Bridges requests as raw HTTP/1.1 bytes over a socket tunnel
         /// (such as an SSH direct-streamlocal or `socat`/`nc -U` exec channel to
-        /// `<helperDir>/transcript-index.sock`).
+        /// `<helperDir>/transcript-index.sock`). Pass `keepAlive: true` when
+        /// `exchange` reuses a persistent channel across requests.
         static func httpOverSocketBridge(
             bearerToken: String? = nil,
+            keepAlive: Bool = false,
             exchange: @escaping @Sendable (_ rawHTTPRequest: Data) async throws -> Data
         ) -> Transport {
             .bridge { request in
                 var headerLines = [
                     "\(request.method) \(request.pathAndQuery) HTTP/1.1",
                     "Host: localhost",
-                    "Connection: close",
+                    "Connection: \(keepAlive ? "keep-alive" : "close")",
                 ]
                 for (key, value) in request.headers.sorted(by: { $0.key < $1.key }) {
                     headerLines.append("\(key): \(value)")
@@ -438,6 +448,7 @@ actor ProjectedTranscriptClient {
     private let config: Configuration
     private let now: @Sendable () -> Date
     private var cachedHealth: HealthEntry?
+    private var swarmMetaCache: [String: (metaHash: String, response: ProjectedSwarmResponse)] = [:]
 
     private static let minimumSupportedVersion = 1
 
@@ -571,15 +582,41 @@ actor ProjectedTranscriptClient {
     }
 
     func swarm(brain: String, afterRev: Int = 0) async throws -> ProjectedSwarmResponse {
-        try await performJSON(
+        let clampedAfterRev = max(0, afterRev)
+        var queryItems = [
+            URLQueryItem(name: "brain", value: brain),
+            URLQueryItem(name: "afterRev", value: String(clampedAfterRev)),
+        ]
+        let cached = clampedAfterRev > 0 ? swarmMetaCache[brain] : nil
+        if let cached {
+            queryItems.append(URLQueryItem(name: "metaHash", value: cached.metaHash))
+        }
+        let raw = try await performJSON(
             path: "/v1/swarm",
-            queryItems: [
-                URLQueryItem(name: "brain", value: brain),
-                URLQueryItem(name: "afterRev", value: String(max(0, afterRev))),
-            ],
+            queryItems: queryItems,
             timeout: config.requestTimeout,
             as: ProjectedSwarmResponse.self
         )
+        if raw.metaUnchanged, let cached, !raw.reset {
+            return ProjectedSwarmResponse(
+                brain: raw.brain ?? cached.response.brain,
+                swarmDir: raw.swarmDir ?? cached.response.swarmDir,
+                title: cached.response.title,
+                rev: raw.rev,
+                reset: raw.reset,
+                head: raw.head,
+                members: cached.response.members,
+                channels: cached.response.channels,
+                posts: raw.posts,
+                overview: cached.response.overview,
+                metaHash: raw.metaHash ?? cached.metaHash,
+                metaUnchanged: false
+            )
+        }
+        if let metaHash = raw.metaHash, !metaHash.isEmpty {
+            swarmMetaCache[brain] = (metaHash, raw)
+        }
+        return raw
     }
 
     // MARK: - Graceful Fallback Helpers
@@ -842,6 +879,13 @@ actor ProjectedTranscriptClient {
     }
 
     static func isCompleteHTTP1Response(_ raw: Data) -> Bool {
+        completeHTTP1ResponseLength(raw) != nil
+    }
+
+    /// Returns the exact byte length of the first complete HTTP/1.1 response in `raw`,
+    /// or `nil` if more bytes are needed. Used by keep-alive socket pools to slice
+    /// consecutive responses cleanly without closing the SSH streamlocal channel.
+    static func completeHTTP1ResponseLength(_ raw: Data) -> Int? {
         let crlfSeparator = Data("\r\n\r\n".utf8)
         let lfSeparator = Data("\n\n".utf8)
         let headerRange: Range<Data.Index>
@@ -853,10 +897,10 @@ actor ProjectedTranscriptClient {
             headerRange = range
             lineSeparator = "\n"
         } else {
-            return false
+            return nil
         }
         guard let headerText = String(data: raw[raw.startIndex..<headerRange.lowerBound], encoding: .utf8) else {
-            return false
+            return nil
         }
         let lines = headerText.components(separatedBy: lineSeparator)
         var transferEncoding: String?
@@ -871,14 +915,62 @@ actor ProjectedTranscriptClient {
                 contentLength = Int(value)
             }
         }
+        let headerByteCount = raw.distance(from: raw.startIndex, to: headerRange.upperBound)
         let rawBody = raw[headerRange.upperBound...]
         if transferEncoding?.contains("chunked") == true {
-            return (try? decodeChunkedBody(Data(rawBody))) != nil
+            guard let consumed = chunkedEncodedLength(Data(rawBody)) else { return nil }
+            return headerByteCount + consumed
         }
         if let contentLength, contentLength >= 0 {
-            return rawBody.count >= contentLength
+            guard rawBody.count >= contentLength else { return nil }
+            return headerByteCount + contentLength
+        }
+        return nil
+    }
+
+    static func http1ResponseRequestsClose(_ raw: Data) -> Bool {
+        let sep = raw.range(of: Data("\r\n\r\n".utf8)) ?? raw.range(of: Data("\n\n".utf8))
+        guard let sep,
+            let headerText = String(data: raw[raw.startIndex..<sep.lowerBound], encoding: .utf8)
+        else { return true }
+        for line in headerText.split(whereSeparator: \.isNewline).dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+            if key.caseInsensitiveCompare("Connection") == .orderedSame {
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces).lowercased()
+                return value.contains("close")
+            }
         }
         return false
+    }
+
+    private static func chunkedEncodedLength(_ data: Data) -> Int? {
+        var cursor = data.startIndex
+        let crlf = Data("\r\n".utf8)
+        while cursor < data.endIndex {
+            guard let lineEnd = data.range(of: crlf, in: cursor..<data.endIndex) else {
+                return nil
+            }
+            let sizeText = String(data: data[cursor..<lineEnd.lowerBound], encoding: .utf8)?
+                .split(separator: ";", maxSplits: 1).first?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            guard let chunkSize = Int(sizeText, radix: 16), chunkSize >= 0 else {
+                return nil
+            }
+            cursor = lineEnd.upperBound
+            if chunkSize == 0 {
+                guard data[cursor...].starts(with: crlf) else { return nil }
+                cursor = data.index(cursor, offsetBy: crlf.count)
+                return data.distance(from: data.startIndex, to: cursor)
+            }
+            guard let chunkEnd = data.index(cursor, offsetBy: chunkSize, limitedBy: data.endIndex) else {
+                return nil
+            }
+            cursor = chunkEnd
+            guard data[cursor...].starts(with: crlf) else { return nil }
+            cursor = data.index(cursor, offsetBy: crlf.count)
+        }
+        return nil
     }
 
     private static func decodeChunkedBody(_ data: Data) throws -> Data {

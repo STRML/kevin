@@ -2123,15 +2123,15 @@ final class ConsoleStore {
             }
 
             let socketPath = layout.file(named: "transcript-index.sock")
+            let pool = TranscriptIndexChannelPool()
             let client = ProjectedTranscriptClient(
-                transport: .httpOverSocketBridge { [weak self] requestData in
+                transport: .httpOverSocketBridge(keepAlive: true) { [weak self] requestData in
                     guard let self,
                         let bridge = await self.liveTranscriptIndexSocketHost(for: hostID)
                     else {
                         throw ProjectedTranscriptClientError.unavailable
                     }
-                    return try await Self.performTranscriptIndexSocketRequest(
-                        requestData, socketPath: socketPath, over: bridge)
+                    return try await pool.exchange(requestData, socketPath: socketPath, over: bridge)
                 }
             )
             guard await client.isAvailable() else { return nil }
@@ -6433,6 +6433,105 @@ extension ConsoleStore {
 
 protocol TranscriptIndexSocketHost: Sendable {
     func openTranscriptIndexChannel(socketPath: String) async throws -> any HeelerSSHAPIChannel
+}
+
+/// Reuses a single persistent HTTP/1.1 keep-alive `direct-streamlocal` channel per
+/// live transport + socket path, eliminating per-poll SSH channel open/close RTTs
+/// and automatically retrying once on a fresh channel if the socket closes.
+actor TranscriptIndexChannelPool {
+    private struct Slot {
+        let bridgeID: ObjectIdentifier?
+        let socketPath: String
+        let channel: any HeelerSSHAPIChannel
+        var leftover: Data
+    }
+
+    private var slot: Slot?
+
+    func exchange(
+        _ requestData: Data,
+        socketPath: String,
+        over bridge: any TranscriptIndexSocketHost
+    ) async throws -> Data {
+        let bridgeID: ObjectIdentifier? = (type(of: bridge) is AnyClass)
+            ? ObjectIdentifier(bridge as AnyObject)
+            : nil
+
+        if let existing = slot,
+            existing.bridgeID == bridgeID,
+            existing.socketPath == socketPath,
+            bridgeID != nil
+        {
+            slot = nil
+            do {
+                return try await sendOnChannel(
+                    existing.channel,
+                    initialBuffer: existing.leftover,
+                    requestData: requestData,
+                    bridgeID: bridgeID,
+                    socketPath: socketPath)
+            } catch {
+                try? await existing.channel.close(timeout: .seconds(1))
+                // Fall through and retry once on a brand-new channel.
+            }
+        } else if let stale = slot {
+            slot = nil
+            try? await stale.channel.close(timeout: .seconds(1))
+        }
+
+        let fresh = try await bridge.openTranscriptIndexChannel(socketPath: socketPath)
+        do {
+            return try await sendOnChannel(
+                fresh,
+                initialBuffer: Data(),
+                requestData: requestData,
+                bridgeID: bridgeID,
+                socketPath: socketPath)
+        } catch {
+            try? await fresh.close(timeout: .seconds(1))
+            throw error
+        }
+    }
+
+    private func sendOnChannel(
+        _ channel: any HeelerSSHAPIChannel,
+        initialBuffer: Data,
+        requestData: Data,
+        bridgeID: ObjectIdentifier?,
+        socketPath: String
+    ) async throws -> Data {
+        try await channel.write(requestData, timeout: .seconds(10))
+        var buffer = initialBuffer
+        while true {
+            if let responseLength = ProjectedTranscriptClient.completeHTTP1ResponseLength(buffer) {
+                let response = Data(buffer.prefix(responseLength))
+                let remainder = Data(buffer.dropFirst(responseLength))
+                if bridgeID != nil, !ProjectedTranscriptClient.http1ResponseRequestsClose(response) {
+                    slot = Slot(bridgeID: bridgeID, socketPath: socketPath, channel: channel, leftover: remainder)
+                } else {
+                    try? await channel.close(timeout: .seconds(2))
+                }
+                return response
+            }
+            guard let chunk = try await channel.read(maximumBytes: 64 * 1024, timeout: .seconds(10)),
+                !chunk.isEmpty
+            else {
+                try? await channel.close(timeout: .seconds(1))
+                if buffer.isEmpty {
+                    throw ProjectedTranscriptClientError.invalidResponse
+                }
+                return buffer
+            }
+            buffer.append(chunk)
+        }
+    }
+
+    func close() async {
+        if let existing = slot {
+            slot = nil
+            try? await existing.channel.close(timeout: .seconds(1))
+        }
+    }
 }
 
 extension HeelerSSHTransport: TranscriptIndexSocketHost {

@@ -328,8 +328,12 @@ export function createWebSocketServer({
        * coalesces by `coalesceKey` so only the newest state is queued.
        */
       sendEvent(ch, ev, data, coalesceKey = `${ch}:${ev}`) {
+        return client.sendRawEvent(ch, ev, JSON.stringify(data), coalesceKey);
+      },
+      sendRawEvent(ch, ev, rawDataJson, coalesceKey = `${ch}:${ev}`) {
         if (closed || socket.destroyed) return false;
-        const frame = encodeWebSocketFrame(OPCODE_TEXT, JSON.stringify({ ch, ev, data }));
+        const text = `{"ch":${JSON.stringify(ch)},"ev":${JSON.stringify(ev)},"data":${rawDataJson}}`;
+        const frame = encodeWebSocketFrame(OPCODE_TEXT, text);
         if (socket.writableLength >= highWaterBytes) {
           if (coalescedQueue.has(coalesceKey)) {
             stats.coalescedEvents += 1;

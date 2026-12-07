@@ -589,6 +589,97 @@ struct ProjectedTranscriptClientTests {
             ) == true
         )
     }
+
+    @Test func swarmMetaHashElisionRehydratesCachedMetadata() async throws {
+        let queries = Mutex<[String]>([])
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { request in
+                queries.withLock { $0.append(request.pathAndQuery) }
+                if request.pathAndQuery.contains("metaHash=abc123") {
+                    let body = Data(
+                        #"{"brain":"/b","swarmDir":"/b/s","rev":4,"reset":false,"head":2,"posts":[{"seq":2,"rev":4,"agent":"worker","text":"done"}],"metaHash":"abc123","metaUnchanged":true}"#
+                            .utf8
+                    )
+                    return .init(statusCode: 200, headers: ["Content-Type": "application/json"], body: body)
+                }
+                let body = Data(
+                    #"{"brain":"/b","swarmDir":"/b/s","title":"Swarm Title","rev":3,"reset":false,"head":1,"members":[{"name":"worker","conversationId":"conv-1","status":"working"}],"channels":[{"name":"main"}],"posts":[{"seq":1,"rev":3,"agent":"worker","text":"hi"}],"metaHash":"abc123"}"#
+                        .utf8
+                )
+                return .init(statusCode: 200, headers: ["Content-Type": "application/json"], body: body)
+            }
+        )
+
+        let first = try await client.swarm(brain: "/b", afterRev: 0)
+        #expect(first.title == "Swarm Title")
+        #expect(first.members.map(\.name) == ["worker"])
+
+        let second = try await client.swarm(brain: "/b", afterRev: 3)
+        #expect(queries.withLock { $0.last }?.contains("metaHash=abc123") == true)
+        #expect(second.title == "Swarm Title")
+        #expect(second.members.map(\.name) == ["worker"])
+        #expect(second.channels?.map(\.name) == ["main"])
+        #expect(second.posts.map(\.seq) == [2])
+        #expect(second.metaUnchanged == false)
+    }
+
+    @Test func channelPoolReusesKeepAliveChannelAndRetriesOnceOnEOF() async throws {
+        final class FakeAPIChannel: HeelerSSHAPIChannel, @unchecked Sendable {
+            private let lock = Mutex<(responses: [Data?], writes: Int, closed: Bool)>(([], 0, false))
+            init(responses: [Data?]) {
+                lock.withLock { $0.responses = responses }
+            }
+            var writeCount: Int { lock.withLock { $0.writes } }
+            func write(_ data: Data, timeout: Duration) async throws {
+                lock.withLock { $0.writes += 1 }
+            }
+            func read(maximumBytes: Int, timeout: Duration) async throws -> Data? {
+                lock.withLock { state in
+                    guard !state.responses.isEmpty else { return nil }
+                    return state.responses.removeFirst()
+                }
+            }
+            func close(timeout: Duration) async throws {
+                lock.withLock { $0.closed = true }
+            }
+        }
+
+        final class FakeSocketHost: TranscriptIndexSocketHost, @unchecked Sendable {
+            private let state = Mutex<(opens: Int, queue: [FakeAPIChannel])>((0, []))
+            init(channels: [FakeAPIChannel]) {
+                state.withLock { $0.queue = channels }
+            }
+            var openCount: Int { state.withLock { $0.opens } }
+            func openTranscriptIndexChannel(socketPath: String) async throws -> any HeelerSSHAPIChannel {
+                state.withLock { s in
+                    s.opens += 1
+                    return s.queue.removeFirst()
+                }
+            }
+        }
+
+        let ok1 = Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".utf8)
+        let ok2 = Data("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n{ok}".utf8)
+        let ok3 = Data("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n[3]".utf8)
+        // First channel serves 2 keep-alive responses, then returns EOF on 3rd request.
+        let ch1 = FakeAPIChannel(responses: [ok1, ok2, nil])
+        let ch2 = FakeAPIChannel(responses: [ok3])
+        let host = FakeSocketHost(channels: [ch1, ch2])
+        let pool = TranscriptIndexChannelPool()
+
+        let req = Data("GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n".utf8)
+        let r1 = try await pool.exchange(req, socketPath: "/tmp/t.sock", over: host)
+        let r2 = try await pool.exchange(req, socketPath: "/tmp/t.sock", over: host)
+        #expect(r1 == ok1)
+        #expect(r2 == ok2)
+        #expect(host.openCount == 1)
+        #expect(ch1.writeCount == 2)
+
+        // Third request hits EOF on ch1 and retries transparently on ch2.
+        let r3 = try await pool.exchange(req, socketPath: "/tmp/t.sock", over: host)
+        #expect(r3 == ok3)
+        #expect(host.openCount == 2)
+    }
 }
 
 private final class MockProjectedHTTPProtocol: URLProtocol, @unchecked Sendable {

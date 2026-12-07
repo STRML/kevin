@@ -846,6 +846,12 @@ class Attachment:
         self.emitted_at = -math.inf
         # A settle's screen is sent whatever else says.
         self.forced = False
+        # Wire delta caches (reset per attachment).
+        self.wire_theme = None
+        self.wire_modes = None
+        self.wire_scrollback = None
+        self.wire_meta = None
+        self.wire_rows = None
 
 
 def participant_of(client, identifier):
@@ -1381,8 +1387,26 @@ class Loop:
             if not only_summaries or summary_changed or time.monotonic() >= self.summary_sent_at + self.timing["summary_gap"]:
                 if only_summaries:
                     self.summary_sent_at = time.monotonic()
+                previous = self.inventory
                 self.inventory = inventory
-                self.event("inventory", wheel=bool(self.timing["raw_wheel"]), **inventory)
+                wheel = bool(self.timing["raw_wheel"])
+                if (previous is not None
+                        and len(inventory["workspaces"]) > 1
+                        and inventory["groups"] == previous["groups"]):
+                    prev_by_id = {w["id"]: w for w in previous["workspaces"]}
+                    changed_ws = [w for w in inventory["workspaces"] if prev_by_id.get(w["id"]) != w]
+                    if 0 < len(changed_ws) * 2 <= len(inventory["workspaces"]):
+                        self.event(
+                            "inventory",
+                            wheel=wheel,
+                            delta=True,
+                            workspace_ids=[w["id"] for w in inventory["workspaces"]],
+                            workspaces=changed_ws,
+                        )
+                    else:
+                        self.event("inventory", wheel=wheel, **inventory)
+                else:
+                    self.event("inventory", wheel=wheel, **inventory)
         for surface in [s for s in self.attached if s not in self.listed]:
             self.drop(surface, "closed")
 
@@ -1601,12 +1625,109 @@ class Loop:
                 # Not marked as painted: the next poll sends it, and the last change is never lost.
                 attachment.poll_at = min(attachment.poll_at, attachment.emitted_at + self.timing["boost_emit"])
                 return
+            was_forced = attachment.forced
             attachment.forced = False
             attachment.emitted_at = now
             attachment.painted = content
             attachment.screens += 1
+            wire_grid = self.compact_wire_grid(attachment, grid, forced=was_forced)
             self.event(
-                "grid", surface_id=surface, attachment=attachment.identifier, seq=attachment.screens, grid=grid)
+                "grid", surface_id=surface, attachment=attachment.identifier, seq=attachment.screens, grid=wire_grid)
+
+    def compact_wire_grid(self, attachment, grid, forced=False):
+        """Strip unused fields and delta-encode unchanged theme, modes, scrollback, and screen rows."""
+        out = {k: v for k, v in grid.items() if k not in CAPTURE_COUNTERS and k != "terminal_config_theme"}
+        raw_styles = out.get("styles") or []
+        style_by_id = {
+            s.get("id", 0): {k: v for k, v in s.items() if k != "id"}
+            for s in raw_styles if isinstance(s, dict)
+        }
+
+        theme_sig = json.dumps(
+            (out.get("terminal_theme"), out.get("terminal_foreground"),
+             out.get("terminal_background"), out.get("terminal_cursor_color")),
+            sort_keys=True, separators=(",", ":"))
+        if attachment.wire_theme is not None and theme_sig == attachment.wire_theme:
+            out.pop("terminal_theme", None)
+            out.pop("terminal_foreground", None)
+            out.pop("terminal_background", None)
+            out.pop("terminal_cursor_color", None)
+            out["theme_unchanged"] = True
+        else:
+            attachment.wire_theme = theme_sig
+
+        modes_sig = json.dumps(out.get("modes"), sort_keys=True, separators=(",", ":"))
+        if attachment.wire_modes is not None and modes_sig == attachment.wire_modes:
+            out.pop("modes", None)
+            out["modes_unchanged"] = True
+        else:
+            attachment.wire_modes = modes_sig
+
+        sb_raw = out.get("scrollback_spans") or []
+        sb_resolved = [
+            (sp.get("row"), sp.get("column"), sp.get("text"), sp.get("cell_width"),
+             style_by_id.get(sp.get("style_id", 0)))
+            for sp in sb_raw if isinstance(sp, dict)
+        ]
+        sb_sig = json.dumps(
+            (out.get("scrollback_rows"), out.get("history_rows"), out.get("row_space_revision"), sb_resolved),
+            sort_keys=True, separators=(",", ":"))
+        if attachment.wire_scrollback is not None and sb_sig == attachment.wire_scrollback:
+            out.pop("scrollback_spans", None)
+            out["scrollback_unchanged"] = True
+        else:
+            attachment.wire_scrollback = sb_sig
+
+        row_spans_raw = out.get("row_spans") or []
+        cur_rows_raw = {}
+        cur_rows_norm = {}
+        for sp in row_spans_raw:
+            if not isinstance(sp, dict):
+                continue
+            r = sp.get("row")
+            if isinstance(r, int):
+                cur_rows_raw.setdefault(r, []).append(sp)
+                cur_rows_norm.setdefault(r, []).append(
+                    (sp.get("column"), sp.get("text"), sp.get("cell_width"),
+                     style_by_id.get(sp.get("style_id", 0)))
+                )
+        cur_rows_sig = {
+            r: json.dumps(items, sort_keys=True, separators=(",", ":"))
+            for r, items in cur_rows_norm.items()
+        }
+
+        meta = (
+            out.get("columns"), out.get("rows"), out.get("active_screen"),
+            out.get("anchor"), out.get("render_epoch"), out.get("full", True),
+        )
+        rows_count = meta[1]
+        used_style_ids = None
+        if (not forced
+                and attachment.wire_meta == meta
+                and attachment.wire_rows is not None
+                and isinstance(rows_count, int)
+                and rows_count > 0):
+            dirty = [r for r in range(rows_count) if cur_rows_sig.get(r) != attachment.wire_rows.get(r)]
+            if len(dirty) * 5 < rows_count * 3:
+                dirty_spans = [sp for r in dirty for sp in cur_rows_raw.get(r, ())]
+                out["row_spans"] = dirty_spans
+                out["row_spans_delta"] = True
+                out["dirty_rows"] = dirty
+                used_style_ids = {sp.get("style_id", 0) for sp in dirty_spans}
+                if not out.get("scrollback_unchanged"):
+                    used_style_ids.update(sp.get("style_id", 0) for sp in sb_raw if isinstance(sp, dict))
+        elif out.get("scrollback_unchanged"):
+            used_style_ids = {sp.get("style_id", 0) for sp in row_spans_raw if isinstance(sp, dict)}
+
+        if used_style_ids is not None:
+            out["styles"] = [
+                s for s in raw_styles
+                if isinstance(s, dict) and s.get("id", 0) in used_style_ids
+            ]
+
+        attachment.wire_meta = meta
+        attachment.wire_rows = cur_rows_sig
+        return out
 
     def hold(self, attachment):
         """Notes a size before cmux is told of it, here and with the watcher."""

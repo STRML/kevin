@@ -62,9 +62,18 @@ enum CmuxHostLoop {
         /// A grid of a large terminal is under 1 MB. A line past this is not one.
         static let lineLimit = 8 << 20
 
+        typealias GridDecoder = @Sendable (_ line: Data, _ previous: (any Sendable)?) -> (any Sendable)?
+
         private var buffer = Data()
         private var discarding = false
         private var hostTime: Double?
+        private var lastInventory: CmuxInventory?
+        private var lastGridByAttachment: [CmuxAttachment: any Sendable] = [:]
+        private let gridDecoder: GridDecoder?
+
+        init(gridDecoder: GridDecoder? = nil) {
+            self.gridDecoder = gridDecoder
+        }
 
         private struct Clock: Decodable {
             let now: Double
@@ -83,7 +92,38 @@ enum CmuxHostLoop {
             while let newline = buffer[start...].firstIndex(of: UInt8(ascii: "\n")) {
                 if !discarding {
                     let line = Data(buffer[start..<newline])
-                    if let event = CmuxEvent(line: line) {
+                    let previousGrids = lastGridByAttachment
+                    let decoder = gridDecoder
+                    let event: CmuxEvent?
+                    if let decoder {
+                        event = CmuxEvent(
+                            line: line,
+                            previousInventory: lastInventory,
+                            decodeGrid: { attachment, rawLine in
+                                decoder(rawLine, previousGrids[attachment])
+                            })
+                    } else {
+                        event = CmuxEvent(
+                            line: line,
+                            previousInventory: lastInventory,
+                            decodeGrid: nil)
+                    }
+                    if let event {
+                        switch event {
+                        case .connected:
+                            lastInventory = nil
+                            lastGridByAttachment.removeAll()
+                        case .inventory(_, let inventory):
+                            lastInventory = inventory
+                        case .grid(let frame):
+                            if let decoded = frame.decodedGrid {
+                                lastGridByAttachment[frame.attachment] = decoded
+                            }
+                        case .detached(_, let attachment, _):
+                            lastGridByAttachment.removeValue(forKey: attachment)
+                        default:
+                            break
+                        }
                         events.append(event)
                         // A screen carries no time, and is the one line worth not decoding again.
                         if case .grid = event {} else if let clock = try? JSONDecoder().decode(Clock.self, from: line) {

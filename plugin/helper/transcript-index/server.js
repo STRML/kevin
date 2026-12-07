@@ -256,7 +256,8 @@ export function createTranscriptIndexApp({
         const canonicalBrain = validatePathOrThrow(searchParams.get("brain"), "brain");
         const afterRev = parseOptionalInt(searchParams.get("afterRev"), "afterRev");
         if (afterRev !== null && afterRev < 0) throw new SwarmHttpError(400, "afterRev must be non-negative");
-        const result = swarm.summarizeSwarm(canonicalBrain, afterRev);
+        const metaHash = searchParams.get("metaHash");
+        const result = swarm.summarizeSwarm(canonicalBrain, afterRev, Date.now(), metaHash);
         sendJson(req, res, 200, result);
         return;
       }

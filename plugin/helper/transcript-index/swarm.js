@@ -652,7 +652,7 @@ export function createSwarmSummarizer({ pathValidator } = {}) {
   }
 
   return {
-    summarizeSwarm(canonicalBrain, rawAfterRev, nowMs = Date.now()) {
+    summarizeSwarm(canonicalBrain, rawAfterRev, nowMs = Date.now(), clientMetaHash = null) {
       const layout = resolveSwarmLayout(canonicalBrain);
       if (!layout) {
         throw new SwarmHttpError(404, "swarm directory or members.json not found");
@@ -831,6 +831,23 @@ export function createSwarmSummarizer({ pathValidator } = {}) {
       const reset = afterRev > 0 && (state.resetAtRev > afterRev || afterRev > state.boardRev);
       const posts = reset ? state.boardEntries : state.boardEntries.filter((entry) => entry.rev > afterRev);
       const head = state.boardEntries.length > 0 ? state.boardEntries[state.boardEntries.length - 1].seq : 0;
+      const metaHash = createHash("sha1")
+        .update(JSON.stringify([state.roster.title, members, state.compiled.channels, state.overview]))
+        .digest("hex")
+        .slice(0, 16);
+
+      if (typeof clientMetaHash === "string" && clientMetaHash.length > 0 && !reset && clientMetaHash === metaHash) {
+        return {
+          brain: brainDir,
+          swarmDir,
+          rev: state.boardRev,
+          reset,
+          head,
+          posts,
+          metaHash,
+          metaUnchanged: true,
+        };
+      }
 
       return {
         brain: brainDir,
@@ -843,6 +860,7 @@ export function createSwarmSummarizer({ pathValidator } = {}) {
         channels: state.compiled.channels,
         posts,
         overview: state.overview,
+        metaHash,
       };
     },
   };

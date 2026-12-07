@@ -405,11 +405,55 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
     private(set) var wheel = false
     private enum CodingKeys: String, CodingKey { case groups, workspaces, wheel }
 
+    init(groups: [Group], workspaces: [Workspace], wheel: Bool = false) {
+        self.groups = groups
+        self.workspaces = workspaces
+        self.wheel = wheel
+    }
+
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         groups = try values.decode([Group].self, forKey: .groups)
         workspaces = try values.decode([Workspace].self, forKey: .workspaces)
         wheel = try values.decodeIfPresent(Bool.self, forKey: .wheel) ?? false
+    }
+
+    private struct WireDelta: Decodable {
+        let delta: Bool?
+        let groups: [Group]?
+        let workspaceIDs: [String]?
+        let workspaces: [Workspace]
+        let wheel: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case delta, groups, workspaces, wheel
+            case workspaceIDs = "workspace_ids"
+        }
+    }
+
+    static func decodeWire(from line: Data, previous: CmuxInventory?) -> CmuxInventory? {
+        guard let wire = try? JSONDecoder().decode(WireDelta.self, from: line) else { return nil }
+        if wire.delta == true {
+            guard let previous else { return nil }
+            let resolvedGroups = wire.groups ?? previous.groups
+            var byID = Dictionary(uniqueKeysWithValues: previous.workspaces.map { ($0.id, $0) })
+            for updated in wire.workspaces {
+                byID[updated.id] = updated
+            }
+            let orderedIDs = wire.workspaceIDs ?? previous.workspaces.map(\.id)
+            var merged: [Workspace] = []
+            merged.reserveCapacity(orderedIDs.count)
+            for id in orderedIDs {
+                guard let workspace = byID[id] else { return nil }
+                merged.append(workspace)
+            }
+            return CmuxInventory(
+                groups: resolvedGroups,
+                workspaces: merged,
+                wheel: wire.wheel ?? previous.wheel)
+        }
+        guard let groups = wire.groups else { return nil }
+        return CmuxInventory(groups: groups, workspaces: wire.workspaces, wheel: wire.wheel ?? false)
     }
 
     func replacing(_ previous: CmuxInventory) -> CmuxInventory {
@@ -599,19 +643,46 @@ extension CmuxFailure: LocalizedError {
     }
 }
 
-/// One terminal's screen, still in the line that carried it.
+/// One terminal's screen, still in the line that carried it. When read through
+/// `CmuxHostLoop.Reader` with a `gridDecoder`, `decodedGrid` is already decoded
+/// and delta-merged off `@MainActor` so UI code avoids repeated JSON decoding.
 struct CmuxGridFrame: Equatable, Sendable {
     let generation: Int
     let attachment: CmuxAttachment
     /// Counts the screens sent for the attachment, from 1. Some may be skipped.
     let sequence: Int
     let line: Data
+    let decodedGrid: (any Sendable)?
+
+    init(
+        generation: Int,
+        attachment: CmuxAttachment,
+        sequence: Int,
+        line: Data,
+        decodedGrid: (any Sendable)? = nil
+    ) {
+        self.generation = generation
+        self.attachment = attachment
+        self.sequence = sequence
+        self.line = line
+        self.decodedGrid = decodedGrid
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.generation == rhs.generation
+            && lhs.attachment == rhs.attachment
+            && lhs.sequence == rhs.sequence
+            && lhs.line == rhs.line
+    }
 
     var surfaceID: String { attachment.surfaceID }
 
     /// cmux's `render_grid` object, as the caller models it.
     func decodeGrid<Grid: Decodable>(_ type: Grid.Type) throws -> Grid {
-        try JSONDecoder().decode(CmuxGridEnvelope<Grid>.self, from: line).grid
+        if let decoded = decodedGrid as? Grid {
+            return decoded
+        }
+        return try JSONDecoder().decode(CmuxGridEnvelope<Grid>.self, from: line).grid
     }
 }
 
@@ -681,13 +752,23 @@ enum CmuxEvent: Equatable, Sendable {
 
     /// Nil for a line that is not an event.
     init?(line: Data) {
+        self.init(line: line, previousInventory: nil, decodeGrid: nil)
+    }
+
+    /// Stateful decode used by `CmuxHostLoop.Reader` to reassemble inventory and
+    /// grid wire deltas in stream order off `@MainActor`.
+    init?(
+        line: Data,
+        previousInventory: CmuxInventory?,
+        decodeGrid: ((CmuxAttachment, Data) -> (any Sendable)?)?
+    ) {
         guard let header = try? JSONDecoder().decode(Header.self, from: line) else { return nil }
         let event: CmuxEvent? =
             switch header.t {
             case "connected": Self.connected(header)
             case "unavailable": Self.unavailable(header)
-            case "inventory": Self.inventory(header, line: line)
-            case "grid": Self.grid(header, line: line)
+            case "inventory": Self.inventory(header, line: line, previous: previousInventory)
+            case "grid": Self.gridEvent(header, line: line, decodeGrid: decodeGrid)
             case "detached": Self.detached(header)
             case "viewport": Self.viewportLost(header)
             case "result": Self.result(header)
@@ -709,17 +790,27 @@ enum CmuxEvent: Equatable, Sendable {
         return .unavailable(CmuxUnavailable(reason: reason, detail: header.detail ?? ""))
     }
 
-    private static func inventory(_ header: Header, line: Data) -> CmuxEvent? {
+    private static func inventory(_ header: Header, line: Data, previous: CmuxInventory?) -> CmuxEvent? {
         guard let generation = header.gen,
-            let inventory = try? JSONDecoder().decode(CmuxInventory.self, from: line)
+            let inventory = CmuxInventory.decodeWire(from: line, previous: previous)
         else { return nil }
         return .inventory(generation: generation, inventory)
     }
 
-    private static func grid(_ header: Header, line: Data) -> CmuxEvent? {
+    private static func gridEvent(
+        _ header: Header,
+        line: Data,
+        decodeGrid: ((CmuxAttachment, Data) -> (any Sendable)?)?
+    ) -> CmuxEvent? {
         guard let generation = header.gen, let attachment = attachment(header), header.grid != nil else { return nil }
+        let decoded = decodeGrid?(attachment, line)
         return .grid(
-            CmuxGridFrame(generation: generation, attachment: attachment, sequence: header.seq ?? 0, line: line))
+            CmuxGridFrame(
+                generation: generation,
+                attachment: attachment,
+                sequence: header.seq ?? 0,
+                line: line,
+                decodedGrid: decoded))
     }
 
     private static func detached(_ header: Header) -> CmuxEvent? {

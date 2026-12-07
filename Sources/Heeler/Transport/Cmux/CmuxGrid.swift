@@ -294,6 +294,139 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         }
     }
 
+    /// Decodes a `cmux.render-grid.v1` frame (full or compact wire delta) against
+    /// the previous frame for the same attachment.
+    static func decodeWire(from data: Data, previous: CmuxGrid?) throws -> CmuxGrid {
+        let decoder = JSONDecoder()
+        let wire = try decoder.decode(WireFrame.self, from: data)
+        return try wire.resolve(previous: previous)
+    }
+
+    static func decodeWireEnvelope(from line: Data, previous: CmuxGrid?) throws -> CmuxGrid {
+        let envelope = try JSONDecoder().decode(WireEnvelope.self, from: line)
+        return try envelope.grid.resolve(previous: previous)
+    }
+
+    private struct WireEnvelope: Decodable {
+        let grid: WireFrame
+    }
+
+    private struct WireFrame: Decodable {
+        let surfaceID: String
+        let anchor: String?
+        let renderEpoch: String
+        let columns: Int
+        let rows: Int
+        let isFull: Bool
+        let activeScreen: Screen
+        let cursor: Cursor?
+        let modes: [Mode]
+        let rowSpans: [Span]
+        let scrollbackSpans: [Span]
+        let scrollbackRows: Int
+        let theme: Theme?
+        let historyRows: UInt64?
+        let rowSpaceRevision: UInt64?
+        let themeUnchanged: Bool
+        let modesUnchanged: Bool
+        let scrollbackUnchanged: Bool
+        let rowSpansDelta: Bool
+        let dirtyRows: [Int]
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            let format = try container.decode(String.self, forKey: .format)
+            guard format == CmuxGrid.format else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .format, in: container, debugDescription: "Unknown render grid format \(format)")
+            }
+            let columns = try container.decode(Int.self, forKey: .columns)
+            let rows = try container.decode(Int.self, forKey: .rows)
+            let scrollbackRows = try container.decodeIfPresent(Int.self, forKey: .scrollbackRows) ?? 0
+            guard Size(columns: columns, rows: rows).isWithinLimits,
+                  (0...Limits.history).contains(scrollbackRows)
+            else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .columns, in: container,
+                    debugDescription: "\(columns)x\(rows) with \(scrollbackRows) history rows is out of range")
+            }
+            let styles = Dictionary(
+                (try container.decodeIfPresent([StyleRecord].self, forKey: .styles) ?? []).map { ($0.id, $0.style) },
+                uniquingKeysWith: { first, _ in first })
+            let themeRecord = try container.decodeIfPresent(ThemeRecord.self, forKey: .terminalTheme)
+            let overrides = try ColorOverrides(container: container)
+
+            self.surfaceID = try container.decodeIfPresent(String.self, forKey: .surfaceID) ?? ""
+            self.anchor = try container.decodeIfPresent(String.self, forKey: .anchor)
+            self.renderEpoch = try container.decodeIfPresent(String.self, forKey: .renderEpoch) ?? ""
+            self.columns = columns
+            self.rows = rows
+            self.isFull = try container.decodeIfPresent(Bool.self, forKey: .full) ?? true
+            self.activeScreen = try container.decodeIfPresent(Screen.self, forKey: .activeScreen) ?? .primary
+            self.cursor = try container.decodeIfPresent(Cursor.self, forKey: .cursor)
+            self.modes = try container.decodeIfPresent([Mode].self, forKey: .modes) ?? []
+            self.rowSpans = (try container.decodeIfPresent([RawSpan].self, forKey: .rowSpans) ?? [])
+                .map { Span($0, styles: styles) }
+            self.scrollbackSpans = (try container.decodeIfPresent([RawSpan].self, forKey: .scrollbackSpans) ?? [])
+                .map { Span($0, styles: styles) }
+            self.scrollbackRows = scrollbackRows
+            self.theme = overrides.merged(into: themeRecord?.theme)
+            self.historyRows = (try? container.decodeIfPresent(UInt64.self, forKey: .historyRows)) ?? nil
+            self.rowSpaceRevision = (try? container.decodeIfPresent(UInt64.self, forKey: .rowSpaceRevision)) ?? nil
+            self.themeUnchanged = try container.decodeIfPresent(Bool.self, forKey: .themeUnchanged) ?? false
+            self.modesUnchanged = try container.decodeIfPresent(Bool.self, forKey: .modesUnchanged) ?? false
+            self.scrollbackUnchanged = try container.decodeIfPresent(Bool.self, forKey: .scrollbackUnchanged) ?? false
+            self.rowSpansDelta = try container.decodeIfPresent(Bool.self, forKey: .rowSpansDelta) ?? false
+            self.dirtyRows = try container.decodeIfPresent([Int].self, forKey: .dirtyRows) ?? []
+        }
+
+        func resolve(previous: CmuxGrid?) throws -> CmuxGrid {
+            let resolvedModes = modesUnchanged ? (previous?.modes ?? modes) : modes
+            let resolvedTheme = themeUnchanged ? previous?.theme : theme
+            let resolvedScrollback = scrollbackUnchanged ? (previous?.scrollbackSpans ?? scrollbackSpans) : scrollbackSpans
+            let resolvedRowSpans: [Span]
+            if rowSpansDelta {
+                guard let previous else {
+                    throw DecodingError.dataCorrupted(
+                        .init(codingPath: [], debugDescription: "Received row_spans_delta without previous grid"))
+                }
+                let dirtySet = Set(dirtyRows)
+                var merged = previous.rowSpans.filter { !dirtySet.contains($0.row) && $0.row < rows }
+                merged.append(contentsOf: rowSpans)
+                merged.sort { lhs, rhs in
+                    if lhs.row != rhs.row { return lhs.row < rhs.row }
+                    return lhs.column < rhs.column
+                }
+                resolvedRowSpans = merged
+            } else {
+                resolvedRowSpans = rowSpans
+            }
+            let grid = CmuxGrid(
+                surfaceID: surfaceID,
+                renderEpoch: renderEpoch,
+                columns: columns,
+                rows: rows,
+                isFull: isFull,
+                activeScreen: activeScreen,
+                cursor: cursor,
+                modes: resolvedModes,
+                rowSpans: resolvedRowSpans,
+                scrollbackSpans: resolvedScrollback,
+                scrollbackRows: scrollbackRows,
+                theme: resolvedTheme,
+                historyRows: historyRows,
+                rowSpaceRevision: rowSpaceRevision,
+                anchor: anchor)
+            guard grid.isPaintable else {
+                throw DecodingError.dataCorrupted(
+                    .init(
+                        codingPath: [],
+                        debugDescription: "\(columns)x\(rows) with \(scrollbackRows) history rows is out of range"))
+            }
+            return grid
+        }
+    }
+
     private enum Keys: String, CodingKey {
         case format, columns, rows, cursor, full, styles, modes
         case surfaceID = "surface_id"
@@ -309,6 +442,11 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         case terminalCursorColor = "terminal_cursor_color"
         case historyRows = "history_rows"
         case rowSpaceRevision = "row_space_revision"
+        case themeUnchanged = "theme_unchanged"
+        case modesUnchanged = "modes_unchanged"
+        case scrollbackUnchanged = "scrollback_unchanged"
+        case rowSpansDelta = "row_spans_delta"
+        case dirtyRows = "dirty_rows"
     }
 
     /// Dynamic color overrides the program set (OSC 10, 11 and 12) win over the

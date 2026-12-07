@@ -77,4 +77,58 @@ import Testing
         #expect(program.contains("def is_cmux_attention_state(state):"))
         #expect(program.contains(#"elif (helper_status == "working""#))
     }
+
+    @Test func readerReassemblesGridWireDeltaOffMainActor() throws {
+        var reader = CmuxHostLoop.Reader(gridDecoder: { line, previous in
+            try? CmuxGrid.decodeWireEnvelope(from: line, previous: previous as? CmuxGrid)
+        })
+        let fullLine = Data(
+            ##"{"t":"grid","gen":1,"surface_id":"11111111-1111-4111-8111-111111111111","attachment":"att1","seq":1,"grid":{"format":"cmux.render-grid.v1","surface_id":"11111111-1111-4111-8111-111111111111","columns":80,"rows":3,"full":true,"active_screen":"primary","cursor":{"row":0,"column":0,"visible":true},"modes":[{"code":2004,"ansi":false,"on":true}],"styles":[{"id":1,"bold":true}],"row_spans":[{"row":0,"column":0,"text":"keep-row-0","style_id":1},{"row":1,"column":0,"text":"old-row-1","style_id":1},{"row":2,"column":0,"text":"clear-me","style_id":1}],"scrollback_rows":1,"scrollback_spans":[{"row":0,"column":0,"text":"sb-line","style_id":1}],"terminal_theme":{"foreground":"#ffffff","background":"#000000","palette":["#000000"]}}}"##
+                .utf8
+        ) + Data([10])
+        let deltaLine = Data(
+            #"{"t":"grid","gen":1,"surface_id":"11111111-1111-4111-8111-111111111111","attachment":"att1","seq":2,"grid":{"format":"cmux.render-grid.v1","surface_id":"11111111-1111-4111-8111-111111111111","columns":80,"rows":3,"full":true,"active_screen":"primary","cursor":{"row":1,"column":9,"visible":true},"styles":[{"id":2,"italic":true}],"row_spans":[{"row":1,"column":0,"text":"new-row-1","style_id":2}],"row_spans_delta":true,"dirty_rows":[1,2],"scrollback_rows":1,"scrollback_unchanged":true,"theme_unchanged":true,"modes_unchanged":true}}"#
+                .utf8
+        ) + Data([10])
+
+        let firstEvents = reader.read(fullLine)
+        let secondEvents = reader.read(deltaLine)
+        guard case .grid(let secondFrame) = secondEvents.first else {
+            Issue.record("Expected second grid event")
+            return
+        }
+        #expect(firstEvents.count == 1)
+        #expect(secondFrame.decodedGrid != nil)
+        let resolved = try secondFrame.decodeGrid(CmuxGrid.self)
+        #expect(resolved.modes == [CmuxGrid.Mode(code: 2004, ansi: false, on: true)])
+        #expect(resolved.theme?.foreground == CmuxGrid.RGB(255, 255, 255))
+        #expect(resolved.scrollbackSpans.map(\.text) == ["sb-line"])
+        #expect(resolved.rowSpans.map { "\($0.row):\($0.text)" } == ["0:keep-row-0", "1:new-row-1"])
+        #expect(resolved.rowSpans[0].style.flags.contains(.bold))
+        #expect(resolved.rowSpans[1].style.flags.contains(.italic))
+        #expect(resolved.cursor?.row == 1 && resolved.cursor?.column == 9)
+    }
+
+    @Test func readerReassemblesInventoryWorkspaceDelta() throws {
+        var reader = CmuxHostLoop.Reader()
+        let full = Data(
+            #"{"t":"inventory","gen":1,"wheel":true,"groups":[{"id":"g1","name":"Main","is_collapsed":false,"is_pinned":true}],"workspaces":[{"id":"w1","title":"One","terminals":[{"id":"11111111-1111-4111-8111-111111111111","title":"t1","is_ready":true}]},{"id":"w2","title":"Two","terminals":[{"id":"22222222-2222-4222-8222-222222222222","title":"t2","is_ready":true}]}]}"#
+                .utf8
+        ) + Data([10])
+        let delta = Data(
+            #"{"t":"inventory","gen":1,"wheel":true,"delta":true,"workspace_ids":["w1","w2"],"workspaces":[{"id":"w2","title":"Two Updated","terminals":[{"id":"22222222-2222-4222-8222-222222222222","title":"t2-new","is_ready":true}]}]}"#
+                .utf8
+        ) + Data([10])
+
+        _ = reader.read(full)
+        let events = reader.read(delta)
+        guard case .inventory(_, let merged) = events.first else {
+            Issue.record("Expected merged inventory event")
+            return
+        }
+        #expect(merged.groups.map(\.name) == ["Main"])
+        #expect(merged.workspaces.map(\.title) == ["One", "Two Updated"])
+        #expect(merged.workspaces[0].terminals.first?.title == "t1")
+        #expect(merged.workspaces[1].terminals.first?.title == "t2-new")
+    }
 }

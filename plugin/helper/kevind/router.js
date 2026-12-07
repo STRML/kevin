@@ -223,8 +223,12 @@ export function createKevindRouter({ store, swarm, unread, subscriptions, pathVa
                       : store.sinceResult(canonical, subState.cursorSeq, 500);
                   if (!deltaRes.reset && deltaRes.rowCount === 0) return;
                   subState.cursorSeq = deltaRes.nextSeq - 1;
-                  const payload = JSON.parse(deltaRes.json);
-                  client.sendEvent("chat", "chat.rows", payload, `chat.rows:${canonical}`);
+                  if (typeof client.sendRawEvent === "function") {
+                    client.sendRawEvent("chat", "chat.rows", deltaRes.json, `chat.rows:${canonical}`);
+                  } else {
+                    const payload = JSON.parse(deltaRes.json);
+                    client.sendEvent("chat", "chat.rows", payload, `chat.rows:${canonical}`);
+                  }
                 });
                 chatSubs.set(canonical, subState);
               } else {

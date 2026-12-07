@@ -9,6 +9,7 @@ enum SkillProbe {
     /// back to its scope and command prefix: `__HEELER_SKILL_3__=path`.
     static let fileMarkerPrefix = "__HEELER_SKILL_"
     static let endMarker = "__HEELER_SKILL_END__"
+    static let gzipMarker = "__HEELER_SKILL_GZIP_V1__"
     /// Frontmatter lives at the top of the file; capping the read keeps a
     /// directory full of large skills from flooding the channel.
     static let maximumBytesPerFile = 4096
@@ -37,19 +38,32 @@ enum SkillProbe {
         }
     }
 
-    /// One `/bin/sh` command covering every source. Directories are passed as
-    /// positional arguments so no path is interpolated into the script body;
-    /// the glob patterns are compile-time constants from the layout. Always
-    /// exits 0 — a missing directory is an empty pane, not an error.
+    /// One `/bin/sh` command covering every source. Extracts only YAML
+    /// frontmatter (stopping at closing `---`, or first 32 lines when absent)
+    /// and streams through `gzip -1` when available. Always exits 0.
     static func command(for sources: [ResolvedSource]) -> String {
         let loops = sources.enumerated().map { index, source in
             "for f in \"$\(index + 1)\"\(glob(for: source.layout)); do "
                 + "[ -f \"$f\" ] || continue; "
                 + "printf \"\(fileMarker(sourceIndex: index))%s\\n\" \"$f\"; "
-                + "head -c \(maximumBytesPerFile) \"$f\"; "
+                + "head -c \(maximumBytesPerFile) \"$f\" | "
+                + "{ if IFS= read -r l || [ -n \"$l\" ]; then "
+                + "printf \"%s\\n\" \"$l\"; "
+                + "case \"$l\" in ---*) "
+                + "while IFS= read -r l || [ -n \"$l\" ]; do "
+                + "printf \"%s\\n\" \"$l\"; "
+                + "case \"$l\" in ---*) break;; esac; "
+                + "done;; "
+                + "*) n=1; while [ \"$n\" -lt 32 ] && { IFS= read -r l || [ -n \"$l\" ]; }; do "
+                + "printf \"%s\\n\" \"$l\"; n=$((n+1)); done;; esac; fi; }; "
                 + "printf \"\\n\(endMarker)\\n\"; done"
         }
-        let script = loops.joined(separator: "; ") + "; exit 0"
+        let body = loops.joined(separator: "; ")
+        let script =
+            "p(){ \(body); }; "
+            + "if command -v gzip >/dev/null 2>&1; then "
+            + "printf \"\(gzipMarker)\\n\"; p \"$@\" | gzip -1; "
+            + "else p \"$@\"; fi; exit 0"
         let arguments = sources.map(\.quotedDirectory).joined(separator: " ")
         return "/bin/sh -c '\(script)' herdr-skills-probe \(arguments)"
     }
@@ -91,6 +105,16 @@ enum SkillProbe {
     /// inside a file's own content starts a fresh entry rather than
     /// corrupting the current one.
     static func probedFiles(in output: Data) -> [ProbedFile] {
+        let payload: Data
+        let gzipPrefix = Data("\(gzipMarker)\n".utf8)
+        if let markerRange = output.range(of: gzipPrefix),
+            let inflated = try? ProjectedGzipCodec.gunzip(Data(output[markerRange.upperBound...]))
+        {
+            payload = inflated
+        } else {
+            payload = output
+        }
+
         var files: [ProbedFile] = []
         var current: (sourceIndex: Int, path: String, lines: [Substring])?
 
@@ -98,7 +122,7 @@ enum SkillProbe {
         // split on "\n" would leave a CRLF-authored file's lines glued to
         // the markers around them.
         for line in TerminalTextSafety.normalizingNewlines(
-            String(decoding: output, as: UTF8.self))
+            String(decoding: payload, as: UTF8.self))
             .split(separator: "\n", omittingEmptySubsequences: false)
         {
             if let entry = beginEntry(line) {
