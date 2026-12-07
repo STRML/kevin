@@ -1018,6 +1018,13 @@ suite("cmux connection", () => {
       "events.stream",
       "mobile.workspace.list",
       "notification.list",
+    ]);
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual([...new Set(cmux.requests)].sort(), [
+      "events.stream",
+      "mobile.workspace.list",
+      "notification.list",
       "system.identify",
       "window.list",
     ]);

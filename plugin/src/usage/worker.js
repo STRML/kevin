@@ -391,50 +391,98 @@ export async function runUsageWorker({ readClaudeLimitsElsewhere = null, readAgy
     snapshot(!pendingPrefix, true);
     // Reserve each program's cadence before starting it, so a worker that dies
     // mid-read still throttles the next one.
-    if (codexLimitsEnabled && (forceLimits || !limits.codex || !Number.isFinite(limits.codex.nextAllowedAt) || Date.now() >= limits.codex.nextAllowedAt)) {
-      limits.codex = { ...limits.codex, nextAllowedAt: Date.now() + 60_000 };
+    const dueCodex =
+      codexLimitsEnabled &&
+      (forceLimits || !limits.codex || !Number.isFinite(limits.codex.nextAllowedAt) || Date.now() >= limits.codex.nextAllowedAt);
+    const dueCodexAccounts = (codexLimitsEnabled ? addedCodexAccounts : []).filter((account) => {
+      const entry = limits.codexAccounts[account.id];
+      return forceLimits || !Number.isFinite(entry?.nextAllowedAt) || Date.now() >= entry.nextAllowedAt;
+    });
+    const dueClaudeAccounts = (values["claude-limits"] ? accounts : []).filter((account) => {
+      const entry = limits.claude[account.id];
+      return forceLimits || !Number.isFinite(entry?.nextAllowedAt) || Date.now() >= entry.nextAllowedAt;
+    });
+    const dueAgy =
+      agyLimitsEnabled &&
+      (forceLimits || !limits.agy || !Number.isFinite(limits.agy.nextAllowedAt) || Date.now() >= limits.agy.nextAllowedAt);
+
+    if (dueCodex || dueCodexAccounts.length > 0 || dueClaudeAccounts.length > 0 || dueAgy) {
+      const reservedUntil = Date.now() + 60_000;
+      if (dueCodex) limits.codex = { ...limits.codex, nextAllowedAt: reservedUntil };
+      for (const account of dueCodexAccounts) {
+        limits.codexAccounts[account.id] = { ...limits.codexAccounts[account.id], nextAllowedAt: reservedUntil };
+      }
+      for (const account of dueClaudeAccounts) {
+        limits.claude[account.id] = { ...limits.claude[account.id], nextAllowedAt: reservedUntil };
+      }
+      if (dueAgy) limits.agy = { ...limits.agy, nextAllowedAt: reservedUntil };
       writeJSON(join(directory, "limits.json"), limits);
-      limits.codex = { service: await readCodexLimits(runtime, directory), nextAllowedAt: Date.now() + 60_000 };
-      heartbeat();
+    }
+
+    const limitTasks = [];
+    if (dueCodex) {
+      limitTasks.push(async () => {
+        limits.codex = { service: await readCodexLimits(runtime, directory), nextAllowedAt: Date.now() + 60_000 };
+        heartbeat();
+      });
     }
     // An added Codex Account runs Codex with its own CODEX_HOME, on its own cadence.
-    for (const account of codexLimitsEnabled ? addedCodexAccounts : []) {
-      const entry = limits.codexAccounts[account.id];
-      if (!forceLimits && Number.isFinite(entry?.nextAllowedAt) && Date.now() < entry.nextAllowedAt) continue;
-      limits.codexAccounts[account.id] = { ...entry, nextAllowedAt: Date.now() + 60_000 };
-      writeJSON(join(directory, "limits.json"), limits);
-      limits.codexAccounts[account.id] = { service: await readCodexLimits(codexAccountRuntime(runtime, account), directory),
-        nextAllowedAt: Date.now() + 60_000 };
-      heartbeat();
+    for (const account of dueCodexAccounts) {
+      limitTasks.push(async () => {
+        limits.codexAccounts[account.id] = {
+          service: await readCodexLimits(codexAccountRuntime(runtime, account), directory),
+          nextAllowedAt: Date.now() + 60_000,
+        };
+        heartbeat();
+      });
     }
     // Each Account keeps its own cadence, back-off and last good reading;
     // one check of the recorded claude's version serves them all.
-    let version;
-    for (const account of values["claude-limits"] ? accounts : []) {
-      const entry = limits.claude[account.id];
-      if (!forceLimits && Number.isFinite(entry?.nextAllowedAt) && Date.now() < entry.nextAllowedAt) continue;
-      limits.claude[account.id] = { ...entry, nextAllowedAt: Date.now() + 60_000 };
-      writeJSON(join(directory, "limits.json"), limits);
-      if (version === undefined) {
-        version = await claudeVersion(runtime, directory, limits.claudeVersion);
+    if (dueClaudeAccounts.length > 0) {
+      limitTasks.push(async () => {
+        const version = await claudeVersion(runtime, directory, limits.claudeVersion);
         limits.claudeVersion = version ?? undefined;
-      }
-      const elsewhere = readClaudeLimitsElsewhere ? await readClaudeLimitsElsewhere(runtime, directory, version?.version, {
-        account, wait: async () => { await sleep(100); maintainHeartbeat(); } }) : null;
-      const reading = elsewhere ?? await readClaudeLimits(accountRuntime(runtime, account), directory, version?.version);
-      limits.claude[account.id] = cacheClaudeLimits(limits.claude[account.id], reading);
-      heartbeat();
+        for (const account of dueClaudeAccounts) {
+          const elsewhere = readClaudeLimitsElsewhere
+            ? await readClaudeLimitsElsewhere(runtime, directory, version?.version, {
+                account,
+                wait: async () => {
+                  await sleep(100);
+                  maintainHeartbeat();
+                },
+              })
+            : null;
+          const reading = elsewhere ?? (await readClaudeLimits(accountRuntime(runtime, account), directory, version?.version));
+          limits.claude[account.id] = cacheClaudeLimits(limits.claude[account.id], reading);
+          heartbeat();
+        }
+      });
     }
-    if (agyLimitsEnabled && (forceLimits || !limits.agy || !Number.isFinite(limits.agy.nextAllowedAt) || Date.now() >= limits.agy.nextAllowedAt)) {
-      limits.agy = { ...limits.agy, nextAllowedAt: Date.now() + 60_000 };
-      writeJSON(join(directory, "limits.json"), limits);
-      const agyVer = await agyVersion(runtime, directory, limits.agyVersion);
-      limits.agyVersion = agyVer ?? undefined;
-      const elsewhere = readAgyLimitsElsewhere ? await readAgyLimitsElsewhere(runtime, directory, agyVer?.version, {
-        configDirectory: values.config, wait: async () => { await sleep(100); maintainHeartbeat(); } }) : null;
-      const reading = elsewhere ?? await readAgyLimits(runtime, directory, agyVer?.version);
-      limits.agy = cacheAgyLimits(limits.agy, reading);
-      heartbeat();
+    if (dueAgy) {
+      limitTasks.push(async () => {
+        const agyVer = await agyVersion(runtime, directory, limits.agyVersion);
+        limits.agyVersion = agyVer ?? undefined;
+        const elsewhere = readAgyLimitsElsewhere
+          ? await readAgyLimitsElsewhere(runtime, directory, agyVer?.version, {
+              configDirectory: values.config,
+              wait: async () => {
+                await sleep(100);
+                maintainHeartbeat();
+              },
+            })
+          : null;
+        const reading = elsewhere ?? (await readAgyLimits(runtime, directory, agyVer?.version));
+        limits.agy = cacheAgyLimits(limits.agy, reading);
+        heartbeat();
+      });
+    }
+
+    if (limitTasks.length > 0) {
+      const settled = await Promise.allSettled(limitTasks.map((task) => task()));
+      const lockLost = settled.find((result) => result.status === "rejected" && result.reason instanceof LockLostError);
+      if (lockLost) throw lockLost.reason;
+      const rejected = settled.find((result) => result.status === "rejected");
+      if (rejected) throw rejected.reason;
     }
     if (codexLimitsEnabled) {
       // Each Account falls back to the latest limits its own sessions recorded.

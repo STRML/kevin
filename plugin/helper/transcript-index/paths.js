@@ -3,7 +3,22 @@ import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-const DEFAULT_ROOT_NAMES = [".claude", ".gemini", ".codex"];
+const DEFAULT_ROOT_NAMES = [".claude", ".gemini", ".codex", ".omp", ".pi"];
+const DEFAULT_ROOTS_CACHE_TTL_MS = 30_000;
+const allowedRootsCache = new Map();
+
+export function invalidateAllowedRootsCache(home = null) {
+  if (home == null) {
+    allowedRootsCache.clear();
+    return;
+  }
+  const homeReal = safeRealpath(resolve(home)) ?? resolve(home);
+  for (const key of allowedRootsCache.keys()) {
+    if (key.startsWith(`${homeReal}\0`)) {
+      allowedRootsCache.delete(key);
+    }
+  }
+}
 
 function safeRealpath(target) {
   try {
@@ -61,13 +76,18 @@ export function parseAllowRoots(raw) {
 
 /**
  * Validates absolute transcript/swarm paths against ~/.claude, ~/.gemini,
- * ~/.agy*, ~/.codex, and any roots configured via KEVIN_INDEX_ALLOW_ROOTS.
+ * ~/.agy*, ~/.codex, ~/.omp, ~/.pi, and any roots configured via KEVIN_INDEX_ALLOW_ROOTS.
  */
-export function createPathValidator({ home = homedir(), allowRoots = null } = {}) {
+export function createPathValidator({
+  home = homedir(),
+  allowRoots = null,
+  now = Date.now,
+  rootsCacheTtlMs = DEFAULT_ROOTS_CACHE_TTL_MS,
+} = {}) {
   const homeResolved = resolve(home);
   const homeReal = safeRealpath(homeResolved) ?? homeResolved;
 
-  function buildAllowedRoots() {
+  function computeAllowedRoots() {
     const roots = new Set();
     const addRoot = (dir) => {
       const res = resolve(dir);
@@ -99,6 +119,22 @@ export function createPathValidator({ home = homedir(), allowRoots = null } = {}
       if (isAbsolute(root)) addRoot(root);
     }
     return [...roots];
+  }
+
+  function buildAllowedRoots() {
+    if (allowRoots !== null || rootsCacheTtlMs <= 0) {
+      return computeAllowedRoots();
+    }
+    const envRoots = process.env.KEVIN_INDEX_ALLOW_ROOTS ?? "";
+    const cacheKey = `${homeReal}\0${envRoots}`;
+    const currentTime = now();
+    const cached = allowedRootsCache.get(cacheKey);
+    if (cached && currentTime < cached.expiresAt) {
+      return cached.roots;
+    }
+    const roots = computeAllowedRoots();
+    allowedRootsCache.set(cacheKey, { roots, expiresAt: currentTime + rootsCacheTtlMs });
+    return roots;
   }
 
   return {

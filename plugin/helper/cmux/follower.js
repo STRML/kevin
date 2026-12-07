@@ -65,7 +65,7 @@ const wakesALook = (event, signal, priorProgramState) =>
   signal?.activity === "strong" ||
   (signal?.programState !== undefined && (signal.programState === "blocked" || signal.programState !== priorProgramState));
 
-async function snapshot(requests, { complain }) {
+async function snapshot(requests, { complain, hasDialog = () => false }) {
   // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
   const focusRead = (method) =>
     requests.request(method).catch((error) => {
@@ -73,18 +73,24 @@ async function snapshot(requests, { complain }) {
       complain(error.message);
       return null;
     });
-  const [inventory, list, windows, identity] = await Promise.all([
+  const [inventory, list] = await Promise.all([
     requests.request("mobile.workspace.list"),
     requests.request("notification.list"),
-    focusRead("window.list"),
-    focusRead("system.identify"),
   ]);
-  const frontmost = windows?.windows?.some((window) => window.key === true) === true;
-  const focused = frontmost ? (identity?.focused?.surface_id?.toUpperCase() ?? null) : null;
   const terminals = (inventory?.workspaces ?? [])
     .flatMap((workspace) => workspace.terminals ?? [])
     .filter((terminal) => typeof terminal.id === "string");
   const notices = noticesBySurface(list?.notifications);
+  const hasUnreadNotice = [...notices.values()].some((notice) => notice.read === false);
+  let focused = null;
+  if (hasUnreadNotice || hasDialog(terminals)) {
+    const [windows, identity] = await Promise.all([
+      focusRead("window.list"),
+      focusRead("system.identify"),
+    ]);
+    const frontmost = windows?.windows?.some((window) => window.key === true) === true;
+    focused = frontmost ? (identity?.focused?.surface_id?.toUpperCase() ?? null) : null;
+  }
   const isInView = focused !== null && terminals.some((terminal) => terminal.id.toUpperCase() === focused);
   return { terminals, notices, focused, isInView };
 }
@@ -447,9 +453,19 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
       }
       await queue;
       const boot = book.boot;
+      const preTerminals = notifier.sessionNamed(CMUX_SESSION).terminals;
+      const hasDialog = (terminals) =>
+        terminals.some((terminal) => {
+          if (preTerminals.get(terminal.id)?.turns?.phase === "blocked") return true;
+          const surface = terminal.id.toUpperCase();
+          if (agyStates.get(surface)?.agyPrompt != null) return true;
+          const pane = withSeed(book.paneFor(surface), seeds.get(surface));
+          const kind = pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind);
+          return holdsDialog({ ...pane, kind });
+        });
       let state;
       try {
-        state = await snapshot(connection, { complain });
+        state = await snapshot(connection, { complain, hasDialog });
       } catch (error) {
         if (isRefusal(error)) throw error;
         complain(error.message);

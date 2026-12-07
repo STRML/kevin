@@ -476,4 +476,28 @@ suite("a finished turn's detail", () => {
       { k: "question", text: "Approve migration?" },
     );
   });
+
+  test("reads an OMP done excerpt and error from ~/.omp/agent/sessions", async () => {
+    const ompId = "11111111-2222-4333-8444-555555555555";
+    const ompDir = join(home, ".omp", "agent", "sessions", "--work-api--");
+    mkdirSync(ompDir, { recursive: true });
+    writeFileSync(
+      join(ompDir, `2026-12-06T00-00-00_${ompId}.jsonl`),
+      lines([
+        { type: "session", version: 3, id: ompId, timestamp: at(0), cwd: "/work/api" },
+        { type: "message", id: "u1", parentId: null, timestamp: at(10), message: { role: "user", content: [{ type: "text", text: "Ship it" }] } },
+        { type: "message", id: "a1", parentId: "u1", timestamp: at(25), message: { role: "assistant", content: [{ type: "text", text: "Deployed cleanly." }], stopReason: "stop" } },
+      ]),
+    );
+    const ompPane = pane({
+      kind: "omp",
+      cwd: "/work/api",
+      strongAt: START + 10_000,
+      session: { id: ompId, workstream: workstream(ompId, "omp"), cwd: "/work/api" },
+    });
+    assert.deepEqual(
+      await detail({ status: "done", pane: ompPane, notice: notice("completed", 30, "Done") }),
+      { k: "done", head: "Finished in 20s", text: "Deployed cleanly." },
+    );
+  });
 });

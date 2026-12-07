@@ -704,3 +704,45 @@ suite("a Codex pane's second turn", () => {
     assert.deepEqual(written().panes, {});
   });
 });
+
+suite("an OMP pane", () => {
+  const sessionId = "2026-12-06T12-00-00-11111111-2222-4333-8444-555555555555";
+  const cwd = "/work/api";
+  const projectFolder = () => join(home, ".omp", "agent", "sessions", "--work-api--");
+  const writeOmp = (name, records) => {
+    mkdirSync(projectFolder(), { recursive: true });
+    writeFileSync(join(projectFolder(), name), lines(records));
+  };
+
+  test("reads OMP's session by sessionId and shows latest assistant reply", async () => {
+    writeOmp(`${sessionId}.jsonl`, [
+      { type: "session", version: 3, id: sessionId, timestamp: at(0), cwd },
+      { type: "message", id: "m1", parentId: null, timestamp: at(1), message: { role: "user", content: [{ type: "text", text: "check tests" }] } },
+      { type: "message", id: "m2", parentId: "m1", timestamp: at(5), message: { role: "assistant", content: [{ type: "text", text: "All 42 tests pass." }], stopReason: "stop" } },
+    ]);
+    const pane = paneOf({ kind: "omp", cwd, session: { id: sessionId, workstream: workstream(sessionId), cwd } });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "idle", counters: [1, 1], pane }]);
+    assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "said", text: "All 42 tests pass.", at: START + 5000 });
+  });
+
+  test("matches newest OMP session by cwd when session.id is absent", async () => {
+    writeOmp("2026-12-06T12-00-00_aaa.jsonl", [
+      { type: "session", version: 3, id: "aaa", timestamp: at(0), cwd },
+      { type: "message", id: "u1", parentId: null, timestamp: at(1), message: { role: "user", content: "fix the build" } },
+    ]);
+    const pane = paneOf({ kind: "omp", cwd, session: null });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
+    assert.deepEqual(written().panes.ABC, { pid: PID, k: "prompt", text: "fix the build", at: START + 1000 });
+  });
+
+  test("shows OMP error message when status is error", async () => {
+    writeOmp(`${sessionId}.jsonl`, [
+      { type: "session", version: 3, id: sessionId, timestamp: at(0), cwd },
+      { type: "message", id: "m1", parentId: null, timestamp: at(1), message: { role: "user", content: "run build" } },
+      { type: "message", id: "m2", parentId: "m1", timestamp: at(4), message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate limit exceeded" } },
+    ]);
+    const pane = paneOf({ kind: "omp", cwd, session: { id: sessionId, workstream: workstream(sessionId), cwd } });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "error", counters: [1, 1], pane }]);
+    assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "error", text: "rate limit exceeded", at: START + 4000 });
+  });
+});

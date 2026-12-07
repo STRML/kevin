@@ -3,19 +3,19 @@
   "files": [
     {
       "path": "cmux/agy-prompt.js",
-      "sha256": "c73000dd0add6cdd89bec7ff7ae3c67d8a5b8a897f0a6592a895abca54d74f4e"
+      "sha256": "a1d2de769cae0a47fb9053321798ef6aff86f9c85f899b2c02e1b31116d31256"
     },
     {
       "path": "cmux/detail.js",
-      "sha256": "93156f4ce3ce7d486bcaa258eefcc57a7a4fa37dfecb4848bf07ad40055c464e"
+      "sha256": "10cb42778fe3be685492d49f6b3179ce68cf7bb515b00cc70569d2f636efa927"
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "06867ffcd5ab1b583d15d6a973630756c13de3a0f95c3362a71959aa85dbc896"
+      "sha256": "df67f1c25fb463032082cb6a48ccd2bc5fe8cebb12052313a873f639f00f298e"
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "097722484e42206515b125be9379ee74fa676d446a4c06b985513988e259a25a"
+      "sha256": "6207de41f8e58f4ec03f37a55a65051aaa333a90a578897cdb9b7afbc5bbd2ea"
     },
     {
       "path": "cmux/host.js",
@@ -39,7 +39,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "615de13a325e80d4bd6d327b336686350d33b3f55c339a81ece0cc0aa7e4ec6d"
+      "sha256": "05bcf6d6d37302cb7053f75acee5dd918e656c515bf26496344c255ea26e6722"
     },
     {
       "path": "cmux/title.js",
@@ -47,7 +47,7 @@
     },
     {
       "path": "cmux/transcript.js",
-      "sha256": "f1be91c317ffc365ff0ff43db90216b65e211079ca874c9a727de8539502e042"
+      "sha256": "49c005f64b1600ee11e896501c9329519684f458bd9ad81b6cffe4b2981c4613"
     },
     {
       "path": "cmux/turn-state.js",
@@ -115,7 +115,7 @@
     },
     {
       "path": "kevind/router.js",
-      "sha256": "b736e40ed03aabbf37ba1b8a2cad662d790da7ea550b190d4dd8fb258bb25d8e"
+      "sha256": "97f33d804628f659edcb5daeae94a345763144ee0326a077fe762e2913dcf65e"
     },
     {
       "path": "kevind/unread.js",
@@ -123,7 +123,7 @@
     },
     {
       "path": "kevind/watchers.js",
-      "sha256": "442bc01c633d7acc4bb1d70c42bc40059d2cce8c17c6dc887ea8570e8f37600c"
+      "sha256": "3d7aa60c6bfeafb4b1cc71d276fa2b8ba659ab3992e849d9a5eb41c60d46a806"
     },
     {
       "path": "kevind/ws.js",
@@ -327,7 +327,7 @@
     },
     {
       "path": "shared/usage/worker.js",
-      "sha256": "51ccf8912ac6249be4da80808152b7191a654864ab4eab9deeda11d0fadfa45f"
+      "sha256": "bfb43810c0e00e651272ef8febd25848eec777097c4a750f7a0a3ba7984fbe5d"
     },
     {
       "path": "tmux/client.js",
@@ -387,7 +387,7 @@
     },
     {
       "path": "transcript-index/paths.js",
-      "sha256": "bb86946518950574a7afdfe8ea07c8e6a697915d565001bedfb0c4a2301bc4ef"
+      "sha256": "2aeb9dcb537495b6afb9c3c4de6216d38db6b68d8275b26482cc0c82ba6bc512"
     },
     {
       "path": "transcript-index/server.js",
@@ -395,7 +395,7 @@
     },
     {
       "path": "transcript-index/store.js",
-      "sha256": "0a3fcdc9f7eab1108a7fce308541dafb38823503f39fd42a8928b4d0f9b0b399"
+      "sha256": "ebf1fd73864d351511bd5f3bd60360ae40d8a030072eda3541682b4990f78f91"
     },
     {
       "path": "transcript-index/swarm.js",

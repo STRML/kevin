@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, statSync, watch } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-const CHAT_DEBOUNCE_MS = 2;
+const CHAT_DEBOUNCE_MS = 30;
 const SWARM_DEBOUNCE_MS = 15;
 const SWARM_POLL_MS = 250;
 const INVENTORY_DEBOUNCE_MS = 10;
 const INVENTORY_POLL_MS = 200;
+const LIVE_WATCH_POLL_MS = 2000;
 
 function readJsonIfPresent(filePath) {
   if (!existsSync(filePath)) return null;
@@ -29,7 +30,14 @@ function safeStatStamp(filePath) {
  * Manages per-connection & shared file watchers for `chat.subscribe`,
  * `swarm.subscribe`, and `inventory.subscribe`.
  */
-export function createSubscriptionManager({ directory, store, swarm, pathValidator } = {}) {
+export function createSubscriptionManager({ directory, store, swarm, pathValidator, timings = {} } = {}) {
+  const chatDebounceMs = timings.chatDebounceMs ?? CHAT_DEBOUNCE_MS;
+  const swarmDebounceMs = timings.swarmDebounceMs ?? SWARM_DEBOUNCE_MS;
+  const swarmPollMs = timings.swarmPollMs ?? SWARM_POLL_MS;
+  const swarmLivePollMs = timings.swarmLivePollMs ?? LIVE_WATCH_POLL_MS;
+  const inventoryDebounceMs = timings.inventoryDebounceMs ?? INVENTORY_DEBOUNCE_MS;
+  const inventoryPollMs = timings.inventoryPollMs ?? INVENTORY_POLL_MS;
+  const inventoryLivePollMs = timings.inventoryLivePollMs ?? LIVE_WATCH_POLL_MS;
   const chatWatchers = new Map();
   const swarmWatchers = new Map();
   let inventoryWatcher = null;
@@ -70,7 +78,7 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
 
       const scheduleFlush = () => {
         if (entry.closed || entry.timer !== null) return;
-        entry.timer = setTimeout(flush, CHAT_DEBOUNCE_MS);
+        entry.timer = setTimeout(flush, chatDebounceMs);
         entry.timer.unref?.();
       };
 
@@ -175,7 +183,7 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
 
       const schedule = () => {
         if (entry.closed || entry.debounceTimer !== null) return;
-        entry.debounceTimer = setTimeout(check, SWARM_DEBOUNCE_MS);
+        entry.debounceTimer = setTimeout(check, swarmDebounceMs);
         entry.debounceTimer.unref?.();
       };
 
@@ -185,8 +193,17 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
       } catch {
         // Fallback polling below handles missing watch.
       }
-      entry.pollTimer = setInterval(check, SWARM_POLL_MS);
-      entry.pollTimer.unref?.();
+      const scheduleSwarmPoll = () => {
+        if (entry.closed) return;
+        const interval = entry.watcher ? swarmLivePollMs : swarmPollMs;
+        entry.pollTimer = setTimeout(() => {
+          entry.pollTimer = null;
+          check();
+          scheduleSwarmPoll();
+        }, interval);
+        entry.pollTimer.unref?.();
+      };
+      scheduleSwarmPoll();
     }
 
     entry.subscribers.add(onDelta);
@@ -195,7 +212,7 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
       if (entry.subscribers.size === 0) {
         entry.closed = true;
         clearTimeout(entry.debounceTimer);
-        clearInterval(entry.pollTimer);
+        clearTimeout(entry.pollTimer);
         try {
           entry.watcher?.close();
         } catch {
@@ -254,7 +271,7 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
 
       const schedule = () => {
         if (entry.closed || entry.timer !== null) return;
-        entry.timer = setTimeout(check, INVENTORY_DEBOUNCE_MS);
+        entry.timer = setTimeout(check, inventoryDebounceMs);
         entry.timer.unref?.();
       };
 
@@ -284,11 +301,19 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
       attachCmuxWatch();
       entry.lastContent = JSON.stringify(readInventorySnapshot());
       entry.lastStamp = summariesPath && statusesPath ? `${safeStatStamp(summariesPath) ?? ""}|${safeStatStamp(statusesPath) ?? ""}` : "";
-      entry.pollTimer = setInterval(() => {
-        attachCmuxWatch();
-        check();
-      }, INVENTORY_POLL_MS);
-      entry.pollTimer.unref?.();
+      const scheduleInventoryPoll = () => {
+        if (entry.closed) return;
+        const hasLiveWatch = Boolean(entry.cmuxWatcher || entry.rootWatcher);
+        const interval = hasLiveWatch ? inventoryLivePollMs : inventoryPollMs;
+        entry.pollTimer = setTimeout(() => {
+          entry.pollTimer = null;
+          attachCmuxWatch();
+          check();
+          scheduleInventoryPoll();
+        }, interval);
+        entry.pollTimer.unref?.();
+      };
+      scheduleInventoryPoll();
     }
 
     inventoryWatcher.subscribers.add(onDelta);
@@ -297,7 +322,7 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
       if (inventoryWatcher && inventoryWatcher.subscribers.size === 0) {
         inventoryWatcher.closed = true;
         clearTimeout(inventoryWatcher.timer);
-        clearInterval(inventoryWatcher.pollTimer);
+        clearTimeout(inventoryWatcher.pollTimer);
         try {
           inventoryWatcher.cmuxWatcher?.close();
         } catch {
@@ -333,7 +358,7 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
     for (const entry of swarmWatchers.values()) {
       entry.closed = true;
       clearTimeout(entry.debounceTimer);
-      clearInterval(entry.pollTimer);
+      clearTimeout(entry.pollTimer);
       try {
         entry.watcher?.close();
       } catch {
@@ -345,7 +370,7 @@ export function createSubscriptionManager({ directory, store, swarm, pathValidat
     if (inventoryWatcher) {
       inventoryWatcher.closed = true;
       clearTimeout(inventoryWatcher.timer);
-      clearInterval(inventoryWatcher.pollTimer);
+      clearTimeout(inventoryWatcher.pollTimer);
       try {
         inventoryWatcher.cmuxWatcher?.close();
       } catch {

@@ -216,9 +216,9 @@ export function createKevindRouter({ store, swarm, unread, subscriptions, pathVa
 
               if (!chatSubs.has(canonical)) {
                 const subState = { cursorSeq: initialMeta.nextSeq - 1, unsub: null };
-                subState.unsub = subscriptions.acquireChatWatcher(canonical, (res) => {
+                subState.unsub = subscriptions.acquireChatWatcher(canonical, (res, prevSeq) => {
                   const deltaRes =
-                    subState.cursorSeq === res.nextSeq - 1 && res.rowCount === 0
+                    subState.cursorSeq === prevSeq
                       ? res
                       : store.sinceResult(canonical, subState.cursorSeq, 500);
                   if (!deltaRes.reset && deltaRes.rowCount === 0) return;
@@ -259,8 +259,24 @@ export function createKevindRouter({ store, swarm, unread, subscriptions, pathVa
               if (op === "subscribe") {
                 if (!swarmSubs.has(canonicalBrain)) {
                   const subState = { lastRev: snap.rev, unsub: null };
-                  subState.unsub = subscriptions.acquireSwarmWatcher(canonicalBrain, snap.swarmDir, () => {
-                    const delta = swarm.summarizeSwarm(canonicalBrain, subState.lastRev);
+                  subState.unsub = subscriptions.acquireSwarmWatcher(canonicalBrain, snap.swarmDir, (watcherSnap) => {
+                    let delta;
+                    if (
+                      watcherSnap &&
+                      Array.isArray(watcherSnap.posts) &&
+                      subState.lastRev <= watcherSnap.rev &&
+                      !watcherSnap.reset
+                    ) {
+                      delta =
+                        subState.lastRev === 0
+                          ? watcherSnap
+                          : {
+                              ...watcherSnap,
+                              posts: watcherSnap.posts.filter((entry) => entry.rev > subState.lastRev),
+                            };
+                    } else {
+                      delta = swarm.summarizeSwarm(canonicalBrain, subState.lastRev);
+                    }
                     subState.lastRev = delta.rev;
                     client.sendEvent("swarm", "swarm.delta", delta, `swarm.delta:${canonicalBrain}`);
                   });

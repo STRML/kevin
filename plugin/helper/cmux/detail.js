@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { AGY_AGENT_TOOLS, openAgyToolCalls, questionIndexIn } from "./agy-prompt.js";
 import { noticeClass } from "./signals.js";
-import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeEntries, codexEntries } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeEntries, codexEntries, ompTail } from "./transcript.js";
 
 // A request and the notification that shows it are made about together.
 const REQUEST_LEAD_MS = 10_000;
@@ -291,10 +291,105 @@ const AGY_READERS = {
   },
 };
 
+export function ompText(content) {
+  if (typeof content === "string") return content;
+  return listIn(content)
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("\n");
+}
+
+function ompActiveBranch(entries) {
+  const byId = new Map();
+  let leaf = null;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.type === "session" || entry.type === "title") continue;
+    if (typeof entry.id === "string" && entry.id !== "") {
+      byId.set(entry.id, entry);
+      if (entry.type === "model_usage" && typeof entry.activeLeafId === "string") {
+        leaf = entry.activeLeafId;
+      } else {
+        leaf = entry.id;
+      }
+    }
+  }
+  if (byId.size === 0 || leaf === null) return entries;
+  const chain = [];
+  const seen = new Set();
+  while (leaf !== null && !seen.has(leaf)) {
+    seen.add(leaf);
+    const node = byId.get(leaf);
+    if (!node) break;
+    chain.push(node);
+    leaf = typeof node.parentId === "string" ? node.parentId : null;
+  }
+  chain.reverse();
+  return chain;
+}
+
+export function ompConversation(entries, fallbackAt = null, turn = null) {
+  const active = ompActiveBranch(entries);
+  const stamped = active
+    .filter((entry) => entry?.type === "message" && entry.message && typeof entry.message.role === "string")
+    .map((entry) => {
+      const msgTs = Number.isFinite(entry.message?.timestamp) ? Math.round(entry.message.timestamp) : null;
+      const at = instant(entry.timestamp) ?? msgTs ?? fallbackAt;
+      return { ...entry, at };
+    })
+    .filter((entry) => entry.at !== null && (turn === null || entry.at <= turn.latest));
+  if (turn === null) return stamped;
+  return beforeNextTurn(stamped, turn, (entry) => entry.message?.role === "user");
+}
+
+const OMP_READERS = {
+  blocked() {
+    return null;
+  },
+  done(entries) {
+    const last = entries.findLast(
+      (entry) => entry.message?.role === "assistant" && ompText(entry.message.content).trim() !== "",
+    );
+    return last === undefined ? null : { k: "done", text: plain(ompText(last.message.content)) };
+  },
+  error(entries) {
+    const failed = entries.findLast(
+      (entry) =>
+        entry.message?.role === "assistant" &&
+        entry.message.stopReason === "error" &&
+        (typeof entry.message.errorMessage === "string" || ompText(entry.message.content) !== ""),
+    );
+    if (failed === undefined) return null;
+    const text = failed.message.errorMessage || ompText(failed.message.content);
+    return text ? { k: "error", text: plain(text) } : null;
+  },
+};
+
 /** The transcript's words for the turn. Notes on `turn` when its prompt says the turn began. */
 async function fromTranscript({ status, pane, notice, turn, home }) {
   const sessionId = pane.session?.id;
-  if (!sessionId) return null;
+  if (!sessionId && pane.kind !== "omp") return null;
+  if (pane.kind === "omp") {
+    const ompHome = pane.homes?.omp || join(home, ".omp", "agent");
+    const tail = await ompTail({
+      ompHome,
+      home,
+      sessionId: sessionId ?? null,
+      cwd: pane.session?.cwd ?? pane.cwd ?? null,
+    });
+    if (tail === null) return null;
+    const fallbackAt = Number.isFinite(tail.mtimeMs) ? Math.round(tail.mtimeMs) : null;
+    const conversation = ompConversation(tail.entries, fallbackAt, turn);
+    const promptAt = conversation.findLastIndex((entry) => entry.message?.role === "user");
+    turn.promptAt = promptAt >= 0 ? conversation[promptAt].at : undefined;
+    const after = conversation.slice(promptAt + 1);
+    const earliest = turn.start > 0 ? turn.start - SECOND_MS : turn.end - RECENT_MS;
+    const within =
+      promptAt < 0
+        ? after.filter((entry) => entry.at >= earliest)
+        : after.filter((entry) => turn.start === 0 || entry.at + SECOND_MS > turn.start);
+    return OMP_READERS[status]?.(within) ?? null;
+  }
   if (pane.kind === "claude") {
     const configDir = pane.homes?.claude || join(home, ".claude");
     const entries = await claudeEntries({ configDir, sessionId, cwd: pane.session.cwd });

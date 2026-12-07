@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { suite, test } from "node:test";
+
+import { hookSessions } from "../helper/cmux/hook-sessions.js";
+import { agyBrainHomes, agyTail, invalidateAgyBrainHomesCache } from "../helper/cmux/transcript.js";
+
+function makeTempDir(t, prefix = "heeler-cmux-perf-") {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+suite("cmux hookSessions surfaceOf cache", () => {
+  test("caches surfaceOf(pid) per (pid, start) across 10s proof expirations and evicts dead PIDs", async (t) => {
+    const home = makeTempDir(t);
+    const cmuxDir = join(home, ".cmuxterm");
+    mkdirSync(cmuxDir, { recursive: true });
+    const surface = "11111111-1111-4111-8111-111111111111";
+    const sessionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    writeFileSync(
+      join(cmuxDir, "claude-hook-sessions.json"),
+      JSON.stringify({
+        sessions: [
+          {
+            surfaceId: surface,
+            sessionId,
+            pid: 4242,
+            pidStartSeconds: 1000,
+            updatedAt: 100,
+            cwd: "/work",
+          },
+        ],
+      }),
+    );
+
+    let clock = 10_000;
+    let alive = true;
+    let surfaceCalls = 0;
+    let startsCalls = 0;
+    const reader = hookSessions({
+      home,
+      now: () => clock,
+      starts: async (pids) => {
+        startsCalls += 1;
+        const map = new Map();
+        for (const pid of pids) {
+          if (alive && pid === 4242) map.set(pid, { start: 1000, isForeground: true });
+        }
+        return map;
+      },
+      surfaceOf: async () => {
+        surfaceCalls += 1;
+        return surface;
+      },
+    });
+
+    const s1 = await reader.read([surface]);
+    assert.equal(s1.get(surface)?.id, sessionId);
+    assert.equal(startsCalls, 1);
+    assert.equal(surfaceCalls, 1);
+
+    // Advance past PROOF_LIFE_MS (10_000): starts() is re-checked, but surfaceOf() is cached!
+    clock += 15_000;
+    const s2 = await reader.read([surface]);
+    assert.equal(s2.get(surface)?.id, sessionId);
+    assert.equal(startsCalls, 2);
+    assert.equal(surfaceCalls, 1);
+
+    // PID disappears from starts -> evicted; when it comes back with same/new start, surfaceOf is called again.
+    clock += 15_000;
+    alive = false;
+    const s3 = await reader.read([surface]);
+    assert.equal(s3.size, 0);
+
+    clock += 15_000;
+    alive = true;
+    const s4 = await reader.read([surface]);
+    assert.equal(s4.get(surface)?.id, sessionId);
+    assert.equal(surfaceCalls, 2);
+  });
+});
+
+suite("cmux transcript caching and incremental agyTail", () => {
+  test("caches agyBrainHomes for 60s and supports invalidation", (t) => {
+    const home = makeTempDir(t);
+    let clock = 1000;
+    const r1 = agyBrainHomes(home, "", { now: () => clock });
+    assert.equal(r1.length, 1);
+
+    // Create a new .agy-extra profile after initial cache population.
+    const extraBrain = join(home, ".agy-extra", ".gemini", "antigravity-cli", "brain");
+    mkdirSync(extraBrain, { recursive: true });
+    const r2 = agyBrainHomes(home, "", { now: () => clock + 30_000 });
+    assert.equal(r2.length, 1);
+
+    // After 60s TTL, cache refreshes and picks up .agy-extra.
+    const r3 = agyBrainHomes(home, "", { now: () => clock + 60_001 });
+    assert.equal(r3.includes(extraBrain), true);
+
+    invalidateAgyBrainHomesCache(home);
+  });
+
+  test("agyTail reads incrementally on monotonic append and falls back on truncation", async (t) => {
+    const home = makeTempDir(t);
+    const sessionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const agyHome = join(home, ".gemini", "antigravity-cli", "brain");
+    const logDir = join(agyHome, sessionId, ".system_generated", "logs");
+    mkdirSync(logDir, { recursive: true });
+    const file = join(logDir, "transcript_full.jsonl");
+    const line1 = JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }) + "\n";
+    const line2 = JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", tool_calls: [{ id: "1", name: "run_command" }] }) + "\n";
+    const line3 = JSON.stringify({ type: "GENERIC", status: "DONE", tool_call_id: "1" }) + "\n";
+    writeFileSync(file, line1);
+
+    const t1 = await agyTail({ agyHome, sessionId });
+    assert.equal(t1.incremental, false);
+    assert.equal(t1.entries.length, 1);
+
+    appendFileSync(file, line2);
+    const t2 = await agyTail({
+      agyHome,
+      sessionId,
+      known: { path: t1.path, stamp: t1.stamp, incremental: true, offset: t1.offset, tailSig: t1.tailSig, ino: t1.ino, dev: t1.dev },
+    });
+    assert.equal(t2.incremental, true);
+    assert.equal(t2.entries.length, 1);
+    assert.equal(t2.entries[0].type, "PLANNER_RESPONSE");
+
+    appendFileSync(file, line3);
+    const t3 = await agyTail({
+      agyHome,
+      sessionId,
+      known: { path: t2.path, stamp: t2.stamp, incremental: true, offset: t2.offset, tailSig: t2.tailSig, ino: t2.ino, dev: t2.dev },
+    });
+    assert.equal(t3.incremental, true);
+    assert.equal(t3.entries.length, 1);
+    assert.equal(t3.entries[0].type, "GENERIC");
+
+    // Truncation falls back to full tail read (incremental: false).
+    writeFileSync(file, line1);
+    const t4 = await agyTail({
+      agyHome,
+      sessionId,
+      known: { path: t3.path, stamp: t3.stamp, incremental: true, offset: t3.offset, tailSig: t3.tailSig, ino: t3.ino, dev: t3.dev },
+    });
+    assert.equal(t4.incremental, false);
+    assert.equal(t4.entries.length, 1);
+    assert.equal(t4.entries[0].type, "USER_INPUT");
+  });
+});

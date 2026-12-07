@@ -18,12 +18,14 @@ import {
   isHumanPrompt,
   isPrompt,
   lastWords,
+  ompConversation,
+  ompText,
   promptText,
   plain,
   textOf,
 } from "./detail.js";
 import { includesText, wantsCmuxFollower } from "./notifier.js";
-import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeTail, codexTail } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeTail, codexTail, ompTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
 // Under the 256 KB the loop reads at most, which it drops whole when over.
@@ -181,6 +183,33 @@ function agyWords({ status, entries, mtimeMs }) {
     : null;
 }
 
+function ompWords({ status, entries, mtimeMs }) {
+  const fallbackAt = Number.isFinite(mtimeMs) ? Math.round(mtimeMs) : null;
+  const stamped = ompConversation(entries, fallbackAt);
+  const promptAt = stamped.findLastIndex((entry) => entry.message?.role === "user");
+  const after = stamped.slice(promptAt + 1);
+  if (status === "error") {
+    const scope = promptAt >= 0 ? after : stamped;
+    const failed = scope.findLast(
+      (entry) =>
+        entry.message?.role === "assistant" &&
+        entry.message.stopReason === "error" &&
+        (typeof entry.message.errorMessage === "string" || ompText(entry.message.content) !== ""),
+    );
+    if (failed === undefined) return null;
+    const errText = failed.message.errorMessage || ompText(failed.message.content);
+    return errText ? wordsOf("error", plain(errText), failed.at) : null;
+  }
+  const isSaid = (entry) => entry.message?.role === "assistant" && ompText(entry.message.content).trim() !== "";
+  const said = after.findLast(isSaid) ?? (status === "working" ? undefined : stamped.findLast(isSaid));
+  if (said !== undefined) return wordsOf("said", plain(ompText(said.message.content)), said.at);
+  if (isAtWork(status) && promptAt >= 0) {
+    const prompt = ompText(stamped[promptAt].message.content);
+    return prompt && !isHarnessText(prompt) ? wordsOf("prompt", prompt, stamped[promptAt].at) : null;
+  }
+  return null;
+}
+
 const READERS = {
   // Antigravity's step log is small, so a working pane's is read back as an idle one's is.
   agy: {
@@ -200,6 +229,18 @@ const READERS = {
   },
   claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },
   codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
+  omp: {
+    tail: (pane, home, known, bytes) =>
+      ompTail({
+        ompHome: pane.homes?.omp || join(home, ".omp", "agent"),
+        home,
+        sessionId: pane.session?.id ?? null,
+        cwd: pane.session?.cwd ?? pane.cwd ?? null,
+        known,
+        bytes,
+      }),
+    words: ompWords,
+  },
 };
 
 const STATUSES_FILE = join("cmux", "statuses.json");
@@ -341,13 +382,14 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const { pane, status } = item;
     const reader = READERS[pane.kind];
     if (reader === undefined) return null;
-    if (missing.get(pane.session.id) > now()) return NOT_TRIED;
+    const missingKey = pane.session?.id ?? `${pane.kind}:${pane.cwd ?? pane.surface}`;
+    if (missing.get(missingKey) > now()) return NOT_TRIED;
     const tail = await reader.tail(pane, home, { path: state.path, stamp: state.stamp });
     if (tail === null) {
-      missing.set(pane.session.id, now() + MISSING_FOR_MS);
+      missing.set(missingKey, now() + MISSING_FOR_MS);
       return null;
     }
-    missing.delete(pane.session.id);
+    missing.delete(missingKey);
     state.path = tail.path;
     state.stamp = tail.stamp;
     if (tail.unchanged) return state.words;
@@ -372,9 +414,11 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
           ? wordsOf("ask", plain(pane.notice.body), pane.notice.createdAt)
           : null;
       // No request or open question found: the last thing it said, which is what it waits on.
-      return askedWords(detail, pane.notice, pane.entry, pane.agyPrompt) ?? agyAsk ?? (pane.session?.id ? transcriptWords(item, state) : null);
+      return askedWords(detail, pane.notice, pane.entry, pane.agyPrompt) ?? agyAsk ?? (pane.session?.id || pane.kind === "omp" ? transcriptWords(item, state) : null);
     }
-    return pane.session?.id && ["working", "idle", "error", "unknown"].includes(status) ? transcriptWords(item, state) : null;
+    return (pane.session?.id || pane.kind === "omp") && ["working", "idle", "error", "unknown"].includes(status)
+      ? transcriptWords(item, state)
+      : null;
   };
 
   // An idle pane's message may not be written yet: until then it shows its prompt, or nothing.
@@ -389,7 +433,9 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   const newsOf = ({ pane }) => JSON.stringify([pane.session?.id, pane.sessionPid, pane.sessionAt]);
 
   const canSummarize = ({ status, pane }) =>
-    Boolean(pane.session?.id) || (pane.kind === "agy" && status === "blocked" && Boolean(pane.agyPrompt));
+    Boolean(pane.session?.id) ||
+    (pane.kind === "omp" && Boolean(pane.cwd)) ||
+    (pane.kind === "agy" && status === "blocked" && Boolean(pane.agyPrompt));
 
   const keyOf = ({ status, counters, pane }) =>
     [pane.session?.id ?? "", pane.session?.workstream ?? "", pane.sessionPid, status, pane.notice?.id, pane.agyPrompt?.key ?? "", pane.strongAt, pane.requestAt, ...counters].join("\u0000");

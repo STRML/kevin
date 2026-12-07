@@ -88,7 +88,7 @@ async function readEntries(root, name, known) {
     const stamp = `${status.dev}:${status.ino}:${status.size}:${status.mtimeMs}`;
     if (stamp === known?.stamp) return known;
     // The file may have grown since it was looked at.
-    const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
+    const buffer = Buffer.alloc(Math.min(status.size + 1, MAX_FILE_BYTES + 1));
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
     if (bytesRead > MAX_FILE_BYTES) return null;
     const document = JSON.parse(buffer.toString("utf8", 0, bytesRead));
@@ -120,9 +120,14 @@ async function readEntries(root, name, known) {
 export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
   const files = new Map();
   const proofs = new Map();
+  const surfaceCache = new Map();
 
   async function proven(entries) {
-    const wanted = [...new Set(entries.map((entry) => entry.pid))].filter((pid) => !(now() - (proofs.get(pid)?.at ?? -Infinity) < PROOF_LIFE_MS));
+    const entryPids = new Set(entries.map((entry) => entry.pid));
+    for (const pid of surfaceCache.keys()) {
+      if (!entryPids.has(pid)) surfaceCache.delete(pid);
+    }
+    const wanted = [...entryPids].filter((pid) => !(now() - (proofs.get(pid)?.at ?? -Infinity) < PROOF_LIFE_MS));
     if (wanted.length > 0) {
       let alive = new Map();
       try {
@@ -134,8 +139,19 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
       const at = now();
       for (const pid of wanted) {
         const alone = alive.get(pid) ?? { start: null, isForeground: false };
-        // Only a process that holds its terminal is asked where that terminal is.
-        const surface = alone.isForeground ? ((await surfaceOf(pid).catch(() => null)) ?? null)?.toUpperCase() ?? null : null;
+        let surface = null;
+        if (alone.start == null) {
+          surfaceCache.delete(pid);
+        } else if (alone.isForeground) {
+          const cached = surfaceCache.get(pid);
+          if (cached && cached.start === alone.start) {
+            surface = cached.surface;
+          } else {
+            // Only a process that holds its terminal is asked where that terminal is.
+            surface = ((await surfaceOf(pid).catch(() => null)) ?? null)?.toUpperCase() ?? null;
+            surfaceCache.set(pid, { start: alone.start, surface });
+          }
+        }
         proofs.set(pid, { at, ...alone, surface });
       }
     }
@@ -186,6 +202,7 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
     /** Takes what was proven for nothing: the next read asks the process table again. */
     invalidate() {
       proofs.clear();
+      surfaceCache.clear();
     },
   };
 }

@@ -51,12 +51,63 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
     if (now === null || now.ino !== status.ino || now.dev !== status.dev) return null;
     if (!status.isFile() || status.uid !== process.getuid()) return null;
     const stamp = stampOf(status);
-    if (stamp === known) return { stamp, unchanged: true, entries: null, size: status.size, mtimeMs: status.mtimeMs };
-    const from = Math.max(0, status.size - Math.min(bytes, DEEPEST_TAIL_BYTES));
-    const buffer = Buffer.alloc(status.size - from);
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, from);
-    // The first line may be cut short, and the last still being written.
-    const lines = buffer.toString("utf8", 0, bytesRead).split("\n").slice(from > 0 ? 1 : 0, -1);
+    const knownStamp = typeof known === "string" ? known : known?.stamp;
+    if (stamp === knownStamp) return { stamp, unchanged: true, entries: null, size: status.size, mtimeMs: status.mtimeMs };
+    let isIncremental =
+      known?.incremental === true &&
+      known.ino === status.ino &&
+      known.dev === status.dev &&
+      typeof known.offset === "number" &&
+      known.offset >= 0 &&
+      status.size >= known.offset &&
+      (known.offset === 0 || (Buffer.isBuffer(known.tailSig) && known.tailSig.length > 0));
+    if (isIncremental && status.size === known.offset && known.offset === 0) {
+      return {
+        stamp,
+        unchanged: false,
+        incremental: true,
+        entries: [],
+        size: status.size,
+        mtimeMs: status.mtimeMs,
+        from: 0,
+        offset: 0,
+        tailSig: Buffer.alloc(0),
+        ino: status.ino,
+        dev: status.dev,
+      };
+    }
+    let from = isIncremental ? known.offset : Math.max(0, status.size - Math.min(bytes, DEEPEST_TAIL_BYTES));
+    let buffer;
+    let bytesRead;
+    if (isIncremental && known.offset > 0) {
+      const sigLen = known.tailSig.length;
+      const readFrom = known.offset - sigLen;
+      const totalBuf = Buffer.alloc(status.size - readFrom);
+      const res = await file.read(totalBuf, 0, totalBuf.length, readFrom);
+      if (res.bytesRead < sigLen || !totalBuf.subarray(0, sigLen).equals(known.tailSig)) {
+        // In-place rewrite on same inode: fall back to full tail read.
+        isIncremental = false;
+        from = Math.max(0, status.size - Math.min(bytes, DEEPEST_TAIL_BYTES));
+        buffer = Buffer.alloc(status.size - from);
+        bytesRead = (await file.read(buffer, 0, buffer.length, from)).bytesRead;
+      } else {
+        buffer = totalBuf.subarray(sigLen, res.bytesRead);
+        bytesRead = res.bytesRead - sigLen;
+      }
+    } else {
+      buffer = Buffer.alloc(status.size - from);
+      bytesRead = (await file.read(buffer, 0, buffer.length, from)).bytesRead;
+    }
+    const raw = buffer.toString("utf8", 0, bytesRead);
+    const lastNewline = raw.lastIndexOf("\n");
+    const advanceBytes = lastNewline >= 0 ? Buffer.byteLength(raw.slice(0, lastNewline + 1), "utf8") : 0;
+    const nextOffset = from + advanceBytes;
+    const tailSig =
+      advanceBytes > 0
+        ? Buffer.from(buffer.subarray(Math.max(0, advanceBytes - 64), advanceBytes))
+        : (isIncremental ? known.tailSig : Buffer.alloc(0));
+    // The first line of a non-incremental mid-file slice may be cut short, and the last still being written.
+    const lines = raw.split("\n").slice(!isIncremental && from > 0 ? 1 : 0, -1);
     const entries = lines.flatMap((line) => {
       try {
         return [JSON.parse(line)];
@@ -64,7 +115,19 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
         return [];
       }
     });
-    return { stamp, unchanged: false, entries, size: status.size, mtimeMs: status.mtimeMs, from };
+    return {
+      stamp,
+      unchanged: false,
+      incremental: isIncremental,
+      entries,
+      size: status.size,
+      mtimeMs: status.mtimeMs,
+      from,
+      offset: nextOffset,
+      tailSig,
+      ino: status.ino,
+      dev: status.dev,
+    };
   } catch {
     return null;
   } finally {
@@ -177,11 +240,33 @@ function agyBrainTarget(transcriptPath, sessionId) {
   return null;
 }
 
+const AGY_BRAIN_HOMES_TTL_MS = 60_000;
+const agyBrainHomesCache = new Map();
+
+export function invalidateAgyBrainHomesCache(home = null) {
+  if (home == null) {
+    agyBrainHomesCache.clear();
+    return;
+  }
+  for (const key of agyBrainHomesCache.keys()) {
+    if (key.startsWith(`${home}\0`)) {
+      agyBrainHomesCache.delete(key);
+    }
+  }
+}
+
 /**
  * Candidate Antigravity brain directories under `home` (`~/.gemini/...`,
  * optional `AGY_HOME`, and any `~/.agy*` profile directory containing a brain folder).
  */
-export function agyBrainHomes(home, agyHomeEnv = process.env.AGY_HOME) {
+export function agyBrainHomes(home, agyHomeEnv = process.env.AGY_HOME, { now = Date.now, ttlMs = AGY_BRAIN_HOMES_TTL_MS } = {}) {
+  const cacheKey = `${home}\0${agyHomeEnv ?? ""}`;
+  if (ttlMs > 0) {
+    const cached = agyBrainHomesCache.get(cacheKey);
+    if (cached && now() < cached.expiresAt) {
+      return cached.roots;
+    }
+  }
   const roots = [];
   const seen = new Set();
   const push = (dir) => {
@@ -205,19 +290,22 @@ export function agyBrainHomes(home, agyHomeEnv = process.env.AGY_HOME) {
   } catch {
     // Ignore unreadable home; default ~/.gemini and explicit transcriptPath still work.
   }
+  if (ttlMs > 0) {
+    agyBrainHomesCache.set(cacheKey, { roots, expiresAt: now() + ttlMs });
+  }
   return roots;
 }
 
 /** Antigravity's step log: `brain/<session>/.system_generated/logs/transcript_full.jsonl`, found by the session or seeded path. */
 export async function agyTail({ agyHome, sessionId, transcriptPath = null, extraHomes = [], known = null, bytes }) {
   if (!isSessionId(sessionId)) return null;
-  const read = async (root, path, stamp) => {
-    const tail = await readTail(root, path, { known: stamp, bytes });
+  const read = async (root, path, knownState) => {
+    const tail = await readTail(root, path, { known: knownState, bytes });
     return tail === null ? null : { ...tail, path };
   };
   if (known?.path) {
     const knownTarget = agyBrainTarget(known.path, sessionId);
-    const again = await read(knownTarget?.root ?? agyHome, known.path, known.stamp);
+    const again = await read(knownTarget?.root ?? agyHome, known.path, known);
     if (again !== null) return again;
   }
   const candidates = [];
@@ -242,4 +330,98 @@ export async function agyTail({ agyHome, sessionId, transcriptPath = null, extra
 
 export async function codexEntries(options) {
   return (await codexTail(options))?.entries ?? null;
+}
+
+const ompEncoded = (path) => path.replace(/[:/\\]/g, "-");
+const ompProjectKey = (dir) => `--${ompEncoded(dir.slice(1))}--`;
+const ompHomeRelativeKey = (rel) => `-${ompEncoded(rel)}`;
+
+function ompCandidateFolders(sessions, home, cwd) {
+  const folders = [];
+  if (typeof cwd === "string" && cwd.startsWith("/")) {
+    folders.push(join(sessions, ompProjectKey(cwd)));
+    if (typeof home === "string" && home !== "" && cwd.startsWith(`${home}/`)) {
+      folders.push(join(sessions, ompHomeRelativeKey(cwd.slice(home.length + 1))));
+    }
+  }
+  return folders;
+}
+
+/**
+ * Oh My Pi's session log under `~/.omp/agent/sessions/<project>/`, matched by
+ * `sessionId` when given or by newest `.jsonl` file in `cwd`'s project folder.
+ */
+export async function ompTail({ ompHome, home = null, sessionId = null, cwd = null, known = null, bytes }) {
+  if (sessionId !== null && !isSessionId(sessionId)) return null;
+  const sessions = join(ompHome, "sessions");
+  const read = async (path, stamp) => {
+    const tail = await readTail(sessions, path, { known: stamp, bytes });
+    return tail === null ? null : { ...tail, path };
+  };
+  if (known?.path) {
+    const again = await read(known.path, known.stamp);
+    if (again !== null) return again;
+  }
+
+  const projectFolders = ompCandidateFolders(sessions, home, cwd);
+  const visited = new Set();
+  const queue = [];
+  for (const dir of projectFolders) {
+    if (!visited.has(dir)) {
+      visited.add(dir);
+      queue.push(dir);
+    }
+  }
+  if (sessionId !== null) {
+    const others = await folderNames(sessions);
+    for (const name of others.slice(0, PROJECT_LIMIT)) {
+      const dir = join(sessions, name);
+      if (!visited.has(dir)) {
+        visited.add(dir);
+        queue.push(dir);
+      }
+    }
+  }
+
+  for (const dir of queue) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    if (sessionId !== null) {
+      const match = entries.find(
+        (entry) =>
+          entry.isFile() &&
+          (entry.name === `${sessionId}.jsonl` || entry.name.endsWith(`_${sessionId}.jsonl`)),
+      );
+      if (match !== undefined) {
+        const found = await read(join(dir, match.name), null);
+        if (found !== null) return found;
+      }
+      continue;
+    }
+
+    // No sessionId: pick the newest regular .jsonl file in cwd's project folder.
+    const candidates = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const full = join(dir, entry.name);
+      try {
+        const st = await lstat(full);
+        if (st.isFile() && st.uid === process.getuid()) {
+          candidates.push({ path: full, mtimeMs: st.mtimeMs });
+        }
+      } catch {
+        // Ignore unreadable entries.
+      }
+    }
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const candidate of candidates) {
+      const found = await read(candidate.path, null);
+      if (found !== null) return found;
+    }
+  }
+  return null;
 }

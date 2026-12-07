@@ -271,6 +271,11 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
         activityStamp: 0,
         path: null,
         stamp: null,
+        offset: 0,
+        tailSig: null,
+        ino: -1,
+        dev: -1,
+        entries: [],
         open: null,
         missingUntil: 0,
         transcriptKey: null,
@@ -302,6 +307,11 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       state.activityStamp = activityStamp;
       state.path = null;
       state.stamp = null;
+      state.offset = 0;
+      state.tailSig = null;
+      state.ino = -1;
+      state.dev = -1;
+      state.entries = [];
       state.open = null;
       state.missingUntil = 0;
     } else if (activityStamp > state.activityStamp) {
@@ -315,7 +325,17 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       extraHomes,
       transcriptPath: pane.entry?.transcript ?? null,
       sessionId,
-      known: state.path ? { path: state.path, stamp: state.stamp } : null,
+      known: state.path
+        ? {
+            path: state.path,
+            stamp: state.stamp,
+            incremental: true,
+            offset: state.offset,
+            tailSig: state.tailSig,
+            ino: state.ino,
+            dev: state.dev,
+          }
+        : null,
       bytes: DEEPEST_TAIL_BYTES,
     });
     if (tail === null) {
@@ -326,7 +346,17 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
     state.missingUntil = 0;
     state.path = tail.path;
     state.stamp = tail.stamp;
-    if (!tail.unchanged) state.open = openAgyToolCalls(tail.entries);
+    if (!tail.unchanged) {
+      state.offset = tail.offset ?? state.offset;
+      state.tailSig = tail.tailSig ?? state.tailSig;
+      state.ino = tail.ino ?? state.ino;
+      state.dev = tail.dev ?? state.dev;
+      const incoming = tail.entries ?? [];
+      const merged = tail.incremental ? [...state.entries, ...incoming] : incoming;
+      const lastPlanIdx = merged.findLastIndex((entry) => entry?.type === "PLANNER_RESPONSE");
+      state.entries = lastPlanIdx >= 0 ? merged.slice(lastPlanIdx) : merged.slice(-500);
+      state.open = openAgyToolCalls(state.entries);
+    }
     return state.open;
   }
 
