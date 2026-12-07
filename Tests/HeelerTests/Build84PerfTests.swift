@@ -74,8 +74,55 @@ struct Build84PerfTests {
     }
 }
 
+extension Build84PerfTests {
+    @Test func notificationCacheHitDoesNotWaitForAnotherHostsWrite() async throws {
+        let otherHost = UUID()
+        let started = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let secrets = ReadCountingSecrets(beforeWrite: { account in
+            guard account == otherHost.uuidString else { return }
+            started.continuation.finish()
+            #expect(release.wait(timeout: .now() + 5) == .success, "Cached lookup waited for a Keychain write")
+        })
+        let keys = NotificationKeyStore(secrets: secrets, mirror: nil, cachesRecords: true)
+        let first = NotificationKeyRecord(hostID: UUID(), hostName: "first", key: NotificationKeyStore.generateKey())
+        let second = NotificationKeyRecord(hostID: otherHost, hostName: "second", key: NotificationKeyStore.generateKey())
+        try keys.save(first)
+        let writing = Task.detached { try keys.save(second) }
+        for await _ in started.stream {}
+        #expect(try keys.record(forHost: first.hostID) == first)
+        release.signal()
+        try await writing.value
+    }
+
+    @Test func failedKeyMutationsRecheckTheBackingStore() throws {
+        let secrets = ReadCountingSecrets()
+        let writer = NotificationKeyStore(secrets: secrets, mirror: nil, cachesRecords: true)
+        let host = UUID()
+        let first = NotificationKeyRecord(hostID: host, hostName: "first", key: NotificationKeyStore.generateKey())
+        let second = NotificationKeyRecord(hostID: host, hostName: "second", key: NotificationKeyStore.generateKey())
+        try writer.save(first)
+        secrets.reportFailure.withLock { $0 = true }
+
+        #expect(throws: ReadCountingSecrets.MutationError.self) { try writer.save(second) }
+        #expect(try writer.record(forHost: host) == second)
+        #expect(secrets.readCount == 1)
+        #expect(throws: ReadCountingSecrets.MutationError.self) { try writer.removeRecord(forHost: host) }
+        #expect(try writer.record(forHost: host) == nil)
+        #expect(secrets.readCount == 2)
+    }
+}
+
 private final class ReadCountingSecrets: SecretStore {
     private let backing = InMemorySecretStore()
+    enum MutationError: Error { case failed }
+    private let beforeWrite: @Sendable (String) -> Void
+    let reportFailure = Mutex(false)
+
+    init(beforeWrite: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.beforeWrite = beforeWrite
+    }
+
     private let reads = Mutex(0)
     var readCount: Int { reads.withLock { $0 } }
 
@@ -85,8 +132,15 @@ private final class ReadCountingSecrets: SecretStore {
     }
 
     func readAll() throws -> [String: Data] { try backing.readAll() }
-    func write(_ secret: Data, account: String) throws { try backing.write(secret, account: account) }
-    func removeSecret(account: String) throws { try backing.removeSecret(account: account) }
+    func write(_ secret: Data, account: String) throws {
+        beforeWrite(account)
+        try backing.write(secret, account: account)
+        if reportFailure.withLock({ $0 }) { throw MutationError.failed }
+    }
+    func removeSecret(account: String) throws {
+        try backing.removeSecret(account: account)
+        if reportFailure.withLock({ $0 }) { throw MutationError.failed }
+    }
 }
 
 @MainActor
