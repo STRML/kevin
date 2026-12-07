@@ -29,6 +29,68 @@ import Testing
         }
     }
 
+    @Test func attachEmbedsViewportOnlyWhenRequested() throws {
+        func object(_ command: CmuxCommand) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: command.line(id: 1, generation: 2, deadline: 3)) as? [String: Any])
+        }
+        let plain = try object(.attach(surfaceID: "pane"))
+        #expect(plain["columns"] == nil && plain["rows"] == nil && plain["take"] == nil)
+        let sized = try object(.attachWithViewport(surfaceID: "pane", reopen: true, columns: 41, rows: 18, take: true))
+        #expect(sized["cmd"] as? String == "attach")
+        #expect(sized["surface_id"] as? String == "pane")
+        #expect(sized["columns"] as? Int == 41 && sized["rows"] as? Int == 18)
+        #expect(sized["take"] as? Bool == true && sized["reopen"] as? Bool == true)
+    }
+
+    @Test func unchangedScrollbackAfterCoalescingUsesTheDecodedPredecessor() throws {
+        func decode(_ fields: [String: Any], after previous: CmuxGrid? = nil) throws -> CmuxGrid {
+            let grid: [String: Any] = ["format": CmuxGrid.format, "columns": 40, "rows": 4, "scrollback_rows": 1]
+            return try CmuxGrid.decodeWire(from: JSONSerialization.data(withJSONObject: grid.merging(fields) { _, new in new }),
+                                           previous: previous)
+        }
+        let original = try decode(["scrollback_spans": [["row": 0, "column": 0, "text": "before edit"]]])
+        let replacement = try decode(["scrollback_spans": [["row": 0, "column": 0, "text": "after edit"]]], after: original)
+        let steady = try decode(["scrollback_unchanged": true], after: replacement)
+        #expect(steady.scrollbackUnchanged)
+        var encoder = CmuxGridEncoder()
+        _ = encoder.encode(original)
+        let paint = encoder.encode(steady)
+        #expect(paint.kind == .full)
+        #expect(String(decoding: paint.bytes, as: UTF8.self).contains("after edit"))
+        #expect(encoder.encode(steady).kind == .unchanged)
+    }
+
+    @Test func shorterPollBudgetPreservesSeededHistoryButAClearResetsIt() throws {
+        for screen in ["primary", "alternate"] {
+            func frame(_ words: [String], budget: Int) throws -> CmuxGrid {
+                let grid: [String: Any] = [
+                    "format": CmuxGrid.format, "columns": 40, "rows": 4, "active_screen": screen,
+                    "scrollback_rows": words.count, "max_scrollback_rows": budget,
+                    "scrollback_spans": words.enumerated().map { ["row": $0.offset, "column": 0, "text": $0.element] }
+                ]
+                return try CmuxGrid.decodeWire(from: JSONSerialization.data(withJSONObject: grid), previous: nil)
+            }
+            var encoder = CmuxGridEncoder()
+            _ = encoder.encode(try frame(["one", "two", "three"], budget: 4))
+            #expect(encoder.encode(try frame(["two", "three"], budget: 2)).kind == .unchanged)
+            #expect(encoder.encode(try frame(["three"], budget: 2)).kind == .full)
+        }
+    }
+
+    @Test func slowEncoderRecoversAllOpeningHistoryFromTheLatestPollOnly() throws {
+        let trace = try CmuxOpeningHistoryTrace()
+        var encoder = CmuxGridEncoder()
+        let terminal = CmuxVTModel(columns: 32, rows: 4)
+        terminal.feed(encoder.encode(trace.latest).bytes)
+        #expect(terminal.history.map { $0.map(\.text).joined() } == trace.history)
+        #expect(terminal.screen[0].map(\.text).joined() == "latest")
+        #expect(encoder.encode(trace.latest).kind == .unchanged)
+        var lateViewer = CmuxGridEncoder()
+        let cleared = CmuxVTModel(columns: 32, rows: 4)
+        cleared.feed(lateViewer.encode(trace.cleared).bytes)
+        #expect(cleared.history.isEmpty)
+    }
+
     @Test func keepsTheLatestReadingOfTheHostsClock() throws {
         var reader = CmuxHostLoop.Reader()
         #expect(reader.takeHostTime() == nil)
@@ -130,5 +192,30 @@ import Testing
         #expect(merged.workspaces.map(\.title) == ["One", "Two Updated"])
         #expect(merged.workspaces[0].terminals.first?.title == "t1")
         #expect(merged.workspaces[1].terminals.first?.title == "t2-new")
+    }
+}
+
+/// The reader can decode all these frames before a consumer takes a single one.
+struct CmuxOpeningHistoryTrace {
+    let viewport: CmuxGrid
+    let deep: CmuxGrid
+    let latest: CmuxGrid
+    let cleared: CmuxGrid
+    let history = (0..<2_000).map { "history-\($0)" }
+
+    init() throws {
+        func frame(_ text: String, words: [String], budget: Int, previous: CmuxGrid?) throws -> CmuxGrid {
+            let object: [String: Any] = [
+                "format": CmuxGrid.format, "surface_id": "p", "columns": 32, "rows": 4,
+                "row_spans": [["row": 0, "column": 0, "text": text]],
+                "max_scrollback_rows": budget, "scrollback_rows": words.count,
+                "scrollback_spans": words.enumerated().map { ["row": $0.offset, "column": 0, "text": $0.element] }
+            ]
+            return try CmuxGrid.decodeWire(from: JSONSerialization.data(withJSONObject: object), previous: previous)
+        }
+        viewport = try frame("opening", words: [], budget: 0, previous: nil)
+        deep = try frame("backfill", words: history, budget: 2_000, previous: viewport)
+        latest = try frame("latest", words: Array(history.suffix(240)), budget: 240, previous: deep)
+        cleared = try frame("cleared", words: [], budget: 240, previous: latest)
     }
 }

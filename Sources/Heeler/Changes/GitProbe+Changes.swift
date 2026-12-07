@@ -30,11 +30,39 @@ extension GitProbe {
                 """
 
                 sec \(Cap.discover) \(SectionName.discover) g -C "$dir" rev-parse --show-toplevel --show-prefix --absolute-git-dir --git-common-dir
-                top=$(g -C "$dir" rev-parse --show-toplevel 2>/dev/null)
+                if [ -n "$scratch" ]; then
+                  top=
+                  if [ "$rc" = 0 ]; then
+                    {
+                      IFS= read -r top && IFS= read -r prefix && IFS= read -r gitdir &&
+                        IFS= read -r common && ! IFS= read -r extra || top=
+                    } <"$scratch/raw"
+                  fi
+                else
+                  top=$(g -C "$dir" rev-parse --show-toplevel 2>/dev/null)
+                fi
                 if [ -n "$top" ]; then
                   sec \(Cap.status) \(SectionName.status) g -C "$top" status --porcelain=v2 -z --branch --untracked-files=normal
-                  b=$(base "$top")
-                  sec \(Cap.numstat) \(SectionName.numstat) g -C "$top" diff "$b" --numstat -z --no-ext-diff --no-textconv --find-renames --submodule=short --
+                  oid= tracked=yes
+                  if [ -n "$scratch" ] && [ "$rc" = 0 ] && [ "$size" -le \(Cap.status) ] &&
+                      tr '\\n\\000' '\\001\\n' <"$scratch/raw" >"$scratch/records"; then
+                    IFS= read -r first <"$scratch/records"
+                    case "$first" in '# branch.oid '*) oid=${first#*oid } ;; esac
+                    grep -Eq '^[12u] ' "$scratch/records"
+                    [ "$?" = 1 ] && tracked=no
+                  fi
+                  case "$oid" in
+                    '(initial)') h= ;;
+                    ''|*[!0-9a-f]*) h=$(g -C "$top" rev-parse -q --verify HEAD 2>/dev/null) || h= ;;
+                    *) h=$oid ;;
+                  esac
+                  if [ "$tracked" = yes ]; then
+                    b=$h
+                    [ -n "$b" ] || b=$(g -C "$top" hash-object -t tree /dev/null)
+                    sec \(Cap.numstat) \(SectionName.numstat) g -C "$top" diff "$b" --numstat -z --no-ext-diff --no-textconv --find-renames --submodule=short --
+                  else
+                    sec \(Cap.numstat) \(SectionName.numstat) :
+                  fi
                   sec \(Cap.head) \(SectionName.head) latest "$top"
                 fi
 
@@ -70,7 +98,6 @@ extension GitProbe {
         guard !discover.body.isEmpty, discover.body.first != 0x0A else {
             throw ChangesReadError.notAGitWorkingTree
         }
-        let status = try frames.requiredSection(SectionName.status, cap: statusCap)
         let lines = discover.body.split(separator: 0x0A, omittingEmptySubsequences: false)
         // Four newline-terminated lines. A top level containing a newline
         // cannot be split by line and is not supported.
@@ -83,6 +110,7 @@ extension GitProbe {
         let gitDirectory = Data(lines[2])
         let commonDirectory = Data(lines[3])
 
+        let status = try frames.requiredSection(SectionName.status, cap: statusCap)
         // A cut status can end on SIGPIPE; the kept records are still valid.
         guard status.status == 0 || status.isTruncated else { throw failure(status) }
         // Counts require a framed status too, even when git cannot compute them.

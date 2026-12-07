@@ -105,11 +105,35 @@ enum GitProbe {
             export LC_ALL GIT_PAGER PAGER GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS GIT_NO_LAZY_FETCH
             \(HerdrHostPath.pathExport)
             g() { \(git) "$@"; }
+            scratch=
             sec() {
               cap=$1 name=$2; shift 2
-              printf '\\n%s %s begin\\n' "$N" "$name"
               printf '\\n%s %s begin\\n' "$N" "$name" >&2
-              rc=$( { { "$@"; echo "$?" >&4; } | head -c "$((cap + 1))" >&3; } 4>&1 )
+              buffered=
+              case "$name" in
+                discover|status|numstat|patch)
+                  if [ -z "$scratch" ]; then
+                    scratch=$(mktemp -d "${TMPDIR:-/tmp}/kevin-git.XXXXXXXX") || scratch=
+                    trap '[ -z "$scratch" ] || rm -rf "$scratch"' EXIT
+                    trap 'exit 1' HUP INT PIPE TERM
+                  fi
+                  [ "$1" = : ] || buffered=$scratch ;;
+              esac
+              if [ -n "$buffered" ]; then
+                  rc=$( { { "$@"; echo "$?" >&4; } | head -c "$((cap + 1))" >"$scratch/raw" || exit 1; } 4>&1 ) || exit 1
+                  encoding=begin file="$scratch/raw"
+                  size=0
+                  if [ "$name" != discover ]; then size=$(wc -c <"$file") || exit 1; fi
+                  if [ "$size" -gt 4096 ] && command -v gzip >/dev/null 2>&1 &&
+                      gzip -1c <"$file" >"$scratch/gz"; then
+                    encoding=gzip file="$scratch/gz"
+                  fi
+                  printf '\\n%s %s %s\\n' "$N" "$name" "$encoding"
+                  cat "$file" || exit 1
+              else
+                  printf '\\n%s %s begin\\n' "$N" "$name"
+                  rc=$( { { "$@"; echo "$?" >&4; } | head -c "$((cap + 1))" >&3; } 4>&1 )
+              fi
               printf '\\n%s %s rc=%s\\n' "$N" "$name" "$rc"
               printf '\\n%s %s end\\n' "$N" "$name" >&2
             }
@@ -118,7 +142,7 @@ enum GitProbe {
                 g -C "$1" hash-object -t tree /dev/null
             }
             latest() {
-              h=$(g -C "$1" rev-parse -q --verify HEAD 2>/dev/null) || return 0
+              [ -n "$h" ] || return 0
               g -C "$1" -c i18n.logOutputEncoding=UTF-8 log -1 --no-color '--format=%ct %s' "$h" --
             }
 
@@ -207,7 +231,9 @@ enum GitProbe {
         /// Nil when the section never began. Throws `.incomplete` when it
         /// began but its framed exit status is missing or unreadable.
         func section(_ name: String, cap: Int) throws -> Section? {
-            guard let begin = stdout.range(of: Data("\n\(marker) \(name) begin\n".utf8)) else {
+            let plain = stdout.range(of: Data("\n\(marker) \(name) begin\n".utf8))
+            let compressed = plain == nil
+            guard let begin = plain ?? stdout.range(of: Data("\n\(marker) \(name) gzip\n".utf8)) else {
                 return nil
             }
             let statusMarker = Data("\n\(marker) \(name) rc=".utf8)
@@ -221,7 +247,14 @@ enum GitProbe {
             else {
                 throw ChangesReadError.incomplete
             }
-            let output = stdout[begin.upperBound..<end.lowerBound]
+            var output = stdout[begin.upperBound..<end.lowerBound]
+            if compressed && cap > 0 {
+                let limit = name == SectionName.patch ? Cap.patchExtended : Cap.status
+                guard ProjectedGzipCodec.hasGzipMagic(output),
+                    let inflated = try? ProjectedGzipCodec.gunzip(output, maxBytes: limit + 1)
+                else { throw ChangesReadError.incomplete }
+                output = inflated
+            }
             return Section(
                 body: Data(output.prefix(cap)),
                 status: status,

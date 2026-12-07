@@ -74,6 +74,8 @@ enum CmuxCommand: Equatable, Sendable {
     /// Refused `revoked` after the Mac disconnected this device from the
     /// terminal, until `reopen` says the user asked for it again.
     case attach(surfaceID: String, reopen: Bool = false)
+    case attachWithViewport(surfaceID: String, reopen: Bool, columns: Int, rows: Int, take: Bool)
+    case refresh
     case detach(CmuxAttachment)
     /// `paste` has cmux bracket the text when the program asked for that, and
     /// submits nothing.
@@ -154,7 +156,7 @@ enum CmuxCommand: Equatable, Sendable {
             .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _),
             .wheel(let attachment, _, _, _, _):
             attachment
-        case .attach, .createTerminal, .closeWorkspace:
+        case .attach, .attachWithViewport, .refresh, .createTerminal, .closeWorkspace:
             nil
         }
     }
@@ -170,7 +172,13 @@ enum CmuxCommand: Equatable, Sendable {
         case .attach(let surface, let reopen):
             line.surfaceID = surface
             line.reopen = reopen ? true : nil
-        case .detach, .clearViewport, .settle:
+        case .attachWithViewport(let surface, let reopen, let columns, let rows, let take):
+            line.surfaceID = surface
+            line.reopen = reopen ? true : nil
+            line.columns = columns
+            line.rows = rows
+            line.take = take
+        case .refresh, .detach, .clearViewport, .settle:
             break
         case .input(_, let text, let paste):
             line.text = text
@@ -210,7 +218,8 @@ enum CmuxCommand: Equatable, Sendable {
 
     private var name: String {
         switch self {
-        case .attach: "attach"
+        case .attach, .attachWithViewport: "attach"
+        case .refresh: "refresh"
         case .detach: "detach"
         case .input: "input"
         case .key: "key"
@@ -403,18 +412,24 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
     private(set) var continuousAgentPanes: Set<String>?
     /// Whether this Host sends raw wheel events at all: read before a gesture. Absent is off.
     private(set) var wheel = false
-    private enum CodingKeys: String, CodingKey { case groups, workspaces, wheel }
+    private(set) var attachViewport = false
+    private enum CodingKeys: String, CodingKey {
+        case groups, workspaces, wheel
+        case attachViewport = "attach_viewport"
+    }
 
-    init(groups: [Group], workspaces: [Workspace], wheel: Bool = false) {
+    init(groups: [Group], workspaces: [Workspace], wheel: Bool = false, attachViewport: Bool = false) {
         self.groups = groups
         self.workspaces = workspaces
         self.wheel = wheel
+        self.attachViewport = attachViewport
     }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         groups = try values.decode([Group].self, forKey: .groups)
         workspaces = try values.decode([Workspace].self, forKey: .workspaces)
+        attachViewport = try values.decodeIfPresent(Bool.self, forKey: .attachViewport) ?? false
         wheel = try values.decodeIfPresent(Bool.self, forKey: .wheel) ?? false
     }
 
@@ -424,9 +439,11 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         let workspaceIDs: [String]?
         let workspaces: [Workspace]
         let wheel: Bool?
+        let attachViewport: Bool?
 
         enum CodingKeys: String, CodingKey {
             case delta, groups, workspaces, wheel
+            case attachViewport = "attach_viewport"
             case workspaceIDs = "workspace_ids"
         }
     }
@@ -450,10 +467,11 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             return CmuxInventory(
                 groups: resolvedGroups,
                 workspaces: merged,
-                wheel: wire.wheel ?? previous.wheel)
+                wheel: wire.wheel ?? previous.wheel, attachViewport: wire.attachViewport ?? previous.attachViewport)
         }
         guard let groups = wire.groups else { return nil }
-        return CmuxInventory(groups: groups, workspaces: wire.workspaces, wheel: wire.wheel ?? false)
+        return CmuxInventory(groups: groups, workspaces: wire.workspaces, wheel: wire.wheel ?? false,
+                             attachViewport: wire.attachViewport ?? false)
     }
 
     func replacing(_ previous: CmuxInventory) -> CmuxInventory {
@@ -549,6 +567,7 @@ struct CmuxReply: Equatable, Sendable {
     var attachment: CmuxAttachment?
     /// Whether a detach gave the pane's size back.
     var sizeReleased = false
+    var viewportApplied = false
     /// cmux holds the input until the terminal has started.
     var queued = false
     /// From a settle: screens of this `sequence` and later were read after it.
@@ -732,6 +751,7 @@ enum CmuxEvent: Equatable, Sendable {
         let workspaceID: String?
         let attachment: String?
         let released: Bool?
+        let viewportApplied: Bool?
         let seq: Int?
         let active: Bool?
         let id: Int?
@@ -744,6 +764,7 @@ enum CmuxEvent: Equatable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid, features
+            case viewportApplied = "viewport_applied"
             case afterSeq = "after_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
@@ -836,7 +857,7 @@ enum CmuxEvent: Equatable, Sendable {
         if ok {
             let reply = CmuxReply(
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
-                sizeReleased: header.released ?? false, queued: header.queued ?? false, gridSequence: header.seq,
+                sizeReleased: header.released ?? false, viewportApplied: header.viewportApplied ?? false, queued: header.queued ?? false, gridSequence: header.seq,
                 afterSeq: header.afterSeq, features: Set(header.features ?? []))
             return .result(id: id, .success(reply))
         }

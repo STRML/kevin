@@ -18,6 +18,88 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
     var rowSpans: [Span]
     var scrollbackSpans: [Span]
     var scrollbackRows: Int
+    private(set) var scrollbackUnchanged = false
+    private(set) var maxScrollbackRows: Int?
+    private(set) var openingHistory: OpeningHistory?
+
+    /// The first deep replay, shared by decoded successors so a slow reader
+    /// can install its history after the viewport, even if it skipped the replay.
+    final class OpeningHistory: Sendable, Equatable {
+        let spans: [Span]
+        let rows: Int
+        let total: UInt64?
+        let budget: Int
+
+        init(_ grid: CmuxGrid, budget: Int) {
+            spans = grid.scrollbackSpans
+            rows = grid.scrollbackRows
+            total = grid.historyRows
+            self.budget = budget
+        }
+
+        static func == (lhs: OpeningHistory, rhs: OpeningHistory) -> Bool { lhs === rhs }
+    }
+
+    /// Performed once by an encoder that missed the deep replay. Cells the
+    /// current poll carries come from that poll; the seed supplies its prefix.
+    func includingOpeningHistory(_ seed: OpeningHistory) -> Self {
+        let pushed = Self.growth(from: seed.total, to: historyRows) ?? 0
+        let prefix = seed.rows - (scrollbackRows - pushed)
+        guard prefix > 0, prefix <= seed.rows, prefix <= Limits.history - scrollbackRows else { return self }
+        var grid = self
+        grid.scrollbackRows += prefix
+        grid.maxScrollbackRows = max(seed.budget, grid.scrollbackRows)
+        grid.scrollbackUnchanged = false
+        grid.scrollbackSpans = seed.spans.filter { $0.row < prefix }
+        grid.scrollbackSpans += scrollbackSpans.compactMap { span in
+            guard (0..<scrollbackRows).contains(span.row) else { return nil }
+            var moved = span
+            moved.row += prefix
+            return moved
+        }
+        return grid
+    }
+
+    private static func growth(from before: UInt64?, to after: UInt64?) -> Int? {
+        if before == nil && after == nil { return 0 }
+        guard let before, let after, after >= before else { return nil }
+        return Int(exactly: after - before)
+    }
+
+    private mutating func carryOpeningHistory(from previous: Self?) {
+        guard let previous, let budget = maxScrollbackRows, budget > 0, scrollbackRows > 0,
+              previous.surfaceID == surfaceID, previous.renderEpoch == renderEpoch,
+              previous.columns == columns, previous.rows == rows, previous.activeScreen == activeScreen
+        else { return }
+        if previous.maxScrollbackRows == 0 {
+            openingHistory = OpeningHistory(self, budget: budget)
+            return
+        }
+        guard let seed = previous.openingHistory, previous.rowSpaceRevision == rowSpaceRevision,
+              let totalGrowth = Self.growth(from: seed.total, to: historyRows), totalGrowth < scrollbackRows,
+              let pushed = Self.growth(from: previous.historyRows, to: historyRows)
+        else { return }
+        if scrollbackUnchanged && previous.scrollbackRows == scrollbackRows && pushed == 0 {
+            openingHistory = seed
+            return
+        }
+        if scrollbackRows < previous.scrollbackRows {
+            // A smaller history at the same budget was cleared or rewritten.
+            guard budget < (previous.maxScrollbackRows ?? 0), scrollbackRows == budget else { return }
+        }
+        let kept = scrollbackRows - pushed
+        guard kept > 0, kept <= previous.scrollbackRows else { return }
+        let offset = previous.scrollbackRows - kept
+        let prior = previous.scrollbackSpans.lazy.filter { $0.row >= offset && $0.row < previous.scrollbackRows }
+        let current = scrollbackSpans.lazy.filter { $0.row >= 0 && $0.row < kept }
+        if prior.elementsEqual(current, by: { old, new in
+            var adjusted = old
+            adjusted.row -= offset
+            return adjusted == new
+        }) {
+            openingHistory = seed
+        }
+    }
     var theme: Theme?
     /// Lines the producer has pushed into history in all, and which numbering
     /// its rows had when it counted them (it changes when retained rows move).
@@ -324,6 +406,7 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         let rowSpans: [Span]
         let scrollbackSpans: [Span]
         let scrollbackRows: Int
+        let maxScrollbackRows: Int?
         let theme: Theme?
         let historyRows: UInt64?
         let rowSpaceRevision: UInt64?
@@ -369,6 +452,7 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
                 .map { Span($0, styles: styles) }
             self.scrollbackSpans = (try container.decodeIfPresent([RawSpan].self, forKey: .scrollbackSpans) ?? [])
                 .map { Span($0, styles: styles) }
+            self.maxScrollbackRows = try container.decodeIfPresent(Int.self, forKey: .maxScrollbackRows)
             self.scrollbackRows = scrollbackRows
             self.theme = overrides.merged(into: themeRecord?.theme)
             self.historyRows = (try? container.decodeIfPresent(UInt64.self, forKey: .historyRows)) ?? nil
@@ -401,7 +485,7 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
             } else {
                 resolvedRowSpans = rowSpans
             }
-            let grid = CmuxGrid(
+            var grid = CmuxGrid(
                 surfaceID: surfaceID,
                 renderEpoch: renderEpoch,
                 columns: columns,
@@ -417,6 +501,9 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
                 historyRows: historyRows,
                 rowSpaceRevision: rowSpaceRevision,
                 anchor: anchor)
+            grid.maxScrollbackRows = maxScrollbackRows
+            grid.scrollbackUnchanged = scrollbackUnchanged && previous != nil
+            grid.carryOpeningHistory(from: previous)
             guard grid.isPaintable else {
                 throw DecodingError.dataCorrupted(
                     .init(
@@ -444,6 +531,7 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         case rowSpaceRevision = "row_space_revision"
         case themeUnchanged = "theme_unchanged"
         case modesUnchanged = "modes_unchanged"
+        case maxScrollbackRows = "max_scrollback_rows"
         case scrollbackUnchanged = "scrollback_unchanged"
         case rowSpansDelta = "row_spans_delta"
         case dirtyRows = "dirty_rows"

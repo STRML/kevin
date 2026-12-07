@@ -219,7 +219,18 @@ enum GitHubCLIScript {
             fi
             rm -rf "$f"
         done
-        if [ "$os" = Darwin ]; then
+        stamp="${TMPDIR:-/tmp}/kevin-gh.swept"
+        lastSweep=0
+        if [ "$os" = Darwin ] && [ -f "$stamp" ] && [ ! -L "$stamp" ] && [ -O "$stamp" ]; then
+            lastSweep=$(stat -f %m "$stamp" 2>/dev/null) || lastSweep=0
+        fi
+        if [ "$os" = Darwin ] && { [ "$lastSweep" -gt "$T" ] || [ "$((T - lastSweep))" -ge 300 ]; }; then
+            # Only update a regular stamp owned by this account. Never follow a link.
+            if [ ! -e "$stamp" ] && [ ! -L "$stamp" ]; then
+                (umask 077; set -C; : >"$stamp") 2>/dev/null
+            elif [ -f "$stamp" ] && [ ! -L "$stamp" ] && [ -O "$stamp" ]; then
+                touch -h "$stamp"
+            fi
             for l in $(launchctl print "gui/$U" 2>/dev/null | grep -o '\#(jobLabelPattern)[0-9A-F]*'); do
                 s=$(launchctl print "gui/$U/$l" 2>/dev/null) || continue
                 case $s in *'state = running'*|*'(never exited)'*) continue ;; esac
@@ -342,8 +353,14 @@ enum GitHubCLIScript {
             fi
             m "route $route"
             m "rc $rc"
-            m out
-            head -c \(outputCap) "$D/out" 2>/dev/null
+            if [ -f "$D/out" ] && [ "$(wc -c <"$D/out")" -gt 2048 ] && command -v gzip >/dev/null 2>&1 &&
+                head -c \(outputCap) "$D/out" | gzip -1c >"$D/out.gz"; then
+                m out-gzip
+                cat "$D/out.gz" || exit 1
+            else
+                m out
+                head -c \(outputCap) "$D/out" 2>/dev/null
+            fi
             m err
             head -c \(errorCap) "$D/err" 2>/dev/null
             m done
@@ -436,7 +453,16 @@ struct GitHubCLIOutcome: Sendable, Equatable {
             default: .failed
             }
         let status = names.first { $0.hasPrefix("rc") }.flatMap { Int32($0.dropFirst(2).trimmingCharacters(in: .whitespaces)) }
-        let output = names.firstIndex(of: "out").map(content(after:)) ?? Data()
+        let output: Data
+        if let index = names.firstIndex(of: "out-gzip") {
+            let compressed = content(after: index)
+            guard ProjectedGzipCodec.hasGzipMagic(compressed),
+                let inflated = try? ProjectedGzipCodec.gunzip(compressed, maxBytes: GitHubCLIScript.outputCap)
+            else { return nil }
+            output = inflated
+        } else {
+            output = names.firstIndex(of: "out").map(content(after:)) ?? Data()
+        }
         let errorOutput = names.firstIndex(of: "err").map(content(after:)) ?? Data()
         run = Run(
             route: route, exitStatus: status, output: output,

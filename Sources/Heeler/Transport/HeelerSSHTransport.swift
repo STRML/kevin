@@ -1155,7 +1155,7 @@ actor HeelerSSHTransport: Transport {
     }
 
     private func runOnSessionFileClient<Value: Sendable>(
-        recordingIDInto box: AcquiredSessionFileClientID,
+        recordingIDInto box: AcquiredSessionFileClientID? = nil,
         _ operation: @escaping @Sendable (SSHSFTPClient) async throws -> Value
     ) async throws -> Value {
         let (id, client) = try await acquireSessionFileClient(recordingInto: box)
@@ -2162,20 +2162,12 @@ actor HeelerSSHTransport: Transport {
         guard Self.validatedDirectoryPath(path) != nil else {
             throw TransportError.invalidDirectoryPath(path: path)
         }
-        return try await channelAdmission.withChannel(.ordinarySession) {
-            let sftp = try await self.openSFTP()
-            do {
-                let listing = try await sftp.listDirectories(
-                    at: path,
-                    timeout: self.requestTimeout)
-                try? await sftp.close(timeout: .seconds(2))
-                return RemoteDirectoryListing(
-                    directories: listing.entries.map(\.name),
-                    truncated: listing.truncated)
-            } catch {
-                try? await sftp.close(timeout: .seconds(2))
-                throw error
-            }
+        let timeout = requestTimeout
+        return try await runOnSessionFileClient { client in
+            let listing = try await client.listDirectories(at: path, timeout: timeout)
+            return RemoteDirectoryListing(
+                directories: listing.entries.map(\.name),
+                truncated: listing.truncated)
         }
     }
 
