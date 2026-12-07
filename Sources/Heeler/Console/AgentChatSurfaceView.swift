@@ -1593,7 +1593,8 @@ struct AgentChatSurfaceView: View {
         case .omp:
             let activeModel = sessionSettings?.model
             var choices = OMPSessionScreen.defaultModelChoices
-            if let activeModel, !activeModel.isEmpty,
+            if let activeModel,
+                OMPSessionScreen.isDisplaySafeModelLabel(activeModel),
                 !choices.contains(where: { OMPSessionScreen.model(activeModel, matches: $0.id) })
             {
                 choices.insert((id: activeModel, title: activeModel), at: 0)
@@ -1607,16 +1608,19 @@ struct AgentChatSurfaceView: View {
                 },
                 setPermissionMode: nil,
                 setModel: { id in
+                    // Keep scraped display labels display-only; only single-token model IDs may reach the PTY.
+                    guard let command = OMPSessionScreen.modelCommand(for: id) else { return }
                     switchSetting(.model) {
-                        if let confirmed = await typeOMPSettingCommand("/model \(id)") {
+                        if let confirmed = await typeOMPSettingCommand(command) {
                             if let model = confirmed.model { setOverride(.model, model) }
                             if let effort = confirmed.effort { setOverride(.effort, effort) }
                         }
                     }
                 },
                 setEffort: { level in
+                    guard let command = OMPSessionScreen.thinkingCommand(for: level) else { return }
                     switchSetting(.effort) {
-                        if let confirmed = await typeOMPSettingCommand("/thinking \(level)") {
+                        if let confirmed = await typeOMPSettingCommand(command) {
                             if let model = confirmed.model { setOverride(.model, model) }
                             setOverride(.effort, confirmed.effort ?? level)
                         }
@@ -2083,6 +2087,10 @@ struct AgentChatSurfaceView: View {
     }
 
     private func typeOMPSettingCommand(_ command: String) async -> (model: String?, effort: String?)? {
+        guard TerminalTextSafety.containsOnlySafeScalars(command),
+              !TerminalTextSafety.isMultiline(command),
+              OMPSessionScreen.isSafeCommand(command)
+        else { return nil }
         if let reason = await confirmSession?() {
             permissionErrorMessage = reason
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -2886,6 +2894,66 @@ enum OMPSessionScreen: Sendable {
         "off", "minimal", "low", "medium", "high", "xhigh", "max",
     ]
 
+    /// True when a scraped model label is safe to display in the menu (no control
+    /// bytes or newlines), even if it is not a single-token `/model` argument.
+    static func isDisplaySafeModelLabel(_ label: String) -> Bool {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 160 else { return false }
+        guard TerminalTextSafety.containsOnlySafeScalars(trimmed),
+              !TerminalTextSafety.isMultiline(trimmed)
+        else { return false }
+        return trimmed.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
+    }
+
+    /// True only for strict single-token model identifiers safe to pass to `/model <id>`.
+    /// Scraped display prose (e.g. `"GPT-5.6 Luna (ZenMux)"`) and control/multiline strings return false.
+    static func isSafeModelCommandToken(_ id: String) -> Bool {
+        guard !id.isEmpty, id.utf8.count <= 128 else { return false }
+        guard TerminalTextSafety.containsOnlySafeScalars(id),
+              !TerminalTextSafety.isMultiline(id),
+              let first = id.unicodeScalars.first,
+              first.isASCII,
+              (first.value >= 0x30 && first.value <= 0x39)
+                || (first.value >= 0x41 && first.value <= 0x5A)
+                || (first.value >= 0x61 && first.value <= 0x7A)
+        else { return false }
+        return id.unicodeScalars.allSatisfy { scalar in
+            guard scalar.isASCII else { return false }
+            switch scalar.value {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A:
+                return true
+            case 0x2D, 0x2E, 0x2F, 0x3A, 0x40, 0x5F: // - . / : @ _
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    static func modelCommand(for id: String) -> String? {
+        guard isSafeModelCommandToken(id) else { return nil }
+        return "/model \(id)"
+    }
+
+    static func thinkingCommand(for level: String) -> String? {
+        guard effortChoices.contains(level) else { return nil }
+        return "/thinking \(level)"
+    }
+
+    static func isSafeCommand(_ command: String) -> Bool {
+        guard TerminalTextSafety.containsOnlySafeScalars(command),
+              !TerminalTextSafety.isMultiline(command),
+              command.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F })
+        else { return false }
+        if command.hasPrefix("/model ") {
+            return isSafeModelCommandToken(String(command.dropFirst("/model ".count)))
+        }
+        if command.hasPrefix("/thinking ") {
+            return effortChoices.contains(String(command.dropFirst("/thinking ".count)))
+        }
+        return false
+    }
+
     static func model(_ model: String?, matches choiceID: String) -> Bool {
         guard let model, !model.isEmpty else { return false }
         let loweredModel = model.lowercased()
@@ -2967,7 +3035,7 @@ enum OMPSessionScreen: Sendable {
             for prefix in ["switched model to ", "model set to ", "switched to "] {
                 if let range = lower.range(of: prefix) {
                     let value = String(line[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !value.isEmpty {
+                    if isDisplaySafeModelLabel(value) {
                         return (model: value, effort: afterFooter?.effort)
                     }
                 }
@@ -2990,13 +3058,17 @@ enum OMPSessionScreen: Sendable {
 
     private static func statusBandRow(in screen: ANSIScreen) -> ScreenRow? {
         let rows = screen.rows
-        if let prompt = rows.indices.last(where: { PiInputBoxDetector.isOMPPrompt(rows[$0]) }), prompt > 0 {
+        // Anchor strictly to the row immediately above OMP's `╰─` prompt so
+        // arbitrary scrollback (e.g. Markdown tables) can never spoof the footer.
+        if let prompt = rows.indices.last(where: { PiInputBoxDetector.isOMPPrompt(rows[$0]) }) {
+            guard prompt > 0 else { return nil }
             let candidate = rows[prompt - 1]
-            if isStatusBandCandidate(candidate) {
-                return candidate
-            }
+            return isStatusBandCandidate(candidate) ? candidate : nil
         }
-        return rows.reversed().first { isStatusBandCandidate($0) }
+        // When no prompt row is visible, inspect only the bottom footer region
+        // (at most the last 3 non-empty rows) using strict OMP band markers.
+        let footerRows = rows.filter { !$0.trimmedText.isEmpty }.suffix(3)
+        return footerRows.reversed().first { isStrictFooterBandCandidate($0) }
     }
 
     private static func isStatusBandCandidate(_ row: ScreenRow) -> Bool {
@@ -3006,6 +3078,18 @@ enum OMPSessionScreen: Sendable {
             return false
         }
         return text.contains("\u{E0B1}") || text.contains(" > ") || text.contains(" | ")
+    }
+
+    private static func isStrictFooterBandCandidate(_ row: ScreenRow) -> Bool {
+        if PiInputBoxDetector.isOMPStatusBand(row) { return true }
+        let text = row.trimmedText
+        guard text.contains("─"), text.range(of: #"\d{1,3}%"#, options: .regularExpression) != nil else {
+            return false
+        }
+        return text.contains("\u{E0B1}")
+            || text.hasPrefix("\u{E0B6}")
+            || text.hasPrefix("π > ")
+            || text.hasPrefix("π-")
     }
 
     private static func stripGaugeSuffix(from text: String) -> String {

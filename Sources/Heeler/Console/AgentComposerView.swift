@@ -248,9 +248,10 @@ enum AgentComposerSuggestionPresentation: Equatable {
                 case .loading, .failed:
                     return .commands(matches)
                 case .idle, .loaded:
-                    break
+                    return .none
                 }
             }
+            return .none
         }
         if !skillTriggerPrefixes.isEmpty,
            let trigger = SkillSuggestionTrigger.detect(draft: draft, prefixes: skillTriggerPrefixes)

@@ -39,6 +39,8 @@ struct Build84UsabilityTests {
         let session1 = console1.composerSession(for: agent)
         session1.composer.replaceDraft(with: "Remember to check Swift 6 concurrency")
         console1.flushDrafts()
+        let resourceValues = try fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(resourceValues.isExcludedFromBackup == true)
 
         // 2. Cold restart with a fresh ComposerDraftStore & ConsoleStore hydrates the draft.
         let store2 = ComposerDraftStore(fileURL: fileURL, saveDebounce: .seconds(10))
@@ -54,6 +56,22 @@ struct Build84UsabilityTests {
 
         let store3 = ComposerDraftStore(fileURL: fileURL, saveDebounce: .seconds(10))
         #expect(store3.draft(for: host.id, paneID: "w1:p1") == nil)
+
+        // 4. Host retention and forgetRemovedHost purge on-disk drafts even without active projections.
+        let removedHostID = UUID()
+        let keptHostID = UUID()
+        store3.setDraft("Stale removed host draft", for: removedHostID, paneID: "p1")
+        store3.setDraft("Kept host draft", for: keptHostID, paneID: "p1")
+        store3.retainHosts([keptHostID])
+        store3.flush()
+        let afterRetain = ComposerDraftStore(fileURL: fileURL)
+        #expect(afterRetain.draft(for: removedHostID, paneID: "p1") == nil)
+        #expect(afterRetain.draft(for: keptHostID, paneID: "p1") == "Kept host draft")
+
+        let console3 = ConsoleStore(composerDrafts: afterRetain)
+        await console3.forgetRemovedHost(keptHostID)
+        console3.flushDrafts()
+        #expect(ComposerDraftStore(fileURL: fileURL).draft(for: keptHostID, paneID: "p1") == nil)
     }
 
     @Test func composerDraftStoreClearsEntryAfterSuccessfulSendAndPanePruning() async throws {
@@ -258,11 +276,20 @@ struct Build84UsabilityTests {
             skillTriggerPrefixes: ["$"])
         #expect(codexMidDollar == .skills(SkillSuggestionTrigger(token: "$rev", prefix: "$")))
 
-        // Typing `/skill` mid-message in Claude Chat falls through to inline skill suggestions.
+        // Leading `/mod` with no command match stays closed when skills are loaded/idle
+        // (never falls through to AgentComposerSkillSuggestions description matching).
         let claudeSkills = [
-            AgentSkill(scope: .global, name: "review", description: "Code review", commandPrefix: "/"),
+            AgentSkill(scope: .global, name: "review", description: "Code review mode", commandPrefix: "/"),
         ]
         let claudeCommands = ChatCommandMenu.commands(skills: claudeSkills, agentIsIdle: true, program: .claude)
+        let unmatchedLeadingSlash = AgentComposerSuggestionPresentation.resolve(
+            draft: "/mod",
+            commandMenu: claudeCommands,
+            skillsPhase: .loaded,
+            skillTriggerPrefixes: ["/"])
+        #expect(unmatchedLeadingSlash == .none)
+
+        // Typing `/skill` mid-message in Claude Chat falls through to inline skill suggestions.
         let midSlash = AgentComposerSuggestionPresentation.resolve(
             draft: "Can you run /rev",
             commandMenu: claudeCommands,
@@ -334,5 +361,32 @@ struct Build84UsabilityTests {
         let switched = OMPSessionScreen.switchOutcome(since: nerdLow, command: "/thinking high", on: nerdHigh)
         #expect(switched?.model == "GPT-6-Astra")
         #expect(switched?.effort == "high")
+    }
+
+    @Test func ompCommandValidationAndScrollbackAnchorRejectInjectionAndSpoofing() {
+        // Valid single-token model IDs and known thinking levels produce commands.
+        #expect(OMPSessionScreen.modelCommand(for: "opus") == "/model opus")
+        #expect(OMPSessionScreen.modelCommand(for: "anthropic/claude-opus-4-6") == "/model anthropic/claude-opus-4-6")
+        #expect(OMPSessionScreen.thinkingCommand(for: "xhigh") == "/thinking xhigh")
+        #expect(OMPSessionScreen.isSafeCommand("/model gpt-5.4") == true)
+        #expect(OMPSessionScreen.isSafeCommand("/thinking high") == true)
+
+        // Scraped display labels with spaces/parens and control/multiline strings are rejected.
+        #expect(OMPSessionScreen.isDisplaySafeModelLabel("GPT-5.6 Luna (ZenMux)") == true)
+        #expect(OMPSessionScreen.modelCommand(for: "GPT-5.6 Luna (ZenMux)") == nil)
+        #expect(OMPSessionScreen.modelCommand(for: "opus\n!id") == nil)
+        #expect(OMPSessionScreen.modelCommand(for: "opus\r!id") == nil)
+        #expect(OMPSessionScreen.modelCommand(for: "opus\u{1B}[2J") == nil)
+        #expect(OMPSessionScreen.modelCommand(for: "!whoami") == nil)
+        #expect(OMPSessionScreen.thinkingCommand(for: "turbo") == nil)
+        #expect(OMPSessionScreen.thinkingCommand(for: "high\n!id") == nil)
+        #expect(OMPSessionScreen.isSafeCommand("/model opus\n!id") == false)
+        #expect(OMPSessionScreen.isSafeCommand("!id") == false)
+
+        // Scrollback Markdown table above the prompt does not spoof the status band.
+        let spoofedScrollback = ANSIScreenDecoder.decode(
+            "SpoofedModel | 50% | ────\r\nnormal assistant output\r\n\r\n╰─ "
+        )
+        #expect(OMPSessionScreen.footerSettings(onScreen: spoofedScrollback) == nil)
     }
 }

@@ -1785,6 +1785,22 @@ final class ComposerDraftStore {
         }
     }
 
+    func retainHosts(_ hostIDs: Set<Host.ID>) {
+        let allowed = Set(hostIDs.map(\.uuidString))
+        let before = drafts.count
+        drafts = drafts.filter { key, _ in
+            guard let separator = key.firstIndex(of: "|") else { return false }
+            return allowed.contains(String(key[..<separator]))
+        }
+        entryOrder.removeAll { key in
+            guard let separator = key.firstIndex(of: "|") else { return true }
+            return !allowed.contains(String(key[..<separator]))
+        }
+        if drafts.count != before {
+            markDirtyAndScheduleSave()
+        }
+    }
+
     func pruneAbsentPanes(on hostID: Host.ID, keeping livePaneIDs: Set<String>) {
         let prefix = "\(hostID.uuidString)|"
         let before = drafts.count
@@ -1952,7 +1968,11 @@ private final class SerialDraftFileWriter: Sendable {
         self.writeData = writeData ?? { data, url in
             let directory = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var mutableURL = url
+            try mutableURL.setResourceValues(values)
         }
     }
 

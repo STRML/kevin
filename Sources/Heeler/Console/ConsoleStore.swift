@@ -707,6 +707,7 @@ final class ConsoleStore {
             // Chats or downloaded files.
             if !retainedHosts.isEmpty || hasSeenCatalogHosts {
                 dismissedLaunchNotices.retainHosts(retainedHosts)
+                composerDrafts.retainHosts(retainedHosts)
                 chatCacheRetention = Task(priority: .utility) { [previous = chatCacheRetention, cachedChats, chatCache, hostFileCache] in
                     await previous?.value
                     await cachedChats.waitForPrioritizedRestores()
@@ -786,6 +787,12 @@ final class ConsoleStore {
     /// Removes on-device caches owned by a Host explicitly removed by the user.
     func forgetRemovedHost(_ hostID: Host.ID) async {
         dismissedLaunchNotices.removeHost(hostID)
+        composerDrafts.removeDrafts(forHost: hostID)
+        for (id, session) in composerSessions where id.hostID == hostID {
+            session.composer.retireDraft()
+            session.end()
+            composerSessions[id] = nil
+        }
         let previous = chatCacheRetention
         let task = Task { [chatCache, hostFileCache] in
             await previous?.value
@@ -2833,6 +2840,15 @@ final class ConsoleStore {
         }
     }
 
+    private func clearAndRetireDraft(for hostID: Host.ID, paneID: String) {
+        composerDrafts.clearDraft(for: hostID, paneID: paneID)
+        let id = ConsoleAgent.ID(hostID: hostID, paneID: paneID)
+        if let session = composerSessions.removeValue(forKey: id) {
+            session.composer.retireDraft()
+            session.end()
+        }
+    }
+
     /// `corePin` is a detail's: a row acts on the inventory it came from.
     func closePane(
         _ paneID: String, on hostID: Host.ID, keepingTo corePin: TerminalCorePin? = nil
@@ -2840,12 +2856,7 @@ final class ConsoleStore {
         guard !hasLeftCore(corePin, on: hostID) else { throw leftCoreError(on: hostID) }
         let closing = terminalIDs(of: agents.filter { $0.hostID == hostID && $0.agent.paneID == paneID })
         try await projection(for: hostID).closePane(paneID)
-        composerDrafts.clearDraft(for: hostID, paneID: paneID)
-        let closedID = ConsoleAgent.ID(hostID: hostID, paneID: paneID)
-        if let session = composerSessions.removeValue(forKey: closedID) {
-            session.composer.retireDraft()
-            session.end()
-        }
+        clearAndRetireDraft(for: hostID, paneID: paneID)
         forgetFiles(openedBy: closing, on: hostID)
         flushScheduledRebuild()
     }
@@ -2891,6 +2902,7 @@ final class ConsoleStore {
         guard closesTab(of: agent) else {
             let paneID = agent.agent.paneID
             try await projection(for: hostID).closePane(paneID)
+            clearAndRetireDraft(for: hostID, paneID: paneID)
             pins.removePin(hostID: hostID, paneID: paneID)
             forgetFiles(openedBy: [agent.agent.terminalID], on: hostID)
             rebuild()
@@ -2898,10 +2910,14 @@ final class ConsoleStore {
         }
         let tabID = agent.agent.tabID
         let closing = agents.filter { $0.hostID == hostID && $0.agent.tabID == tabID }
+        let closingPaneIDs = Set((closing + [agent]).map(\.agent.paneID))
         let pinnedPaneIDs = closing
             .map(\.agent.paneID)
             .filter { pins.isPinned(hostID: hostID, paneID: $0) }
         try await projection(for: hostID).closeTab(tabID)
+        for paneID in closingPaneIDs {
+            clearAndRetireDraft(for: hostID, paneID: paneID)
+        }
         for paneID in pinnedPaneIDs {
             pins.removePin(hostID: hostID, paneID: paneID)
         }
@@ -2937,6 +2953,7 @@ final class ConsoleStore {
             shedHiddenChatStore(agent.id, store: store)
         }
         cachedChats.remove(paneID: agent.agent.paneID, on: host)
+        clearAndRetireDraft(for: agent.hostID, paneID: agent.agent.paneID)
         pins.removePin(hostID: agent.hostID, paneID: agent.agent.paneID)
         forgetFiles(openedBy: [agent.agent.terminalID], on: agent.hostID)
         rebuild()
