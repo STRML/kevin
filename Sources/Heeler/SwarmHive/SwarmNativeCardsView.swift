@@ -3,7 +3,6 @@ import SwiftUI
 /// A room's members as cards, one each: name and state, seat and model, the task it is on and the last post it sent.
 /// Tapping one opens the member, as a hexagon in the hive does.
 struct SwarmNativeCardsView: View {
-    @Environment(\.scenePhase) private var scenePhase
     let store: SwarmHiveStore
     let showTerminalBoard: () -> Void
     /// Whether the tab is on screen: the cards read their room only while it is.
@@ -11,8 +10,6 @@ struct SwarmNativeCardsView: View {
     @State private var selected: SwarmHiveBee?
 
     private static let refreshEvery: Duration = .seconds(4)
-
-    private var shouldRefresh: Bool { isActive && scenePhase == .active }
 
     var body: some View {
         ScrollView {
@@ -23,8 +20,8 @@ struct SwarmNativeCardsView: View {
         }
         .refreshable { await refresh() }
         .accessibilityIdentifier("swarms.cards")
-        .task(id: shouldRefresh) {
-            guard shouldRefresh else { return }
+        .task(id: isActive) {
+            guard isActive else { return }
             await keepFresh()
         }
         .sheet(item: $selected) { bee in

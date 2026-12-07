@@ -1602,7 +1602,7 @@ private enum ProjectedSFTPFallbackPaths {
         let key = Key(clientID: ObjectIdentifier(client), path: path)
         let now = ContinuousClock.now
         storage.withLock { map in
-            map = map.filter { now.duration(to: $0.value) > -ttl }
+            map = map.filter { $0.value.duration(to: now) < ttl }
             if map.count >= maxEntries, let oldest = map.min(by: { $0.value < $1.value })?.key {
                 map.removeValue(forKey: oldest)
             }

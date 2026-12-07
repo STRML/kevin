@@ -27,10 +27,15 @@ struct Build84PerfTests {
         await writer.saveAgentDirectory(directory, for: host)
 
         let started = AsyncStream<Void>.makeStream()
-        let firstClockRead = DispatchSemaphore(value: 1)
+        let didPause = OSAllocatedUnfairLock(initialState: false)
         let release = DispatchSemaphore(value: 0)
         let cache = FileChatTranscriptCache(root: root, now: {
-            if firstClockRead.wait(timeout: .now()) == .success {
+            let shouldPause = didPause.withLock { paused in
+                guard !paused else { return false }
+                paused = true
+                return true
+            }
+            if shouldPause {
                 started.continuation.finish()
                 #expect(release.wait(timeout: .now() + 5) == .success, "Reads queued behind prune")
             }

@@ -2775,7 +2775,8 @@ final class AgentChatStore {
             hostID: source.hostID, socketLocation: source.socketLocation, reference: reference,
             coreScope: transcriptCacheScope)
         var effectiveAdapter = source.adapter
-        if (reference.program == .claude || reference.program == .agy),
+        if (reference.program == .claude || reference.program == .agy
+            || reference.program == .codex || reference.program == .omp),
             source.projectedTranscriptClient != nil || source.resolveProjectedTranscriptClient != nil
         {
             let sourceCopy = source

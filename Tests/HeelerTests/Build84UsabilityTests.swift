@@ -226,11 +226,16 @@ struct Build84UsabilityTests {
     }
 
     @Test func chatReconnectCoalescesRepeatTapsPerHost() async throws {
-        let host = Host.fixture(name: "workstation")
+        let host = Host(address: "MacBook", username: "dev", serverKind: .cmux)
         let console = ConsoleStore()
         console.setHosts([host])
+        defer { console.setHosts([]) }
 
-        // First reconnect starts one in-flight task; an immediate repeat tap is coalesced.
+        // While actively dialing (.connecting), chat reconnect taps are gated.
+        #expect(console.requestChatReconnect(for: host.id) == false)
+
+        // Once suspended out of .connecting, the first tap starts one retry task and an immediate repeat is coalesced.
+        await console.suspend()
         #expect(console.requestChatReconnect(for: host.id) == true)
         #expect(console.requestChatReconnect(for: host.id) == false)
     }

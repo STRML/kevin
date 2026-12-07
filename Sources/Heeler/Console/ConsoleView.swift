@@ -312,7 +312,8 @@ struct ConsoleView: View {
             }
             Tab(ConsoleTab.swarms.title, systemImage: ConsoleTab.swarms.symbol, value: ConsoleTab.swarms) {
                 SwarmsTabView(
-                    console: console, terminal: terminal, isSelected: currentTab == .swarms,
+                    console: console, terminal: terminal,
+                    isSelected: currentTab == .swarms && scenePhase == .active,
                     hidesTabBar: usesSidebarNavigation
                 ) {
                     tabMenu(for: .swarms)

@@ -2014,19 +2014,23 @@ actor ChatConversationEngine {
     /// A tail window that starts past the file's first line still needs it
     /// when the program's records depend on it. Only a file has one.
     private func firstLine(for source: any ChatTranscriptSource) async throws -> ChatLine? {
-        guard adapter.wantsFirstLine, let follower = source as? TranscriptFollower, follower.windowStart != 0 else {
+        guard adapter.wantsFirstLine, let windowStart = source.windowStart, windowStart != 0 else {
             return nil
         }
-        if let head = follower.head {
+        if let head = source.head {
             if let newline = head.firstIndex(of: 0x0A) {
                 return ChatLine(offset: 0, data: Data(head[head.startIndex..<newline]))
             }
-            if let size = follower.knownSize, UInt64(head.count) == size {
+            if let follower = source as? TranscriptFollower,
+                let size = follower.knownSize,
+                UInt64(head.count) == size
+            {
                 return nil
             }
         }
-        guard case .line(let data)? = try await files.firstLine(
-            of: follower.path, initialBytes: 64 << 10, limit: 1 << 20)
+        guard !source.path.isEmpty,
+            case .line(let data)? = try await files.firstLine(
+                of: source.path, initialBytes: 64 << 10, limit: 1 << 20)
         else { return nil }
         return ChatLine(offset: 0, data: Data(data))
     }
