@@ -299,7 +299,7 @@ struct ConsoleView: View {
                     tabMenu(for: .queue)
                 }
             }
-            .badge(console.actionQueueBadgeCount)
+            .badge(console.actionQueue.badgeCount)
             Tab(value: ConsoleTab.terminals) {
                 if !usesSidebarNavigation {
                     splitView(for: .terminals)

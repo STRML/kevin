@@ -78,6 +78,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private let onActivityChange: @MainActor @Sendable () -> Void
     private var run: Task<Void, Never>?
     private var revalidationTask: Task<Void, Never>?
+    private var staleRowsExpiry: Task<Void, Never>?
     private var activation = UUID()
     private var ended = false
     private(set) var transport: (any CmuxTransport)?
@@ -126,6 +127,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         struct Opened: Sendable {
             let attachment: CmuxAttachment
             let features: Set<String>
+            let viewportApplied: Bool
         }
 
         let opening: Task<Opened, any Error>
@@ -138,6 +140,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var earlyEnds: [CmuxAttachment: CmuxDetachReason] = [:]
         var users: Set<UUID> = []
         var viewers: [UUID: CmuxPaneAttach] = [:]
+        let openingOwner: UUID?
+        var openingViewportApplied = false
+        var earlyViewportLosses: Set<CmuxAttachment> = []
         var sizeClaims = CmuxSizeClaims()
         var sizeWasSet = false
         let input: CmuxPaneInput
@@ -160,7 +165,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var gridSequence = 0
 
         init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
-             input: CmuxPaneInput, reopen: Bool, after prior: Task<Void, Never>?) {
+             input: CmuxPaneInput, reopen: Bool, user: UUID, viewport: CmuxGrid.Size?, after prior: Task<Void, Never>?) {
             self.id = id
             self.input = input
             input.attachmentOrder += 1
@@ -168,11 +173,18 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             self.generation = generation
             self.connectionID = connectionID
             self.transport = transport
+            openingOwner = viewport == nil ? nil : user
+            sizeWasSet = viewport != nil
             opening = Task {
                 await prior?.value
-                let reply = try await transport.send(.attach(surfaceID: id, reopen: reopen), generation: generation)
+                let command: CmuxCommand = if let viewport {
+                    .attachWithViewport(surfaceID: id, reopen: reopen, columns: viewport.columns, rows: viewport.rows, take: true)
+                } else {
+                    .attach(surfaceID: id, reopen: reopen)
+                }
+                let reply = try await transport.send(command, generation: generation)
                 guard let attachment = reply.attachment else { throw CmuxFailure.malformedResponse }
-                return Opened(attachment: attachment, features: reply.features)
+                return Opened(attachment: attachment, features: reply.features, viewportApplied: reply.viewportApplied)
             }
         }
     }
@@ -259,7 +271,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }
             guard activation == token, !Task.isCancelled else { return }
             transport = nil
-            invalidate(failure.isRetryable ? Self.closedUnderViews : failure)
+            invalidate(failure.isRetryable ? Self.closedUnderViews : failure, keepRowsBriefly: failure.isRetryable)
             standingFailure = failure
             attempt += 1
             let delay = ReconnectPolicy.default.delay(beforeAttempt: attempt)
@@ -289,7 +301,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         lastHeard = ContinuousClock.now
         switch event {
         case .connected(let next, _):
-            invalidate(Self.closedUnderViews)
+            invalidate(Self.closedUnderViews, keepRowsBriefly: true)
             generation = next
             connectionID = UUID()
             transportGeneration &+= 1
@@ -298,10 +310,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .unavailable(let problem):
             let failure = Self.transportError(CmuxFailure.unavailable(problem))
             if !failure.isRetryable { throw failure }
-            invalidate(Self.closedUnderViews)
+            invalidate(Self.closedUnderViews, keepRowsBriefly: true)
             standingFailure = failure
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure)
         case .inventory(let gen, let inventory) where generation == gen:
+            staleRowsExpiry?.cancel()
+            staleRowsExpiry = nil
             let previous = self.inventory
             self.inventory = inventory
             if status == .connected, let previous, inventory.hasSameRows(as: previous),
@@ -355,7 +369,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if held == frame.attachment { show(grid, frame.sequence, on: surface) }
             return
         case .detached(let gen, _, .disconnected) where gen == generation:
-            invalidate(Self.closedUnderViews)
+            invalidate(Self.closedUnderViews, keepRowsBriefly: true)
             standingFailure = .cmuxNotRunning
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: .cmuxNotRunning)
         case .detached(let gen, let attachment, let reason) where gen == generation:
@@ -367,7 +381,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             guard held == attachment else { return }
             end(surface, reason)
         case .viewportLost(let gen, let attachment, _) where gen == generation:
-            if let surface = surfaces[attachment.surfaceID], surface.attachment == attachment {
+            guard let surface = surfaces[attachment.surfaceID] else { return }
+            if surface.attachment == nil {
+                surface.earlyViewportLosses.insert(attachment)
+            } else if surface.attachment == attachment {
                 for loser in surface.sizeClaims.lose() { surface.viewers[loser]?.lostSize() }
             }
             return
@@ -482,6 +499,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let attachment = opened.attachment
         surface.attachment = attachment
         surface.features = opened.features
+        surface.openingViewportApplied = opened.viewportApplied
+        if opened.viewportApplied, let owner = surface.openingOwner, !surface.earlyViewportLosses.contains(attachment) {
+            let take = surface.sizeClaims.ask(owner)
+            _ = surface.sizeClaims.confirm(take)
+        }
+        surface.earlyViewportLosses.removeAll()
         if let reason = surface.earlyEnds[attachment] { throw end(surface, reason) }
         revoked.remove(surface.id)
         if let early = surface.earlyGrids[attachment] { show(early.grid, early.sequence, on: surface) }
@@ -495,7 +518,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         .sshUnreachable(detail: String(localized: "The cmux connection closed."))
     }
 
-    private func invalidate(_ reason: any Error) {
+    private func invalidate(_ reason: any Error, keepRowsBriefly: Bool = false) {
         generation = nil
         inventory = nil
         for cell in summaryCells.values {
@@ -508,8 +531,26 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         detaching.removeAll()
         chatTypings.removeAll()
         agentsByPane.removeAll()
-        terminalsByPane.removeAll()
-        workspaces.removeAll()
+        if keepRowsBriefly && !workspaces.isEmpty {
+            // These two collections can still draw the sidebar. Opening or
+            // acting on a pane requires a fresh inventory for this generation.
+            if staleRowsExpiry == nil {
+                staleRowsExpiry = Task { [weak self] in
+                    guard (try? await Task.sleep(for: .seconds(2))) != nil, !Task.isCancelled,
+                          let self, self.inventory == nil else { return }
+                    self.staleRowsExpiry = nil
+                    self.terminalsByPane.removeAll()
+                    self.workspaces.removeAll()
+                    self.sidebarRevision &+= 1
+                    self.onChange()
+                }
+            }
+        } else {
+            staleRowsExpiry?.cancel()
+            staleRowsExpiry = nil
+            terminalsByPane.removeAll()
+            workspaces.removeAll()
+        }
         sidebarRevision &+= 1
     }
 
@@ -615,21 +656,21 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     /// `reopen` says the user asked for this terminal, which alone undoes a
     /// disconnect from the Mac.
-    func openSurface(_ id: String, user: UUID, reopen: Bool = false) async throws -> Surface {
+    func openSurface(_ id: String, user: UUID, reopen: Bool = false, viewport: CmuxGrid.Size? = nil) async throws -> Surface {
         guard let transport, let generation, status == .connected else { throw CmuxFailure.notConnected }
         guard terminalsByPane[id] != nil else { throw TerminalProgramEnd.finished }
         let input = paneInputs[id] ?? CmuxPaneInput()
         paneInputs[id] = input
         let surface = surfaces[id] ?? Surface(id: id, generation: generation, connectionID: connectionID,
                                                transport: transport, input: input,
-                                               reopen: reopen && revoked.contains(id), after: detaching[id]?.1)
+                                               reopen: reopen && revoked.contains(id), user: user, viewport: viewport, after: detaching[id]?.1)
         surfaces[id] = surface
         surface.users.insert(user)
         do {
             let opened = try await surface.opening.value
-            try Task.checkCancellation()
             try require(surface, user: user)
             try claim(opened, for: surface)
+            try Task.checkCancellation()
             return surface
         } catch {
             await release(surface, user: user)
@@ -668,7 +709,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func release(_ surface: Surface, user: UUID) async {
         guard surfaces[surface.id] === surface, surface.users.remove(user) != nil else { return }
         surface.viewers[user] = nil
-        guard surface.users.isEmpty else { return }
+        if !surface.users.isEmpty {
+            if surface.sizeClaims.owner == user {
+                surface.sizeClaims.giveUp(user)
+                await clearUnclaimedSize(of: surface)
+            }
+            return
+        }
         surfaces[surface.id] = nil
         let task = Task {
             guard let attachment = try? await surface.opening.value.attachment else { return }
@@ -715,8 +762,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
         let user = UUID()
         if request.userAskedAgain { reattaches[request.target.identifier] = nil }
-        let surface = try await openSurface(request.target.identifier, user: user,
-                                            reopen: request.userAskedAgain)
+        let fitsAtAttach = surfaces[pane] == nil && inventory?.attachViewport == true && handler.takesSizeOnOpen()
+        let viewport = fitsAtAttach ? CmuxGrid.Size(columns: request.cols, rows: request.rows) : nil
+        let surface = try await openSurface(pane, user: user, reopen: request.userAskedAgain, viewport: viewport)
         // The Host may have listed another agent while the attach was out.
         guard handler.admitsAgent(agentsByPane[pane]?.agent.kind, at: pane, askedAgain: false) else {
             await release(surface, user: user)
@@ -751,9 +799,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         lastHeard: { [weak self] in self?.lastHeard ?? ContinuousClock.now.advanced(by: .seconds(-3600)) },
         release: { [weak self] in await self?.release(surface, user: user) })
         surface.viewers[user] = viewer
+        let openingFit: TerminalSizeTake? = if surface.openingOwner == user && surface.openingViewportApplied {
+            surface.sizeClaims.owner == user ? .taken : .refused
+        } else { nil }
+        let session = viewer.open(columns: request.cols, rows: request.rows, fitting: fitsAtAttach || handler.takesSizeOnOpen(),
+                                  openingFit: openingFit)
         viewer.receive(surface.grid, sequence: surface.gridSequence)
-        // Asked after the last wait, so the answer is the view's as it opens.
-        let session = viewer.open(columns: request.cols, rows: request.rows, fitting: handler.takesSizeOnOpen())
         try await handler.runEndingSession(session)
     }
 
@@ -871,7 +922,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         try await surface.transport.send(command, generation: surface.generation, withdrawal: withdrawal)
     }
 
-    func refreshTerminalInventory() async {}
+    func refreshTerminalInventory() async {
+        guard let transport, let generation else { return }
+        _ = try? await transport.send(.refresh, generation: generation)
+    }
     func refreshSidebarMetadata() async {}
     func setShownAgents(_ paneIDs: Set<String>) {}
     func focusAgent(_ paneID: String) async throws {}

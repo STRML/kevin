@@ -43,7 +43,10 @@ TIMING = {
     "boot_retry": 30.0,
     "boot_call": 1.0,
     # How often to re-walk git repository metadata for unchanged working directories.
-    "git_cache": 5.0,
+    "git_cache": 20.0,
+    "tree": 10.0,
+    "processes": 3.0,
+    "sweep": 60.0,
     # How old the summaries file may be: the Helper keeps writing it while it runs.
     "summary_age": 90.0,
     # Raw wheel events, one SGR event a command, stay off until cmux is known not to queue them.
@@ -94,7 +97,7 @@ IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
     r"(?<!\S)CMUX_SURFACE_ID=([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})(?!\S)")
 EXIT_FLUSH_SECONDS = 1.0
-PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,lstart=,comm=")
+PS_COLUMNS = "pid=,pgid=,tpgid=,tty=,lstart=,comm="
 PS_ENVIRONMENTS = ("/bin/ps", "-axEww", "-o", "pid=,ppid=,tty=,command=")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One line that POSIX shells and fish read alike, so the login shell's PATH reaches the program.
@@ -350,9 +353,23 @@ def connect_socket():
     return connection, path
 
 
-def list_processes():
+def tty_name(value):
+    if not isinstance(value, str):
+        return None
+    name = value[5:] if value.startswith("/dev/") else value
+    return name if re.fullmatch(r"(?:tty[A-Za-z0-9]+|s[0-9]+|console)", name) else None
+
+
+def list_processes(ttys=None):
+    selection = ("-axo",)
+    if ttys is not None:
+        names = sorted(set(filter(None, map(tty_name, ttys))))
+        if not names:
+            return ""
+        selection = ("-t", ",".join(names), "-o")
     completed = subprocess.run(
-        PS, env=dict(os.environ, TZ="UTC", LC_ALL="C"), stdin=subprocess.DEVNULL,
+        ("/bin/ps", *selection, PS_COLUMNS),
+        env=dict(os.environ, TZ="UTC", LC_ALL="C"), stdin=subprocess.DEVNULL,
         capture_output=True, timeout=TIMING["call"], check=True)
     return completed.stdout.decode("utf-8", "replace")
 
@@ -377,7 +394,8 @@ def ttys_by_environment(table):
             processes[int(fields[0])] = (int(fields[1]), fields[2], surfaces)
     found = {}
     for parent, tty, surfaces in processes.values():
-        if tty == "??":
+        tty = tty_name(tty)
+        if not tty:
             continue
         # The whole line of parents: macOS withholds some programs' environments.
         above, seen = parent, set()
@@ -708,9 +726,9 @@ def ttys_of(tree):
         for workspace in window.get("workspaces") or []:
             for pane in workspace.get("panes") or []:
                 for surface in pane.get("surfaces") or []:
-                    tty = surface.get("tty")
+                    tty = tty_name(surface.get("tty"))
                     if tty:
-                        found[surface.get("id")] = tty.replace("/dev/", "")
+                        found[surface.get("id")] = tty
     return found
 
 
@@ -827,6 +845,8 @@ class Attachment:
         self.poll_at = 0.0
         self.check_at = 0.0
         self.painted = None
+        self.paint_revision = None
+        self.backfill = True
         # How many screens this attachment has been sent.
         self.screens = 0
         # The size this viewer wants, and whether it is renewing it.
@@ -835,8 +855,6 @@ class Attachment:
         self.policy_set = False
         self.size_changed_at = 0.0
         self.renew_at = 0.0
-        self.last_mouse_alt = False
-        self.last_grid_at = 0.0
         self.last_alt_size = None
         self.nudge_target = None
         self.nudge_restore_at = None
@@ -1036,7 +1054,9 @@ class Loop:
         self.status_occupants = {}
         self.git_repos = {}
         self.summary_sent_at = -math.inf
-        self.processes = processes
+        self.missing_ttys = {}
+        self.process_ttys = set()
+        self.processes = processes or self.read_active_processes
         self.environments = environments
         self.environment_ttys = {}
         self.environments_at = 0.0
@@ -1051,6 +1071,7 @@ class Loop:
         self.state = state
         self.execution = uuid.uuid4().hex
         self.marker_at = 0.0
+        self.sweep_at = time.monotonic() + timing["sweep"]
         self.cmux = None
         # Unlike any other exec's, so a command meant for one never matches another.
         self.generation = random.getrandbits(40) if first_generation is None else first_generation
@@ -1067,6 +1088,7 @@ class Loop:
         self.stopping = False
         self.deadline = 0.0
         self.commands = {
+            "refresh": self.refresh_requested,
             "attach": self.attach,
             "detach": self.detach,
             "input": self.input,
@@ -1115,6 +1137,11 @@ class Loop:
             self.failures = 0
             self.reported = None
             self.inventory = None
+            self.tree_ttys, self.tree_at = {}, 0.0
+            self.front, self.processes_at = {}, 0.0
+            self.environment_ttys.clear()
+            self.missing_ttys.clear()
+            self.environments_at = 0.0
             self.boot, self.boot_retry_at = None, -math.inf
             self.summaries, self.summaries_stamp, self.summaries_checked_at = {}, None, -math.inf
             self.summaries_wrote, self.occupants = None, {}
@@ -1208,29 +1235,60 @@ class Loop:
                 found = ttys_by_environment(self.environments())
             except (OSError, subprocess.SubprocessError):
                 found = {}
-            self.environment_ttys.update((surface, found[surface]) for surface in unresolved if surface in found)
+            self.environment_ttys.update(
+                (surface, found[surface]) for surface in unresolved
+                if surface in found and found[surface] not in self.missing_ttys)
         guesses = {s: self.environment_ttys[s] for s in missing if s in self.environment_ttys}
         return {
             surface: tty for surface, tty in guesses.items()
             if tty not in claimed and list(guesses.values()).count(tty) == 1}
 
-    def foregrounds(self, surfaces, started):
+    def read_active_processes(self):
         try:
-            ttys = ttys_of(self.call("system.tree", {"all_windows": True}))
-        except Failure:
-            if self.cmux is None:
-                return {}
-            ttys = {}
+            return list_processes(self.process_ttys)
+        except subprocess.CalledProcessError:
+            # Darwin refuses the entire -t list if one PTY closed since discovery.
+            # The unscoped snapshot still contains the processes on surviving PTYs.
+            table = list_processes()
+            missing = self.process_ttys.copy()
+            for line in table.splitlines():
+                fields = line.split(None, 4)
+                if len(fields) >= 4:
+                    missing.discard(fields[3])
+            if missing:
+                retry_at = time.monotonic() + self.timing["tree"]
+                self.missing_ttys.update((tty, retry_at) for tty in missing)
+                self.tree_ttys = {s: tty for s, tty in self.tree_ttys.items() if tty not in missing}
+                self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if tty not in missing}
+                self.tree_at = self.environments_at = 0.0
+            return table
+
+    def foregrounds(self, surfaces, started):
+        now = time.monotonic()
+        if (surfaces.keys() != self.listed.keys() or now >= self.tree_at
+                or any(s not in self.tree_ttys and s not in self.environment_ttys for s in started)):
+            try:
+                self.tree_ttys = ttys_of(self.call("system.tree", {"all_windows": True}))
+            except Failure:
+                if self.cmux is None:
+                    return {}
+                self.tree_ttys = {}
+            self.tree_at = now + self.timing["tree"]
+        self.missing_ttys = {tty: until for tty, until in self.missing_ttys.items() if now < until}
+        ttys = {s: tty for s, tty in self.tree_ttys.items() if s in surfaces and tty not in self.missing_ttys}
         self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if s in surfaces}
         missing = [s for s in started if s not in ttys]
         ttys.update(self.environment_ttys_for(missing, set(ttys.values())))
-        front = {}
-        if ttys:
+        active = set(ttys.values())
+        if active != self.process_ttys or now >= self.processes_at:
+            self.process_ttys = active
+            self.processes_at = now + self.timing["processes"]
             try:
-                front = foreground_by_tty(self.processes())
+                self.front = foreground_by_tty(self.processes()) if active else {}
             except (OSError, subprocess.SubprocessError):
-                pass
-        return {surface: (tty,) + front.get(tty, (None, None, None)) for surface, tty in ttys.items()}
+                self.front = {}
+        return {surface: (tty,) + self.front.get(tty, (None, None, None)) for surface, tty in ttys.items()
+                if self.tree_ttys.get(surface) == tty or self.environment_ttys.get(surface) == tty}
 
     def current_boot(self):
         """cmux's boot, asked once a connection, and again only now and then after a refusal."""
@@ -1307,38 +1365,15 @@ class Loop:
     def git_repo_for(self, cwd):
         if not cwd:
             return None
-        expanded = os.path.expanduser(cwd)
-        if not os.path.isabs(expanded):
-            return None
-        start = os.path.abspath(expanded)
-        try:
-            start_mtime = os.stat(start).st_mtime_ns
-        except OSError:
-            self.git_repos.pop(cwd, None)
-            return None
         now = time.monotonic()
         cached = self.git_repos.get(cwd)
-        if cached is not None:
-            expires_at, cached_start_mtime, cached_dotgit_mtime, info = cached
-            if now < expires_at and cached_start_mtime == start_mtime:
-                if info is None:
-                    return None
-                try:
-                    dotgit_mtime = os.lstat(os.path.join(info["checkout_path"], ".git")).st_mtime_ns
-                except OSError:
-                    dotgit_mtime = None
-                if dotgit_mtime is not None and dotgit_mtime == cached_dotgit_mtime:
-                    return info
-        info = resolve_git_repo(start)
-        dotgit_mtime = None
-        if info is not None:
-            try:
-                dotgit_mtime = os.lstat(os.path.join(info["checkout_path"], ".git")).st_mtime_ns
-            except OSError:
-                dotgit_mtime = None
+        if cached and now < cached[0]:
+            return cached[1]
+        path = os.path.expanduser(cwd)
+        info = resolve_git_repo(path) if os.path.isabs(path) and os.path.isdir(path) else None
         if len(self.git_repos) >= 256:
             self.git_repos.clear()
-        self.git_repos[cwd] = (now + self.timing.get("git_cache", 5.0), start_mtime, dotgit_mtime, info)
+        self.git_repos[cwd] = (now + self.timing["git_cache"], info)
         return info
 
     def publish(self, listing):
@@ -1398,17 +1433,25 @@ class Loop:
                     if 0 < len(changed_ws) * 2 <= len(inventory["workspaces"]):
                         self.event(
                             "inventory",
-                            wheel=wheel,
+                            wheel=wheel, attach_viewport=True,
                             delta=True,
                             workspace_ids=[w["id"] for w in inventory["workspaces"]],
                             workspaces=changed_ws,
                         )
                     else:
-                        self.event("inventory", wheel=wheel, **inventory)
+                        self.event("inventory", wheel=wheel, attach_viewport=True, **inventory)
                 else:
-                    self.event("inventory", wheel=wheel, **inventory)
+                    self.event("inventory", wheel=wheel, attach_viewport=True, **inventory)
         for surface in [s for s in self.attached if s not in self.listed]:
             self.drop(surface, "closed")
+
+    def refresh_requested(self, command):
+        listing = self.inquire("mobile.workspace.list", {})
+        self.inventory = None
+        self.tree_at = self.processes_at = 0.0
+        self.publish(listing)
+        self.require_cmux()
+        return {}
 
     def refresh(self):
         self.list_at = time.monotonic() + self.timing["list"]
@@ -1459,17 +1502,15 @@ class Loop:
             self.release(attachment)
 
     def poll(self, surface):
-        if self.superseded():
-            self.stopping = True
-            return
         attachment = self.attached[surface]
         now = time.monotonic()
         boosted = now < attachment.boost_until
         attachment.poll_at = now + (self.timing["boost_gap"] if boosted else self.timing["poll"])
-        self.yield_if_claimed(attachment)
-        if self.attached.get(surface) is not attachment:
-            return
-        if now >= attachment.check_at:
+        checked = now >= attachment.check_at
+        if checked:
+            if self.superseded():
+                self.stopping = True
+                return
             attachment.check_at = now + self.timing["renew"]
             try:
                 self.authorize(attachment)
@@ -1496,8 +1537,18 @@ class Loop:
             else:
                 attachment.poll_at = min(attachment.poll_at, now + 0.05)
         params = replay_of(surface)
-        if attachment.painted is None:
+        first = attachment.screens == 0
+        if first:
+            params["max_scrollback_rows"] = 0
+        elif attachment.backfill:
             params["max_scrollback_rows"] = INITIAL_SCROLLBACK_ROWS
+        if attachment.asserting and now >= attachment.renew_at and not checked:
+            if self.superseded():
+                self.stopping = True
+                return
+            self.yield_if_claimed(attachment)
+            if self.attached.get(surface) is not attachment:
+                return
         if attachment.asserting and now >= attachment.renew_at:
             # Also after a refusal: cmux can refuse while it resizes, and plain replays must keep painting.
             attachment.renew_at = now + self.timing["renew"]
@@ -1531,7 +1582,14 @@ class Loop:
                 attachment.nudge_restore_at = now + 0.42
                 attachment.poll_at = min(attachment.poll_at, now + 0.05)
             self.promote_mobile_size_policy(surface, attachment, result, grid, now)
-        self.paint(surface, attachment, grid)
+        if self.attached.get(surface) is not attachment or self.leaving():
+            return
+        if self.paint(surface, attachment, grid, params["max_scrollback_rows"]):
+            if first:
+                # Yield to command input and drain the viewport before asking for history.
+                attachment.poll_at = 0.0
+            else:
+                attachment.backfill = False
 
     def promote_mobile_size_policy(self, surface, attachment, result, grid, now):
         """When cmux's default `smallest` policy clamps the pane to a smaller Mac split
@@ -1571,6 +1629,12 @@ class Loop:
         has_priority = policy.get("mode") == "priority" and (policy.get("priority") or [None])[0] == priority_key
         if has_priority and mobile_counts:
             return
+        if self.superseded() or self.leaving():
+            self.stopping = True
+            return
+        self.yield_if_claimed(attachment)
+        if not attachment.asserting:
+            return
         if not mobile_counts or not has_priority:
             try:
                 self.call("terminal.size_counts.set", {
@@ -1597,30 +1661,29 @@ class Loop:
         attachment.poll_at = min(attachment.poll_at, now + 0.04)
         attachment.renew_at = min(attachment.renew_at, now + 0.04)
 
-    def paint(self, surface, attachment, grid):
+    def paint(self, surface, attachment, grid, scrollback_limit):
         if not isinstance(grid, dict):
             return
         # A cmux that did not take the anchor says nothing of it: its rows may be scrolled back.
         grid = dict(grid, anchor=grid.get("anchor") or "viewport")
-        attachment.last_mouse_alt = (
-            grid.get("active_screen") == "alternate"
-            and any(
-                mode.get("code") in MOUSE_MODES and mode.get("on") and not mode.get("ansi")
-                for mode in grid.get("modes") or []
-            )
-        )
+        revision = tuple(grid.get(k) for k in ("render_revision", "terminal_theme_revision", "state_seq"))
+        if None not in revision:
+            # The same capture can return a different slice for the backfill request.
+            revision += (grid.get("render_epoch"), grid.get("scrollback_rows"), grid.get("columns"), grid.get("rows"))
+            if not attachment.forced and revision == attachment.paint_revision:
+                return True
+        else:
+            revision = None
         if (grid.get("active_screen") == "alternate"
                 and isinstance(grid.get("columns"), int)
                 and isinstance(grid.get("rows"), int)):
             attachment.last_alt_size = (grid["columns"], grid["rows"])
         else:
             attachment.last_alt_size = None
-        attachment.last_grid_at = time.monotonic()
         content = {key: value for key, value in grid.items() if key not in CAPTURE_COUNTERS}
-        content = json.dumps(content, sort_keys=True)
-        if content != attachment.painted:
+        if attachment.forced or content != attachment.painted:
             now = time.monotonic()
-            if (not attachment.forced and now < attachment.boost_until
+            if (not attachment.forced and not attachment.backfill and now < attachment.boost_until
                     and now < attachment.emitted_at + self.timing["boost_emit"]):
                 # Not marked as painted: the next poll sends it, and the last change is never lost.
                 attachment.poll_at = min(attachment.poll_at, attachment.emitted_at + self.timing["boost_emit"])
@@ -1631,8 +1694,11 @@ class Loop:
             attachment.painted = content
             attachment.screens += 1
             wire_grid = self.compact_wire_grid(attachment, grid, forced=was_forced)
+            wire_grid["max_scrollback_rows"] = scrollback_limit
             self.event(
                 "grid", surface_id=surface, attachment=attachment.identifier, seq=attachment.screens, grid=wire_grid)
+        attachment.paint_revision = revision
+        return True
 
     def compact_wire_grid(self, attachment, grid, forced=False):
         """Strip unused fields and delta-encode unchanged theme, modes, scrollback, and screen rows."""
@@ -1643,10 +1709,8 @@ class Loop:
             for s in raw_styles if isinstance(s, dict)
         }
 
-        theme_sig = json.dumps(
-            (out.get("terminal_theme"), out.get("terminal_foreground"),
-             out.get("terminal_background"), out.get("terminal_cursor_color")),
-            sort_keys=True, separators=(",", ":"))
+        theme_sig = (out.get("terminal_theme"), out.get("terminal_foreground"),
+                     out.get("terminal_background"), out.get("terminal_cursor_color"))
         if attachment.wire_theme is not None and theme_sig == attachment.wire_theme:
             out.pop("terminal_theme", None)
             out.pop("terminal_foreground", None)
@@ -1656,7 +1720,7 @@ class Loop:
         else:
             attachment.wire_theme = theme_sig
 
-        modes_sig = json.dumps(out.get("modes"), sort_keys=True, separators=(",", ":"))
+        modes_sig = out.get("modes") or []
         if attachment.wire_modes is not None and modes_sig == attachment.wire_modes:
             out.pop("modes", None)
             out["modes_unchanged"] = True
@@ -1664,19 +1728,18 @@ class Loop:
             attachment.wire_modes = modes_sig
 
         sb_raw = out.get("scrollback_spans") or []
-        sb_resolved = [
-            (sp.get("row"), sp.get("column"), sp.get("text"), sp.get("cell_width"),
-             style_by_id.get(sp.get("style_id", 0)))
-            for sp in sb_raw if isinstance(sp, dict)
-        ]
-        sb_sig = json.dumps(
-            (out.get("scrollback_rows"), out.get("history_rows"), out.get("row_space_revision"), sb_resolved),
-            sort_keys=True, separators=(",", ":"))
-        if attachment.wire_scrollback is not None and sb_sig == attachment.wire_scrollback:
+        sb_meta = (out.get("scrollback_rows"), out.get("history_rows"), out.get("row_space_revision"),
+                   out.get("columns"), out.get("render_epoch"), out.get("active_screen"))
+        previous = attachment.wire_scrollback
+        # At the history limit the row count can stay constant while the oldest line falls off.
+        # Compare native span lists and the styles they use; style IDs belong to this replay only.
+        if (previous is not None and sb_meta == previous[0] and sb_raw == previous[1]
+                and all(style_by_id.get(i) == style for i, style in previous[2].items())):
             out.pop("scrollback_spans", None)
             out["scrollback_unchanged"] = True
         else:
-            attachment.wire_scrollback = sb_sig
+            sb_styles = {sp.get("style_id", 0) for sp in sb_raw if isinstance(sp, dict)}
+            attachment.wire_scrollback = (sb_meta, sb_raw, {i: style_by_id.get(i) for i in sb_styles})
 
         row_spans_raw = out.get("row_spans") or []
         cur_rows_raw = {}
@@ -1691,11 +1754,6 @@ class Loop:
                     (sp.get("column"), sp.get("text"), sp.get("cell_width"),
                      style_by_id.get(sp.get("style_id", 0)))
                 )
-        cur_rows_sig = {
-            r: json.dumps(items, sort_keys=True, separators=(",", ":"))
-            for r, items in cur_rows_norm.items()
-        }
-
         meta = (
             out.get("columns"), out.get("rows"), out.get("active_screen"),
             out.get("anchor"), out.get("render_epoch"), out.get("full", True),
@@ -1707,7 +1765,7 @@ class Loop:
                 and attachment.wire_rows is not None
                 and isinstance(rows_count, int)
                 and rows_count > 0):
-            dirty = [r for r in range(rows_count) if cur_rows_sig.get(r) != attachment.wire_rows.get(r)]
+            dirty = [r for r in range(rows_count) if cur_rows_norm.get(r) != attachment.wire_rows.get(r)]
             if len(dirty) * 5 < rows_count * 3:
                 dirty_spans = [sp for r in dirty for sp in cur_rows_raw.get(r, ())]
                 out["row_spans"] = dirty_spans
@@ -1726,7 +1784,7 @@ class Loop:
             ]
 
         attachment.wire_meta = meta
-        attachment.wire_rows = cur_rows_sig
+        attachment.wire_rows = cur_rows_norm
         return out
 
     def hold(self, attachment):
@@ -1860,6 +1918,9 @@ class Loop:
         surface = uuid_of(command, "surface_id")
         if surface not in self.listed:
             raise Failure("not_found", "Terminal surface not found")
+        take = command.get("take") is True
+        if take or "columns" in command or "rows" in command:
+            self.viewport_dimensions(command)
         if surface in self.attached:
             self.release(self.attached[surface])
         self.require_cmux()
@@ -1874,7 +1935,15 @@ class Loop:
         self.require_cmux()
         self.still_wanted()
         attachment = self.attached[surface] = Attachment(surface, self.client)
-        return {"surface_id": surface, "attachment": attachment.identifier, "features": list(FEATURES)}
+        reply = {"surface_id": surface, "attachment": attachment.identifier, "features": list(FEATURES)}
+        if take:
+            try:
+                self.viewport(dict(command, attachment=attachment.identifier))
+            except Failure:
+                self.attached.pop(surface, None)
+                raise
+            reply["viewport_applied"] = True
+        return reply
 
     def detach(self, command):
         attachment = self.attachment(command)
@@ -1956,13 +2025,8 @@ class Loop:
         lines = max(-SCROLL_LIMIT, min(SCROLL_LIMIT, lines))
         params = {"surface_id": attachment.surface, "delta_lines": lines, "col": column, "row": row}
         return self.send(
-            attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse_cached(attachment),
+            attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface),
             fence=True, boost=True)
-
-    def require_mouse_cached(self, attachment):
-        if attachment.last_mouse_alt and (time.monotonic() - attachment.last_grid_at) < 1.5:
-            return
-        self.require_mouse(attachment.surface)
 
     def click(self, command):
         attachment = self.attachment(command)
@@ -1976,7 +2040,7 @@ class Loop:
 
     def require_mouse(self, surface, alternate_only=True):
         """Asks the pane as it is now: the app's last screen may be older than the program's modes."""
-        grid = self.inquire("mobile.terminal.replay", replay_of(surface)).get("render_grid") or {}
+        grid = self.inquire("mobile.terminal.replay", replay_of(surface, max_scrollback_rows=0)).get("render_grid") or {}
         if (alternate_only and grid.get("active_screen") != "alternate") or not any(
                 mode.get("code") in MOUSE_MODES and mode.get("on") and not mode.get("ansi")
                 for mode in grid.get("modes") or []):
@@ -2002,7 +2066,7 @@ class Loop:
         """What the pane is now: an alternate screen, named by the anchor cmux echoed, whose program
         reads the mouse and in SGR, with the cell inside it. `no_sgr` is the refusal a legacy scroll
         may stand in for; anything else the gesture stops on."""
-        grid = self.inquire("mobile.terminal.replay", replay_of(surface)).get("render_grid") or {}
+        grid = self.inquire("mobile.terminal.replay", replay_of(surface, max_scrollback_rows=0)).get("render_grid") or {}
         modes = {
             mode.get("code") for mode in grid.get("modes") or [] if mode.get("on") and not mode.get("ansi")}
         if grid.get("anchor") != "screen" or grid.get("active_screen") != "alternate" or not (
@@ -2030,11 +2094,15 @@ class Loop:
         if not attachment.asserting:
             raise Failure("not_owner", "This viewer does not hold the terminal's size")
 
-    def viewport(self, command):
-        attachment = self.attachment(command)
+    def viewport_dimensions(self, command):
         columns, rows = command.get("columns"), command.get("rows")
         if type(columns) is not int or type(rows) is not int or columns <= 0 or rows <= 0:
             raise Failure("invalid", "columns and rows must be positive integers")
+        return (min(max(columns, 20), 300), min(max(rows, 5), 120))
+
+    def viewport(self, command):
+        attachment = self.attachment(command)
+        target = self.viewport_dimensions(command)
         take = command.get("take") is True
         if not take:
             self.require_owner(attachment)
@@ -2047,9 +2115,7 @@ class Loop:
         else:
             # Another may have taken it while cmux answered.
             self.require_owner(attachment)
-        # cmux's own limits.
         now = time.monotonic()
-        target = (min(max(columns, 20), 300), min(max(rows, 5), 120))
         if attachment.nudge_target == target and now < attachment.nudge_deadline:
             attachment.poll_at = 0.0
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
@@ -2259,6 +2325,8 @@ class Loop:
             if self.superseded():
                 self.stopping = True
                 return None
+        if time.monotonic() >= self.sweep_at:
+            self.sweep_at = time.monotonic() + self.timing["sweep"]
             self.state.sweep(self.timing["launch"])
         if self.cmux is None and time.monotonic() >= self.retry_at:
             self.connect()
@@ -2327,7 +2395,7 @@ def main(
         return 2
     output = Output(sys.stdout.fileno())
     loop = Loop(
-        connect or connect_socket, processes or list_processes, environments or list_environments, client,
+        connect or connect_socket, processes, environments or list_environments, client,
         dict(TIMING, **(timing or {})), output, State(state_dir or os.path.expanduser(DEFAULT_STATE)),
         first_generation, helper_dir or helper_directory(os.environ, sys.platform))
     if mode == "probe":

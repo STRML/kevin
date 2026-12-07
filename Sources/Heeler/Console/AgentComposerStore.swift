@@ -128,9 +128,15 @@ final class AgentComposerStore: ComposerDraftOperations {
     private(set) var messages: [Message] = []
     private(set) var draft = "" {
         didSet {
-            if draft != oldValue { notice = nil }
+            if draft != oldValue {
+                notice = nil
+                onDraftChanged?(draft)
+            }
         }
     }
+    /// Invoked whenever `draft` changes, allowing the Console to persist
+    /// unsent drafts across background eviction.
+    @ObservationIgnored var onDraftChanged: (@MainActor (String) -> Void)?
     /// Staged and uploading images attached above the text input.
     private(set) var imageAttachments: [ComposerImageAttachment] = []
     private struct StoredDraft {
@@ -409,6 +415,24 @@ final class AgentComposerStore: ComposerDraftOperations {
         draftSelection = NSRange(location: (text as NSString).length, length: 0)
     }
 
+    func clearDraft() {
+        guard !draft.isEmpty || draftSelection != NSRange(location: 0, length: 0) else { return }
+        draft = ""
+        draftSelection = NSRange(location: 0, length: 0)
+    }
+
+    /// Detaches draft persistence and clears the live/parked draft when a
+    /// pane closes, departs, or its Host is removed so a late refused send
+    /// cannot repopulate disk state or reuse a stale draft.
+    func retireDraft() {
+        onDraftChanged = nil
+        parkedDrafts.removeAll()
+        if !draft.isEmpty || draftSelection != NSRange(location: 0, length: 0) {
+            draft = ""
+            draftSelection = NSRange(location: 0, length: 0)
+        }
+    }
+
     /// Inserts at the current caret, or replaces the current selection. This
     /// is the Snippet / Skill / staged-path insertion path: the draft changes
     /// and nothing is submitted.
@@ -652,6 +676,7 @@ final class AgentComposerStore: ComposerDraftOperations {
     }
 
     func end() {
+        onDraftChanged = nil
         statusTask?.cancel()
         statusTask = nil
         voice.cancel()
@@ -1645,5 +1670,346 @@ extension AgentComposerSession {
     func end() {
         leaveStaging()
         composer.end()
+    }
+}
+
+/// Persists non-empty composer drafts keyed by `(hostID, paneID)` to a JSON
+/// file in Application Support so unsent prose survives iOS background eviction.
+/// Enforces per-draft, entry-count, and file-size bounds, writes atomically off
+/// `@MainActor`, and retains dirty state across failed writes for retry on flush.
+@MainActor
+final class ComposerDraftStore {
+    static let defaultSaveDebounce: Duration = .milliseconds(400)
+    static let defaultMaxDraftUTF8Bytes = 64 * 1024
+    static let defaultMaxEntries = 64
+    static let defaultMaxFileBytes = 512 * 1024
+
+    static var defaultFileURL: URL {
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appending(path: "composer-drafts.json")
+    }
+
+    private let fileURL: URL?
+    private let saveDebounce: Duration
+    private let maxDraftUTF8Bytes: Int
+    private let maxEntries: Int
+    private let maxFileBytes: Int
+    private let writer: SerialDraftFileWriter
+    private var drafts: [String: String] = [:]
+    /// LRU order of keys, oldest first.
+    private var entryOrder: [String] = []
+    private var mutationRevision: UInt64 = 0
+    private let pendingSaveTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+    init(
+        fileURL: URL? = nil,
+        saveDebounce: Duration = ComposerDraftStore.defaultSaveDebounce,
+        maxDraftUTF8Bytes: Int = ComposerDraftStore.defaultMaxDraftUTF8Bytes,
+        maxEntries: Int = ComposerDraftStore.defaultMaxEntries,
+        maxFileBytes: Int = ComposerDraftStore.defaultMaxFileBytes,
+        writeData: (@Sendable (Data, URL) throws -> Void)? = nil
+    ) {
+        self.fileURL = fileURL
+        self.saveDebounce = saveDebounce
+        self.maxDraftUTF8Bytes = max(1, maxDraftUTF8Bytes)
+        self.maxEntries = max(1, maxEntries)
+        self.maxFileBytes = max(1, maxFileBytes)
+        self.writer = SerialDraftFileWriter(writeData: writeData)
+        if let fileURL {
+            let loaded = Self.loadSync(
+                from: fileURL,
+                maxFileBytes: self.maxFileBytes,
+                maxEntries: self.maxEntries,
+                maxDraftUTF8Bytes: self.maxDraftUTF8Bytes)
+            drafts = loaded
+            entryOrder = loaded.keys.sorted()
+        }
+    }
+
+    deinit {
+        pendingSaveTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    static func storageKey(hostID: Host.ID, paneID: String) -> String {
+        "\(hostID.uuidString)|\(paneID)"
+    }
+
+    /// True when at least one mutation has not yet been durably written to disk.
+    var hasPendingWrite: Bool {
+        fileURL != nil && writer.lastSucceededRevision < mutationRevision
+    }
+
+    var entryCount: Int { drafts.count }
+
+    func draft(for hostID: Host.ID, paneID: String) -> String? {
+        drafts[Self.storageKey(hostID: hostID, paneID: paneID)]
+    }
+
+    func setDraft(_ text: String, for hostID: Host.ID, paneID: String) {
+        let key = Self.storageKey(hostID: hostID, paneID: paneID)
+        let normalized: String?
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            normalized = nil
+        } else {
+            normalized = Self.clampedUTF8(text, maxBytes: maxDraftUTF8Bytes)
+        }
+        guard drafts[key] != normalized else { return }
+        if let normalized {
+            drafts[key] = normalized
+            entryOrder.removeAll { $0 == key }
+            entryOrder.append(key)
+            enforceBounds()
+        } else {
+            drafts.removeValue(forKey: key)
+            entryOrder.removeAll { $0 == key }
+        }
+        markDirtyAndScheduleSave()
+    }
+
+    func clearDraft(for hostID: Host.ID, paneID: String) {
+        setDraft("", for: hostID, paneID: paneID)
+    }
+
+    func removeDrafts(forHost hostID: Host.ID) {
+        let prefix = "\(hostID.uuidString)|"
+        let before = drafts.count
+        drafts = drafts.filter { !$0.key.hasPrefix(prefix) }
+        entryOrder.removeAll { $0.hasPrefix(prefix) }
+        if drafts.count != before {
+            markDirtyAndScheduleSave()
+        }
+    }
+
+    func retainHosts(_ hostIDs: Set<Host.ID>) {
+        let allowed = Set(hostIDs.map(\.uuidString))
+        let before = drafts.count
+        drafts = drafts.filter { key, _ in
+            guard let separator = key.firstIndex(of: "|") else { return false }
+            return allowed.contains(String(key[..<separator]))
+        }
+        entryOrder.removeAll { key in
+            guard let separator = key.firstIndex(of: "|") else { return true }
+            return !allowed.contains(String(key[..<separator]))
+        }
+        if drafts.count != before {
+            markDirtyAndScheduleSave()
+        }
+    }
+
+    func pruneAbsentPanes(on hostID: Host.ID, keeping livePaneIDs: Set<String>) {
+        let prefix = "\(hostID.uuidString)|"
+        let before = drafts.count
+        drafts = drafts.filter { key, _ in
+            guard key.hasPrefix(prefix) else { return true }
+            let paneID = String(key.dropFirst(prefix.count))
+            return livePaneIDs.contains(paneID)
+        }
+        entryOrder.removeAll { key in
+            guard key.hasPrefix(prefix) else { return false }
+            let paneID = String(key.dropFirst(prefix.count))
+            return !livePaneIDs.contains(paneID)
+        }
+        if drafts.count != before {
+            markDirtyAndScheduleSave()
+        }
+    }
+
+    /// Cancels any pending debounce timer, waits for in-flight async I/O, and
+    /// writes synchronously if the latest revision has not yet succeeded on disk.
+    /// Returns false only if a synchronous write attempt failed (retaining dirty
+    /// state so a later flush can retry).
+    @discardableResult
+    func flush() -> Bool {
+        pendingSaveTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+        guard let fileURL else { return true }
+        writer.drainSync()
+        guard writer.lastSucceededRevision < mutationRevision else { return true }
+        let snapshot = drafts
+        let targetRevision = mutationRevision
+        return writer.writeSync(snapshot, revision: targetRevision, to: fileURL)
+    }
+
+    private func enforceBounds() {
+        while drafts.count > maxEntries, let oldest = entryOrder.first {
+            entryOrder.removeFirst()
+            drafts.removeValue(forKey: oldest)
+        }
+        while entryOrder.count > 1, Self.encodedByteCount(drafts) > maxFileBytes, let oldest = entryOrder.first {
+            entryOrder.removeFirst()
+            drafts.removeValue(forKey: oldest)
+        }
+        // If even a single draft exceeds `maxFileBytes` after JSON escaping
+        // (e.g. heavy backslash/control escaping), shrink that draft until
+        // the encoded JSON fits cleanly within `maxFileBytes`.
+        if let onlyKey = entryOrder.first, entryOrder.count == 1,
+           Self.encodedByteCount(drafts) > maxFileBytes,
+           let current = drafts[onlyKey]
+        {
+            if let fitted = Self.fitSingleDraft(current, forKey: onlyKey, maxFileBytes: maxFileBytes) {
+                drafts[onlyKey] = fitted
+            } else {
+                entryOrder.removeAll()
+                drafts.removeValue(forKey: onlyKey)
+            }
+        }
+    }
+
+    private static func encodedByteCount(_ payload: [String: String]) -> Int {
+        (try? JSONEncoder().encode(payload).count) ?? Int.max
+    }
+
+    private static func fitSingleDraft(_ text: String, forKey key: String, maxFileBytes: Int) -> String? {
+        guard encodedByteCount([key: ""]) <= maxFileBytes else { return nil }
+        var low = 0
+        var high = text.utf8.count
+        var best = ""
+        while low <= high {
+            let mid = (low + high) / 2
+            let candidate = clampedUTF8(text, maxBytes: mid)
+            if encodedByteCount([key: candidate]) <= maxFileBytes {
+                best = candidate
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : best
+    }
+
+    private func markDirtyAndScheduleSave() {
+        mutationRevision &+= 1
+        guard fileURL != nil else { return }
+        let delay = saveDebounce
+        let nextTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.pendingSaveTask.withLock { $0 = nil }
+            self.persistAsyncIfDirty()
+        }
+        pendingSaveTask.withLock { existing in
+            existing?.cancel()
+            existing = nextTask
+        }
+    }
+
+    private func persistAsyncIfDirty() {
+        guard let fileURL, writer.lastSucceededRevision < mutationRevision else { return }
+        let snapshot = drafts
+        let targetRevision = mutationRevision
+        writer.writeAsync(snapshot, revision: targetRevision, to: fileURL)
+    }
+
+    private static func clampedUTF8(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var end = text.utf8.index(text.utf8.startIndex, offsetBy: maxBytes)
+        while end > text.startIndex, end.samePosition(in: text) == nil {
+            text.utf8.formIndex(before: &end)
+        }
+        return String(text[..<end])
+    }
+
+    private static func loadSync(
+        from url: URL,
+        maxFileBytes: Int,
+        maxEntries: Int,
+        maxDraftUTF8Bytes: Int
+    ) -> [String: String] {
+        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           size > maxFileBytes
+        {
+            return [:]
+        }
+        guard let data = try? Data(contentsOf: url),
+              data.count <= maxFileBytes,
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        var bounded: [String: String] = [:]
+        for key in decoded.keys.sorted() {
+            guard bounded.count < maxEntries else { break }
+            guard let raw = decoded[key],
+                  !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { continue }
+            let clamped = clampedUTF8(raw, maxBytes: maxDraftUTF8Bytes)
+            var candidate = bounded
+            candidate[key] = clamped
+            if encodedByteCount(candidate) <= maxFileBytes {
+                bounded = candidate
+            } else if bounded.isEmpty, let fitted = fitSingleDraft(clamped, forKey: key, maxFileBytes: maxFileBytes) {
+                bounded[key] = fitted
+                break
+            } else {
+                break
+            }
+        }
+        return bounded
+    }
+}
+
+private final class SerialDraftFileWriter: Sendable {
+    private let queue = DispatchQueue(label: "Heeler.ComposerDraftStore.io", qos: .utility)
+    private let succeededRevision = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    private let writeData: @Sendable (Data, URL) throws -> Void
+
+    init(writeData: (@Sendable (Data, URL) throws -> Void)? = nil) {
+        self.writeData = writeData ?? { data, url in
+            let directory = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var mutableURL = url
+            try mutableURL.setResourceValues(values)
+        }
+    }
+
+    var lastSucceededRevision: UInt64 {
+        succeededRevision.withLock { $0 }
+    }
+
+    func writeAsync(_ payload: [String: String], revision: UInt64, to url: URL) {
+        queue.async { [self] in
+            if writeNow(payload, to: url) {
+                succeededRevision.withLock { $0 = max($0, revision) }
+            }
+        }
+    }
+
+    @discardableResult
+    func writeSync(_ payload: [String: String], revision: UInt64, to url: URL) -> Bool {
+        queue.sync { [self] in
+            let ok = writeNow(payload, to: url)
+            if ok {
+                succeededRevision.withLock { $0 = max($0, revision) }
+            }
+            return ok
+        }
+    }
+
+    func drainSync() {
+        queue.sync {}
+    }
+
+    private func writeNow(_ payload: [String: String], to url: URL) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(payload)
+            try writeData(data, url)
+            return true
+        } catch {
+            return false
+        }
     }
 }

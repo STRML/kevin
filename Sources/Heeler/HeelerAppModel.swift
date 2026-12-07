@@ -75,6 +75,7 @@ final class HeelerAppModel {
             coreHostMemory: HerdrCoreHostMemory(
                 defaults: .standard,
                 saveDebounce: HerdrCoreHostMemory.defaultSaveDebounce),
+            composerDrafts: ComposerDraftStore(fileURL: ComposerDraftStore.defaultFileURL),
             harnessEdits: HarnessConfigEditStore(defaults: .standard),
             pendingTitleRenames: PendingAgentTitleRenameStore(defaults: .standard)),
         overlayNetworks: OverlayNetworkStore = OverlayNetworkStore(),
@@ -369,6 +370,7 @@ final class HeelerAppModel {
             Task { await pushRegistration.refresh() }
         case .background:
             console.flushCoreHostMemory()
+            console.flushDrafts()
             activity.didEnterBackground()
             // Heeler has no audio background mode; what was heard is sent.
             voiceInput.stopRecording()

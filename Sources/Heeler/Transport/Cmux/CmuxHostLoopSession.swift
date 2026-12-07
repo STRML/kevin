@@ -501,12 +501,13 @@ actor CmuxHostLoopSession {
     private func settle(
         _ result: Result<CmuxReply, CmuxCommandError>, ofAbandoned command: CmuxCommand, on current: Live
     ) -> CmuxEvent? {
-        guard case .attach = command, let attachment = (try? result.get())?.attachment,
+        guard command.isAttach, let attachment = (try? result.get())?.attachment,
             let generation = current.generation
         else {
             note(result, of: command, on: current)
             return nil
         }
+        if (try? result.get())?.viewportApplied == true { viewports.insert(attachment) }
         let replaced = current.attached.removeValue(forKey: attachment.surfaceID)
         enqueue(.detach(attachment), id: current.nextID(), on: current, generation: generation)
         return replaced.map { .detached(generation: generation, attachment: $0, reason: .closed) }
@@ -519,8 +520,9 @@ actor CmuxHostLoopSession {
     private func note(_ result: Result<CmuxReply, CmuxCommandError>, of command: CmuxCommand, on current: Live) {
         let reply = try? result.get()
         switch command {
-        case .attach:
+        case .attach, .attachWithViewport:
             guard let attachment = reply?.attachment else { return }
+            if reply?.viewportApplied == true { viewports.insert(attachment) }
             current.attached[attachment.surfaceID] = attachment
         case .detach(let attachment):
             current.forget(attachment)
@@ -532,7 +534,7 @@ actor CmuxHostLoopSession {
             guard reply != nil else { return }
             current.forget(attachment)
             viewports.remove(attachment)
-        case .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeWorkspace:
+        case .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeWorkspace:
             break
         }
     }
@@ -664,6 +666,13 @@ extension Result<CmuxReply, CmuxCommandError> {
 }
 
 extension CmuxCommand {
+    fileprivate var isAttach: Bool {
+        switch self {
+        case .attach, .attachWithViewport: true
+        default: false
+        }
+    }
+
     /// The time it must have started out by, for one that does.
     fileprivate var sendBy: ContinuousClock.Instant? {
         switch self {
@@ -677,7 +686,7 @@ extension CmuxCommand {
     fileprivate var isRelease: Bool {
         switch self {
         case .detach, .clearViewport: true
-        case .attach, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeSurface,
+        case .attach, .attachWithViewport, .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeSurface,
             .closeWorkspace:
             false
         }

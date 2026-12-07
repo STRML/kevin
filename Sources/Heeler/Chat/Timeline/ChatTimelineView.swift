@@ -53,7 +53,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: ChatTimelineController, context: Context) {
-        controller.actions = actions
+        controller.updateActions(actions)
         controller.timelineModel = timelineModel
         controller.setTypography(size: textSize, font: font, percent: textPercent, density: density, reading: reading)
         controller.setTopObstruction(topObstruction)

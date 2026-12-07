@@ -33,6 +33,7 @@ struct CmuxGridEncoder: Sendable {
     /// Whether the Mac's theme colors and palette are sent to the terminal.
     var applyTheme: Bool
     private var painted: Painted?
+    private var installedOpeningHistory: CmuxGrid.OpeningHistory?
 
     init(applyTheme: Bool = true) {
         self.applyTheme = applyTheme
@@ -69,6 +70,7 @@ struct CmuxGridEncoder: Sendable {
     /// reconnect): the next grid is a full paint.
     mutating func forget() {
         painted = nil
+        installedOpeningHistory = nil
     }
 
     /// Paints `grid` for a terminal of `local` cells, or of the grid's own size
@@ -80,10 +82,16 @@ struct CmuxGridEncoder: Sendable {
     /// left and leaves the rest blank.
     @discardableResult
     mutating func encode(_ grid: CmuxGrid?, local: CmuxGrid.Size? = nil) -> Paint {
-        guard let grid, grid.isFull, grid.isPaintable else { return Paint(bytes: Data(), kind: .skipped) }
+        guard var grid, grid.isFull, grid.isPaintable else { return Paint(bytes: Data(), kind: .skipped) }
         let size = local ?? CmuxGrid.Size(columns: grid.columns, rows: grid.rows)
         guard size.isWithinLimits else { return Paint(bytes: Data(), kind: .skipped) }
-        var next = Painted(grid, size: size, theme: applyTheme ? grid.theme : nil)
+        if grid.scrollbackRows > 0, let seed = grid.openingHistory, installedOpeningHistory !== seed {
+            grid = grid.includingOpeningHistory(seed)
+            installedOpeningHistory = seed
+        } else if grid.openingHistory == nil {
+            installedOpeningHistory = nil
+        }
+        var next = Painted(grid, size: size, previous: painted, theme: applyTheme ? grid.theme : nil)
         var last = painted
         // Only a terminal the caller sizes resizes itself before it is painted.
         if local != nil, last?.takesRowChange(to: next) == true { last?.followTerminalResize(to: next.rows) }
@@ -130,6 +138,10 @@ extension CmuxGridEncoder {
         var screen: CmuxGrid.Screen
         var lines: [Line]
         var history: [Line]
+        var sourceColumns: Int
+        var historySpans: [CmuxGrid.Span]
+        var reusedHistory = false
+        var maxScrollbackRows: Int?
         var modes: [ModeKey: Bool]
         var cursor: CmuxGrid.Cursor?
         var theme: CmuxGrid.Theme?
@@ -151,7 +163,8 @@ extension CmuxGridEncoder {
         /// Rows nothing is known about, so each is erased and painted.
         private static let unknown: Line = [Run(column: -1, width: 0, text: "", style: .default)]
 
-        init(_ grid: CmuxGrid, size: CmuxGrid.Size, theme: CmuxGrid.Theme?) {
+        init(_ grid: CmuxGrid, size: CmuxGrid.Size, previous: Painted?, theme: CmuxGrid.Theme?) {
+            maxScrollbackRows = grid.maxScrollbackRows
             historyTotal = grid.historyRows
             rowSpace = grid.rowSpaceRevision
             paneRows = grid.rows
@@ -165,8 +178,24 @@ extension CmuxGridEncoder {
             let screenLines = Self.lines(grid.rowSpans, count: grid.rows, columns: grid.columns)
             lines = (top..<min(grid.rows, top + size.rows)).map { Self.clip(screenLines[$0], to: size.columns) }
                 + Array(repeating: [], count: max(0, size.rows - grid.rows))
-            history = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
-                .map { Self.clip($0, to: size.columns) }
+            sourceColumns = grid.columns
+            historySpans = grid.scrollbackSpans
+            // The wire flag is relative to the decoded predecessor. A slow viewer
+            // may have skipped it, so verify both grids share the same retained spans.
+            if grid.scrollbackUnchanged, let previous,
+               previous.surfaceID == grid.surfaceID, previous.epoch == grid.renderEpoch,
+               previous.sourceColumns == grid.columns, previous.columns == size.columns,
+               previous.history.count == grid.scrollbackRows, previous.historyTotal == grid.historyRows,
+               previous.rowSpace == grid.rowSpaceRevision,
+               grid.scrollbackSpans.withUnsafeBufferPointer({ current in
+                   previous.historySpans.withUnsafeBufferPointer { $0.baseAddress == current.baseAddress && $0.count == current.count }
+               }) {
+                history = previous.history
+                reusedHistory = true
+            } else {
+                history = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
+                    .map { Self.clip($0, to: size.columns) }
+            }
             modes = Dictionary(
                 grid.modes.filter { (0...65_535).contains($0.code) }.map { (ModeKey(code: $0.code, ansi: $0.ansi), $0.on) },
                 uniquingKeysWith: { _, last in last })
@@ -211,6 +240,8 @@ extension CmuxGridEncoder {
             rows = other.rows
             screen = .primary
             lines = Array(repeating: [], count: other.rows)
+            sourceColumns = other.sourceColumns
+            historySpans = []
             history = []
             modes = [:]
             paneRows = other.paneRows
@@ -304,7 +335,8 @@ extension CmuxGridEncoder {
             guard surfaceID == next.surfaceID, epoch == next.epoch, columns == next.columns, rows == next.rows,
                 screen == next.screen
             else { return false }
-            return screen == .alternate ? history == next.history : linesPushed(to: next) != nil
+            if screen == .alternate { return next.reusedHistory || shorterReplay(of: next) || history == next.history }
+            return linesPushed(to: next) != nil
         }
 
         /// How many lines `next` gained at its end over this history, or nil
@@ -314,11 +346,21 @@ extension CmuxGridEncoder {
         /// are matched by content, and the Mac's dropped head is allowed for.
         func linesPushed(to next: Painted) -> Int? {
             if history.isEmpty { return next.history.count }
+            if next.reusedHistory || shorterReplay(of: next) { return 0 }
             if awaitsPane, next.paneRows > paneRows, gaveBack(to: next) { return 0 }
             guard let before = historyTotal, let after = next.historyTotal else {
                 return Self.matched(from: history, to: next.history)
             }
             return counted(from: before, to: after, next)
+        }
+
+        // A poll after the deep opening replay may return a shorter window
+        // onto the same history. A clear or rewrite must still reset Ghostty.
+        private func shorterReplay(of next: Painted) -> Bool {
+            guard let before = maxScrollbackRows, let after = next.maxScrollbackRows,
+                  after > 0, after < before, next.history.count == after, history.count > after,
+                  historyTotal == next.historyTotal, rowSpace == next.rowSpace else { return false }
+            return history.suffix(after).elementsEqual(next.history)
         }
 
         /// With the producer's counts, anything but plain growth (its rows

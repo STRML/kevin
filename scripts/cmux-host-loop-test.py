@@ -47,6 +47,8 @@ REFUSAL = "ERROR: Access denied - only processes started inside cmux can connect
 TIMING = {
     "poll": 0.02,
     "list": 0.05,
+    "processes": 0.15,
+    "tree": 0.5,
     "renew": 0.1,
     "heartbeat": 0.2,
     "silence": 20.0,
@@ -112,7 +114,26 @@ def processes():
         raise OSError(1, "Operation not permitted")
     return text
 
-status = namespace["main"](argv, connect=connect, timing=timing, processes=processes, environments=environments,
+# Darwin rejects the whole -t list if one device disappeared.
+if options.pop("emulate_scoped_ps", False):
+    import subprocess
+    def run_ps(args, **kwargs):
+        print('ps', *args[1:-1], file=sys.stderr, flush=True)
+        lines = processes().splitlines(keepends=True)
+        if "-t" in args:
+            selected = set(args[args.index("-t") + 1].split(","))
+            if selected - {line.split()[3] for line in lines if line.strip()}:
+                raise subprocess.CalledProcessError(1, args)
+            lines = [line for line in lines if line.strip() and line.split()[3] in selected]
+        elif "-axo" not in args:
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args, 0, stdout="".join(lines).encode())
+    namespace["subprocess"].run = run_ps
+    process_reader = None
+else:
+    process_reader = processes
+
+status = namespace["main"](argv, connect=connect, timing=timing, processes=process_reader, environments=environments,
                            **options)
 sys.stderr.write("left open %d\n" % sum(connection.fileno() >= 0 for connection in opened))
 sys.exit(status)
@@ -189,6 +210,7 @@ class FakeCmux:
         self.resizing = False
         self.ttys = {ONE: "ttys001", TWO: None}
         self.revision = 0
+        self.history = []
         self.connections: list = []
         self.revoked: set = set()
         self.slow: dict = {}
@@ -344,6 +366,12 @@ class FakeCmux:
             "state_seq": self.revision, "render_epoch": "epoch",
             "row_spans": [{"row": 0, "column": 0, "style_id": 0, "text": text}],
         }
+        if self.history:
+            count = min(len(self.history), params["max_scrollback_rows"])
+            result["render_grid"].update(
+                history_rows=len(self.history), scrollback_rows=count, row_space_revision=1,
+                scrollback_spans=[{"row": row, "column": 0, "text": line, "style_id": 0}
+                                  for row, line in enumerate(self.history[len(self.history) - count:])])
         if not self.ignores_anchor:
             result["render_grid"]["anchor"] = params.get("anchor", "viewport")
         if self.viewports.get(surface):
@@ -614,10 +642,47 @@ class InventoryTests(unittest.TestCase):
         changed = loop.expect("inventory")
         self.assertEqual(changed["workspaces"][0]["terminals"][0]["agent_state"], "Running")
 
+    def test_known_ttys_are_reused_until_a_refresh_requests_fresh_inventory(self):
+        fake = FakeCmux()
+        fake.ttys[TWO] = "ttys002"
+        loop = Loop(self, fake=fake, timing={"tree": 30.0, "processes": 30.0})
+        loop.expect("inventory")
+        until(lambda: sum(name == "mobile.workspace.list" for name, _ in fake.calls) >= 4,
+              what="several inventory passes")
+        self.assertEqual(sum(name == "system.tree" for name, _ in fake.calls), 1)
+        loop.table.write_text("17 17 17 ttys002 Wed Jan 01 00:00:00 2020 editor\n")
+        loop.send(cmd="refresh", id="fresh", gen=1)
+        updated = loop.expect("inventory")
+        self.assertFalse(updated.get("delta", False))
+        self.assertEqual(updated["workspaces"][0]["terminals"][1]["foreground_pid"], 17)
+        self.assertTrue(loop.expect("result", id="fresh")["ok"])
+
+    def test_cwd_change_bypasses_cached_git_metadata_and_negative_entries_expire(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = root / "first", root / "second"
+            first.mkdir()
+            second.mkdir()
+            fake = FakeCmux()
+            terminal = fake.workspaces[0]["terminals"][0]
+            terminal["current_directory"] = str(first)
+            loop = Loop(self, fake=fake, timing={"git_cache": 0.4})
+            initial = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+            self.assertNotIn("repo_name", initial)
+            (first / ".git").mkdir()
+            refreshed = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+            self.assertEqual(refreshed["repo_root"], str(first))
+            (second / ".git").mkdir()
+            with fake.lock:
+                terminal["current_directory"] = str(second)
+            moved = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+            self.assertEqual(moved["repo_root"], str(second))
+
     def test_inventory_keys_match_the_shared_vector(self):
         expected = next(e["line"] for e in VECTORS["events"] if e["name"] == "inventory")
         loop = Loop(self)
         inventory = loop.expect("inventory")
+        self.assertIs(inventory.pop("attach_viewport"), True)
         self.assertEqual(set(inventory), set(expected))
         self.assertEqual(set(inventory["workspaces"][0]), set(expected["workspaces"][0]))
         self.assertEqual(
@@ -641,7 +706,7 @@ class InventoryTests(unittest.TestCase):
         replays = loop.fake.called("mobile.terminal.replay")
         self.assertGreater(len(replays), 5)
         self.assertEqual(
-            {(p.get("anchor"), p.get("max_scrollback_rows")) for p in replays}, {("screen", 240)})
+            {(p.get("anchor"), p.get("max_scrollback_rows")) for p in replays}, {("screen", 0), ("screen", 2000), ("screen", 240)})
 
     def test_a_screen_says_which_rows_it_holds(self):
         for old, anchor in ((False, "screen"), (True, "viewport")):
@@ -753,6 +818,25 @@ class ForegroundTests(unittest.TestCase):
 
 
 class PollingTests(unittest.TestCase):
+    def test_attach_claims_the_viewport_before_the_first_paint_then_backfills(self):
+        fake = FakeCmux()
+        fake.history = ["history %d" % i for i in range(2100)]
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="attach", surface_id=ONE, columns=44, rows=18, take=True)
+        self.assertIs(loop.result(1)["viewport_applied"], True)
+        first = loop.expect("grid")["grid"]
+        self.assertEqual((first["columns"], first["rows"], first["scrollback_rows"]), (44, 18, 0))
+        self.assertEqual(first["max_scrollback_rows"], 0)
+        self.assertEqual(first["row_spans"][0]["text"], "first")
+        backfill = loop.expect("grid")["grid"]
+        self.assertEqual((backfill["scrollback_rows"], backfill["max_scrollback_rows"]), (2000, 2000))
+        self.assertEqual(backfill["scrollback_spans"][0]["text"], "history 100")
+        self.assertEqual(backfill["scrollback_spans"][-1]["text"], "history 2099")
+        requests = fake.called("mobile.terminal.replay")
+        self.assertEqual((requests[0]["viewport_columns"], requests[0]["viewport_rows"]), (44, 18))
+        self.assertEqual(requests[0]["max_scrollback_rows"], 0)
+
     def test_polls_only_the_attached_surface(self):
         fake = FakeCmux()
         many = ["%08d-1111-4111-8111-111111111111" % n for n in range(22)]
@@ -766,6 +850,19 @@ class PollingTests(unittest.TestCase):
         loop.expect("grid", surface_id=many[7])
         time.sleep(0.2)
         self.assertEqual({p["surface_id"] for p in fake.called("mobile.terminal.replay")}, {many[7]})
+
+    def test_full_history_buffer_sends_changed_lines_with_the_same_counts(self):
+        fake = FakeCmux()
+        fake.history = ["first", "second"]
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        self.assertEqual(loop.expect("grid")["grid"]["scrollback_spans"][0]["text"], "first")
+        with fake.lock:
+            fake.history = ["second", "third"]
+        changed = loop.expect("grid")["grid"]
+        self.assertEqual([span["text"] for span in changed["scrollback_spans"]], ["second", "third"])
 
     def test_emits_a_grid_only_when_its_content_differs(self):
         loop = Loop(self)
@@ -844,10 +941,13 @@ class ClosedPaneTests(unittest.TestCase):
         self.assertEqual(loop.fake.called("surface.send_key"), [])
 
     def test_input_that_finds_the_pane_gone_ends_the_attach(self):
-        loop = Loop(self, timing={"poll": 30, "list": 30})
+        fake = FakeCmux()
+        fake.history = ["scrollback"]
+        loop = Loop(self, fake=fake, timing={"poll": 30, "list": 30})
         loop.expect("connected")
         loop.attach()
-        loop.expect("grid")
+        # Let both opening replays finish so input discovers the missing pane.
+        loop.expect("grid", seq=2)
         loop.fake.close_surface(ONE)
         loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="a")
         loop.expect("detached", surface_id=ONE, reason="closed")
@@ -1209,7 +1309,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual([p["surface_id"] for p in loop.fake.called("mobile.terminal.replay")], [NEW])
 
     def test_a_launch_file_nobody_ran_goes_while_the_loop_runs(self):
-        loop, path = self.unrun(timing={"launch": 0.4, "renew": 0.05})
+        loop, path = self.unrun(timing={"launch": 0.4, "sweep": 0.05})
         self.assertTrue(path.exists())
         until(lambda: not path.exists(), what="swept launch file")
         self.assertIsNone(loop.process.poll())
@@ -1914,8 +2014,8 @@ class WheelTests(unittest.TestCase):
         loop.fake.calls.clear()
         loop.assert_ok(self.wheel(loop, 2))
         methods = [name for name, _ in loop.fake.calls]
-        self.assertEqual(
-            methods[-3:], ["mobile.terminal.viewport", "mobile.terminal.replay", "mobile.terminal.input"])
+        sent = methods.index("mobile.terminal.input")
+        self.assertEqual(methods[sent - 2:sent], ["mobile.terminal.viewport", "mobile.terminal.replay"])
 
     def test_a_deadline_that_passes_during_the_gates_replay_sends_nothing(self):
         loop = self.start(wheel_gap=0.0)
@@ -2767,6 +2867,50 @@ class EnvironmentTtyTests(unittest.TestCase):
         until(lambda: any(
             e["t"] == "inventory" and self.foreground(e) == ("ttys007", 205, "/opt/homebrew/bin/claude")
             for e in loop.seen), what="environment tty")
+
+    def test_malformed_tree_tty_is_excluded_from_process_selection(self):
+        for invalid in (42, "ttys001,ttys002", "/dev//dev/ttys001", "other"):
+            with self.subTest(invalid=invalid):
+                fake = FakeCmux()
+                fake.ttys.update({ONE: "/dev/ttys001", TWO: invalid})
+                loop = Loop(self, fake=fake, options={"emulate_scoped_ps": True})
+                inventory = loop.expect("inventory")
+                self.assertIsNone(self.foreground(inventory)[0])
+                self.assertEqual(inventory["workspaces"][0]["terminals"][0]["foreground_pid"], 200)
+                self.assertIn("ps -t ttys001 -o\n", loop.stderr)
+                self.assertNotIn("ps -axo\n", loop.stderr)
+
+    def test_persistently_missing_tty_only_triggers_one_full_scan_in_tree_interval(self):
+        fake = FakeCmux()
+        fake.ttys[TWO] = "ttys007"
+        loop = Loop(self, fake=fake, options={"emulate_scoped_ps": True},
+                    timing={"tree": 60, "processes": 0.05})
+        until(lambda: loop.stderr.count("ps -t ttys001 -o\n") >= 3, what="healthy pane scans")
+        self.assertEqual(loop.stderr.count("ps -axo\n"), 1)
+
+    def test_a_disappearing_tty_preserves_other_foregrounds_and_is_rediscovered(self):
+        for from_tree in (True, False):
+            with self.subTest(from_tree=from_tree):
+                fake = FakeCmux()
+                fake.ttys[TWO] = "ttys007" if from_tree else None
+                row = "205 205 205 ttys007 Wed Jan 01 00:00:00 2020 editor\n"
+                loop = Loop(self, fake=fake, options={"emulate_scoped_ps": True},
+                            timing={"tree": 60, "environments": 60},
+                            process_table=PROCESSES + row,
+                            environment=self.table((205, 1, "ttys007", "editor", TWO)))
+                self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys007", 205, "editor"))
+                if from_tree:
+                    with fake.lock:
+                        fake.ttys[TWO] = "ttys009"
+                else:
+                    loop.environment.write_text(self.table((207, 1, "ttys009", "editor", TWO)))
+                loop.table.write_text(PROCESSES + row.replace("205", "207").replace("ttys007", "ttys009"))
+                until(lambda: any(e["t"] == "inventory" and self.foreground(e) == ("ttys009", 207, "editor")
+                                  for e in loop.seen), what="replacement tty")
+                for e in loop.seen:
+                    if e["t"] == "inventory":
+                        healthy = next(t for w in e["workspaces"] for t in w["terminals"] if t["id"] == ONE)
+                        self.assertEqual(healthy["foreground_pid"], 200)
 
     def test_a_worker_on_a_tty_of_its_own_does_not_stand_for_the_pane(self):
         self.assertEqual(self.tty_for(

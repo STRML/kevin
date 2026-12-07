@@ -29,6 +29,7 @@ struct ChatTimelineActions {
     /// Files preview, also used for staged videos on Hosts without Files browsing.
     var previewFile: (@MainActor (String, String?) -> Void)?
     var offersFiles = false
+    fileprivate var canPreviewFiles: Bool { offersFiles && previewFile != nil }
     /// The pictures image rows show; nil without a conversation store.
     var thumbnails: ChatImageThumbnails?
     /// Opens a link that names the Host's loopback interface in a port
@@ -303,9 +304,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     /// A tap in a gap beside a tool row, which compact draws without a tap target of its own.
     private lazy var gapTap = UITapGestureRecognizer(target: self, action: #selector(tapGap(_:)))
     private var pressedGapTarget: ChatRowID?
-    var actions: ChatTimelineActions {
-        didSet { cachedRowActions = nil }
-    }
+    private(set) var actions: ChatTimelineActions
     weak var timelineModel: ChatTimelineModel?
 
     private enum ScrollAnchor {
@@ -493,6 +492,16 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         super.init(nibName: nil, bundle: nil)
     }
 
+    func updateActions(_ next: ChatTimelineActions) {
+        let rowsChanged = actions.thumbnails !== next.thumbnails
+            || actions.missingOutputText != next.missingOutputText
+            || actions.canPreviewFiles != next.canPreviewFiles
+        actions = next
+        guard rowsChanged else { return }
+        cachedRowActions = nil
+        if isViewLoaded { collectionView.reconfigureItems(at: collectionView.indexPathsForVisibleItems) }
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is unavailable")
@@ -548,7 +557,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         collectionView.contentInset = Self.contentInsets
         collectionView.alwaysBounceVertical = true
         collectionView.allowsSelection = false
-        collectionView.keyboardDismissMode = .none
+        collectionView.keyboardDismissMode = .onDrag
         collectionView.selfSizingInvalidation = .enabledIncludingConstraints
         collectionView.accessibilityIdentifier = "chat.timeline"
         collectionView.delegate = self
@@ -671,7 +680,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         projectionCache.removeAll()
-        ChatMarkdownRenderCache.shared.removeAll()
         isHoldingTopJump = false
         isPulling = false
         isScrollToTopAnimating = false
@@ -695,6 +703,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     private var resolvedRowActions: ChatRowActions {
         if let cachedRowActions { return cachedRowActions }
+        let previewFile: @MainActor (String, String?) -> Void = { [weak self] path, title in
+            self?.actions.previewFile?(path, title)
+        }
         let built = ChatRowActions(
             toggle: { [weak self] id in self?.toggle(id) },
             loadOlder: { [weak self] in self?.actions.loadOlder() },
@@ -710,7 +721,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             previewImage: { [weak self] path, title, thumbnail in
                 self?.previewImage(path, title: title, thumbnail: thumbnail)
             },
-            previewFile: actions.offersFiles ? actions.previewFile : nil,
+            previewFile: actions.canPreviewFiles ? previewFile : nil,
             openHostLink: { [weak self] link in self?.actions.openHostLink(link) ?? false })
         cachedRowActions = built
         return built

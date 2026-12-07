@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A `ChatTranscriptSource` backed by the Mac Host Helper's projected transcript index
 /// (`/v1/health`, `/v1/tail`, `/v1/page`, `/v1/since`, `/v1/blob`), with automatic fallback
@@ -44,6 +45,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
     private(set) var mode: Mode = .uninitialized
     private var resolvedPath: String?
+    private var forceSFTP = false
 
     init(
         program: ChatProgram,
@@ -222,38 +224,88 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     }
 
     mutating func open(_ files: ChatHostFiles) async throws -> [ChatLine]? {
-        if let client = await resolveClient(), await client.isAvailable() {
-            // Fast path when a path hint or explicit path is known: try /v1/tail directly
-            // with zero SFTP locate calls.
-            let candidate: String?
+        if !forceSFTP, let client = await resolveClient(), await client.isAvailable() {
+            // Fast path when an acceptable path hint or explicit path is known:
+            // try /v1/tail directly with zero SFTP locate calls.
+            let rawCandidate: String?
             if let known = explicitPath ?? resolvedPath ?? cachedPathHint {
-                candidate = known
+                rawCandidate = known
             } else {
-                candidate = await resolveCachedPathHint?()
+                rawCandidate = await resolveCachedPathHint?()
             }
+            let candidate: String?
+            if let explicitPath, !Self.isAcceptableTranscriptPath(explicitPath, for: program) {
+                resolvedPath = nil
+                candidate = nil
+            } else if let rawCandidate, Self.isAcceptableTranscriptPath(rawCandidate, for: program) {
+                candidate = rawCandidate
+            } else {
+                if explicitPath == nil { resolvedPath = nil }
+                candidate = nil
+            }
+
             if let candidate {
-                do {
-                    return try await openProjected(at: candidate, client: client)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch ProjectedTranscriptClientError.httpStatus(404, _) where explicitPath == nil {
-                    // Cached hint may have moved (e.g. Claude /cd); locate afresh below.
-                    resolvedPath = nil
-                } catch {
-                    if Self.shouldFallbackToSFTP(error) {
-                        return try await openSFTP(files, resolvedPath: candidate)
+                if ProjectedSFTPFallbackPaths.isMarked(client: client, path: candidate) {
+                    if usesVerbatimRawHydration {
+                        // Always route .omp/.pi/.codex SFTP fallbacks through the locator
+                        // so .jsonl suffix, regular-file, and header verification hold.
+                        resolvedPath = nil
+                    } else if let lines = try await openSFTP(files, resolvedPath: candidate) {
+                        forceSFTP = true
+                        return lines
+                    } else if explicitPath != nil {
+                        forceSFTP = true
+                        return nil
+                    } else {
+                        // Marked cached hint moved or vanished; locate afresh below.
+                        resolvedPath = nil
                     }
-                    throw error
+                } else {
+                    do {
+                        return try await openProjected(at: candidate, client: client)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        try Task.checkCancellation()
+                        if case ProjectedTranscriptClientError.httpStatus(404, _) = error, explicitPath == nil {
+                            // Cached hint may have moved (e.g. Claude /cd); locate afresh below.
+                            resolvedPath = nil
+                        } else if Self.shouldFallbackToSFTP(error) {
+                            ProjectedSFTPFallbackPaths.mark(client: client, path: candidate)
+                            if usesVerbatimRawHydration {
+                                // Route .omp/.pi/.codex SFTP fallback through locateTranscriptPath
+                                // rather than failing open on an unverified candidate path.
+                                resolvedPath = nil
+                            } else if let lines = try await openSFTP(files, resolvedPath: candidate) {
+                                forceSFTP = true
+                                return lines
+                            } else if explicitPath != nil {
+                                forceSFTP = true
+                                return nil
+                            } else {
+                                resolvedPath = nil
+                            }
+                        } else {
+                            throw error
+                        }
+                    }
                 }
             }
 
             let locatedPath = try await locateTranscriptPath(files)
+            if ProjectedSFTPFallbackPaths.isMarked(client: client, path: locatedPath) {
+                forceSFTP = true
+                return try await openSFTP(files, resolvedPath: locatedPath)
+            }
             do {
                 return try await openProjected(at: locatedPath, client: client)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 if Self.shouldFallbackToSFTP(error) {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: locatedPath)
+                    forceSFTP = true
                     return try await openSFTP(files, resolvedPath: locatedPath)
                 }
                 throw error
@@ -261,7 +313,10 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         }
 
         let locatedPath: String
-        if let known = explicitPath ?? resolvedPath {
+        if !usesVerbatimRawHydration,
+           let known = explicitPath ?? resolvedPath,
+           Self.isAcceptableTranscriptPath(known, for: program)
+        {
             locatedPath = known
         } else {
             locatedPath = try await locateTranscriptPath(files)
@@ -308,21 +363,45 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     return .unchanged
                 }
 
-                let hydrated = await hydrateOpenGatedTailRows(newRows, in: state, client: client)
-                let lines = convertRows(newRows, into: &state, hydratedBySeq: hydrated)
-                state.nextAfterSeq = max(state.nextAfterSeq, newRows.last?.seq ?? since.nextAfterCursor)
-                if let last = newRows.last {
-                    state.readOffset = max(state.readOffset, last.byteOff + last.byteLen + 1, state.fileSize)
+                var maxRowEnd: UInt64 = 0
+                for row in newRows {
+                    guard let nextOffset = Self.checkedRowNextOffset(row) else {
+                        throw ProjectedTranscriptClientError.invalidResponse
+                    }
+                    maxRowEnd = max(maxRowEnd, nextOffset)
                 }
-                state.hasUnread = newRows.count >= sinceLimit && (state.nextAfterSeq + 1) < state.totalRows
+
+                let lines: [ChatLine]
+                if usesVerbatimRawHydration {
+                    guard let rawLines = try await hydrateRawWindowRows(newRows, in: state, client: client) else {
+                        ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                        forceSFTP = true
+                        return try await fallbackPollToSFTP(files, path: state.path)
+                    }
+                    lines = convertVerbatimRows(newRows, into: &state, rawBySeq: rawLines)
+                } else {
+                    let hydrated = try await hydrateOpenGatedTailRows(newRows, in: state, client: client)
+                    lines = convertRows(newRows, into: &state, hydratedBySeq: hydrated)
+                }
+                state.nextAfterSeq = max(state.nextAfterSeq, newRows.last?.seq ?? since.nextAfterCursor)
+                state.readOffset = max(state.readOffset, maxRowEnd, state.fileSize)
+                state.hasUnread = newRows.count >= sinceLimit
+                    && state.nextAfterSeq < Int.max
+                    && (state.nextAfterSeq + 1) < state.totalRows
                 mode = .projected(state)
                 return .appended(lines)
             } catch is CancellationError {
                 throw CancellationError()
-            } catch ProjectedTranscriptClientError.httpStatus(404, _) {
-                return try await fallbackPollToSFTP(files, path: state.path)
             } catch {
+                try Task.checkCancellation()
+                if case ProjectedTranscriptClientError.httpStatus(404, _) = error {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
+                    return try await fallbackPollToSFTP(files, path: state.path)
+                }
                 if Self.shouldFallbackToSFTP(error) {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
                     return try await fallbackPollToSFTP(files, path: state.path)
                 }
                 throw error
@@ -371,8 +450,23 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     mode = .projected(state)
                     return .headReached
                 }
+                for row in olderRows {
+                    guard Self.checkedRowNextOffset(row) != nil else {
+                        throw ProjectedTranscriptClientError.invalidResponse
+                    }
+                }
 
-                let lines = convertRows(olderRows, into: &state, updatesTailToolQueue: false)
+                let lines: [ChatLine]
+                if usesVerbatimRawHydration {
+                    guard let rawLines = try await hydrateRawWindowRows(olderRows, in: state, client: client) else {
+                        ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                        forceSFTP = true
+                        return .rewritten
+                    }
+                    lines = convertVerbatimRows(olderRows, into: &state, rawBySeq: rawLines)
+                } else {
+                    lines = convertRows(olderRows, into: &state, updatesTailToolQueue: false)
+                }
                 state.oldestLoadedSeq = olderRows.first?.seq ?? state.oldestLoadedSeq
                 state.oldestByteOffset = olderRows.first?.byteOff ?? state.oldestByteOffset
                 state.hasOlderRows = response.hasMore && (state.oldestLoadedSeq ?? 0) > 0
@@ -382,8 +476,18 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 if Self.shouldFallbackToSFTP(error) {
-                    await client.markUnavailable()
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
+                    if case ProjectedTranscriptClientError.httpStatus(let code, _) = error,
+                       code == 403 || code == 404
+                    {
+                        // Path-specific refusal or missing page: switch this path to SFTP
+                        // while keeping the projected client available for other sessions.
+                    } else {
+                        await client.markUnavailable()
+                    }
                     return .rewritten
                 }
                 throw error
@@ -455,11 +559,26 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 mode = .projected(state)
                 return []
             }
-            let lines = convertRows(bounded, into: &state)
-            state.nextAfterSeq = bounded.last?.seq ?? state.nextAfterSeq
-            if let last = bounded.last {
-                state.readOffset = max(state.readOffset, last.byteOff + last.byteLen + 1)
+            var maxRowEnd: UInt64 = 0
+            for row in bounded {
+                guard let nextOffset = Self.checkedRowNextOffset(row) else {
+                    return nil
+                }
+                maxRowEnd = max(maxRowEnd, nextOffset)
             }
+            let lines: [ChatLine]
+            if usesVerbatimRawHydration {
+                guard let rawLines = try await hydrateRawWindowRows(bounded, in: state, client: client) else {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
+                    return nil
+                }
+                lines = convertVerbatimRows(bounded, into: &state, rawBySeq: rawLines)
+            } else {
+                lines = convertRows(bounded, into: &state)
+            }
+            state.nextAfterSeq = bounded.last?.seq ?? state.nextAfterSeq
+            state.readOffset = max(state.readOffset, maxRowEnd)
             mode = .projected(state)
             return lines
         case .uninitialized:
@@ -484,15 +603,20 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
         case .projected(let state):
             let targetPath = reference.path ?? state.path
+            guard RemoteFilePath.isAcceptable(targetPath) else { return nil }
             let isPrimaryFile = reference.path == nil || reference.path == state.path
             let rawLength: UInt64
             if isPrimaryFile, let recorded = state.rawByteLengthsByOffset[reference.offset] {
                 rawLength = recorded
             } else {
+                guard reference.length >= 0 else { return nil }
                 rawLength = UInt64(reference.length)
             }
             guard rawLength <= ProjectedGzipCodec.maxBlobBytes else {
                 throw ChatToolOutputFailure.tooLong
+            }
+            guard let readEnd = Self.checkedAdd(reference.offset, rawLength) else {
+                return nil
             }
 
             if let client = await resolveClient() {
@@ -515,6 +639,11 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 } catch ProjectedTranscriptClientError.blobTooLarge {
                     throw ChatToolOutputFailure.tooLong
                 } catch {
+                    try Task.checkCancellation()
+                    if case ProjectedTranscriptClientError.httpStatus(403, _) = error, !isPrimaryFile {
+                        // Never fail open to SFTP when the Host Helper rejects an external reference.path.
+                        return nil
+                    }
                     if !Self.shouldFallbackToSFTP(error) {
                         throw error
                     }
@@ -524,7 +653,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             guard let data = try await files.read(
                 path: targetPath,
                 from: reference.offset,
-                to: reference.offset + rawLength,
+                to: readEnd,
                 chunk: 256 << 10
             ), UInt64(data.count) == rawLength else {
                 return nil
@@ -548,11 +677,16 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     }
 
     func hydrateBlob(_ ref: ProjectedBlobRef, files: ChatHostFiles) async throws -> Data {
-        guard let targetPath = resolvedPath ?? (path.isEmpty ? nil : path) else {
-            throw ProjectedTranscriptClientError.unavailable
+        guard let targetPath = resolvedPath ?? (path.isEmpty ? nil : path),
+              RemoteFilePath.isAcceptable(targetPath)
+        else {
+            throw ProjectedTranscriptClientError.invalidURL
         }
         guard ref.length <= ProjectedGzipCodec.maxBlobBytes else {
             throw ProjectedTranscriptClientError.blobTooLarge(ref.length)
+        }
+        guard let readEnd = Self.checkedAdd(ref.offset, ref.length) else {
+            throw ProjectedTranscriptClientError.invalidResponse
         }
         if let client = await resolveClient(), await client.isAvailable() {
             do {
@@ -560,13 +694,14 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 if !Self.shouldFallbackToSFTP(error) { throw error }
             }
         }
         guard let data = try await files.read(
             path: targetPath,
             from: ref.offset,
-            to: ref.offset + ref.length,
+            to: readEnd,
             chunk: 256 << 10
         ) else {
             throw ProjectedTranscriptClientError.unavailable
@@ -577,16 +712,40 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     // MARK: - Open / Fallback Helpers
 
     private mutating func openProjected(at filePath: String, client: ProjectedTranscriptClient) async throws -> [ChatLine]? {
+        guard Self.isAcceptableTranscriptPath(filePath, for: program) else {
+            throw ProjectedTranscriptClientError.invalidURL
+        }
         let tail = try await client.tail(path: filePath, limit: tailLimit)
-        resolvedPath = tail.path.isEmpty ? filePath : tail.path
-        let canonicalPath = resolvedPath ?? filePath
-        let headData = Data("projected:\(sessionID)".utf8)
+        let canonicalPath: String
+        if tail.path.isEmpty {
+            canonicalPath = filePath
+        } else {
+            guard Self.isAcceptableTranscriptPath(tail.path, for: program) else {
+                throw ProjectedTranscriptClientError.invalidResponse
+            }
+            canonicalPath = tail.path
+        }
+        resolvedPath = canonicalPath
 
         let orderedRows = tail.rows.sorted { $0.seq < $1.seq }
-        let lastRowEnd = orderedRows.last.map { $0.byteOff + $0.byteLen + 1 } ?? 0
+        var lastRowEnd: UInt64 = 0
+        for row in orderedRows {
+            guard let nextOffset = Self.checkedRowNextOffset(row) else {
+                throw ProjectedTranscriptClientError.invalidResponse
+            }
+            lastRowEnd = max(lastRowEnd, nextOffset)
+        }
+
+        if usesVerbatimRawHydration, tail.fileSize == 0 {
+            if program == .omp || program == .pi {
+                throw ChatSourceUnavailable(reason: .awaitingFirstMessage(program))
+            }
+            throw ProjectedTranscriptClientError.unavailable
+        }
+
         var state = ProjectedState(
             path: canonicalPath,
-            head: headData,
+            head: Data("projected:\(sessionID)".utf8),
             fileSize: tail.fileSize,
             totalRows: tail.totalRows,
             nextAfterSeq: tail.nextAfterCursor,
@@ -596,13 +755,38 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             readOffset: max(tail.fileSize, lastRowEnd),
             oldestByteOffset: orderedRows.first?.byteOff ?? 0
         )
-        let hydrated = await hydrateOpenGatedTailRows(orderedRows, in: state, client: client)
-        let lines = convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
+        let lines: [ChatLine]
+        if usesVerbatimRawHydration {
+            guard let rawLines = try await hydrateRawWindowRows(orderedRows, in: state, client: client) else {
+                throw ProjectedTranscriptClientError.unavailable
+            }
+            guard let headBytes = try await fetchProjectedHead(
+                at: canonicalPath,
+                fileSize: tail.fileSize,
+                orderedRows: orderedRows,
+                rawBySeq: rawLines,
+                client: client
+            ) else {
+                throw ProjectedTranscriptClientError.unavailable
+            }
+            try await verifyProjectedHeader(
+                headBytes,
+                at: canonicalPath,
+                fileSize: tail.fileSize,
+                client: client
+            )
+            state.head = headBytes
+            lines = convertVerbatimRows(orderedRows, into: &state, rawBySeq: rawLines)
+        } else {
+            let hydrated = try await hydrateOpenGatedTailRows(orderedRows, in: state, client: client)
+            lines = convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
+        }
         mode = .projected(state)
         return lines
     }
 
     private mutating func openSFTP(_ files: ChatHostFiles, resolvedPath filePath: String) async throws -> [ChatLine]? {
+        guard RemoteFilePath.isAcceptable(filePath) else { return nil }
         resolvedPath = filePath
         var follower = TranscriptFollower(path: filePath, limits: fallbackLimits, identity: fallbackIdentity)
         guard let lines = try await follower.open(files) else {
@@ -654,9 +838,71 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             case .failure(.notFound):
                 throw ChatSourceUnavailable(reason: .notFound(searchedAll: true))
             }
+        case .codex:
+            switch try await CodexTranscriptLocator(files: files).locate(
+                threadID: sessionID,
+                configRoot: transcriptRoot
+            ) {
+            case .success(let location):
+                guard let live = location.live else {
+                    throw ChatSourceUnavailable(reason: .notFound(searchedAll: true))
+                }
+                resolvedPath = live.path
+                return live.path
+            case .failure(.notFound):
+                throw ChatSourceUnavailable(reason: .notFound(searchedAll: true))
+            case .failure(.compressed):
+                throw ChatSourceUnavailable(reason: .compressed)
+            case .failure(.mismatched):
+                throw ChatSourceUnavailable(reason: .mismatched)
+            }
+        case .omp, .pi:
+            let reference = ConversationReference(program: program, sessionID: sessionID)
+            switch try await PiTranscriptLocator(files: files).locate(
+                reference: reference,
+                directories: directoriesProvider(),
+                sessionsRoot: transcriptRoot,
+                searchesEveryProject: true
+            ) {
+            case .success(let located):
+                resolvedPath = located
+                return located
+            case .failure(.notFound(let searchedAll)):
+                throw ChatSourceUnavailable(reason: .notFound(searchedAll: searchedAll))
+            case .failure(.notWritten):
+                throw ChatSourceUnavailable(reason: .awaitingFirstMessage(program))
+            case .failure(.mismatched):
+                throw ChatSourceUnavailable(reason: .mismatched)
+            case .failure(.unsupportedVersion(let version)):
+                let name = program == .omp ? "Oh My Pi" : "Pi"
+                throw ChatSourceUnavailable(
+                    reason: .unsupportedFormat(String(localized: "\(name) session version \(version)")))
+            }
         default:
             throw ChatSourceUnavailable(reason: .unsupportedSession)
         }
+    }
+
+    private static func isAcceptableTranscriptPath(_ path: String, for program: ChatProgram) -> Bool {
+        guard RemoteFilePath.isAcceptable(path) else { return false }
+        switch program {
+        case .omp, .pi, .codex:
+            return path.hasSuffix(".jsonl")
+        default:
+            return true
+        }
+    }
+
+    private static func checkedAdd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64? {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? nil : sum
+    }
+
+    private static func checkedRowNextOffset(_ row: ProjectedTranscriptRow) -> UInt64? {
+        guard let end = checkedAdd(row.byteOff, row.byteLen),
+              let next = checkedAdd(end, 1)
+        else { return nil }
+        return next
     }
 
     private static func shouldFallbackToSFTP(_ error: any Error) -> Bool {
@@ -665,7 +911,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             case .unavailable, .invalidURL, .invalidResponse, .decompressionFailed, .decodingFailed:
                 return true
             case .httpStatus(let code, _):
-                return code == 404 || code >= 500 || code == 408 || code == 429
+                return code == 403 || code == 404 || code >= 500 || code == 408 || code == 429
             case .blobTooLarge:
                 return false
             }
@@ -681,6 +927,269 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     ]
 
     private static let maxHydratedGatedRowBytes: UInt64 = 256 * 1_024
+    private static let maxHydratedRawRowBytes: UInt64 = 512 * 1_024
+    private static let maxBatchBlobBytes: UInt64 = 2 * 1_024 * 1_024
+    private static let maxBatchGapBytes: UInt64 = 64 * 1_024
+
+    /// Codex rollouts and Pi/OMP tree sessions require native payload fields
+    /// and `id`/`parentId` pointers that the generic helper compactor omits.
+    private var usesVerbatimRawHydration: Bool {
+        program == .codex || program == .omp || program == .pi
+    }
+
+    private struct HydratedRawLine: Sendable {
+        let data: Data
+        let fullLength: Int
+    }
+
+    /// Reads exact raw JSONL slices for `.codex` and `.omp`/`.pi` pages in as few
+    /// gzipped `/v1/blob` requests as possible (typically one per page). Oversized
+    /// rows (>512 KiB) read only their leading prefix (`prefixCap`) and emit a
+    /// truncated `ChatLine` matching `TranscriptFollower`, preserving native OMP
+    /// `id`/`parentId` tree pointers and Codex `payload`/`ordinal` fields.
+    /// Returns `nil` if any non-empty row fails to hydrate so the caller falls
+    /// back to SFTP cleanly instead of dropping records or breaking the tree.
+    private func hydrateRawWindowRows(
+        _ rows: [ProjectedTranscriptRow],
+        in state: ProjectedState,
+        client: ProjectedTranscriptClient
+    ) async throws -> [Int: HydratedRawLine]? {
+        let nonEmpty = rows.filter { $0.byteLen > 0 }.sorted { $0.byteOff < $1.byteOff }
+        guard !nonEmpty.isEmpty else { return [:] }
+
+        let normalRows = nonEmpty.filter { $0.byteLen <= Self.maxHydratedRawRowBytes }
+        let oversizedRows = nonEmpty.filter { $0.byteLen > Self.maxHydratedRawRowBytes }
+
+        struct Span {
+            var start: UInt64
+            var end: UInt64
+            var rows: [ProjectedTranscriptRow]
+        }
+
+        var spans: [Span] = []
+        for row in normalRows {
+            guard let rowEnd = Self.checkedAdd(row.byteOff, row.byteLen) else { return nil }
+            if var last = spans.last,
+               row.byteOff >= last.end,
+               row.byteOff - last.end <= Self.maxBatchGapBytes,
+               rowEnd >= last.start,
+               rowEnd - last.start <= Self.maxBatchBlobBytes
+            {
+                last.end = max(last.end, rowEnd)
+                last.rows.append(row)
+                spans[spans.count - 1] = last
+            } else {
+                spans.append(Span(start: row.byteOff, end: rowEnd, rows: [row]))
+            }
+        }
+
+        var hydrated: [Int: HydratedRawLine] = [:]
+        hydrated.reserveCapacity(nonEmpty.count)
+        for span in spans {
+            let length = span.end - span.start
+            guard length > 0, length <= Self.maxBatchBlobBytes else { return nil }
+            let data: Data
+            do {
+                data = try await client.blob(path: state.path, offset: span.start, length: length)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                return nil
+            }
+            for row in span.rows {
+                guard row.byteOff >= span.start, row.byteOff <= span.end else { return nil }
+                let relStart = Int(row.byteOff - span.start)
+                let relEnd = relStart + Int(row.byteLen)
+                guard relStart >= 0, relEnd <= data.count else { return nil }
+                let startIdx = data.index(data.startIndex, offsetBy: relStart)
+                let endIdx = data.index(data.startIndex, offsetBy: relEnd)
+                let trimmed = Self.trimTrailingNewlines(Data(data[startIdx..<endIdx]))
+                guard !trimmed.isEmpty else { return nil }
+                hydrated[row.seq] = HydratedRawLine(data: trimmed, fullLength: trimmed.count)
+            }
+        }
+
+        let prefixCap = UInt64(max(fallbackLimits.prefixCap, 4096))
+        for row in oversizedRows {
+            let prefixLen = min(row.byteLen, prefixCap)
+            guard Self.checkedAdd(row.byteOff, prefixLen) != nil else { return nil }
+            let prefixData: Data
+            do {
+                prefixData = try await client.blob(path: state.path, offset: row.byteOff, length: prefixLen)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                return nil
+            }
+            let trimmed = Self.trimTrailingNewlines(prefixData)
+            guard !trimmed.isEmpty else { return nil }
+            let fullLength = Int(min(row.byteLen, UInt64(Int.max)))
+            hydrated[row.seq] = HydratedRawLine(data: trimmed, fullLength: max(fullLength, trimmed.count))
+        }
+
+        guard hydrated.count == nonEmpty.count else { return nil }
+        return hydrated
+    }
+
+    private func convertVerbatimRows(
+        _ rows: [ProjectedTranscriptRow],
+        into state: inout ProjectedState,
+        rawBySeq: [Int: HydratedRawLine]
+    ) -> [ChatLine] {
+        var lines: [ChatLine] = []
+        lines.reserveCapacity(rows.count)
+        for row in rows {
+            state.rowsBySeq[row.seq] = row
+            state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
+            if let raw = rawBySeq[row.seq] {
+                lines.append(ChatLine(offset: row.byteOff, length: raw.fullLength, data: raw.data))
+            }
+        }
+        return lines
+    }
+
+    /// Reads the leading header bytes (`session_meta` for Codex; `title`/`session`
+    /// for Pi/OMP) so `head` carries real conversation identity for cache checks
+    /// and first-line dialect seeding without SFTP reads.
+    private func fetchProjectedHead(
+        at filePath: String,
+        fileSize: UInt64,
+        orderedRows: [ProjectedTranscriptRow],
+        rawBySeq: [Int: HydratedRawLine],
+        client: ProjectedTranscriptClient
+    ) async throws -> Data? {
+        if let first = orderedRows.first, first.seq == 0, first.byteOff == 0,
+           let line0 = rawBySeq[0], !line0.data.isEmpty,
+           line0.fullLength == line0.data.count
+        {
+            var head = line0.data
+            head.append(0x0A)
+            if program == .omp || program == .pi {
+                let isTitle = (try? JSONDecoder().decode(JSONValue.self, from: line0.data))?["type"]?.stringValue == "title"
+                if isTitle {
+                    if orderedRows.count > 1,
+                       orderedRows[1].seq == 1,
+                       let line1 = rawBySeq[1], !line1.data.isEmpty,
+                       line1.fullLength == line1.data.count
+                    {
+                        head.append(line1.data)
+                        head.append(0x0A)
+                        return head
+                    }
+                    // Title line without complete line 1 in tail window; read full head prefix below.
+                } else {
+                    return head
+                }
+            } else {
+                return head
+            }
+        }
+        guard fileSize > 0 else { return nil }
+        let readLen = min(fileSize, UInt64(64 << 10))
+        let headBytes: Data
+        do {
+            headBytes = try await client.blob(path: filePath, offset: 0, length: readLen)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return nil
+        }
+        guard !headBytes.isEmpty else { return nil }
+        return headBytes
+    }
+
+    /// Verifies the real transcript header read from the Host Helper so projected
+    /// opens enforce the same version and session-identity invariants as
+    /// `PiTranscriptLocator` and `CodexTranscriptLocator`.
+    private func verifyProjectedHeader(
+        _ headBytes: Data,
+        at filePath: String,
+        fileSize: UInt64,
+        client: ProjectedTranscriptClient
+    ) async throws {
+        switch program {
+        case .omp, .pi:
+            let isPathReference = explicitPath != nil || sessionID.hasPrefix("/")
+            let expectedID = isPathReference ? nil : ConversationReference.canonicalUUID(sessionID)
+            if !isPathReference, expectedID == nil {
+                throw ChatSourceUnavailable(reason: .mismatched)
+            }
+            for line in JSONLLineFramer.lines(in: headBytes).prefix(2) {
+                guard let record = try? JSONDecoder().decode(JSONValue.self, from: line.data) else {
+                    throw ChatSourceUnavailable(reason: .mismatched)
+                }
+                if record["type"]?.stringValue == "title" { continue }
+                guard record["type"]?.stringValue == "session",
+                      let id = record["id"]?.stringValue.flatMap(ConversationReference.canonicalUUID),
+                      expectedID == nil || expectedID == id
+                else {
+                    throw ChatSourceUnavailable(reason: .mismatched)
+                }
+                guard case .number(let number)? = record["version"], number == 2 || number == 3 else {
+                    let version: Int
+                    if case .number(let number)? = record["version"], number.isFinite, (0...1_000).contains(number) {
+                        version = Int(number)
+                    } else {
+                        version = 1
+                    }
+                    let name = program == .omp ? "Oh My Pi" : "Pi"
+                    throw ChatSourceUnavailable(
+                        reason: .unsupportedFormat(String(localized: "\(name) session version \(version)")))
+                }
+                return
+            }
+            throw ChatSourceUnavailable(reason: .mismatched)
+
+        case .codex:
+            let expectedThreadID = sessionID.lowercased()
+            if let firstLine = JSONLLineFramer.lines(in: headBytes).first {
+                guard let decoded = try? JSONDecoder().decode(CodexFirstLine.self, from: firstLine.data),
+                      decoded.threadID?.lowercased() == expectedThreadID
+                else {
+                    throw ChatSourceUnavailable(reason: .mismatched)
+                }
+                return
+            }
+            if fileSize > UInt64(headBytes.count) {
+                let expandedLen = min(fileSize, UInt64(1 << 20))
+                let expanded: Data
+                do {
+                    expanded = try await client.blob(path: filePath, offset: 0, length: expandedLen)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    throw ProjectedTranscriptClientError.unavailable
+                }
+                if let firstLine = JSONLLineFramer.lines(in: expanded).first {
+                    guard let decoded = try? JSONDecoder().decode(CodexFirstLine.self, from: firstLine.data),
+                          decoded.threadID?.lowercased() == expectedThreadID
+                    else {
+                        throw ChatSourceUnavailable(reason: .mismatched)
+                    }
+                    return
+                }
+            } else if let decoded = try? JSONDecoder().decode(CodexFirstLine.self, from: headBytes) {
+                guard decoded.threadID?.lowercased() == expectedThreadID else {
+                    throw ChatSourceUnavailable(reason: .mismatched)
+                }
+                return
+            }
+            // Mirror CodexTranscriptLocator: accept a >1 MiB line 1 only when the rollout filename matches.
+            let fileName = (filePath as NSString).lastPathComponent
+            guard let rollout = CodexRolloutFileName(fileName: fileName),
+                  rollout.threadID.lowercased() == expectedThreadID
+            else {
+                throw ChatSourceUnavailable(reason: .mismatched)
+            }
+
+        default:
+            break
+        }
+    }
 
     /// Hydrates open trailing user-gated tool-call rows directly from the raw
     /// transcript via `/v1/blob` so Blocked/Question cards receive verbatim
@@ -690,7 +1199,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         _ rows: [ProjectedTranscriptRow],
         in state: ProjectedState,
         client: ProjectedTranscriptClient
-    ) async -> [Int: Data] {
+    ) async throws -> [Int: Data] {
         guard !rows.isEmpty else { return [:] }
         var candidates: [ProjectedTranscriptRow] = []
         var subsequentResults = 0
@@ -739,7 +1248,13 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         guard !candidates.isEmpty else { return [:] }
         var hydrated: [Int: Data] = [:]
         for row in candidates.prefix(2) {
-            guard let blob = try? await client.blob(path: state.path, offset: row.byteOff, length: row.byteLen) else {
+            let blob: Data
+            do {
+                blob = try await client.blob(path: state.path, offset: row.byteOff, length: row.byteLen)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
                 continue
             }
             let trimmed = Self.trimTrailingNewlines(blob)
@@ -1065,5 +1580,46 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         message["content"] = content
         obj["message"] = message
         return (try? JSONSerialization.data(withJSONObject: obj)) ?? rawData
+    }
+}
+
+/// Remembers specific `(client, path)` pairs whose projected endpoint failed
+/// (e.g. HTTP 403/404 on `/v1/page` or unavailable `/v1/blob` hydration) so a
+/// `.rewritten` reopen switches that path directly to SFTP instead of looping
+/// on `/v1/tail`, while keeping the same `ProjectedTranscriptClient` active
+/// for every other session on the Host.
+private enum ProjectedSFTPFallbackPaths {
+    private struct Key: Hashable, Sendable {
+        let clientID: ObjectIdentifier
+        let path: String
+    }
+
+    private static let ttl: Duration = .seconds(300)
+    private static let maxEntries = 128
+    private static let storage = OSAllocatedUnfairLock<[Key: ContinuousClock.Instant]>(initialState: [:])
+
+    static func mark(client: ProjectedTranscriptClient, path: String) {
+        let key = Key(clientID: ObjectIdentifier(client), path: path)
+        let now = ContinuousClock.now
+        storage.withLock { map in
+            map = map.filter { now.duration(to: $0.value) > -ttl }
+            if map.count >= maxEntries, let oldest = map.min(by: { $0.value < $1.value })?.key {
+                map.removeValue(forKey: oldest)
+            }
+            map[key] = now
+        }
+    }
+
+    static func isMarked(client: ProjectedTranscriptClient, path: String) -> Bool {
+        let key = Key(clientID: ObjectIdentifier(client), path: path)
+        let now = ContinuousClock.now
+        return storage.withLock { map in
+            guard let stamped = map[key] else { return false }
+            if stamped.duration(to: now) >= ttl {
+                map.removeValue(forKey: key)
+                return false
+            }
+            return true
+        }
     }
 }

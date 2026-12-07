@@ -396,7 +396,7 @@ struct ChatMemoryRetentionTests {
         #expect(legacyText.utf8.count == CodexRecordDecoder.reasoningContentCap)
     }
 
-    @Test func markdownRenderCacheBoundsEntriesAndClearsOnMemoryWarningAndDisappear() async throws {
+    @Test func markdownRenderCacheSurvivesHiddenChatCleanupAndClearsOnMemoryWarning() {
         let bounded = ChatMarkdownRenderCache(maximumEntries: 3, observesMemoryWarning: false)
         let font = Font.body
         let codeFont = Font.footnote.monospaced()
@@ -436,6 +436,22 @@ struct ChatMemoryRetentionTests {
 
         let controller = ChatTimelineController(actions: ChatTimelineActions())
         controller.viewDidDisappear(false)
+        #expect(ChatMarkdownRenderCache.shared.count == 1)
+
+        let hostID = UUID()
+        let agent = Agent(
+            terminalID: "terminal", kind: "grok", title: "Task", status: .idle,
+            workspaceID: "work", tabID: "tab", paneID: "pane", cwd: "/work", revision: 1)
+        let hidden = AgentChatStore(
+            agentID: .init(hostID: hostID, paneID: agent.paneID), agent: agent, program: .grok,
+            source: AgentChatSource(
+                hostID: hostID, socketLocation: .defaultSession, files: VirtualHostFiles().hostFiles(),
+                agentInfo: { agent }, cache: VolatileChatTranscriptCache(), adapter: .grok))
+        hidden.shedInactiveMemory()
+        hidden.end()
+        #expect(ChatMarkdownRenderCache.shared.count == 1)
+
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         #expect(ChatMarkdownRenderCache.shared.count == 0)
     }
 

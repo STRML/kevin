@@ -1,4 +1,5 @@
 import Foundation
+import HeelerSSH
 import Synchronization
 import Testing
 
@@ -679,6 +680,803 @@ struct ProjectedTranscriptClientTests {
         let r3 = try await pool.exchange(req, socketPath: "/tmp/t.sock", over: host)
         #expect(r3 == ok3)
         #expect(host.openCount == 2)
+    }
+
+    @Test func codexProjectedSourceHydratesRolloutLinesWithZeroSFTPReads() async throws {
+        let threadID = "0194b1d2-9c2a-7b30-9f4e-123456789abc"
+        let rolloutPath = "/tmp/dev/.codex/sessions/2026/12/06/rollout-2026-12-06T01-00-00-\(threadID).jsonl"
+        let line0 = #"{"timestamp":"2026-12-06T01:00:00Z","type":"session_meta","payload":{"id":"\#(threadID)","cwd":"/tmp/dev/proj"}}"#
+        let line1 = #"{"timestamp":"2026-12-06T01:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Explain the build"}}"#
+        let line2 = #"{"timestamp":"2026-12-06T01:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"The build uses XcodeGen."}}"#
+        let rawText = "\(line0)\n\(line1)\n\(line2)\n"
+        let rawData = Data(rawText.utf8)
+
+        let off0 = 0
+        let len0 = line0.utf8.count
+        let off1 = off0 + len0 + 1
+        let len1 = line1.utf8.count
+        let off2 = off1 + len1 + 1
+        let len2 = line2.utf8.count
+
+        let files = VirtualHostFiles()
+        let blobCount = Mutex(0)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":77}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(rolloutPath)",
+                      "fileSize": \(rawData.count),
+                      "totalRows": 3,
+                      "nextSeq": 3,
+                      "rows": [
+                        {"seq": 0, "byteOff": \(off0), "byteLen": \(len0), "type": "session_meta", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(off1), "byteLen": \(len1), "type": "event_msg", "role": "system", "ts": "2026-12-06T01:00:01Z", "text": ""},
+                        {"seq": 2, "byteOff": \(off2), "byteLen": \(len2), "type": "event_msg", "role": "system", "ts": "2026-12-06T01:00:02Z", "text": ""}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    blobCount.withLock { $0 += 1 }
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
+                    let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
+                    let end = min(rawData.count, offset + length)
+                    let slice = offset < end ? Data(rawData[offset..<end]) : Data()
+                    return .init(statusCode: 200, body: slice)
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .codex,
+            sessionID: threadID,
+            cachedPathHint: rolloutPath,
+            client: client
+        )
+        let lines = try #require(try await source.open(files.hostFiles()))
+        #expect(source.isUsingProjectedIndex)
+        #expect(blobCount.withLock { $0 } == 1)
+        #expect(await files.reads.isEmpty)
+        #expect(await files.statuses.isEmpty)
+
+        var reducer = CodexRolloutReducer(rolloutID: threadID)
+        reducer.append(lines)
+        let transcript = reducer.transcript(ChatProjectionContext(activity: .idle))
+        #expect(transcript.entries.count == 2)
+        if case .user(let user) = transcript.entries[0].content {
+            #expect(user.text == "Explain the build")
+        } else {
+            Issue.record("Expected user entry")
+        }
+        if case .assistant(let assistant) = transcript.entries[1].content {
+            #expect(assistant.text == "The build uses XcodeGen.")
+        } else {
+            Issue.record("Expected assistant entry")
+        }
+    }
+
+    @Test func ompProjectedSourceHydratesTreeLinesAndFallsBackToSFTPOn403() async throws {
+        let sessionID = "11111111-2222-3333-4444-555555555555"
+        let sessionPath = "/tmp/dev/.omp/agent/sessions/--tmp-dev-proj--/2026-12-06_\(sessionID).jsonl"
+        let line0 = #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-12-06T01:00:00Z","cwd":"/tmp/dev/proj"}"#
+        let line1 = #"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-06T01:00:01Z","message":{"role":"user","content":[{"type":"text","text":"Check omp"}]}}"#
+        let line2 = #"{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-12-06T01:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"OMP looks good."}],"stopReason":"stop"}}"#
+        let rawText = "\(line0)\n\(line1)\n\(line2)\n"
+        let rawData = Data(rawText.utf8)
+
+        let off0 = 0
+        let len0 = line0.utf8.count
+        let off1 = off0 + len0 + 1
+        let len1 = line1.utf8.count
+        let off2 = off1 + len1 + 1
+        let len2 = line2.utf8.count
+
+        // 1. Projected path with helper supporting .omp
+        let filesProjected = VirtualHostFiles()
+        let projectedClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":88}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(sessionPath)",
+                      "fileSize": \(rawData.count),
+                      "totalRows": 3,
+                      "nextSeq": 3,
+                      "rows": [
+                        {"seq": 0, "byteOff": \(off0), "byteLen": \(len0), "type": "session", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(off1), "byteLen": \(len1), "type": "message", "role": "user", "ts": "2026-12-06T01:00:01Z", "text": "Check omp"},
+                        {"seq": 2, "byteOff": \(off2), "byteLen": \(len2), "type": "message", "role": "assistant", "ts": "2026-12-06T01:00:02Z", "text": "OMP looks good."}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
+                    let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
+                    let end = min(rawData.count, offset + length)
+                    return .init(statusCode: 200, body: offset < end ? Data(rawData[offset..<end]) : Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var projectedSource = ProjectedTranscriptSource(
+            program: .omp,
+            sessionID: sessionPath,
+            explicitPath: sessionPath,
+            client: projectedClient
+        )
+        let projectedLines = try #require(try await projectedSource.open(filesProjected.hostFiles()))
+        #expect(projectedSource.isUsingProjectedIndex)
+        #expect(PiTranscriptLocator.sessionID(inHead: projectedSource.head ?? Data()) == sessionID)
+        #expect(await filesProjected.reads.isEmpty)
+
+        var reducer = PiTranscriptReducer(program: .omp)
+        reducer.append(projectedLines)
+        let transcript = reducer.transcript(ChatProjectionContext(activity: .idle))
+        #expect(transcript.entries.count == 2)
+        if case .user(let user) = transcript.entries[0].content {
+            #expect(user.text == "Check omp")
+        } else {
+            Issue.record("Expected user entry")
+        }
+        if case .assistant(let assistant) = transcript.entries[1].content {
+            #expect(assistant.text == "OMP looks good.")
+        } else {
+            Issue.record("Expected assistant entry")
+        }
+
+        // 2. Older helper returning HTTP 403 for ~/.omp gracefully falls back to SFTP
+        let filesFallback = VirtualHostFiles()
+        await filesFallback.write(rawText, at: sessionPath)
+        let legacyHelperClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                if req.path == "/v1/health" {
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":89}"#.utf8))
+                }
+                return .init(
+                    statusCode: 403,
+                    body: Data(#"{"error":"path is outside allowed transcript roots"}"#.utf8)
+                )
+            }
+        )
+
+        var fallbackSource = ProjectedTranscriptSource(
+            program: .omp,
+            sessionID: sessionPath,
+            explicitPath: sessionPath,
+            client: legacyHelperClient
+        )
+        let fallbackLines = try #require(try await fallbackSource.open(filesFallback.hostFiles()))
+        #expect(!fallbackSource.isUsingProjectedIndex)
+        #expect(!(await filesFallback.reads.isEmpty))
+
+        var fallbackReducer = PiTranscriptReducer(program: .omp)
+        fallbackReducer.append(fallbackLines)
+        let fallbackTranscript = fallbackReducer.transcript(ChatProjectionContext(activity: .idle))
+        #expect(fallbackTranscript.entries.count == 2)
+    }
+
+    @Test func ompOversizedRowPreservesNativeTreeAncestryViaTruncatedPrefix() async throws {
+        let sessionID = "33333333-4444-5555-6666-777777777777"
+        let sessionPath = "/tmp/dev/.omp/agent/sessions/--tmp-dev-proj--/2026-12-06_\(sessionID).jsonl"
+        let line0 = #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-12-06T01:00:00Z","cwd":"/tmp/dev/proj"}"#
+        let line1 = #"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-06T01:00:01Z","message":{"role":"user","content":[{"type":"text","text":"First turn question"}]}}"#
+        let hugeBlob = String(repeating: "A", count: 600_000)
+        let line2 = #"{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-12-06T01:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"\#(hugeBlob)"}],"stopReason":"stop"}}"#
+        let line3 = #"{"type":"message","id":"m3","parentId":"m2","timestamp":"2026-12-06T01:00:03Z","message":{"role":"user","content":[{"type":"text","text":"Follow-up after huge turn"}]}}"#
+        let rawData = Data("\(line0)\n\(line1)\n\(line2)\n\(line3)\n".utf8)
+
+        let off0 = 0
+        let len0 = line0.utf8.count
+        let off1 = off0 + len0 + 1
+        let len1 = line1.utf8.count
+        let off2 = off1 + len1 + 1
+        let len2 = line2.utf8.count
+        let off3 = off2 + len2 + 1
+        let len3 = line3.utf8.count
+
+        let maxBlobRequested = Mutex(0)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":90}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(sessionPath)",
+                      "fileSize": \(rawData.count),
+                      "totalRows": 4,
+                      "nextSeq": 4,
+                      "rows": [
+                        {"seq": 0, "byteOff": \(off0), "byteLen": \(len0), "type": "session", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(off1), "byteLen": \(len1), "type": "message", "role": "user", "ts": "2026-12-06T01:00:01Z", "text": "First turn question"},
+                        {"seq": 2, "byteOff": \(off2), "byteLen": \(len2), "type": "message", "role": "assistant", "ts": "2026-12-06T01:00:02Z", "text": ""},
+                        {"seq": 3, "byteOff": \(off3), "byteLen": \(len3), "type": "message", "role": "user", "ts": "2026-12-06T01:00:03Z", "text": "Follow-up after huge turn"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
+                    let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
+                    maxBlobRequested.withLock { $0 = max($0, length) }
+                    let end = min(rawData.count, offset + length)
+                    return .init(statusCode: 200, body: offset < end ? Data(rawData[offset..<end]) : Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .omp, sessionID: sessionPath, explicitPath: sessionPath, client: client)
+        let lines = try #require(try await source.open(VirtualHostFiles().hostFiles()))
+        #expect(source.isUsingProjectedIndex)
+        // Never downloaded the full 600 KB oversized line.
+        #expect(maxBlobRequested.withLock { $0 } < 64_000)
+        #expect(lines[2].isTruncated)
+
+        var reducer = PiTranscriptReducer(program: .omp)
+        reducer.append(lines)
+        let transcript = reducer.transcript(ChatProjectionContext(activity: .idle))
+        let userTexts = transcript.entries.compactMap { entry -> String? in
+            if case .user(let user) = entry.content { return user.text }
+            return nil
+        }
+        // Native m2 id/parentId was preserved from prefix so m1 before the huge turn is intact.
+        #expect(userTexts == ["First turn question", "Follow-up after huge turn"])
+    }
+
+    @Test func codexAndOmpFallBackToSFTPWhenBlobHydrationFails() async throws {
+        let codexID = "0194b1d2-9c2a-7b30-9f4e-abcdefabcdef"
+        let codexPath = "/tmp/dev/.codex/archived_sessions/rollout-2026-12-06T01-00-00-\(codexID).jsonl"
+        let line0 = #"{"timestamp":"2026-12-06T01:00:00Z","type":"session_meta","payload":{"id":"\#(codexID)","cwd":"/tmp/dev/proj"}}"#
+        let line1 = #"{"timestamp":"2026-12-06T01:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Real Codex prompt"}}"#
+        let line2 = #"{"timestamp":"2026-12-06T01:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"Real Codex reply"}}"#
+        let rawCodex = "\(line0)\n\(line1)\n\(line2)\n"
+
+        let files = VirtualHostFiles()
+        await files.write(rawCodex, at: codexPath)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":91}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(codexPath)",
+                      "fileSize": \(rawCodex.utf8.count),
+                      "totalRows": 3,
+                      "nextSeq": 3,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": \(line0.utf8.count), "type": "session_meta", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(line0.utf8.count + 1), "byteLen": \(line1.utf8.count), "type": "event_msg", "role": "system", "ts": "2026-12-06T01:00:01Z", "text": ""},
+                        {"seq": 2, "byteOff": \(line0.utf8.count + line1.utf8.count + 2), "byteLen": \(line2.utf8.count), "type": "event_msg", "role": "system", "ts": "2026-12-06T01:00:02Z", "text": ""}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    // Blob endpoint unavailable: must fall back to SFTP via CodexTranscriptLocator.
+                    return .init(statusCode: 500, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .codex,
+            sessionID: codexID,
+            transcriptRoot: "/tmp/dev/.codex",
+            cachedPathHint: codexPath,
+            client: client
+        )
+        let lines = try #require(try await source.open(files.hostFiles()))
+        #expect(!source.isUsingProjectedIndex)
+        var reducer = CodexRolloutReducer(rolloutID: codexID)
+        reducer.append(lines)
+        let transcript = reducer.transcript(ChatProjectionContext(activity: .idle))
+        #expect(transcript.entries.count == 2)
+        if case .user(let user) = transcript.entries[0].content {
+            #expect(user.text == "Real Codex prompt")
+        } else {
+            Issue.record("Expected real Codex user message from SFTP fallback")
+        }
+    }
+
+    @Test func loadOlder404SwitchesPathToSFTPWithoutDisablingClientForOtherSessions() async throws {
+        let pathA = "/tmp/dev/.claude/projects/demo/session-a.jsonl"
+        let pathB = "/tmp/dev/.claude/projects/demo/session-b.jsonl"
+        let rawA = """
+        {"uuid":"u1","parentUuid":null,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Older msg"}]}}
+        {"uuid":"u2","parentUuid":"u1","type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Latest msg"}]}}
+        """ + "\n"
+
+        let files = VirtualHostFiles()
+        await files.write(rawA, at: pathA)
+        let tailCallsA = Mutex(0)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                let pathParam = req.queryItems.first(where: { $0.name == "path" })?.value ?? ""
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":92}"#.utf8))
+                case "/v1/tail":
+                    if pathParam == pathA {
+                        tailCallsA.withLock { $0 += 1 }
+                        let json = """
+                        {
+                          "path": "\(pathA)",
+                          "fileSize": \(rawA.utf8.count),
+                          "totalRows": 5,
+                          "nextSeq": 5,
+                          "rows": [
+                            {"seq": 4, "byteOff": 120, "byteLen": 100, "type": "assistant", "role": "assistant", "ts": "2026-12-06T01:00:02Z", "text": "Latest msg"}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
+                    let json = """
+                    {
+                      "path": "\(pathB)",
+                      "fileSize": 100,
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 80, "type": "user", "role": "user", "ts": "2026-12-06T01:00:00Z", "text": "Session B"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/page":
+                    return .init(statusCode: 404, body: Data(#"{"error":"page missing"}"#.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var sourceA = ProjectedTranscriptSource(
+            program: .claude, sessionID: "session-a", explicitPath: pathA, client: client)
+        _ = try #require(try await sourceA.open(files.hostFiles()))
+        #expect(sourceA.isUsingProjectedIndex)
+        #expect(tailCallsA.withLock { $0 } == 1)
+
+        let page = try await sourceA.loadOlder(files.hostFiles(), length: nil, limit: nil)
+        #expect(page == .rewritten)
+        // Client stays available for other sessions on the same Host.
+        #expect(await client.isAvailable())
+
+        var sourceB = ProjectedTranscriptSource(
+            program: .claude, sessionID: "session-b", explicitPath: pathB, client: client)
+        _ = try #require(try await sourceB.open(VirtualHostFiles().hostFiles()))
+        #expect(sourceB.isUsingProjectedIndex)
+
+        // Reopening path A (as ChatConversationEngine does after .rewritten) switches directly to SFTP without calling /v1/tail again.
+        var reopenedA = ProjectedTranscriptSource(
+            program: .claude, sessionID: "session-a", explicitPath: pathA, client: client)
+        _ = try #require(try await reopenedA.open(files.hostFiles()))
+        #expect(!reopenedA.isUsingProjectedIndex)
+        #expect(tailCallsA.withLock { $0 } == 1)
+    }
+
+    @Test func markedCachedPathThatMovedRelocatesAfresh() async throws {
+        let sessionID = "44444444-5555-6666-7777-888888888888"
+        let stalePath = "/tmp/dev/.claude/projects/-tmp-old/\(sessionID).jsonl"
+        let movedPath = "/tmp/dev/.claude/projects/-tmp-new/\(sessionID).jsonl"
+        let movedContent = """
+        {"uuid":"u1","parentUuid":null,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Moved session"}]}}
+        """ + "\n"
+
+        let files = VirtualHostFiles()
+        await files.write(movedContent, at: movedPath)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                let pathParam = req.queryItems.first(where: { $0.name == "path" })?.value ?? ""
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":93}"#.utf8))
+                case "/v1/tail":
+                    if pathParam == stalePath {
+                        return .init(statusCode: 403, body: Data(#"{"error":"forbidden"}"#.utf8))
+                    }
+                    let json = """
+                    {
+                      "path": "\(movedPath)",
+                      "fileSize": \(movedContent.utf8.count),
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": \(movedContent.utf8.count - 1), "type": "user", "role": "user", "ts": "2026-12-06T01:00:00Z", "text": "Moved session"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        // First open marks stalePath on 403; since stalePath is missing on SFTP too,
+        // non-explicit cachedPathHint locates movedPath afresh and opens in projected mode.
+        var source1 = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: sessionID,
+            directories: ["/tmp/new"],
+            transcriptRoot: "/tmp/dev/.claude",
+            cachedPathHint: stalePath,
+            client: client
+        )
+        let lines1 = try #require(try await source1.open(files.hostFiles()))
+        #expect(source1.path == movedPath)
+        #expect(source1.isUsingProjectedIndex)
+        #expect(lines1.count == 1)
+
+        // Second open with the now-marked stalePath still relocates to movedPath instead of returning nil.
+        var source2 = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: sessionID,
+            directories: ["/tmp/new"],
+            transcriptRoot: "/tmp/dev/.claude",
+            cachedPathHint: stalePath,
+            client: client
+        )
+        let lines2 = try #require(try await source2.open(files.hostFiles()))
+        #expect(source2.path == movedPath)
+        #expect(source2.isUsingProjectedIndex)
+        #expect(lines2.count == 1)
+    }
+
+    @Test func cancelledBlobHydrationPropagatesWithoutMarkingSFTPFallback() async throws {
+        let sessionID = "55555555-6666-7777-8888-999999999999"
+        let sessionPath = "/tmp/dev/.omp/agent/sessions/--tmp-dev-proj--/2026-12-06_\(sessionID).jsonl"
+        let line0 = #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-12-06T01:00:00Z","cwd":"/tmp/dev/proj"}"#
+        let line1 = #"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-06T01:00:01Z","message":{"role":"user","content":[{"type":"text","text":"Cancel safe"}]}}"#
+        let rawData = Data("\(line0)\n\(line1)\n".utf8)
+
+        struct BlobGateState {
+            var started = false
+            var startWaiter: CheckedContinuation<Void, Never>?
+            var releaseWaiter: CheckedContinuation<Void, Never>?
+        }
+        let blobGate = Mutex(BlobGateState())
+        let shouldBlockFirstBlob = Mutex(true)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":94}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(sessionPath)",
+                      "fileSize": \(rawData.count),
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": \(line0.utf8.count), "type": "session", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(line0.utf8.count + 1), "byteLen": \(line1.utf8.count), "type": "message", "role": "user", "ts": "2026-12-06T01:00:01Z", "text": "Cancel safe"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    if shouldBlockFirstBlob.withLock({ let was = $0; $0 = false; return was }) {
+                        // Simulate production SSH cancellation: Task is cancelled while waiting on
+                        // the channel, and the bridge throws a non-CancellationError (like SSHError.cancelled),
+                        // which ProjectedTranscriptClient maps to .unavailable.
+                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                            let startWaiter = blobGate.withLock { state -> CheckedContinuation<Void, Never>? in
+                                state.started = true
+                                state.releaseWaiter = cont
+                                let waiter = state.startWaiter
+                                state.startWaiter = nil
+                                return waiter
+                            }
+                            startWaiter?.resume()
+                        }
+                        throw SSHError.cancelled
+                    }
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
+                    let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
+                    let end = min(rawData.count, offset + length)
+                    return .init(statusCode: 200, body: offset < end ? Data(rawData[offset..<end]) : Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        let files = VirtualHostFiles().hostFiles()
+        let openTask = Task<[ChatLine]?, any Error> {
+            var source1 = ProjectedTranscriptSource(
+                program: .omp, sessionID: sessionPath, explicitPath: sessionPath, client: client)
+            return try await source1.open(files)
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let resumeImmediately = blobGate.withLock { state -> Bool in
+                if state.started { return true }
+                state.startWaiter = cont
+                return false
+            }
+            if resumeImmediately { cont.resume() }
+        }
+        openTask.cancel()
+        let releaseWaiter = blobGate.withLock { state -> CheckedContinuation<Void, Never>? in
+            let waiter = state.releaseWaiter
+            state.releaseWaiter = nil
+            return waiter
+        }
+        releaseWaiter?.resume()
+
+        do {
+            _ = try await openTask.value
+            Issue.record("Expected CancellationError when Task is cancelled during non-CancellationError bridge error")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        // Next open on the same (client, path) stays on the projected index rather than falling back to SFTP.
+        var source2 = ProjectedTranscriptSource(
+            program: .omp, sessionID: sessionPath, explicitPath: sessionPath, client: client)
+        let lines = try #require(try await source2.open(VirtualHostFiles().hostFiles()))
+        #expect(source2.isUsingProjectedIndex)
+        #expect(lines.count == 2)
+    }
+
+    @Test func projectedSourceRejectsUntrustedPathsExternal403OverflowAndBadHeaders() async throws {
+        // 1. Untrusted explicitPath (/etc/passwd or traversal) never hits /v1/tail or SFTP.
+        let files = VirtualHostFiles()
+        await files.write("root:x:0:0\n", at: "/etc/passwd")
+        let tailCalled = Mutex(false)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":95}"#.utf8))
+                default:
+                    tailCalled.withLock { $0 = true }
+                    return .init(statusCode: 403, body: Data(#"{"error":"forbidden"}"#.utf8))
+                }
+            }
+        )
+        var untrustedSource = ProjectedTranscriptSource(
+            program: .omp, sessionID: "/etc/passwd", explicitPath: "/etc/passwd", client: client)
+        do {
+            _ = try await untrustedSource.open(files.hostFiles())
+            Issue.record("Expected untrusted non-jsonl explicitPath to fail locator check")
+        } catch let error as ChatSourceUnavailable {
+            #expect(error.reason == .mismatched)
+        }
+        #expect(tailCalled.withLock { $0 } == false)
+        #expect(await files.reads.isEmpty)
+
+        // 2. line(at:files:) rejects traversal paths and never fails open to SFTP on 403 for external reference.path.
+        let primaryPath = "/tmp/dev/.claude/projects/demo/main.jsonl"
+        let externalPath = "/tmp/dev/outside/secret.txt"
+        let filesExt = VirtualHostFiles()
+        await filesExt.write("SECRET_VALUE", at: externalPath)
+        let extClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":96}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(primaryPath)",
+                      "fileSize": 100,
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 80, "type": "user", "role": "user", "ts": "2026-12-06T01:00:00Z", "text": "hi"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    return .init(statusCode: 403, body: Data(#"{"error":"outside root"}"#.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+        var primarySource = ProjectedTranscriptSource(
+            program: .claude, sessionID: "main", explicitPath: primaryPath, client: extClient)
+        _ = try #require(try await primarySource.open(filesExt.hostFiles()))
+        let traversalRef = ChatOutputReference(path: "/tmp/dev/../secret.txt", offset: 0, length: 12)
+        #expect(try await primarySource.line(at: traversalRef, files: filesExt.hostFiles()) == nil)
+        let external403Ref = ChatOutputReference(path: externalPath, offset: 0, length: 12)
+        #expect(try await primarySource.line(at: external403Ref, files: filesExt.hostFiles()) == nil)
+        #expect(await filesExt.reads.isEmpty)
+
+        // 3. Unwritten OMP file (fileSize == 0) surfaces .awaitingFirstMessage instead of fake v3 header.
+        let emptyPath = "/tmp/dev/.omp/agent/sessions/--tmp-dev--/empty.jsonl"
+        let emptyClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":97}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {"path": "\(emptyPath)", "fileSize": 0, "totalRows": 0, "nextSeq": 0, "rows": []}
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+        var emptySource = ProjectedTranscriptSource(
+            program: .omp, sessionID: emptyPath, explicitPath: emptyPath, client: emptyClient)
+        do {
+            _ = try await emptySource.open(VirtualHostFiles().hostFiles())
+            Issue.record("Expected awaitingFirstMessage for zero-byte OMP session")
+        } catch let error as ChatSourceUnavailable {
+            #expect(error.reason == .awaitingFirstMessage(.omp))
+        }
+
+        // 4. OMP v1 header is rejected in openProjected without synthesizing v3.
+        let v1SessionID = "66666666-7777-8888-9999-000000000000"
+        let v1Path = "/tmp/dev/.omp/agent/sessions/--tmp-dev--/2026-12-06_\(v1SessionID).jsonl"
+        let v1Header = #"{"type":"session","version":1,"id":"\#(v1SessionID)"}"#
+        let v1Data = Data("\(v1Header)\n".utf8)
+        let v1Client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":98}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(v1Path)",
+                      "fileSize": \(v1Data.count),
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": \(v1Header.utf8.count), "type": "session", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    return .init(statusCode: 200, body: v1Data)
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+        var v1Source = ProjectedTranscriptSource(
+            program: .omp, sessionID: v1Path, explicitPath: v1Path, client: v1Client)
+        do {
+            _ = try await v1Source.open(VirtualHostFiles().hostFiles())
+            Issue.record("Expected unsupportedFormat for OMP v1 header")
+        } catch let error as ChatSourceUnavailable {
+            if case .unsupportedFormat = error.reason {
+                // Expected
+            } else {
+                Issue.record("Unexpected reason: \(error.reason)")
+            }
+        }
+
+        // 5. Wire UInt64.max offset+length fails safely without arithmetic overflow crash.
+        let overflowPath = "/tmp/dev/.claude/projects/demo/overflow.jsonl"
+        let filesOverflow = VirtualHostFiles()
+        await filesOverflow.write(
+            #"{"uuid":"u1","parentUuid":null,"type":"user","message":{"role":"user","content":[{"type":"text","text":"safe"}]}}"# + "\n",
+            at: overflowPath
+        )
+        let overflowClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":99}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(overflowPath)",
+                      "fileSize": 100,
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 18446744073709551615, "byteLen": 10, "type": "user", "role": "user", "ts": "2026-12-06T01:00:00Z", "text": "boom"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+        var overflowSource = ProjectedTranscriptSource(
+            program: .claude, sessionID: "overflow", explicitPath: overflowPath, client: overflowClient)
+        let recovered = try #require(try await overflowSource.open(filesOverflow.hostFiles()))
+        #expect(!overflowSource.isUsingProjectedIndex)
+        #expect(recovered.count == 1)
+    }
+
+    @Test func codexOversizedSessionMetaHeaderValidatesViaExpandedRead() async throws {
+        let threadID = "0194b1d2-9c2a-7b30-9f4e-5566778899aa"
+        let rolloutPath = "/tmp/dev/.codex/sessions/2026/12/06/rollout-2026-12-06T01-00-00-\(threadID).jsonl"
+        let bigInstructions = String(repeating: "X", count: 600_000)
+        let line0 = #"{"timestamp":"2026-12-06T01:00:00Z","type":"session_meta","payload":{"id":"\#(threadID)","cwd":"/tmp/dev/proj","instructions":"\#(bigInstructions)"}}"#
+        let line1 = #"{"timestamp":"2026-12-06T01:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Still works with huge meta"}}"#
+        let rawData = Data("\(line0)\n\(line1)\n".utf8)
+
+        let off0 = 0
+        let len0 = line0.utf8.count
+        let off1 = off0 + len0 + 1
+        let len1 = line1.utf8.count
+
+        let files = VirtualHostFiles()
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":100}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(rolloutPath)",
+                      "fileSize": \(rawData.count),
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {"seq": 0, "byteOff": \(off0), "byteLen": \(len0), "type": "session_meta", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(off1), "byteLen": \(len1), "type": "event_msg", "role": "system", "ts": "2026-12-06T01:00:01Z", "text": ""}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
+                    let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
+                    let end = min(rawData.count, offset + length)
+                    return .init(statusCode: 200, body: offset < end ? Data(rawData[offset..<end]) : Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .codex,
+            sessionID: threadID,
+            cachedPathHint: rolloutPath,
+            client: client
+        )
+        let lines = try #require(try await source.open(files.hostFiles()))
+        #expect(source.isUsingProjectedIndex)
+        #expect(lines.count == 2)
+        #expect(lines[0].isTruncated)
+        #expect(await files.reads.isEmpty)
+
+        var reducer = CodexRolloutReducer(rolloutID: threadID)
+        reducer.append(lines)
+        let transcript = reducer.transcript(ChatProjectionContext(activity: .idle))
+        #expect(transcript.entries.count == 1)
+        if case .user(let user) = transcript.entries[0].content {
+            #expect(user.text == "Still works with huge meta")
+        } else {
+            Issue.record("Expected user entry after oversized session_meta")
+        }
     }
 }
 

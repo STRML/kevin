@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The widest the conversation gets on a regular-width screen; the
 /// Composer and cards share it.
@@ -411,16 +412,65 @@ private struct ChatPendingBubble: View {
 }
 
 @MainActor
-private enum ChatReasoningMarkdownCache {
-    private static var entries: [String: [ChatMarkdownBlock]] = [:]
-    private static let maximumEntries = 256
+private final class ChatReasoningMarkdownCache {
+    static let shared = ChatReasoningMarkdownCache()
+    private var entries: [String: [ChatMarkdownBlock]] = [:]
+    private var sourceBytes = 0
+    private let maximumSourceBytes = 2 * 1_024 * 1_024
 
-    static func blocks(for source: String) -> [ChatMarkdownBlock] {
+    private init() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(clear), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    @objc private func clear() {
+        entries.removeAll()
+        sourceBytes = 0
+    }
+
+    func blocks(for source: String) async -> [ChatMarkdownBlock] {
         if let cached = entries[source] { return cached }
-        let parsed = ChatMarkdown.blocks(from: source)
-        if entries.count >= maximumEntries { entries.removeAll(keepingCapacity: true) }
+        let parsed = await Self.parse(source)
+        guard !Task.isCancelled else { return [] }
+        let bytes = source.utf8.count
+        guard bytes <= maximumSourceBytes else { return parsed }
+        if let cached = entries[source] { return cached }
+        if entries.count >= 256 || sourceBytes + bytes > maximumSourceBytes { clear() }
         entries[source] = parsed
+        sourceBytes += bytes
         return parsed
+    }
+
+    @concurrent private static func parse(_ source: String) async -> [ChatMarkdownBlock] {
+        guard !Task.isCancelled else { return [] }
+        return ChatMarkdown.blocks(from: source)
+    }
+}
+
+private struct ChatReasoningMarkdown: View {
+    @Environment(\.chatFonts) private var chatFonts
+    let source: String
+    @State private var blocks: [ChatMarkdownBlock] = []
+
+    init(source: String) {
+        self.source = source
+    }
+
+    var body: some View {
+        Group {
+            if blocks.isEmpty {
+                Text(verbatim: source)
+                    .font(chatFonts.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ChatMarkdownView(blocks: blocks, isMuted: true, usesFootnoteScale: true)
+            }
+        }
+        .task {
+            let parsed = await ChatReasoningMarkdownCache.shared.blocks(for: source)
+            guard !Task.isCancelled else { return }
+            blocks = parsed
+        }
     }
 }
 
@@ -456,22 +506,14 @@ private struct ChatReasoningRow: View {
             .disabled(reasoning.text.isEmpty)
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             if isExpanded {
-                let blocks = ChatReasoningMarkdownCache.blocks(for: reasoning.text)
                 HStack(alignment: .top, spacing: 10) {
                     Capsule()
                         .fill(Color(uiColor: .separator))
                         .frame(width: 1.5)
                         .accessibilityHidden(true)
-                    Group {
-                        if blocks.isEmpty {
-                            Text(verbatim: reasoning.text)
-                                .font(chatFonts.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ChatMarkdownView(blocks: blocks, isMuted: true, usesFootnoteScale: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ChatReasoningMarkdown(source: reasoning.text)
+                        .id(reasoning.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.leading, 8.25)
             }

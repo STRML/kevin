@@ -3,11 +3,14 @@ import SwiftUI
 /// A live room's posts as a list, newest first: the newest posts the tail read and the live ones merged in. The
 /// interactive terminal board is in the header's menu.
 struct SwarmNativeBoardView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let store: SwarmHiveStore
     /// Whether the tab is on screen: the board reads its room only while it is.
     let isActive: Bool
 
     private static let refreshEvery: Duration = .seconds(4)
+
+    private var shouldRefresh: Bool { isActive && scenePhase == .active }
 
     var body: some View {
         ScrollView {
@@ -18,7 +21,10 @@ struct SwarmNativeBoardView: View {
         }
         .refreshable { await store.refreshBoard() }
         .accessibilityIdentifier("swarms.board")
-        .task(id: isActive) { if isActive { await keepFresh() } }
+        .task(id: shouldRefresh) {
+            guard shouldRefresh else { return }
+            await keepFresh()
+        }
     }
 
     @ViewBuilder

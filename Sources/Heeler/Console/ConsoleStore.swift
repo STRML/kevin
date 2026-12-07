@@ -194,6 +194,10 @@ final class ConsoleStore {
     @ObservationIgnored private var composerSessions: [
         ConsoleAgent.ID: AgentComposerSession
     ] = [:]
+    @ObservationIgnored private let composerDrafts: ComposerDraftStore
+    /// Coalesces user-triggered reconnect taps per Host so repeat taps do not
+    /// tear down an in-flight dial.
+    @ObservationIgnored private var activeChatRetryTasks: [Host.ID: Task<Void, Never>] = [:]
     /// The shell tab this app created per Workspace, so Open Terminal
     /// reattaches to it instead of accumulating a new tab per visit.
     /// In-memory on purpose: tabs die with the herdr server, and reuse
@@ -469,6 +473,7 @@ final class ConsoleStore {
         makeProjection: (@MainActor (Host) -> any ConsoleHostProjection)? = nil,
         coreStopClock: BlockedCardClock = .live,
         coreHostMemory: HerdrCoreHostMemory = HerdrCoreHostMemory(),
+        composerDrafts: ComposerDraftStore = ComposerDraftStore(),
         harnessEdits: HarnessConfigEditStore = HarnessConfigEditStore(),
         pendingTitleRenames: PendingAgentTitleRenameStore = PendingAgentTitleRenameStore(),
         pendingTitleRenameSleep: @escaping @Sendable (Duration) async throws -> Void = {
@@ -506,6 +511,7 @@ final class ConsoleStore {
         self.coreStopClock = coreStopClock
         self.herdrAppRename = herdrAppRename
         self.coreHostMemory = coreHostMemory
+        self.composerDrafts = composerDrafts
         self.harnessEdits = harnessEdits
         self.pendingTitleRenames = pendingTitleRenames
         self.pendingTitleRenameSleep = pendingTitleRenameSleep
@@ -701,6 +707,7 @@ final class ConsoleStore {
             // Chats or downloaded files.
             if !retainedHosts.isEmpty || hasSeenCatalogHosts {
                 dismissedLaunchNotices.retainHosts(retainedHosts)
+                composerDrafts.retainHosts(retainedHosts)
                 chatCacheRetention = Task(priority: .utility) { [previous = chatCacheRetention, cachedChats, chatCache, hostFileCache] in
                     await previous?.value
                     await cachedChats.waitForPrioritizedRestores()
@@ -711,6 +718,7 @@ final class ConsoleStore {
         }
         gitHub.setCatalog(catalogHosts, hostsOutOfSight: hostsOutOfSight)
         for id in projections.keys where incoming[id] != projections[id]?.host {
+            activeChatRetryTasks.removeValue(forKey: id)?.cancel()
             projectedTranscriptClients[id] = nil
             projectedTranscriptClientTasks[id]?.task.cancel()
             projectedTranscriptClientTasks[id] = nil
@@ -731,7 +739,11 @@ final class ConsoleStore {
             }
             chatCacheValidatedGenerations[id] = nil
         }
+        for id in projections.keys where incoming[id] == nil {
+            composerDrafts.removeDrafts(forHost: id)
+        }
         for (id, session) in composerSessions where incoming[id.hostID] == nil {
+            session.composer.retireDraft()
             session.end()
             composerSessions[id] = nil
         }
@@ -775,6 +787,12 @@ final class ConsoleStore {
     /// Removes on-device caches owned by a Host explicitly removed by the user.
     func forgetRemovedHost(_ hostID: Host.ID) async {
         dismissedLaunchNotices.removeHost(hostID)
+        composerDrafts.removeDrafts(forHost: hostID)
+        for (id, session) in composerSessions where id.hostID == hostID {
+            session.composer.retireDraft()
+            session.end()
+            composerSessions[id] = nil
+        }
         let previous = chatCacheRetention
         let task = Task { [chatCache, hostFileCache] in
             await previous?.value
@@ -877,11 +895,16 @@ final class ConsoleStore {
             }
             flushScheduledRebuild()
             coreHostMemory.flush()
+            composerDrafts.flush()
         }
     }
 
     func flushCoreHostMemory() {
         coreHostMemory.flush()
+    }
+
+    func flushDrafts() {
+        composerDrafts.flush()
     }
 
     func handleMemoryWarning() {
@@ -1016,6 +1039,22 @@ final class ConsoleStore {
     /// reconnecting, or waiting for their own repair.
     func retryHost(_ id: Host.ID) async {
         await projections[id]?.retry()
+    }
+
+    /// Coalesces Chat-initiated reconnect taps per Host so repeat taps or taps
+    /// during an active `.connecting` dial do not tear down and restart the
+    /// in-flight connection attempt.
+    @discardableResult
+    func requestChatReconnect(for hostID: Host.ID) -> Bool {
+        guard activeChatRetryTasks[hostID] == nil else { return false }
+        if case .connecting = hostStatuses[hostID] { return false }
+        if case .connected = hostStatuses[hostID] { return false }
+        let task = Task { @MainActor [weak self] in
+            defer { self?.activeChatRetryTasks[hostID] = nil }
+            await self?.retryHost(hostID)
+        }
+        activeChatRetryTasks[hostID] = task
+        return true
     }
 
     func cancelHostConnection(_ id: Host.ID) async {
@@ -1601,6 +1640,12 @@ final class ConsoleStore {
         composer.offersStopWhileBlocked = catalog.first(where: { $0.id == hostID })?.serverKind == .tmux
         composer.isConnectionAvailable = isHostReadyForInput(hostID)
         let paneID = agent.agent.paneID
+        if let savedDraft = composerDrafts.draft(for: hostID, paneID: paneID), !savedDraft.isEmpty {
+            composer.replaceDraft(with: savedDraft)
+        }
+        composer.onDraftChanged = { [weak self] text in
+            self?.composerDrafts.setDraft(text, for: hostID, paneID: paneID)
+        }
         let session = AgentComposerSession(
             composer: composer,
             stageImage: imageStager(for: hostID, beside: paneID, keepingTo: corePin),
@@ -1919,7 +1964,7 @@ final class ConsoleStore {
         source.hasVisibleChatOnHost = { [weak self] in
             self?.hasVisibleChat(on: hostID) == true
         }
-        if program == .claude || program == .agy {
+        if program == .claude || program == .agy || program == .codex || program == .omp {
             source.projectedTranscriptClient = { [weak self] in
                 self?.projectedTranscriptClient(for: hostID)
             }
@@ -2795,6 +2840,15 @@ final class ConsoleStore {
         }
     }
 
+    private func clearAndRetireDraft(for hostID: Host.ID, paneID: String) {
+        composerDrafts.clearDraft(for: hostID, paneID: paneID)
+        let id = ConsoleAgent.ID(hostID: hostID, paneID: paneID)
+        if let session = composerSessions.removeValue(forKey: id) {
+            session.composer.retireDraft()
+            session.end()
+        }
+    }
+
     /// `corePin` is a detail's: a row acts on the inventory it came from.
     func closePane(
         _ paneID: String, on hostID: Host.ID, keepingTo corePin: TerminalCorePin? = nil
@@ -2802,6 +2856,7 @@ final class ConsoleStore {
         guard !hasLeftCore(corePin, on: hostID) else { throw leftCoreError(on: hostID) }
         let closing = terminalIDs(of: agents.filter { $0.hostID == hostID && $0.agent.paneID == paneID })
         try await projection(for: hostID).closePane(paneID)
+        clearAndRetireDraft(for: hostID, paneID: paneID)
         forgetFiles(openedBy: closing, on: hostID)
         flushScheduledRebuild()
     }
@@ -2847,6 +2902,7 @@ final class ConsoleStore {
         guard closesTab(of: agent) else {
             let paneID = agent.agent.paneID
             try await projection(for: hostID).closePane(paneID)
+            clearAndRetireDraft(for: hostID, paneID: paneID)
             pins.removePin(hostID: hostID, paneID: paneID)
             forgetFiles(openedBy: [agent.agent.terminalID], on: hostID)
             rebuild()
@@ -2854,10 +2910,14 @@ final class ConsoleStore {
         }
         let tabID = agent.agent.tabID
         let closing = agents.filter { $0.hostID == hostID && $0.agent.tabID == tabID }
+        let closingPaneIDs = Set((closing + [agent]).map(\.agent.paneID))
         let pinnedPaneIDs = closing
             .map(\.agent.paneID)
             .filter { pins.isPinned(hostID: hostID, paneID: $0) }
         try await projection(for: hostID).closeTab(tabID)
+        for paneID in closingPaneIDs {
+            clearAndRetireDraft(for: hostID, paneID: paneID)
+        }
         for paneID in pinnedPaneIDs {
             pins.removePin(hostID: hostID, paneID: paneID)
         }
@@ -2893,6 +2953,7 @@ final class ConsoleStore {
             shedHiddenChatStore(agent.id, store: store)
         }
         cachedChats.remove(paneID: agent.agent.paneID, on: host)
+        clearAndRetireDraft(for: agent.hostID, paneID: agent.agent.paneID)
         pins.removePin(hostID: agent.hostID, paneID: agent.agent.paneID)
         forgetFiles(openedBy: [agent.agent.terminalID], on: agent.hostID)
         rebuild()
@@ -3960,21 +4021,45 @@ final class ConsoleStore {
     }
 
     private func pruneComposerSessions(scopedHostIDs: Set<Host.ID>?) {
-        guard !composerSessions.isEmpty else { return }
-        let departedIDs = Set(departedAgents.map(\.id))
         let shownIDs = Set(agentViewers.values.map(\.agent))
-        for (id, session) in Array(composerSessions) {
-            if let scopedHostIDs, !scopedHostIDs.contains(id.hostID) { continue }
-            guard hostStatuses[id.hostID] == .connected,
-                !hostsAwaitingSnapshot.contains(id.hostID),
-                !listedAgentIDs.contains(id),
-                !departedIDs.contains(id),
-                !panesAwaitingForeground.contains(id),
-                !shownIDs.contains(id),
-                !session.composer.hasUnsentDraft
+        for departed in departedAgents where chatDeparture(of: departed.id) != .restarting {
+            if let scopedHostIDs, !scopedHostIDs.contains(departed.hostID) { continue }
+            composerDrafts.clearDraft(for: departed.hostID, paneID: departed.agent.paneID)
+            if let session = composerSessions[departed.id] {
+                session.composer.retireDraft()
+                if !shownIDs.contains(departed.id) {
+                    session.end()
+                    composerSessions[departed.id] = nil
+                }
+            }
+        }
+        let targetHostIDs = scopedHostIDs ?? Set(projections.keys)
+        var confirmedLivePanesByHost: [Host.ID: Set<String>] = [:]
+        for hostID in targetHostIDs {
+            guard hostStatuses[hostID] == .connected,
+                !hostsAwaitingSnapshot.contains(hostID)
             else { continue }
-            session.end()
-            composerSessions[id] = nil
+            var keptPanes = Set(listedAgentIDs.filter { $0.hostID == hostID }.map(\.paneID))
+            keptPanes.formUnion(panesAwaitingForeground.filter { $0.hostID == hostID }.map(\.paneID))
+            for departed in departedAgents where departed.hostID == hostID && chatDeparture(of: departed.id) == .restarting {
+                keptPanes.insert(departed.agent.paneID)
+            }
+            confirmedLivePanesByHost[hostID] = keptPanes
+            composerDrafts.pruneAbsentPanes(on: hostID, keeping: keptPanes)
+        }
+        guard !composerSessions.isEmpty else { return }
+        for (id, session) in Array(composerSessions) {
+            guard let keptPanes = confirmedLivePanesByHost[id.hostID],
+                !keptPanes.contains(id.paneID)
+            else { continue }
+            // Fresh inventory confirmed this pane is gone (including externally
+            // closed tmux panes that emit no departed entry). Retire its live
+            // draft and persistence, and drop the session once off-screen.
+            session.composer.retireDraft()
+            if !shownIDs.contains(id) {
+                session.end()
+                composerSessions[id] = nil
+            }
         }
     }
 

@@ -353,7 +353,8 @@ extension NotificationKeyStore {
         secrets: CachedSecretStore(
             base: KeychainSecretStore(
                 service: NotificationKeyStore.service,
-                accessGroup: NotificationKeyStore.sharedAccessGroup)))
+                accessGroup: NotificationKeyStore.sharedAccessGroup)),
+        cachesRecords: true)
 }
 
 /// Thread-safe write-through cache over a `SecretStore` whose sole writer is

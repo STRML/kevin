@@ -94,7 +94,7 @@ final class CmuxPaneAttach {
     private var paintNumber = 0
     /// What the last paint that carried or dropped a guess says, until the store has fed its bytes.
     private var paintMark: String?
-    private var reader: CheckedContinuation<Data?, any Error>?
+    private var reader: CheckedContinuation<Void, Never>?
     private var readID: UUID?
     private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var report = TerminalSizeReport(owner: "other", client: "local", offersSizeTakeOver: true)
@@ -174,9 +174,16 @@ final class CmuxPaneAttach {
     }
 
     /// `fitting` takes the size as it opens, for a view that shows the terminal.
-    func open(columns: Int? = nil, rows: Int? = nil, fitting: Bool = false) -> TerminalAttachSession {
+    func open(columns: Int? = nil, rows: Int? = nil, fitting: Bool = false, openingFit: TerminalSizeTake? = nil) -> TerminalAttachSession {
         if let columns, let rows {
             size = .init(columns: columns, rows: rows)
+            openingOutcome = openingFit
+            if openingFit == .taken {
+                asked = size
+                holdsSize = true
+                sizeMayBeHeld = true
+                report.owner = report.client
+            }
             report.local = size
             reports.continuation.yield(report)
         }
@@ -191,7 +198,7 @@ final class CmuxPaneAttach {
             }
         }
         // Queued before the view can leave, so a leave's clear goes out behind it.
-        if fitting { input.perform { await self.takeAsOpened() } }
+        if fitting && openingFit == nil { input.perform { await self.takeAsOpened() } }
         return TerminalAttachSession(
             output: { AsyncThrowingStream(unfolding: { try await self.next() }) },
             input: input, inputBeginsWithOutput: true,
@@ -678,27 +685,43 @@ final class CmuxPaneAttach {
     }
 
     private func deliverPending() {
-        guard let reader, let paint = paint() else { return }
-        self.reader = nil
-        readID = nil
-        reader.resume(returning: paint)
+        reader?.resume()
+        reader = nil
     }
 
-    // Only the newest full grid waits for a slow renderer. Each diff is computed
-    // against the last grid the renderer actually read.
-    private func paint() -> Data? {
-        guard let grid = pendingGrid else { return nil }
-        pendingGrid = nil
-        let drawn = prediction?.render(on: grid) ?? grid
-        let painted = encoder.encode(drawn, local: size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) })
+    // One output reader owns the encoder. While it works, incoming frames and
+    // prediction updates replace pendingGrid for its next pass.
+    private func paint(_ grid: CmuxGrid) async throws -> Data? {
+        var drawn = prediction?.render(on: grid) ?? grid
+        // A slow reader can receive the backfill before it takes its first
+        // screen. Paint the viewport now, then diff the full grid on its next read.
+        let viewportOnly = shown == nil && grid.maxScrollbackRows != nil && drawn.scrollbackRows > 0
+        if viewportOnly {
+            drawn.scrollbackRows = 0
+            drawn.scrollbackSpans = []
+        }
+        let drawnIDs = prediction?.renderedIDs ?? []
+        let drewGuess = !drawnIDs.isEmpty
+        let local = size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) }
+        let (updated, painted) = await Task.detached(priority: .userInitiated) { [encoder, drawn] in
+            var updated = encoder
+            let paint = updated.encode(drawn, local: local)
+            return (updated, paint)
+        }.value
+        if Task.isCancelled {
+            if !closed, pendingGrid == nil { pendingGrid = grid }
+            throw CancellationError()
+        }
+        guard !closed else { return nil }
+        encoder = updated
         if painted.kind != .skipped {
+            if viewportOnly && pendingGrid == nil { pendingGrid = grid }
             let top = CmuxGridEncoder.firstRow(
-                gridRows: drawn.rows, localRows: size?.rows ?? drawn.rows, cursorRow: drawn.cursor?.row)
+                gridRows: drawn.rows, localRows: local?.rows ?? drawn.rows, cursorRow: drawn.cursor?.row)
             shown = (grid, top)
-            let drewGuess = prediction?.renderedGuess == true
             if let prediction, drewGuess || paintedGuess, !painted.bytes.isEmpty {
                 paintNumber += 1
-                paintMark = prediction.paintMark(number: paintNumber)
+                paintMark = prediction.paintMark(number: paintNumber, drawn: drawnIDs)
                 PerfTrace.event("predict.encoded", paintMark ?? "")
             }
             paintedGuess = drewGuess
@@ -707,21 +730,25 @@ final class CmuxPaneAttach {
     }
 
     private func next() async throws -> Data? {
-        try Task.checkCancellation()
-        if let failure { throw failure }
-        if closed { return nil }
-        if let bytes = paint() { return bytes }
-        guard reader == nil else { throw CancellationError() }
+        guard readID == nil else { throw CancellationError() }
         let id = UUID()
         readID = id
+        defer { readID = nil }
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { reader = $0 }
+            while true {
+                try Task.checkCancellation()
+                if let failure { throw failure }
+                if closed { return nil }
+                if let grid = pendingGrid {
+                    pendingGrid = nil
+                    if let bytes = try await paint(grid) { return bytes }
+                } else {
+                    await withCheckedContinuation { reader = $0 }
+                }
+            }
         } onCancel: {
             Task { @MainActor in
-                guard self.readID == id else { return }
-                self.readID = nil
-                self.reader?.resume(throwing: CancellationError())
-                self.reader = nil
+                if self.readID == id { self.deliverPending() }
             }
         }
     }
@@ -730,7 +757,6 @@ final class CmuxPaneAttach {
         guard !closed else { return }
         closed = true
         failure = error
-        readID = nil
         scrollWake?.cancel()
         scrollWake = nil
         reports.continuation.finish()
@@ -743,7 +769,7 @@ final class CmuxPaneAttach {
         reader = nil
         pendingGrid = nil
         lastGrid = nil
-        if let error { waiting?.resume(throwing: error) } else { waiting?.resume(returning: nil) }
+        waiting?.resume()
     }
 
     private func end() async {

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import os
 
 /// One Host's Notification Key plus what the service extension needs to name
 /// that Host in a rewritten alert. The key id is derived, never stored
@@ -42,6 +43,18 @@ struct NotificationKeyStore: Sendable {
     private static let mirrorLock = NSLock()
 
     private let secrets: any SecretStore
+    // Only the main app's sole writer can retain records across lookups.
+    private final class RecordCache: Sendable {
+        struct State: Sendable {
+            var records: [UUID: NotificationKeyRecord?] = [:]
+            var generation: UInt64 = 0
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: State())
+        // Writers publish in backing-store order. Readers never acquire this lock.
+        let writers = NSLock()
+    }
+    private let cache: RecordCache?
     /// Kept in sync on every mutation so the Live Activity widget can
     /// decrypt while the Keychain is unreachable in its locked rendering
     /// context (see `NotificationKeyMirror`). Nil disables mirroring.
@@ -51,10 +64,12 @@ struct NotificationKeyStore: Sendable {
         secrets: any SecretStore = KeychainSecretStore(
             service: NotificationKeyStore.service,
             accessGroup: NotificationKeyStore.sharedAccessGroup),
-        mirror: NotificationKeyMirror? = NotificationKeyMirror()
+        mirror: NotificationKeyMirror? = NotificationKeyMirror(),
+        cachesRecords: Bool = false
     ) {
         self.secrets = secrets
         self.mirror = mirror
+        self.cache = cachesRecords ? RecordCache() : nil
     }
 
     /// A fresh random Notification Key, generated on device per the contract.
@@ -70,7 +85,10 @@ struct NotificationKeyStore: Sendable {
         }
         let stored = StoredRecord(
             v: 1, name: record.hostName, key: record.key.base64URLEncodedString())
-        try secrets.write(try JSONEncoder().encode(stored), account: record.hostID.uuidString)
+        let data = try JSONEncoder().encode(stored)
+        try mutate(record.hostID, to: record) {
+            try secrets.write(data, account: record.hostID.uuidString)
+        }
         refreshMirror()
     }
 
@@ -86,8 +104,23 @@ struct NotificationKeyStore: Sendable {
     }
 
     func record(forHost hostID: UUID) throws -> NotificationKeyRecord? {
-        guard let data = try secrets.read(account: hostID.uuidString) else { return nil }
-        return Self.decode(account: hostID.uuidString, data: data)
+        guard let cache else { return try readRecord(hostID) }
+        while true {
+            let (cached, generation) = cache.state.withLock { ($0.records[hostID], $0.generation) }
+            if let cached { return cached }
+            let record = try readRecord(hostID)
+            let current = cache.state.withLock { state in
+                guard state.generation == generation else { return false }
+                state.records.updateValue(record, forKey: hostID)
+                return true
+            }
+            if current { return record }
+        }
+    }
+
+    private func readRecord(_ hostID: UUID) throws -> NotificationKeyRecord? {
+        let account = hostID.uuidString
+        return try secrets.read(account: account).flatMap { Self.decode(account: account, data: $0) }
     }
 
     func allRecords() throws -> [NotificationKeyRecord] {
@@ -95,8 +128,29 @@ struct NotificationKeyStore: Sendable {
     }
 
     func removeRecord(forHost hostID: UUID) throws {
-        try secrets.removeSecret(account: hostID.uuidString)
+        try mutate(hostID, to: nil) {
+            try secrets.removeSecret(account: hostID.uuidString)
+        }
         refreshMirror()
+    }
+
+    private func mutate(_ hostID: UUID, to record: NotificationKeyRecord?, _ write: () throws -> Void) throws {
+        guard let cache else { return try write() }
+        try cache.writers.withLock {
+            do {
+                try write()
+                cache.state.withLock { state in
+                    state.generation &+= 1
+                    state.records.updateValue(record, forKey: hostID)
+                }
+            } catch {
+                cache.state.withLock { state in
+                    state.generation &+= 1
+                    state.records.removeValue(forKey: hostID)
+                }
+                throw error
+            }
+        }
     }
 
     private static func decode(account: String, data: Data) -> NotificationKeyRecord? {
