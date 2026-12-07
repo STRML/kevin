@@ -353,8 +353,20 @@ def connect_socket():
     return connection, path
 
 
+def tty_name(value):
+    if not isinstance(value, str):
+        return None
+    name = value[5:] if value.startswith("/dev/") else value
+    return name if re.fullmatch(r"(?:tty[A-Za-z0-9]+|s[0-9]+|console)", name) else None
+
+
 def list_processes(ttys=None):
-    selection = ("-t", ",".join(sorted(ttys)), "-o") if ttys else ("-axo",)
+    selection = ("-axo",)
+    if ttys is not None:
+        names = sorted(set(filter(None, map(tty_name, ttys))))
+        if not names:
+            return ""
+        selection = ("-t", ",".join(names), "-o")
     completed = subprocess.run(
         ("/bin/ps", *selection, PS_COLUMNS),
         env=dict(os.environ, TZ="UTC", LC_ALL="C"), stdin=subprocess.DEVNULL,
@@ -382,7 +394,8 @@ def ttys_by_environment(table):
             processes[int(fields[0])] = (int(fields[1]), fields[2], surfaces)
     found = {}
     for parent, tty, surfaces in processes.values():
-        if tty == "??":
+        tty = tty_name(tty)
+        if not tty:
             continue
         # The whole line of parents: macOS withholds some programs' environments.
         above, seen = parent, set()
@@ -713,9 +726,9 @@ def ttys_of(tree):
         for workspace in window.get("workspaces") or []:
             for pane in workspace.get("panes") or []:
                 for surface in pane.get("surfaces") or []:
-                    tty = surface.get("tty")
+                    tty = tty_name(surface.get("tty"))
                     if tty:
-                        found[surface.get("id")] = tty.replace("/dev/", "")
+                        found[surface.get("id")] = tty
     return found
 
 
@@ -1041,6 +1054,7 @@ class Loop:
         self.status_occupants = {}
         self.git_repos = {}
         self.summary_sent_at = -math.inf
+        self.missing_ttys = {}
         self.process_ttys = set()
         self.processes = processes or self.read_active_processes
         self.environments = environments
@@ -1126,6 +1140,7 @@ class Loop:
             self.tree_ttys, self.tree_at = {}, 0.0
             self.front, self.processes_at = {}, 0.0
             self.environment_ttys.clear()
+            self.missing_ttys.clear()
             self.environments_at = 0.0
             self.boot, self.boot_retry_at = None, -math.inf
             self.summaries, self.summaries_stamp, self.summaries_checked_at = {}, None, -math.inf
@@ -1220,7 +1235,9 @@ class Loop:
                 found = ttys_by_environment(self.environments())
             except (OSError, subprocess.SubprocessError):
                 found = {}
-            self.environment_ttys.update((surface, found[surface]) for surface in unresolved if surface in found)
+            self.environment_ttys.update(
+                (surface, found[surface]) for surface in unresolved
+                if surface in found and found[surface] not in self.missing_ttys)
         guesses = {s: self.environment_ttys[s] for s in missing if s in self.environment_ttys}
         return {
             surface: tty for surface, tty in guesses.items()
@@ -1239,6 +1256,8 @@ class Loop:
                 if len(fields) >= 4:
                     missing.discard(fields[3])
             if missing:
+                retry_at = time.monotonic() + self.timing["tree"]
+                self.missing_ttys.update((tty, retry_at) for tty in missing)
                 self.tree_ttys = {s: tty for s, tty in self.tree_ttys.items() if tty not in missing}
                 self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if tty not in missing}
                 self.tree_at = self.environments_at = 0.0
@@ -1255,7 +1274,8 @@ class Loop:
                     return {}
                 self.tree_ttys = {}
             self.tree_at = now + self.timing["tree"]
-        ttys = {s: tty for s, tty in self.tree_ttys.items() if s in surfaces}
+        self.missing_ttys = {tty: until for tty, until in self.missing_ttys.items() if now < until}
+        ttys = {s: tty for s, tty in self.tree_ttys.items() if s in surfaces and tty not in self.missing_ttys}
         self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if s in surfaces}
         missing = [s for s in started if s not in ttys]
         ttys.update(self.environment_ttys_for(missing, set(ttys.values())))

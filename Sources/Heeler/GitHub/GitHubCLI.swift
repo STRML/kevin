@@ -219,17 +219,25 @@ enum GitHubCLIScript {
             fi
             rm -rf "$f"
         done
-        stamp="${TMPDIR:-/tmp}/kevin-gh.swept"
         lastSweep=0
-        if [ "$os" = Darwin ] && [ -f "$stamp" ] && [ ! -L "$stamp" ] && [ -O "$stamp" ]; then
-            lastSweep=$(stat -f %m "$stamp" 2>/dev/null) || lastSweep=0
+        stamp=
+        if [ "$os" = Darwin ]; then
+            sweepDir=${TMPDIR:-}
+            if [ ! -d "$sweepDir" ] || [ ! -O "$sweepDir" ]; then
+                sweepDir=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)
+            fi
+            if [ -n "$sweepDir" ] && [ -d "$sweepDir" ] && [ -O "$sweepDir" ]; then
+                stamp="${sweepDir%/}/kevin-gh-swept.$U"
+                if [ -d "$stamp" ] && [ ! -L "$stamp" ] && [ -O "$stamp" ]; then
+                    lastSweep=$(stat -f %m "$stamp" 2>/dev/null) || lastSweep=0
+                fi
+            fi
         fi
         if [ "$os" = Darwin ] && { [ "$lastSweep" -gt "$T" ] || [ "$((T - lastSweep))" -ge 300 ]; }; then
-            # Only update a regular stamp owned by this account. Never follow a link.
-            if [ ! -e "$stamp" ] && [ ! -L "$stamp" ]; then
-                (umask 077; set -C; : >"$stamp") 2>/dev/null
-            elif [ -f "$stamp" ] && [ ! -L "$stamp" ] && [ -O "$stamp" ]; then
-                touch -h "$stamp"
+            # An empty directory records the sweep without opening a destination for writing.
+            if [ -n "$stamp" ]; then
+                rmdir "$stamp" 2>/dev/null
+                mkdir -m 700 "$stamp" 2>/dev/null
             fi
             for l in $(launchctl print "gui/$U" 2>/dev/null | grep -o '\#(jobLabelPattern)[0-9A-F]*'); do
                 s=$(launchctl print "gui/$U/$l" 2>/dev/null) || continue

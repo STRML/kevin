@@ -118,6 +118,7 @@ def processes():
 if options.pop("emulate_scoped_ps", False):
     import subprocess
     def run_ps(args, **kwargs):
+        print('ps', *args[1:-1], file=sys.stderr, flush=True)
         lines = processes().splitlines(keepends=True)
         if "-t" in args:
             selected = set(args[args.index("-t") + 1].split(","))
@@ -2866,6 +2867,26 @@ class EnvironmentTtyTests(unittest.TestCase):
         until(lambda: any(
             e["t"] == "inventory" and self.foreground(e) == ("ttys007", 205, "/opt/homebrew/bin/claude")
             for e in loop.seen), what="environment tty")
+
+    def test_malformed_tree_tty_is_excluded_from_process_selection(self):
+        for invalid in (42, "ttys001,ttys002", "/dev//dev/ttys001", "other"):
+            with self.subTest(invalid=invalid):
+                fake = FakeCmux()
+                fake.ttys.update({ONE: "/dev/ttys001", TWO: invalid})
+                loop = Loop(self, fake=fake, options={"emulate_scoped_ps": True})
+                inventory = loop.expect("inventory")
+                self.assertIsNone(self.foreground(inventory)[0])
+                self.assertEqual(inventory["workspaces"][0]["terminals"][0]["foreground_pid"], 200)
+                self.assertIn("ps -t ttys001 -o\n", loop.stderr)
+                self.assertNotIn("ps -axo\n", loop.stderr)
+
+    def test_persistently_missing_tty_only_triggers_one_full_scan_in_tree_interval(self):
+        fake = FakeCmux()
+        fake.ttys[TWO] = "ttys007"
+        loop = Loop(self, fake=fake, options={"emulate_scoped_ps": True},
+                    timing={"tree": 60, "processes": 0.05})
+        until(lambda: loop.stderr.count("ps -t ttys001 -o\n") >= 3, what="healthy pane scans")
+        self.assertEqual(loop.stderr.count("ps -axo\n"), 1)
 
     def test_a_disappearing_tty_preserves_other_foregrounds_and_is_rediscovered(self):
         for from_tree in (True, False):

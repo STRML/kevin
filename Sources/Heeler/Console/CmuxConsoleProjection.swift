@@ -536,7 +536,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             // acting on a pane requires a fresh inventory for this generation.
             if staleRowsExpiry == nil {
                 staleRowsExpiry = Task { [weak self] in
-                    guard (try? await Task.sleep(for: .seconds(2))) != nil, let self else { return }
+                    guard (try? await Task.sleep(for: .seconds(2))) != nil, !Task.isCancelled,
+                          let self, self.inventory == nil else { return }
                     self.staleRowsExpiry = nil
                     self.terminalsByPane.removeAll()
                     self.workspaces.removeAll()
