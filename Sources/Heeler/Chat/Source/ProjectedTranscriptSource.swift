@@ -1061,7 +1061,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         client: ProjectedTranscriptClient
     ) async throws -> Data? {
         if let first = orderedRows.first, first.seq == 0, first.byteOff == 0,
-           let line0 = rawBySeq[0], !line0.data.isEmpty
+           let line0 = rawBySeq[0], !line0.data.isEmpty,
+           line0.fullLength == line0.data.count
         {
             var head = line0.data
             head.append(0x0A)
@@ -1070,13 +1071,14 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 if isTitle {
                     if orderedRows.count > 1,
                        orderedRows[1].seq == 1,
-                       let line1 = rawBySeq[1], !line1.data.isEmpty
+                       let line1 = rawBySeq[1], !line1.data.isEmpty,
+                       line1.fullLength == line1.data.count
                     {
                         head.append(line1.data)
                         head.append(0x0A)
                         return head
                     }
-                    // Title line without line 1 in tail window; read full head prefix below.
+                    // Title line without complete line 1 in tail window; read full head prefix below.
                 } else {
                     return head
                 }

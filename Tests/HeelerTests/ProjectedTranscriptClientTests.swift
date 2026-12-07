@@ -1,4 +1,5 @@
 import Foundation
+import HeelerSSH
 import Synchronization
 import Testing
 
@@ -1142,8 +1143,6 @@ struct ProjectedTranscriptClientTests {
     }
 
     @Test func cancelledBlobHydrationPropagatesWithoutMarkingSFTPFallback() async throws {
-        struct BridgeCancelledError: Error {}
-
         let sessionID = "55555555-6666-7777-8888-999999999999"
         let sessionPath = "/tmp/dev/.omp/agent/sessions/--tmp-dev-proj--/2026-12-06_\(sessionID).jsonl"
         let line0 = #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-12-06T01:00:00Z","cwd":"/tmp/dev/proj"}"#
@@ -1192,7 +1191,7 @@ struct ProjectedTranscriptClientTests {
                             }
                             startWaiter?.resume()
                         }
-                        throw BridgeCancelledError()
+                        throw SSHError.cancelled
                     }
                     let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
                     let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
@@ -1411,6 +1410,73 @@ struct ProjectedTranscriptClientTests {
         let recovered = try #require(try await overflowSource.open(filesOverflow.hostFiles()))
         #expect(!overflowSource.isUsingProjectedIndex)
         #expect(recovered.count == 1)
+    }
+
+    @Test func codexOversizedSessionMetaHeaderValidatesViaExpandedRead() async throws {
+        let threadID = "0194b1d2-9c2a-7b30-9f4e-5566778899aa"
+        let rolloutPath = "/tmp/dev/.codex/sessions/2026/12/06/rollout-2026-12-06T01-00-00-\(threadID).jsonl"
+        let bigInstructions = String(repeating: "X", count: 600_000)
+        let line0 = #"{"timestamp":"2026-12-06T01:00:00Z","type":"session_meta","payload":{"id":"\#(threadID)","cwd":"/tmp/dev/proj","instructions":"\#(bigInstructions)"}}"#
+        let line1 = #"{"timestamp":"2026-12-06T01:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Still works with huge meta"}}"#
+        let rawData = Data("\(line0)\n\(line1)\n".utf8)
+
+        let off0 = 0
+        let len0 = line0.utf8.count
+        let off1 = off0 + len0 + 1
+        let len1 = line1.utf8.count
+
+        let files = VirtualHostFiles()
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":100}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(rolloutPath)",
+                      "fileSize": \(rawData.count),
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {"seq": 0, "byteOff": \(off0), "byteLen": \(len0), "type": "session_meta", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(off1), "byteLen": \(len1), "type": "event_msg", "role": "system", "ts": "2026-12-06T01:00:01Z", "text": ""}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
+                    let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
+                    let end = min(rawData.count, offset + length)
+                    return .init(statusCode: 200, body: offset < end ? Data(rawData[offset..<end]) : Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .codex,
+            sessionID: threadID,
+            cachedPathHint: rolloutPath,
+            client: client
+        )
+        let lines = try #require(try await source.open(files.hostFiles()))
+        #expect(source.isUsingProjectedIndex)
+        #expect(lines.count == 2)
+        #expect(lines[0].isTruncated)
+        #expect(await files.reads.isEmpty)
+
+        var reducer = CodexRolloutReducer(rolloutID: threadID)
+        reducer.append(lines)
+        let transcript = reducer.transcript(ChatProjectionContext(activity: .idle))
+        #expect(transcript.entries.count == 1)
+        if case .user(let user) = transcript.entries[0].content {
+            #expect(user.text == "Still works with huge meta")
+        } else {
+            Issue.record("Expected user entry after oversized session_meta")
+        }
     }
 }
 
