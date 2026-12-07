@@ -164,7 +164,8 @@ export const hasAgyDialog = (pane) =>
     (pane.entry?.lifecycle === "needsInput" && pane.entry?.hookEvent !== "Stop"));
 
 /** Whether the pane's Agent itself says a dialog waits (OMP program status or active Antigravity prompt). */
-export const holdsDialog = (pane) => (pane.kind === "omp" && isDialog(pane.programState)) || hasAgyDialog(pane);
+export const holdsDialog = (pane) =>
+  ((pane.kind === "omp" || pane.kind === null) && isDialog(pane.programState)) || hasAgyDialog(pane);
 
 /** `{surface, kind, pid, lastingProcess, activity, at}`, with `programState` for a status report, or null. */
 export function paneSignal(event) {

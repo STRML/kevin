@@ -11,7 +11,7 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "59a5711faab2d1fc95f94421b81e2446063d80b556dde45f068bb7254356ad61"
+      "sha256": "06867ffcd5ab1b583d15d6a973630756c13de3a0f95c3362a71959aa85dbc896"
     },
     {
       "path": "cmux/hook-sessions.js",
@@ -31,7 +31,7 @@
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "c49c266bb69398a47ff9e45321832bb6867601b6eb197b2c119033491fe7d837"
+      "sha256": "8fc10af15b1800a300181de2c3e0e3d7d1bc198ec662d9c7ebbf788bd8b46080"
     },
     {
       "path": "cmux/socket.js",
@@ -51,7 +51,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "89bfc29f925f278cfeb21009e6727d4b38b2d193ad87e9abea6702b36d636c93"
+      "sha256": "9020c07c168a618028d6eedcb38155ca424a160bbf7b2b8cc9c7bfacb3706d37"
     },
     {
       "path": "core/agent-rule.js",

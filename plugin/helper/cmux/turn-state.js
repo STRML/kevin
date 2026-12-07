@@ -69,7 +69,9 @@ export class CmuxTurnState {
     this.#noteWork(strongAt, weakAt, held || (notice !== null && !notice.read));
     if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
     else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt);
-    if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
+    if (sample.kind === "omp" || (sample.kind === null && sample.programState != null)) {
+      this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
+    }
     if (sample.kind === "agy") this.#noteAgyState(sample, since);
     if (notice === null && !held) {
       this.#noteCleared();
@@ -209,8 +211,22 @@ export class CmuxTurnState {
       else this.enterAttention("blocked");
       this.dialog = this.episode;
       if (at <= since) this.predating = this.#attentionKey;
+    } else if (state === "error" || state === "failed") {
+      this.enterAttention("error");
+      if (at <= since) this.predating = this.#attentionKey;
+    } else if (state === "working") {
+      this.phase = "working";
+      this.#settledIdle = false;
     } else if (this.phase === "blocked") {
-      this.phase = state === "working" ? "working" : null;
+      this.phase = null;
+      this.#settledIdle = state === "done" || state === "idle";
+    } else if (state === "clear") {
+      this.phase = null;
+      this.#settledIdle = false;
+    } else if (state === "done" || state === "idle") {
+      if (this.phase === "done" || this.phase === "error") return;
+      this.phase = null;
+      this.#settledIdle = true;
     } else {
       return;
     }

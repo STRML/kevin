@@ -13,7 +13,7 @@ import { hookSessions, statusOfEntry, takesSeed, withSeed } from "./hook-session
 import { processInspector, processStarts, processSurface, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
-import { agentKindNamed, holdsDialog, noticesBySurface, paneSignal } from "./signals.js";
+import { agentKindNamed, holdsDialog, isDialog, noticesBySurface, paneSignal } from "./signals.js";
 import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 import { cmuxStatuses, cmuxSummaries } from "./summaries.js";
 
@@ -60,8 +60,10 @@ const coveredByTmux = (directory) => (verdict) =>
     (name) => name.startsWith("tmux/") && normalizeTmuxSocketName(name.slice("tmux/".length)) === verdict.tmux,
   );
 
-const wakesALook = (event, signal) =>
-  event.name === "notification.created" || signal?.activity === "strong" || signal?.programState === "blocked";
+const wakesALook = (event, signal, priorProgramState) =>
+  event.name === "notification.created" ||
+  signal?.activity === "strong" ||
+  (signal?.programState !== undefined && (signal.programState === "blocked" || signal.programState !== priorProgramState));
 
 async function snapshot(requests, { complain }) {
   // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
@@ -144,18 +146,28 @@ function paneRecords({ terminals, notices, watched }, book, requests, seedOf, ag
   return records;
 }
 
-/** The panes whose one-line summary is kept: the ones this Helper follows, with where their turn stands. */
-function summaryItems(notifier, records) {
+function fallbackStatusFor(pane) {
+  if (pane.kind === "agy") {
+    if (pane.programState === "working" && pane.entry?.hookEvent !== "Stop") return "working";
+    return statusOfEntry(pane.entry);
+  }
+  if (pane.kind === "omp" || pane.kind === null) {
+    if (pane.programState === "working") return "working";
+    if (isDialog(pane.programState)) return "blocked";
+    if (pane.programState === "error" || pane.programState === "failed") return "error";
+    if (pane.programState === "idle" || pane.programState === "done") return "idle";
+  }
+  return statusOfEntry(pane.entry);
+}
+
+/** The panes whose resolved status is mirrored to cmux/statuses.json. */
+function statusItems(notifier, records) {
   const { terminals } = notifier.sessionNamed(CMUX_SESSION);
   return [...records].flatMap(([address, pane]) => {
     const turns = terminals.get(address)?.turns;
-    if (turns === undefined || pane.kind === null || pane.excluded || pane.unsure) return [];
-    const entryStatus = statusOfEntry(pane.entry);
-    const fallbackStatus =
-      pane.kind === "agy" && pane.programState === "working" && pane.entry?.hookEvent !== "Stop"
-        ? "working"
-        : entryStatus;
-    const status = turns.agentStatus === "unknown" ? fallbackStatus : turns.agentStatus;
+    const hasProgram = pane.programState !== null && pane.programState !== undefined && pane.programState !== "clear";
+    if (turns === undefined || pane.excluded || pane.unsure || (pane.kind === null && !hasProgram)) return [];
+    const status = turns.agentStatus === "unknown" ? fallbackStatusFor(pane) : turns.agentStatus;
     return [{ surface: pane.surface, status, counters: [turns.turn, turns.episode], pane }];
   });
 }
@@ -405,9 +417,10 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
         // What an earlier cmux sent says nothing of this one.
         if (event.boot_id !== book.boot) return;
         const news = paneSignal(event);
+        const priorProgramState = news !== null ? book.paneFor(news.surface).programState : undefined;
         if (news !== null) await book.note({ ...news, seededSession: seeds.get(news.surface) ?? null });
         book.noteSequence(event.seq, event.boot_id);
-        if (wakesALook(event, news)) due.wake();
+        if (wakesALook(event, news, priorProgramState)) due.wake();
       });
     },
   }).catch((error) => {
@@ -496,9 +509,9 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
       );
       report(notifier, book, records, isFirst);
       // Off the path of an alert: it is read when it is read.
-      const items = summaryItems(notifier, records);
+      const items = statusItems(notifier, records);
       statuses.refresh(book.boot, items);
-      summaries.refresh(book.boot, items);
+      summaries.refresh(book.boot, items.filter(({ pane }) => pane.kind !== null));
       isFirst = false;
       book.save();
       onSettled();

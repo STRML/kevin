@@ -1121,3 +1121,100 @@ suite("antigravity attention and done notifications", () => {
     assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "working");
   });
 });
+
+suite("omp program status mirroring", () => {
+  test("mirrors pure OSC 7501 omp working, blocked, idle, and clear states to statuses.json without spurious pushes", async () => {
+    cmux.addPane("a", { source: null });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    cmux.program("a", "idle");
+    await settle();
+    assert.equal(statusOf(), "idle");
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.program("a", "blocked");
+    await settle();
+    assert.equal(statusOf(), "blocked");
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.program("a", "done");
+    await settle();
+    assert.equal(statusOf(), "idle");
+
+    cmux.program("a", "error");
+    await settle();
+    assert.equal(statusOf(), "error");
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.program("a", "clear");
+    await settle();
+    assert.equal(statusOf(), undefined);
+    assert.deepEqual(sent, []);
+  });
+
+  test("mirrors source=omp working state across helper restart and keeps Completed push when programState turns idle", async () => {
+    cmux.addPane("a", { source: "omp" });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    // Helper restart while omp is still mid-turn keeps working status.
+    await helper.stop();
+    helper = null;
+    startHelper();
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    // Completed notice followed immediately by OSC 7501 idle/done still delivers done push and settles idle.
+    cmux.notify("a", "Completed");
+    cmux.program("a", "idle");
+    await settle();
+    assert.equal(statusOf(), "idle");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+  });
+
+  test("wakes immediately on programState transitions without waiting for pollMs", async () => {
+    cmux.addPane("a", { source: null });
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      userActive: async () => false,
+      sendAlert: async () => "ok",
+      timings: { ...TIMINGS, pollMs: 60_000 },
+    });
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    await waitFor(() => cmux.snapshots === 1, "the first snapshot");
+
+    cmux.program("a", "working");
+    await waitFor(
+      () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status === "working",
+      "working status without waiting for pollMs",
+      1000,
+    );
+
+    cmux.program("a", "idle");
+    await waitFor(
+      () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status === "idle",
+      "idle status without waiting for pollMs",
+      1000,
+    );
+  });
+});
