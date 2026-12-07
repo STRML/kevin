@@ -368,13 +368,13 @@ const OMP_READERS = {
 /** The transcript's words for the turn. Notes on `turn` when its prompt says the turn began. */
 async function fromTranscript({ status, pane, notice, turn, home }) {
   const sessionId = pane.session?.id;
-  if (!sessionId && pane.kind !== "omp") return null;
+  if (!sessionId) return null;
   if (pane.kind === "omp") {
     const ompHome = pane.homes?.omp || join(home, ".omp", "agent");
     const tail = await ompTail({
       ompHome,
       home,
-      sessionId: sessionId ?? null,
+      sessionId,
       cwd: pane.session?.cwd ?? pane.cwd ?? null,
     });
     if (tail === null) return null;

@@ -500,4 +500,28 @@ suite("a finished turn's detail", () => {
       { k: "done", head: "Finished in 20s", text: "Deployed cleanly." },
     );
   });
+
+  test("requires session.id for OMP notification excerpts to prevent cross-session bleed", async () => {
+    const ompId = "22222222-3333-4444-8555-666666666666";
+    const ompDir = join(home, ".omp", "agent", "sessions", "--work-api--");
+    mkdirSync(ompDir, { recursive: true });
+    writeFileSync(
+      join(ompDir, `2026-12-06T00-00-00_${ompId}.jsonl`),
+      lines([
+        { type: "session", version: 3, id: ompId, timestamp: at(0), cwd: "/work/api" },
+        { type: "message", id: "u1", parentId: null, timestamp: at(10), message: { role: "user", content: "Other pane" } },
+        { type: "message", id: "a1", parentId: "u1", timestamp: at(25), message: { role: "assistant", content: [{ type: "text", text: "Secret from pane B" }], stopReason: "stop" } },
+      ]),
+    );
+    const unboundOmpPane = pane({
+      kind: "omp",
+      cwd: "/work/api",
+      strongAt: START + 10_000,
+      session: null,
+    });
+    assert.deepEqual(
+      await detail({ status: "done", pane: unboundOmpPane, notice: notice("completed", 30, "Completed") }),
+      { k: "done", head: "Finished in 20s", text: "Completed" },
+    );
+  });
 });

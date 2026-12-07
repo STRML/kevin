@@ -745,4 +745,18 @@ suite("an OMP pane", () => {
     await summaries().refresh(BOOT, [{ surface: "ABC", status: "error", counters: [1, 1], pane }]);
     assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "error", text: "rate limit exceeded", at: START + 4000 });
   });
+
+  test("shows nothing when session.id is absent and two concurrent OMP sessions exist in cwd", async () => {
+    writeOmp("2026-12-06T12-00-00_aaa.jsonl", [
+      { type: "session", version: 3, id: "aaa", timestamp: at(0), cwd },
+      { type: "message", id: "u1", parentId: null, timestamp: at(1), message: { role: "user", content: "pane A" } },
+    ]);
+    writeOmp("2026-12-06T12-00-05_bbb.jsonl", [
+      { type: "session", version: 3, id: "bbb", timestamp: at(5), cwd },
+      { type: "message", id: "u1", parentId: null, timestamp: at(6), message: { role: "user", content: "pane B" } },
+    ]);
+    const pane = paneOf({ kind: "omp", cwd, session: null });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
+    assert.deepEqual(written().panes, {});
+  });
 });

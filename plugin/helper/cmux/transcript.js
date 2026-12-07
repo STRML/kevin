@@ -389,10 +389,12 @@ export async function ompTail({ ompHome, home = null, sessionId = null, cwd = nu
 
   const sessionsReal = await realpath(sessions).catch(() => null);
   if (sessionsReal === null) return null;
+  const allCandidates = [];
   for (const dir of queue) {
     let entries;
+    let targetDir;
     try {
-      const targetDir = join(sessionsReal, relative(sessions, dir));
+      targetDir = join(sessionsReal, relative(sessions, dir));
       if ((await reached(sessionsReal, targetDir)) === null) continue;
       entries = await readdir(targetDir, { withFileTypes: true });
     } catch {
@@ -411,25 +413,30 @@ export async function ompTail({ ompHome, home = null, sessionId = null, cwd = nu
       continue;
     }
 
-    // No sessionId: pick the newest regular .jsonl file in cwd's project folder.
-    const candidates = [];
+    // No sessionId: collect regular .jsonl files across all cwd project layouts.
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const realFull = join(targetDir, entry.name);
       const full = join(dir, entry.name);
       try {
-        const st = await lstat(full);
+        const st = await lstat(realFull);
         if (st.isFile() && st.uid === process.getuid()) {
-          candidates.push({ path: full, mtimeMs: st.mtimeMs });
+          allCandidates.push({ path: full, mtimeMs: st.mtimeMs });
         }
       } catch {
         // Ignore unreadable entries.
       }
     }
-    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const candidate of candidates) {
-      const found = await read(candidate.path, candidate.path === known?.path ? known.stamp : null);
-      if (found !== null) return found;
-    }
+  }
+  if (sessionId !== null || allCandidates.length === 0) return null;
+  allCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  // Refuse ambiguous cwd-only matching when two sessions were active concurrently.
+  if (allCandidates.length > 1 && allCandidates[0].mtimeMs - allCandidates[1].mtimeMs < 2 * 60 * 1000) {
+    return null;
+  }
+  for (const candidate of allCandidates) {
+    const found = await read(candidate.path, candidate.path === known?.path ? known.stamp : null);
+    if (found !== null) return found;
   }
   return null;
 }

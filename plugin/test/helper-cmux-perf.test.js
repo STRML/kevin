@@ -265,4 +265,29 @@ suite("cmux transcript caching and incremental agyTail", () => {
     assert.equal(switched.path, newer);
     assert.equal(switched.entries[0].message.content, "new task");
   });
+
+  test("ompTail without sessionId compares candidates across absolute and home-relative layouts", async (t) => {
+    const home = makeTempDir(t);
+    const ompHome = join(home, ".omp", "agent");
+    const cwd = join(home, "work", "api");
+    const absKey = `--${cwd.slice(1).replace(/[:/\\]/g, "-")}--`;
+    const relKey = "-work-api";
+    const absDir = join(ompHome, "sessions", absKey);
+    const relDir = join(ompHome, "sessions", relKey);
+    mkdirSync(absDir, { recursive: true });
+    mkdirSync(relDir, { recursive: true });
+
+    const olderAbs = join(absDir, "2026-12-06T00-00-00_11111111-1111-4111-8111-111111111111.jsonl");
+    const newerRel = join(relDir, "2026-12-06T00-10-00_22222222-2222-4222-8222-222222222222.jsonl");
+    writeFileSync(olderAbs, JSON.stringify({ type: "message", message: { role: "user", content: "old abs" } }) + "\n");
+    writeFileSync(newerRel, JSON.stringify({ type: "message", message: { role: "user", content: "new rel" } }) + "\n");
+    const oldTime = new Date("2026-12-06T00:00:00Z");
+    const newTime = new Date("2026-12-06T00:10:00Z");
+    utimesSync(olderAbs, oldTime, oldTime);
+    utimesSync(newerRel, newTime, newTime);
+
+    const found = await ompTail({ ompHome, home, sessionId: null, cwd });
+    assert.equal(found.path, newerRel);
+    assert.equal(found.entries[0].message.content, "new rel");
+  });
 });
