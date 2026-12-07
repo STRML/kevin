@@ -1142,13 +1142,22 @@ struct ProjectedTranscriptClientTests {
     }
 
     @Test func cancelledBlobHydrationPropagatesWithoutMarkingSFTPFallback() async throws {
+        struct BridgeCancelledError: Error {}
+
         let sessionID = "55555555-6666-7777-8888-999999999999"
         let sessionPath = "/tmp/dev/.omp/agent/sessions/--tmp-dev-proj--/2026-12-06_\(sessionID).jsonl"
         let line0 = #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-12-06T01:00:00Z","cwd":"/tmp/dev/proj"}"#
         let line1 = #"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-06T01:00:01Z","message":{"role":"user","content":[{"type":"text","text":"Cancel safe"}]}}"#
         let rawData = Data("\(line0)\n\(line1)\n".utf8)
 
-        let cancelFirstBlob = Mutex(true)
+        struct BlobGateState {
+            var started = false
+            var startWaiter: CheckedContinuation<Void, Never>?
+            var releaseWaiter: CheckedContinuation<Void, Never>?
+        }
+        let blobGate = Mutex(BlobGateState())
+        let shouldBlockFirstBlob = Mutex(true)
+
         let client = ProjectedTranscriptClient(
             transport: .bridge { req in
                 switch req.path {
@@ -1169,8 +1178,21 @@ struct ProjectedTranscriptClientTests {
                     """
                     return .init(statusCode: 200, body: Data(json.utf8))
                 case "/v1/blob":
-                    if cancelFirstBlob.withLock({ let was = $0; $0 = false; return was }) {
-                        throw CancellationError()
+                    if shouldBlockFirstBlob.withLock({ let was = $0; $0 = false; return was }) {
+                        // Simulate production SSH cancellation: Task is cancelled while waiting on
+                        // the channel, and the bridge throws a non-CancellationError (like SSHError.cancelled),
+                        // which ProjectedTranscriptClient maps to .unavailable.
+                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                            let startWaiter = blobGate.withLock { state -> CheckedContinuation<Void, Never>? in
+                                state.started = true
+                                state.releaseWaiter = cont
+                                let waiter = state.startWaiter
+                                state.startWaiter = nil
+                                return waiter
+                            }
+                            startWaiter?.resume()
+                        }
+                        throw BridgeCancelledError()
                     }
                     let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
                     let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
@@ -1182,11 +1204,31 @@ struct ProjectedTranscriptClientTests {
             }
         )
 
-        var source1 = ProjectedTranscriptSource(
-            program: .omp, sessionID: sessionPath, explicitPath: sessionPath, client: client)
+        let files = VirtualHostFiles().hostFiles()
+        let openTask = Task<[ChatLine]?, any Error> {
+            var source1 = ProjectedTranscriptSource(
+                program: .omp, sessionID: sessionPath, explicitPath: sessionPath, client: client)
+            return try await source1.open(files)
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let resumeImmediately = blobGate.withLock { state -> Bool in
+                if state.started { return true }
+                state.startWaiter = cont
+                return false
+            }
+            if resumeImmediately { cont.resume() }
+        }
+        openTask.cancel()
+        let releaseWaiter = blobGate.withLock { state -> CheckedContinuation<Void, Never>? in
+            let waiter = state.releaseWaiter
+            state.releaseWaiter = nil
+            return waiter
+        }
+        releaseWaiter?.resume()
+
         do {
-            _ = try await source1.open(VirtualHostFiles().hostFiles())
-            Issue.record("Expected CancellationError to propagate")
+            _ = try await openTask.value
+            Issue.record("Expected CancellationError when Task is cancelled during non-CancellationError bridge error")
         } catch is CancellationError {
             // Expected
         }

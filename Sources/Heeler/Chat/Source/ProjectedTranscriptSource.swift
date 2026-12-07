@@ -265,11 +265,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                         return try await openProjected(at: candidate, client: client)
                     } catch is CancellationError {
                         throw CancellationError()
-                    } catch ProjectedTranscriptClientError.httpStatus(404, _) where explicitPath == nil {
-                        // Cached hint may have moved (e.g. Claude /cd); locate afresh below.
-                        resolvedPath = nil
                     } catch {
-                        if Self.shouldFallbackToSFTP(error) {
+                        try Task.checkCancellation()
+                        if case ProjectedTranscriptClientError.httpStatus(404, _) = error, explicitPath == nil {
+                            // Cached hint may have moved (e.g. Claude /cd); locate afresh below.
+                            resolvedPath = nil
+                        } else if Self.shouldFallbackToSFTP(error) {
                             ProjectedSFTPFallbackPaths.mark(client: client, path: candidate)
                             if usesVerbatimRawHydration {
                                 // Route .omp/.pi/.codex SFTP fallback through locateTranscriptPath
@@ -301,6 +302,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 if Self.shouldFallbackToSFTP(error) {
                     ProjectedSFTPFallbackPaths.mark(client: client, path: locatedPath)
                     forceSFTP = true
@@ -390,11 +392,13 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 return .appended(lines)
             } catch is CancellationError {
                 throw CancellationError()
-            } catch ProjectedTranscriptClientError.httpStatus(404, _) {
-                ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
-                forceSFTP = true
-                return try await fallbackPollToSFTP(files, path: state.path)
             } catch {
+                try Task.checkCancellation()
+                if case ProjectedTranscriptClientError.httpStatus(404, _) = error {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
+                    return try await fallbackPollToSFTP(files, path: state.path)
+                }
                 if Self.shouldFallbackToSFTP(error) {
                     ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
                     forceSFTP = true
@@ -472,6 +476,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 if Self.shouldFallbackToSFTP(error) {
                     ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
                     forceSFTP = true
@@ -633,10 +638,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     throw CancellationError()
                 } catch ProjectedTranscriptClientError.blobTooLarge {
                     throw ChatToolOutputFailure.tooLong
-                } catch ProjectedTranscriptClientError.httpStatus(403, _) where !isPrimaryFile {
-                    // Never fail open to SFTP when the Host Helper rejects an external reference.path.
-                    return nil
                 } catch {
+                    try Task.checkCancellation()
+                    if case ProjectedTranscriptClientError.httpStatus(403, _) = error, !isPrimaryFile {
+                        // Never fail open to SFTP when the Host Helper rejects an external reference.path.
+                        return nil
+                    }
                     if !Self.shouldFallbackToSFTP(error) {
                         throw error
                     }
@@ -687,6 +694,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 if !Self.shouldFallbackToSFTP(error) { throw error }
             }
         }
@@ -986,6 +994,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 return nil
             }
             for row in span.rows {
@@ -1011,6 +1020,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 return nil
             }
             let trimmed = Self.trimTrailingNewlines(prefixData)
@@ -1082,6 +1092,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            try Task.checkCancellation()
             return nil
         }
         guard !headBytes.isEmpty else { return nil }
@@ -1148,6 +1159,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
+                    try Task.checkCancellation()
                     throw ProjectedTranscriptClientError.unavailable
                 }
                 if let firstLine = JSONLLineFramer.lines(in: expanded).first {
@@ -1240,6 +1252,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 continue
             }
             let trimmed = Self.trimTrailingNewlines(blob)
