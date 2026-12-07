@@ -194,6 +194,7 @@ final class ConsoleStore {
     @ObservationIgnored private var composerSessions: [
         ConsoleAgent.ID: AgentComposerSession
     ] = [:]
+    @ObservationIgnored private let composerDrafts: ComposerDraftStore
     /// The shell tab this app created per Workspace, so Open Terminal
     /// reattaches to it instead of accumulating a new tab per visit.
     /// In-memory on purpose: tabs die with the herdr server, and reuse
@@ -469,6 +470,7 @@ final class ConsoleStore {
         makeProjection: (@MainActor (Host) -> any ConsoleHostProjection)? = nil,
         coreStopClock: BlockedCardClock = .live,
         coreHostMemory: HerdrCoreHostMemory = HerdrCoreHostMemory(),
+        composerDrafts: ComposerDraftStore = ComposerDraftStore(),
         harnessEdits: HarnessConfigEditStore = HarnessConfigEditStore(),
         pendingTitleRenames: PendingAgentTitleRenameStore = PendingAgentTitleRenameStore(),
         pendingTitleRenameSleep: @escaping @Sendable (Duration) async throws -> Void = {
@@ -506,6 +508,7 @@ final class ConsoleStore {
         self.coreStopClock = coreStopClock
         self.herdrAppRename = herdrAppRename
         self.coreHostMemory = coreHostMemory
+        self.composerDrafts = composerDrafts
         self.harnessEdits = harnessEdits
         self.pendingTitleRenames = pendingTitleRenames
         self.pendingTitleRenameSleep = pendingTitleRenameSleep
@@ -731,6 +734,9 @@ final class ConsoleStore {
             }
             chatCacheValidatedGenerations[id] = nil
         }
+        for id in projections.keys where incoming[id] == nil {
+            composerDrafts.removeDrafts(forHost: id)
+        }
         for (id, session) in composerSessions where incoming[id.hostID] == nil {
             session.end()
             composerSessions[id] = nil
@@ -877,11 +883,16 @@ final class ConsoleStore {
             }
             flushScheduledRebuild()
             coreHostMemory.flush()
+            composerDrafts.flush()
         }
     }
 
     func flushCoreHostMemory() {
         coreHostMemory.flush()
+    }
+
+    func flushDrafts() {
+        composerDrafts.flush()
     }
 
     func handleMemoryWarning() {
@@ -1601,6 +1612,12 @@ final class ConsoleStore {
         composer.offersStopWhileBlocked = catalog.first(where: { $0.id == hostID })?.serverKind == .tmux
         composer.isConnectionAvailable = isHostReadyForInput(hostID)
         let paneID = agent.agent.paneID
+        if let savedDraft = composerDrafts.draft(for: hostID, paneID: paneID), !savedDraft.isEmpty {
+            composer.replaceDraft(with: savedDraft)
+        }
+        composer.onDraftChanged = { [weak self] text in
+            self?.composerDrafts.setDraft(text, for: hostID, paneID: paneID)
+        }
         let session = AgentComposerSession(
             composer: composer,
             stageImage: imageStager(for: hostID, beside: paneID, keepingTo: corePin),
@@ -1919,7 +1936,7 @@ final class ConsoleStore {
         source.hasVisibleChatOnHost = { [weak self] in
             self?.hasVisibleChat(on: hostID) == true
         }
-        if program == .claude || program == .agy {
+        if program == .claude || program == .agy || program == .codex || program == .omp {
             source.projectedTranscriptClient = { [weak self] in
                 self?.projectedTranscriptClient(for: hostID)
             }
@@ -2802,6 +2819,7 @@ final class ConsoleStore {
         guard !hasLeftCore(corePin, on: hostID) else { throw leftCoreError(on: hostID) }
         let closing = terminalIDs(of: agents.filter { $0.hostID == hostID && $0.agent.paneID == paneID })
         try await projection(for: hostID).closePane(paneID)
+        composerDrafts.clearDraft(for: hostID, paneID: paneID)
         forgetFiles(openedBy: closing, on: hostID)
         flushScheduledRebuild()
     }
@@ -3960,8 +3978,24 @@ final class ConsoleStore {
     }
 
     private func pruneComposerSessions(scopedHostIDs: Set<Host.ID>?) {
-        guard !composerSessions.isEmpty else { return }
         let departedIDs = Set(departedAgents.map(\.id))
+        for departed in departedAgents where chatDeparture(of: departed.id) != .restarting {
+            if let scopedHostIDs, !scopedHostIDs.contains(departed.hostID) { continue }
+            composerDrafts.clearDraft(for: departed.hostID, paneID: departed.agent.paneID)
+        }
+        let targetHostIDs = scopedHostIDs ?? Set(projections.keys)
+        for hostID in targetHostIDs {
+            guard hostStatuses[hostID] == .connected,
+                !hostsAwaitingSnapshot.contains(hostID)
+            else { continue }
+            var keptPanes = Set(listedAgentIDs.filter { $0.hostID == hostID }.map(\.paneID))
+            keptPanes.formUnion(panesAwaitingForeground.filter { $0.hostID == hostID }.map(\.paneID))
+            for departed in departedAgents where departed.hostID == hostID && chatDeparture(of: departed.id) == .restarting {
+                keptPanes.insert(departed.agent.paneID)
+            }
+            composerDrafts.pruneAbsentPanes(on: hostID, keeping: keptPanes)
+        }
+        guard !composerSessions.isEmpty else { return }
         let shownIDs = Set(agentViewers.values.map(\.agent))
         for (id, session) in Array(composerSessions) {
             if let scopedHostIDs, !scopedHostIDs.contains(id.hostID) { continue }

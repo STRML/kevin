@@ -226,6 +226,41 @@ struct AgentComposerLinkPresentation: Equatable {
     }
 }
 
+/// Decides whether the Composer shows Chat's leading `/` command menu or falls
+/// through to inline skill suggestions (`$skill`, mid-message `/skill`, etc.).
+enum AgentComposerSuggestionPresentation: Equatable {
+    case none
+    case commands([ChatCommand])
+    case skills(SkillSuggestionTrigger)
+
+    static func resolve(
+        draft: String,
+        commandMenu: [ChatCommand]?,
+        skillsPhase: SkillsPaneStore.Phase?,
+        skillTriggerPrefixes: [String]
+    ) -> AgentComposerSuggestionPresentation {
+        if let commandMenu, let matches = ChatCommandMenu.suggestions(for: draft, in: commandMenu) {
+            if !matches.isEmpty {
+                return .commands(matches)
+            }
+            if let skillsPhase {
+                switch skillsPhase {
+                case .loading, .failed:
+                    return .commands(matches)
+                case .idle, .loaded:
+                    break
+                }
+            }
+        }
+        if !skillTriggerPrefixes.isEmpty,
+           let trigger = SkillSuggestionTrigger.detect(draft: draft, prefixes: skillTriggerPrefixes)
+        {
+            return .skills(trigger)
+        }
+        return .none
+    }
+}
+
 /// The native, local-first input surface beneath the live terminal. Drafting
 /// stays on device; Send emits one `agent.prompt` request except when Agent
 /// Status is Blocked, in which case it inserts the draft into Attach without
@@ -471,18 +506,10 @@ struct AgentComposerView<InputReplacement: View>: View {
             if isFocused { keyboardHandoff.keyboardCameUp() }
         }
         .onChange(of: store.draft) { _, _ in
-            if commandMenu != nil {
-                if commandMenuMatches == nil {
-                    isSuggestionsDismissed = false
-                } else if !isSuggestionsDismissed, let skills {
-                    Task { await skills.loadIfNeeded() }
-                }
-                return
-            }
-            guard let skills else { return }
-            if suggestionTrigger == nil {
+            let hasActiveTrigger = commandMenuMatches != nil || suggestionTrigger != nil
+            if !hasActiveTrigger {
                 isSuggestionsDismissed = false
-            } else if !isSuggestionsDismissed {
+            } else if !isSuggestionsDismissed, let skills {
                 // Typing the prefix is the pane-selection moment: load once,
                 // then reuse (the ConsoleStore caches underneath).
                 Task { await skills.loadIfNeeded() }
@@ -556,28 +583,33 @@ struct AgentComposerView<InputReplacement: View>: View {
 
     @ViewBuilder
     private var suggestions: some View {
-        if let commands = commandSuggestions, isInputFocused, !isSuggestionsDismissed {
-            ChatCommandSuggestions(
-                commands: commands,
-                skillsPhase: skills?.phase,
-                onRetrySkills: skills.map { store in
-                    { Task { await store.refresh() } }
-                },
-                onSelect: { command in
-                    store.replaceDraft(with: "/\(command.name) ")
-                },
-                onDismiss: { isSuggestionsDismissed = true })
-        } else if commandMenu == nil, let skills, let trigger = suggestionTrigger,
-            isInputFocused, !isSuggestionsDismissed
-        {
-            AgentComposerSkillSuggestions(
-                skills: skills,
-                trigger: trigger,
-                onSelect: { skill in
-                    store.replaceTrailingToken(
-                        trigger.token, with: skill.insertionText)
-                },
-                onDismiss: { isSuggestionsDismissed = true })
+        if isInputFocused, !isSuggestionsDismissed {
+            switch suggestionPresentation {
+            case .commands(let commands):
+                ChatCommandSuggestions(
+                    commands: commands,
+                    skillsPhase: skills?.phase,
+                    onRetrySkills: skills.map { store in
+                        { Task { await store.refresh() } }
+                    },
+                    onSelect: { command in
+                        store.replaceDraft(with: "/\(command.name) ")
+                    },
+                    onDismiss: { isSuggestionsDismissed = true })
+            case .skills(let trigger):
+                if let skills {
+                    AgentComposerSkillSuggestions(
+                        skills: skills,
+                        trigger: trigger,
+                        onSelect: { skill in
+                            store.replaceTrailingToken(
+                                trigger.token, with: skill.insertionText)
+                        },
+                        onDismiss: { isSuggestionsDismissed = true })
+                }
+            case .none:
+                EmptyView()
+            }
         }
     }
 
@@ -1025,18 +1057,15 @@ struct AgentComposerView<InputReplacement: View>: View {
         return ChatCommandMenu.suggestions(for: store.draft, in: commandMenu)
     }
 
-    /// The `/` menu's visible entries, staying open while skills are loading
-    /// or failed so typing a skill name during a cold fetch does not close it.
-    private var commandSuggestions: [ChatCommand]? {
-        guard let matches = commandMenuMatches else { return nil }
-        if !matches.isEmpty { return matches }
-        guard let skills else { return nil }
-        switch skills.phase {
-        case .loading, .failed:
-            return matches
-        case .idle, .loaded:
-            return nil
-        }
+    /// Resolves whether the suggestion strip shows Chat's leading `/` command
+    /// menu or falls through to inline skill suggestions (for Codex `$skill`
+    /// triggers, mid-message `/skill` tokens, or non-leading skill prefixes).
+    private var suggestionPresentation: AgentComposerSuggestionPresentation {
+        AgentComposerSuggestionPresentation.resolve(
+            draft: store.draft,
+            commandMenu: commandMenu,
+            skillsPhase: skills?.phase,
+            skillTriggerPrefixes: skills?.triggerPrefixes ?? [])
     }
 
     /// Blocked delivery types into Attach without Enter; the tools keyboard

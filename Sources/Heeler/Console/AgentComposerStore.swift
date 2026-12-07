@@ -128,9 +128,15 @@ final class AgentComposerStore: ComposerDraftOperations {
     private(set) var messages: [Message] = []
     private(set) var draft = "" {
         didSet {
-            if draft != oldValue { notice = nil }
+            if draft != oldValue {
+                notice = nil
+                onDraftChanged?(draft)
+            }
         }
     }
+    /// Invoked whenever `draft` changes, allowing the Console to persist
+    /// unsent drafts across background eviction.
+    @ObservationIgnored var onDraftChanged: (@MainActor (String) -> Void)?
     /// Staged and uploading images attached above the text input.
     private(set) var imageAttachments: [ComposerImageAttachment] = []
     private struct StoredDraft {
@@ -407,6 +413,12 @@ final class AgentComposerStore: ComposerDraftOperations {
     func replaceDraft(with text: String) {
         draft = text
         draftSelection = NSRange(location: (text as NSString).length, length: 0)
+    }
+
+    func clearDraft() {
+        guard !draft.isEmpty || draftSelection != NSRange(location: 0, length: 0) else { return }
+        draft = ""
+        draftSelection = NSRange(location: 0, length: 0)
     }
 
     /// Inserts at the current caret, or replaces the current selection. This
@@ -1645,5 +1657,175 @@ extension AgentComposerSession {
     func end() {
         leaveStaging()
         composer.end()
+    }
+}
+
+/// Persists non-empty composer drafts keyed by `(hostID, paneID)` to a JSON
+/// file in Application Support so unsent prose survives iOS background eviction.
+/// Edits are debounced and written atomically off `@MainActor`.
+@MainActor
+final class ComposerDraftStore {
+    static let defaultSaveDebounce: Duration = .milliseconds(400)
+
+    static var defaultFileURL: URL {
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appending(path: "composer-drafts.json")
+    }
+
+    private let fileURL: URL?
+    private let saveDebounce: Duration
+    private let writer = SerialDraftFileWriter()
+    private var drafts: [String: String] = [:]
+    private var isDirty = false
+    private let pendingSaveTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+    init(fileURL: URL? = nil, saveDebounce: Duration = ComposerDraftStore.defaultSaveDebounce) {
+        self.fileURL = fileURL
+        self.saveDebounce = saveDebounce
+        if let fileURL {
+            drafts = Self.loadSync(from: fileURL)
+        }
+    }
+
+    deinit {
+        pendingSaveTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    static func storageKey(hostID: Host.ID, paneID: String) -> String {
+        "\(hostID.uuidString)|\(paneID)"
+    }
+
+    func draft(for hostID: Host.ID, paneID: String) -> String? {
+        drafts[Self.storageKey(hostID: hostID, paneID: paneID)]
+    }
+
+    func setDraft(_ text: String, for hostID: Host.ID, paneID: String) {
+        let key = Self.storageKey(hostID: hostID, paneID: paneID)
+        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        guard drafts[key] != normalized else { return }
+        if let normalized {
+            drafts[key] = normalized
+        } else {
+            drafts.removeValue(forKey: key)
+        }
+        markDirtyAndScheduleSave()
+    }
+
+    func clearDraft(for hostID: Host.ID, paneID: String) {
+        setDraft("", for: hostID, paneID: paneID)
+    }
+
+    func removeDrafts(forHost hostID: Host.ID) {
+        let prefix = "\(hostID.uuidString)|"
+        let before = drafts.count
+        drafts = drafts.filter { !$0.key.hasPrefix(prefix) }
+        if drafts.count != before {
+            markDirtyAndScheduleSave()
+        }
+    }
+
+    func pruneAbsentPanes(on hostID: Host.ID, keeping livePaneIDs: Set<String>) {
+        let prefix = "\(hostID.uuidString)|"
+        let before = drafts.count
+        drafts = drafts.filter { key, _ in
+            guard key.hasPrefix(prefix) else { return true }
+            let paneID = String(key.dropFirst(prefix.count))
+            return livePaneIDs.contains(paneID)
+        }
+        if drafts.count != before {
+            markDirtyAndScheduleSave()
+        }
+    }
+
+    /// Cancels any pending debounce timer and writes pending changes atomically
+    /// before returning so background eviction cannot lose an in-flight draft.
+    func flush() {
+        pendingSaveTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+        guard let fileURL else {
+            isDirty = false
+            return
+        }
+        if isDirty {
+            isDirty = false
+            let snapshot = drafts
+            writer.writeSync(snapshot, to: fileURL)
+        } else {
+            writer.drainSync()
+        }
+    }
+
+    private func markDirtyAndScheduleSave() {
+        guard fileURL != nil else { return }
+        isDirty = true
+        let delay = saveDebounce
+        let nextTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.pendingSaveTask.withLock { $0 = nil }
+            self.persistAsyncIfDirty()
+        }
+        pendingSaveTask.withLock { existing in
+            existing?.cancel()
+            existing = nextTask
+        }
+    }
+
+    private func persistAsyncIfDirty() {
+        guard isDirty, let fileURL else { return }
+        isDirty = false
+        let snapshot = drafts
+        writer.writeAsync(snapshot, to: fileURL)
+    }
+
+    private static func loadSync(from url: URL) -> [String: String] {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        return decoded.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
+
+private final class SerialDraftFileWriter: Sendable {
+    private let queue = DispatchQueue(label: "Heeler.ComposerDraftStore.io", qos: .utility)
+
+    func writeAsync(_ payload: [String: String], to url: URL) {
+        queue.async {
+            Self.writeNow(payload, to: url)
+        }
+    }
+
+    func writeSync(_ payload: [String: String], to url: URL) {
+        queue.sync {
+            Self.writeNow(payload, to: url)
+        }
+    }
+
+    func drainSync() {
+        queue.sync {}
+    }
+
+    private static func writeNow(_ payload: [String: String], to url: URL) {
+        do {
+            let directory = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(payload)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // Best-effort local draft persistence.
+        }
     }
 }

@@ -408,17 +408,14 @@ struct AgentChatSurfaceView: View {
         }
         // The transcript records the mode as snapshots, and not every change
         // (plan approval moves to auto unrecorded); the footer shows it live.
-        .task(id: "\(agent.agent.status)-\(chat?.agent.status.rawValue ?? "")-\(chat?.conversationGeneration ?? 0)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(console.isHostReadyForInput(agent.hostID))") {
-            await readSessionSettingsFromScreen()
+        // Coalesce screen reads and idle usage refresh behind the initial
+        // transcript load so cold open never issues duplicate `readAgentScreen`
+        // SSH execs before the transcript arrives.
+        .task(id: "\(agent.id)-\(agent.agent.status)-\(chat?.agent.status.rawValue ?? "")-\(chat?.conversationGeneration ?? 0)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(console.hostStatuses[agent.hostID] == .connected)-\(console.isHostReadyForInput(agent.hostID))") {
+            await refreshScreenAndIdleUsage()
         }
         .task(id: "\(program)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(console.isHostReadyForInput(agent.hostID))") {
             await loadAgyModels()
-        }
-        .task(id: "\(agent.id)-\(agent.agent.status)-\(console.hostStatuses[agent.hostID] == .connected)") {
-            await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
-            if console.isHostReadyForInput(agent.hostID) {
-                _ = try? await console.readAgentScreen(agent.agent.paneID, on: agent.hostID)
-            }
         }
     }
 
@@ -590,9 +587,8 @@ struct AgentChatSurfaceView: View {
     /// home indicator below. At rest its rows sit between them.
     private var conversation: some View {
         ZStack(alignment: .top) {
-            ChatTimelineView(
-                state: activeTimeline.state,
-                timelineModel: activeTimeline,
+            ChatTimelineBodySlot(
+                timeline: activeTimeline,
                 followRequest: followRequest,
                 collapseRequest: collapseRequest,
                 jumpToLatestRequest: jumpToLatestRequest,
@@ -605,21 +601,12 @@ struct AgentChatSurfaceView: View {
                 font: chatFont,
                 reading: useTerminalFont ? .terminal(terminal.fonts.selection, points: Int(terminal.zoom.fontSize)) : .proportional,
                 hidesFromAccessibility: presentation != .timeline,
+                // Check Again's answer may fill the timeline under the held
+                // placeholder; it shows when the hold eases to the answer.
+                isHidden: hidesConversation || checkAgain != nil,
+                topInset: topInset,
+                showsLoadingRowsOverlay: presentation == .timeline,
                 actions: timelineActions)
-            .padding(.top, -topInset)
-            .ignoresSafeArea(.container, edges: .bottom)
-            // Check Again's answer may fill the timeline under the held
-            // placeholder; it shows when the hold eases to the answer.
-            .modifier(HiddenConversation(isHidden: hidesConversation || checkAgain != nil))
-            if presentation == .timeline, activeTimeline.state.rows.isEmpty {
-                ProgressView {
-                    Text("Loading conversation…")
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .allowsHitTesting(false)
-                .accessibilityIdentifier("chat.loading-rows")
-            }
             if presentation != .timeline, presentation != .readFailed {
                 GeometryReader { proxy in
                     ScrollView {
@@ -655,18 +642,6 @@ struct AgentChatSurfaceView: View {
     private var hidesConversation: Bool {
         if case .unavailable(let reason) = presentation { return reason.hidesConversation }
         return false
-    }
-
-    /// Hides the timeline and keeps touches off it, without rebuilding it,
-    /// so the conversation comes back where it was.
-    private struct HiddenConversation: ViewModifier {
-        let isHidden: Bool
-
-        func body(content: Content) -> some View {
-            content
-                .opacity(isHidden ? 0 : 1)
-                .allowsHitTesting(!isHidden)
-        }
     }
 
     /// Controls moved to the bottom bar, so the top edge carries no header obstruction.
@@ -744,9 +719,18 @@ struct AgentChatSurfaceView: View {
                 }
             }
         case .disconnected:
-            ContentUnavailableView(
-                "Not Connected", systemImage: "wifi.slash",
-                description: Text("Chat shows the conversation once this Agent's Host connects."))
+            ContentUnavailableView {
+                Label("Not Connected", systemImage: "wifi.slash")
+            } description: {
+                Text("Chat shows the conversation once this Agent's Host connects.")
+            } actions: {
+                Button("Reconnect") {
+                    let hostID = agent.hostID
+                    Task { await console.retryHost(hostID) }
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("chat.reconnect")
+            }
         }
     }
 
@@ -816,6 +800,13 @@ struct AgentChatSurfaceView: View {
                         retryCountdown: banner.retryCountdown)
                 }
             }
+            ChatSyncingCachedBannerSlot(
+                timeline: activeTimeline,
+                isEligible: presentation == .timeline
+                    && chat?.conversation.isFromCache == true
+                    && isHostConnected
+                    && chat?.conversation.readFailure == nil
+                    && banners.isEmpty)
         }
         .chatContentColumn()
         .padding(.top, banners.isEmpty ? 0 : 6)
@@ -853,7 +844,11 @@ struct AgentChatSurfaceView: View {
                 id: line.id, systemImage: line.systemImage, text: line.text, showsProgress: line.showsProgress)
             switch line {
             case .connecting, .notConnected:
-                break
+                banner.actionTitle = String(localized: "Reconnect")
+                banner.action = {
+                    let hostID = agent.hostID
+                    Task { await console.retryHost(hostID) }
+                }
             case .readFailure:
                 banner.actionTitle = String(localized: "Retry")
                 banner.action = { chat?.retry() }
@@ -894,16 +889,6 @@ struct AgentChatSurfaceView: View {
         if chat?.ampConnection?.isReadOnly == true, chat?.displayedAmpBinding != nil {
             banners.append(Banner(id: "rex-amp-read-only", systemImage: "eye", text: AmpChatProblem.readOnly.explanation,
                 actionTitle: AgentDetailSurface.terminal.showTitle, action: { showAgentTerminal() }))
-        }
-        if presentation == .timeline, !activeTimeline.state.rows.isEmpty,
-            chat?.conversation.isFromCache == true, isHostConnected,
-            chat?.conversation.readFailure == nil, banners.isEmpty
-        {
-            banners.append(Banner(
-                id: "chat-syncing-cached",
-                systemImage: "arrow.triangle.2.circlepath",
-                text: String(localized: "Syncing latest messages…"),
-                showsProgress: true))
         }
         return banners
     }
@@ -1595,6 +1580,38 @@ struct AgentChatSurfaceView: View {
                         }
                     }
                 })
+        case .omp:
+            let activeModel = sessionSettings?.model
+            var choices = OMPSessionScreen.defaultModelChoices
+            if let activeModel, !activeModel.isEmpty,
+                !choices.contains(where: { OMPSessionScreen.model(activeModel, matches: $0.id) })
+            {
+                choices.insert((id: activeModel, title: activeModel), at: 0)
+            }
+            return AgentSessionControls(
+                isEnabled: isEnabled,
+                modelChoices: choices,
+                effortChoices: OMPSessionScreen.effortChoices,
+                modelMatches: { model, choiceID in
+                    OMPSessionScreen.model(model, matches: choiceID)
+                },
+                setPermissionMode: nil,
+                setModel: { id in
+                    switchSetting(.model) {
+                        if let confirmed = await typeOMPSettingCommand("/model \(id)") {
+                            if let model = confirmed.model { setOverride(.model, model) }
+                            if let effort = confirmed.effort { setOverride(.effort, effort) }
+                        }
+                    }
+                },
+                setEffort: { level in
+                    switchSetting(.effort) {
+                        if let confirmed = await typeOMPSettingCommand("/thinking \(level)") {
+                            if let model = confirmed.model { setOverride(.model, model) }
+                            setOverride(.effort, confirmed.effort ?? level)
+                        }
+                    }
+                })
         default:
             return nil
         }
@@ -1658,25 +1675,43 @@ struct AgentChatSurfaceView: View {
         }
     }
 
+    /// Coalesces idle header usage refresh and live screen reading behind the
+    /// initial transcript load, reusing one `readAgentScreen` read whenever
+    /// session settings already read the screen.
+    private func refreshScreenAndIdleUsage() async {
+        await waitForInitialTranscriptLoad()
+        guard !Task.isCancelled else { return }
+        await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
+        guard !Task.isCancelled else { return }
+        let didReadScreen = await readSessionSettingsFromScreen()
+        guard !didReadScreen, !Task.isCancelled, !isSwitchingSetting, isOnStage(),
+            console.isHostReadyForInput(agent.hostID)
+        else { return }
+        _ = try? await readAgentScreen()
+    }
+
     /// The live footer and, before the first reply, the welcome banner. A new
     /// process can report Idle before painting; retry missing frames without keys.
-    private func readSessionSettingsFromScreen() async {
+    /// Returns true when at least one `readAgentScreen` call already ran.
+    @discardableResult
+    private func readSessionSettingsFromScreen() async -> Bool {
         let status = agent.agent.status
-        guard !isSwitchingSetting else { return }
+        guard !isSwitchingSetting else { return false }
+        var didReadScreen = false
         switch program {
         case .claude:
             session.settingOverrides.refreshPermissionLaunch(nil, liveMode: nil)
             let foregroundStatus = chat?.agent.status ?? status
             guard foregroundStatus == .idle || foregroundStatus == .done, console.isHostReadyForInput(agent.hostID)
-            else { return }
-            await waitForInitialTranscriptLoad()
+            else { return false }
             guard !Task.isCancelled, !isSwitchingSetting, isOnStage(),
                 console.isHostReadyForInput(agent.hostID)
-            else { return }
+            else { return false }
             var mode: String?
             for attempt in 0..<10 {
+                didReadScreen = true
                 let screen = try? await readAgentScreen()
-                guard !Task.isCancelled, !isSwitchingSetting, isOnStage() else { return }
+                guard !Task.isCancelled, !isSwitchingSetting, isOnStage() else { return didReadScreen }
                 if let screen {
                     mode = AgentSessionSettings.permissionMode(onScreen: screen)
                     welcomeModel = AgentSessionSettings.welcomeModel(onScreen: screen)
@@ -1687,22 +1722,20 @@ struct AgentChatSurfaceView: View {
                     }
                 }
                 if attempt < 9 {
-                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return didReadScreen }
                 }
             }
             let launch = try? await console.claudePermissionLaunch(for: agent, corePin: session.corePin)
-            guard !Task.isCancelled, !isSwitchingSetting else { return }
+            guard !Task.isCancelled, !isSwitchingSetting else { return didReadScreen }
             session.settingOverrides.refreshPermissionLaunch(launch, liveMode: mode)
+            return didReadScreen
         case .agy:
-            guard console.isHostReadyForInput(agent.hostID) else { return }
-            await waitForInitialTranscriptLoad()
-            guard !Task.isCancelled, !isSwitchingSetting, isOnStage(),
-                console.isHostReadyForInput(agent.hostID)
-            else { return }
+            guard console.isHostReadyForInput(agent.hostID), isOnStage() else { return false }
             let attempts = (status == .idle || status == .done) ? 10 : 1
             for attempt in 0..<attempts {
+                didReadScreen = true
                 let screen = try? await readAgentScreen()
-                guard !Task.isCancelled, !isSwitchingSetting, isOnStage() else { return }
+                guard !Task.isCancelled, !isSwitchingSetting, isOnStage() else { return didReadScreen }
                 if let screen {
                     let agy = AgyScreen(screen)
                     if let welcome = agy.welcomeModel {
@@ -1719,35 +1752,53 @@ struct AgentChatSurfaceView: View {
                     }
                 }
                 if attempt < attempts - 1 {
-                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return didReadScreen }
                 }
             }
+            return didReadScreen
         case .codex:
             guard status == .idle || status == .done,
                 console.isHostReadyForInput(agent.hostID),
+                isOnStage(),
                 chat?.conversation.transcript.model == nil
-            else { return }
-            await waitForInitialTranscriptLoad()
-            guard !Task.isCancelled, !isSwitchingSetting, isOnStage(),
-                console.isHostReadyForInput(agent.hostID),
-                chat?.conversation.transcript.model == nil
-            else { return }
+            else { return false }
             for attempt in 0..<10 {
+                didReadScreen = true
                 let screen = try? await readAgentScreen()
                 guard !Task.isCancelled, !isSwitchingSetting, isOnStage(),
                     chat?.conversation.transcript.model == nil
-                else { return }
+                else { return didReadScreen }
                 if let screen, let footer = CodexSessionScreen.footerSettings(onScreen: screen) {
                     welcomeModel = footer.model
                     welcomeEffort = footer.effort
                     break
                 }
                 if attempt < 9 {
-                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return didReadScreen }
                 }
             }
+            return didReadScreen
+        case .omp:
+            guard console.isHostReadyForInput(agent.hostID), isOnStage() else { return false }
+            let attempts = (status == .idle || status == .done) ? 10 : 1
+            for attempt in 0..<attempts {
+                didReadScreen = true
+                let screen = try? await readAgentScreen()
+                guard !Task.isCancelled, !isSwitchingSetting, isOnStage() else { return didReadScreen }
+                if let screen, let footer = OMPSessionScreen.footerSettings(onScreen: screen) {
+                    welcomeModel = footer.model
+                    welcomeEffort = footer.effort
+                    setOverride(.model, footer.model)
+                    setOverride(.effort, footer.effort ?? "")
+                    break
+                }
+                if attempt < attempts - 1 {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return didReadScreen }
+                }
+            }
+            return didReadScreen
         default:
-            return
+            return false
         }
     }
 
@@ -2008,6 +2059,76 @@ struct AgentChatSurfaceView: View {
                     return nil
                 case nil:
                     break
+                }
+            }
+        } catch {}
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        return nil
+    }
+
+    private func typeOMPSettingCommand(_ command: String) async -> (model: String?, effort: String?)? {
+        if let reason = await confirmSession?() {
+            permissionErrorMessage = reason
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return nil
+        }
+        guard let chat, !session.agentKeys.isRunningQueuedWork else { return nil }
+        let io = chat.screenIO
+        let generation = chat.conversationGeneration
+        let activity = agentActivity
+        do {
+            let before = try await io.readScreen()
+            guard PreSendGate.check(before, program: .omp, activity: activity()) == .send else {
+                throw CancellationError()
+            }
+            guard isOnStage(), chat.conversationGeneration == generation,
+                !session.agentKeys.isRunningQueuedWork, activity() == .idle
+            else {
+                throw CancellationError()
+            }
+            try await typeSwitchStep(
+                io, .paste(command),
+                whileShowing: { PreSendGate.check($0, program: .omp, activity: .idle) == .send })
+            let checkTyped: @Sendable (ANSIScreen) -> Bool = { screen in
+                guard case .text(let typed) = InputBoxStateDetector.detect(screen, program: .omp) else {
+                    return false
+                }
+                return typed.trimmingCharacters(in: .whitespacesAndNewlines) == command
+            }
+            if io.typeWhileShowing == nil {
+                var readyForEnter = false
+                for _ in 0..<6 {
+                    try await Task.sleep(for: .milliseconds(150))
+                    let afterPaste = try await io.readScreen()
+                    guard isOnStage(), chat.conversationGeneration == generation,
+                        !session.agentKeys.isRunningQueuedWork, activity() == .idle
+                    else {
+                        throw CancellationError()
+                    }
+                    if checkTyped(afterPaste) {
+                        readyForEnter = true
+                        break
+                    }
+                    guard case .empty = InputBoxStateDetector.detect(afterPaste, program: .omp) else {
+                        throw CancellationError()
+                    }
+                }
+                guard readyForEnter else { throw CancellationError() }
+            } else {
+                try await Task.sleep(for: .milliseconds(150))
+                guard isOnStage(), chat.conversationGeneration == generation,
+                    !session.agentKeys.isRunningQueuedWork, activity() == .idle
+                else {
+                    throw CancellationError()
+                }
+            }
+            try await typeSwitchStep(io, .keys(["enter"]), whileShowing: checkTyped)
+            for _ in 0..<12 {
+                try await Task.sleep(for: .milliseconds(250))
+                let screen = try await io.readScreen()
+                guard isOnStage(), chat.conversationGeneration == generation else { throw CancellationError() }
+                if let outcome = OMPSessionScreen.switchOutcome(since: before, command: command, on: screen) {
+                    return outcome
                 }
             }
         } catch {}
@@ -2652,6 +2773,354 @@ private struct ChatFloatingTimelineControlsOverlay: View {
         .padding(.bottom, 6)
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Isolates `ChatTimelineModel.state` observation to the timeline surface and
+/// its loading overlay so streaming text deltas do not re-evaluate
+/// `AgentChatSurfaceView.body` or its Composer / header chrome.
+private struct ChatTimelineBodySlot: View {
+    let timeline: ChatTimelineModel
+    let followRequest: Int
+    let collapseRequest: Int
+    let jumpToLatestRequest: Int
+    let topObstruction: CGFloat
+    let bottomEdge: ChatTimelineBottomEdge
+    let trailingReserve: CGFloat
+    let textSize: DynamicTypeSize
+    let textPercent: Int
+    let density: AgentDisplayDensity
+    let font: ChatFontOption
+    let reading: ChatReadingStyle
+    let hidesFromAccessibility: Bool
+    let isHidden: Bool
+    let topInset: CGFloat
+    let showsLoadingRowsOverlay: Bool
+    let actions: ChatTimelineActions
+
+    var body: some View {
+        let state = timeline.state
+        ZStack {
+            ChatTimelineView(
+                state: state,
+                timelineModel: timeline,
+                followRequest: followRequest,
+                collapseRequest: collapseRequest,
+                jumpToLatestRequest: jumpToLatestRequest,
+                topObstruction: topObstruction,
+                bottomEdge: bottomEdge,
+                trailingReserve: trailingReserve,
+                textSize: textSize,
+                textPercent: textPercent,
+                density: density,
+                font: font,
+                reading: reading,
+                hidesFromAccessibility: hidesFromAccessibility,
+                actions: actions)
+            .padding(.top, -topInset)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .opacity(isHidden ? 0 : 1)
+            .allowsHitTesting(!isHidden)
+            if showsLoadingRowsOverlay, state.rows.isEmpty {
+                ProgressView {
+                    Text("Loading conversation…")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("chat.loading-rows")
+            }
+        }
+    }
+}
+
+/// Isolates the cached-sync banner's `timeline.state.rows.isEmpty` observation
+/// so live streaming never triggers banner rebuilds in `AgentChatSurfaceView`.
+private struct ChatSyncingCachedBannerSlot: View {
+    let timeline: ChatTimelineModel
+    let isEligible: Bool
+
+    var body: some View {
+        if isEligible, !timeline.state.rows.isEmpty {
+            ChatBanner(
+                systemImage: "arrow.triangle.2.circlepath",
+                text: String(localized: "Syncing latest messages…"),
+                showsProgress: true)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+        }
+    }
+}
+
+/// Parses Oh My Pi's live status band for model and thinking effort, and
+/// detects model / thinking command completion on screen.
+enum OMPSessionScreen: Sendable {
+    static let defaultModelChoices: [(id: String, title: String)] = [
+        ("opus", "Opus"),
+        ("sonnet", "Sonnet"),
+        ("haiku", "Haiku"),
+        ("gpt-5.4", "GPT-5.4"),
+        ("deepseek", "DeepSeek"),
+        ("gemini", "Gemini"),
+    ]
+
+    static let effortChoices: [String] = ["off", "minimal", "low", "medium", "high", "xhigh"]
+
+    static let knownEfforts: Set<String> = [
+        "off", "minimal", "low", "medium", "high", "xhigh", "max",
+    ]
+
+    static func model(_ model: String?, matches choiceID: String) -> Bool {
+        guard let model, !model.isEmpty else { return false }
+        let loweredModel = model.lowercased()
+        let loweredChoice = choiceID.lowercased()
+        if loweredModel == loweredChoice { return true }
+        let normalizedModel = loweredModel.replacingOccurrences(of: "-", with: " ")
+        let normalizedChoice = loweredChoice.replacingOccurrences(of: "-", with: " ")
+        if normalizedModel == normalizedChoice { return true }
+        if loweredModel.hasSuffix("/" + loweredChoice) { return true }
+        let tokens = normalizedModel.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "." })
+        return tokens.contains(Substring(normalizedChoice))
+    }
+
+    /// Reads the active model name and optional thinking effort from Oh My Pi's
+    /// status band above its `╰─` prompt (Nerd Font, Unicode, and plain presets).
+    static func footerSettings(onScreen screen: ANSIScreen) -> (model: String, effort: String?)? {
+        guard let bandRow = statusBandRow(in: screen) else { return nil }
+        return parseStatusBandText(bandRow.trimmedText)
+    }
+
+    static func parseStatusBandText(_ text: String) -> (model: String, effort: String?)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let leftPart = stripGaugeSuffix(from: trimmed)
+        let rawSegments = splitSegments(leftPart)
+        guard !rawSegments.isEmpty else { return nil }
+
+        var model: String?
+        var effort: String?
+
+        for (index, rawSegment) in rawSegments.enumerated() {
+            let segment = rawSegment.trimmingCharacters(in: .whitespaces)
+            guard !segment.isEmpty else { continue }
+            if index == 0, isLeadingStatusBadge(segment) {
+                continue
+            }
+            if isNonModelSegment(segment) {
+                continue
+            }
+            if let standaloneEffort = parseStandaloneEffortSegment(segment) {
+                if effort == nil { effort = standaloneEffort }
+                continue
+            }
+            if model == nil {
+                let parsed = parseModelSegment(segment)
+                if let parsedModel = parsed.model, !parsedModel.isEmpty {
+                    model = parsedModel
+                    if let parsedEffort = parsed.effort {
+                        effort = parsedEffort
+                    }
+                }
+            }
+        }
+        guard let model, !model.isEmpty else { return nil }
+        return (model: model, effort: effort)
+    }
+
+    static func switchOutcome(
+        since before: ANSIScreen, command: String, on after: ANSIScreen
+    ) -> (model: String?, effort: String?)? {
+        if case .text(let typed) = InputBoxStateDetector.detect(after, program: .omp),
+            typed.trimmingCharacters(in: .whitespacesAndNewlines) == command
+        {
+            return nil
+        }
+        let beforeFooter = footerSettings(onScreen: before)
+        let afterFooter = footerSettings(onScreen: after)
+        if let afterFooter,
+            afterFooter.model != beforeFooter?.model || afterFooter.effort != beforeFooter?.effort
+        {
+            return (model: afterFooter.model, effort: afterFooter.effort)
+        }
+        let beforeLines = before.rows.map(\.trimmedText).filter { !$0.isEmpty }
+        let afterLines = after.rows.map(\.trimmedText).filter { !$0.isEmpty }
+        guard afterLines != beforeLines else { return nil }
+        let beforeSet = Set(beforeLines)
+        for line in afterLines.reversed() where !beforeSet.contains(line) {
+            let lower = line.lowercased()
+            for prefix in ["switched model to ", "model set to ", "switched to "] {
+                if let range = lower.range(of: prefix) {
+                    let value = String(line[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !value.isEmpty {
+                        return (model: value, effort: afterFooter?.effort)
+                    }
+                }
+            }
+            for prefix in ["thinking level set to ", "thinking set to ", "thinking effort: ", "thinking: "] {
+                if let range = lower.range(of: prefix) {
+                    let token = String(line[range.upperBound...])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .split(whereSeparator: \.isWhitespace)
+                        .first
+                        .map { String($0).lowercased() }
+                    if let token, knownEfforts.contains(token) {
+                        return (model: afterFooter?.model, effort: token)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func statusBandRow(in screen: ANSIScreen) -> ScreenRow? {
+        let rows = screen.rows
+        if let prompt = rows.indices.last(where: { PiInputBoxDetector.isOMPPrompt(rows[$0]) }), prompt > 0 {
+            let candidate = rows[prompt - 1]
+            if isStatusBandCandidate(candidate) {
+                return candidate
+            }
+        }
+        return rows.reversed().first { isStatusBandCandidate($0) }
+    }
+
+    private static func isStatusBandCandidate(_ row: ScreenRow) -> Bool {
+        if PiInputBoxDetector.isOMPStatusBand(row) { return true }
+        let text = row.trimmedText
+        guard text.contains("─"), text.range(of: #"\d{1,3}%"#, options: .regularExpression) != nil else {
+            return false
+        }
+        return text.contains("\u{E0B1}") || text.contains(" > ") || text.contains(" | ")
+    }
+
+    private static func stripGaugeSuffix(from text: String) -> String {
+        for marker in ["\u{E0B0}─", "▶─", "\u{E0B0}", "▶"] {
+            if let range = text.range(of: marker) {
+                return String(text[..<range.lowerBound])
+            }
+        }
+        if let range = text.range(of: #"──+\s*\d{1,3}%"#, options: .regularExpression) {
+            return String(text[..<range.lowerBound])
+        }
+        return text
+    }
+
+    private static func splitSegments(_ text: String) -> [String] {
+        if text.contains("\u{E0B1}") {
+            return text.components(separatedBy: "\u{E0B1}")
+        }
+        if text.contains(" > ") {
+            return text.components(separatedBy: " > ")
+        }
+        if text.contains(" | ") {
+            return text.components(separatedBy: " | ")
+        }
+        return [text]
+    }
+
+    private static func isLeadingStatusBadge(_ segment: String) -> Bool {
+        if segment.hasPrefix("\u{E0B6}") || segment.hasPrefix("❓") { return true }
+        if segment == "π" || segment.hasPrefix("π-") || segment.hasPrefix("π ") { return true }
+        if let first = segment.unicodeScalars.first, (0x2800...0x28FF).contains(first.value) {
+            return true
+        }
+        return false
+    }
+
+    private static func isNonModelSegment(_ segment: String) -> Bool {
+        let nonModelPrefixes = [
+            "\u{F014}", "\u{F126}", "\u{F067A}", "\u{F2D2}",
+            "📁", "🗑", "⑂", "⎇", "/", "~", "…", "$",
+        ]
+        if nonModelPrefixes.contains(where: { segment.hasPrefix($0) }) {
+            return true
+        }
+        if segment.lowercased().hasPrefix("plan ") || segment.lowercased() == "plan" {
+            return true
+        }
+        return false
+    }
+
+    private static func parseStandaloneEffortSegment(_ segment: String) -> String? {
+        let lower = segment.lowercased()
+        if knownEfforts.contains(lower) { return lower }
+        for prefix in ["thinking:", "effort:"] {
+            if lower.hasPrefix(prefix) {
+                let value = lower.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+                if knownEfforts.contains(value) { return value }
+            }
+        }
+        return nil
+    }
+
+    private static func parseModelSegment(_ segment: String) -> (model: String?, effort: String?) {
+        var remaining = segment.trimmingCharacters(in: .whitespaces)
+        var effort: String?
+
+        if let firstScalar = remaining.unicodeScalars.first, let glyphEffort = effortForGlyph(firstScalar) {
+            effort = glyphEffort
+            remaining = String(remaining.unicodeScalars.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        while let firstScalar = remaining.unicodeScalars.first, isLeadingDecorGlyph(firstScalar) {
+            remaining = String(remaining.unicodeScalars.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        guard !remaining.isEmpty else { return (nil, effort) }
+
+        // Check explicit trailing effort forms: `Model (high)`, `Model [xhigh]`,
+        // `Model · medium`, or `Model high` (only when matching a known level).
+        if let open = remaining.lastIndex(of: "("), remaining.hasSuffix(")") {
+            let inside = remaining[remaining.index(after: open)..<remaining.index(before: remaining.endIndex)]
+                .trimmingCharacters(in: .whitespaces)
+                .lowercased()
+            if knownEfforts.contains(inside) {
+                effort = inside
+                remaining = String(remaining[..<open]).trimmingCharacters(in: .whitespaces)
+            }
+        } else if let open = remaining.lastIndex(of: "["), remaining.hasSuffix("]") {
+            let inside = remaining[remaining.index(after: open)..<remaining.index(before: remaining.endIndex)]
+                .trimmingCharacters(in: .whitespaces)
+                .lowercased()
+            if knownEfforts.contains(inside) {
+                effort = inside
+                remaining = String(remaining[..<open]).trimmingCharacters(in: .whitespaces)
+            }
+        } else if let dotRange = remaining.range(of: " · ", options: .backwards) {
+            let trailing = String(remaining[dotRange.upperBound...]).trimmingCharacters(in: .whitespaces).lowercased()
+            if knownEfforts.contains(trailing) {
+                effort = trailing
+                remaining = String(remaining[..<dotRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+        } else {
+            let parts = remaining.split(whereSeparator: \.isWhitespace).map(String.init)
+            if parts.count >= 2, let last = parts.last?.lowercased(), knownEfforts.contains(last) {
+                effort = last
+                remaining = parts.dropLast().joined(separator: " ")
+            }
+        }
+
+        return (remaining.isEmpty ? nil : remaining, effort)
+    }
+
+    private static func effortForGlyph(_ scalar: Unicode.Scalar) -> String? {
+        switch scalar.value {
+        case 0xF0A9E, 0x25D4: return "minimal" // nf-md-circle_slice_1, ◔
+        case 0xF0A9F, 0x25D2: return "low"     // nf-md-circle_slice_2, ◒
+        case 0xF0AA0, 0xF0AA1, 0x25D1: return "medium" // nf-md-circle_slice_3/4, ◑
+        case 0xF0AA2, 0xF0AA3, 0x25D5: return "high"   // nf-md-circle_slice_5/6, ◕
+        case 0xF0AA4, 0xF0AA5, 0x25CF: return "xhigh"  // nf-md-circle_slice_7/8, ●
+        case 0xF0130, 0xF0765, 0x25CB: return "off"    // circle_outline, ○
+        default: return nil
+        }
+    }
+
+    private static func isLeadingDecorGlyph(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0xE000...0xF8FF, 0xF0000...0xFFFFD, 0x100000...0x10FFFD:
+            return true
+        case 0x25A0...0x25FF, 0x2B22, 0x2600...0x27BF:
+            return true
+        default:
+            return false
+        }
     }
 }
 
