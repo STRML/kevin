@@ -353,9 +353,10 @@ def connect_socket():
     return connection, path
 
 
-def list_processes(ttys):
+def list_processes(ttys=None):
+    selection = ("-t", ",".join(sorted(ttys)), "-o") if ttys else ("-axo",)
     completed = subprocess.run(
-        ("/bin/ps", "-t", ",".join(sorted(ttys)), "-o", PS_COLUMNS),
+        ("/bin/ps", *selection, PS_COLUMNS),
         env=dict(os.environ, TZ="UTC", LC_ALL="C"), stdin=subprocess.DEVNULL,
         capture_output=True, timeout=TIMING["call"], check=True)
     return completed.stdout.decode("utf-8", "replace")
@@ -1041,7 +1042,7 @@ class Loop:
         self.git_repos = {}
         self.summary_sent_at = -math.inf
         self.process_ttys = set()
-        self.processes = processes or (lambda: list_processes(self.process_ttys))
+        self.processes = processes or self.read_active_processes
         self.environments = environments
         self.environment_ttys = {}
         self.environments_at = 0.0
@@ -1225,6 +1226,24 @@ class Loop:
             surface: tty for surface, tty in guesses.items()
             if tty not in claimed and list(guesses.values()).count(tty) == 1}
 
+    def read_active_processes(self):
+        try:
+            return list_processes(self.process_ttys)
+        except subprocess.CalledProcessError:
+            # Darwin refuses the entire -t list if one PTY closed since discovery.
+            # The unscoped snapshot still contains the processes on surviving PTYs.
+            table = list_processes()
+            missing = self.process_ttys.copy()
+            for line in table.splitlines():
+                fields = line.split(None, 4)
+                if len(fields) >= 4:
+                    missing.discard(fields[3])
+            if missing:
+                self.tree_ttys = {s: tty for s, tty in self.tree_ttys.items() if tty not in missing}
+                self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if tty not in missing}
+                self.tree_at = self.environments_at = 0.0
+            return table
+
     def foregrounds(self, surfaces, started):
         now = time.monotonic()
         if (surfaces.keys() != self.listed.keys() or now >= self.tree_at
@@ -1248,7 +1267,8 @@ class Loop:
                 self.front = foreground_by_tty(self.processes()) if active else {}
             except (OSError, subprocess.SubprocessError):
                 self.front = {}
-        return {surface: (tty,) + self.front.get(tty, (None, None, None)) for surface, tty in ttys.items()}
+        return {surface: (tty,) + self.front.get(tty, (None, None, None)) for surface, tty in ttys.items()
+                if self.tree_ttys.get(surface) == tty or self.environment_ttys.get(surface) == tty}
 
     def current_boot(self):
         """cmux's boot, asked once a connection, and again only now and then after a refusal."""

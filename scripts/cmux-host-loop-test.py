@@ -114,7 +114,25 @@ def processes():
         raise OSError(1, "Operation not permitted")
     return text
 
-status = namespace["main"](argv, connect=connect, timing=timing, processes=processes, environments=environments,
+# Darwin rejects the whole -t list if one device disappeared.
+if options.pop("emulate_scoped_ps", False):
+    import subprocess
+    def run_ps(args, **kwargs):
+        lines = processes().splitlines(keepends=True)
+        if "-t" in args:
+            selected = set(args[args.index("-t") + 1].split(","))
+            if selected - {line.split()[3] for line in lines if line.strip()}:
+                raise subprocess.CalledProcessError(1, args)
+            lines = [line for line in lines if line.strip() and line.split()[3] in selected]
+        elif "-axo" not in args:
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args, 0, stdout="".join(lines).encode())
+    namespace["subprocess"].run = run_ps
+    process_reader = None
+else:
+    process_reader = processes
+
+status = namespace["main"](argv, connect=connect, timing=timing, processes=process_reader, environments=environments,
                            **options)
 sys.stderr.write("left open %d\n" % sum(connection.fileno() >= 0 for connection in opened))
 sys.exit(status)
@@ -2848,6 +2866,30 @@ class EnvironmentTtyTests(unittest.TestCase):
         until(lambda: any(
             e["t"] == "inventory" and self.foreground(e) == ("ttys007", 205, "/opt/homebrew/bin/claude")
             for e in loop.seen), what="environment tty")
+
+    def test_a_disappearing_tty_preserves_other_foregrounds_and_is_rediscovered(self):
+        for from_tree in (True, False):
+            with self.subTest(from_tree=from_tree):
+                fake = FakeCmux()
+                fake.ttys[TWO] = "ttys007" if from_tree else None
+                row = "205 205 205 ttys007 Wed Jan 01 00:00:00 2020 editor\n"
+                loop = Loop(self, fake=fake, options={"emulate_scoped_ps": True},
+                            timing={"tree": 60, "environments": 60},
+                            process_table=PROCESSES + row,
+                            environment=self.table((205, 1, "ttys007", "editor", TWO)))
+                self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys007", 205, "editor"))
+                if from_tree:
+                    with fake.lock:
+                        fake.ttys[TWO] = "ttys009"
+                else:
+                    loop.environment.write_text(self.table((207, 1, "ttys009", "editor", TWO)))
+                loop.table.write_text(PROCESSES + row.replace("205", "207").replace("ttys007", "ttys009"))
+                until(lambda: any(e["t"] == "inventory" and self.foreground(e) == ("ttys009", 207, "editor")
+                                  for e in loop.seen), what="replacement tty")
+                for e in loop.seen:
+                    if e["t"] == "inventory":
+                        healthy = next(t for w in e["workspaces"] for t in w["terminals"] if t["id"] == ONE)
+                        self.assertEqual(healthy["foreground_pid"], 200)
 
     def test_a_worker_on_a_tty_of_its_own_does_not_stand_for_the_pane(self):
         self.assertEqual(self.tty_for(
