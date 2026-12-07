@@ -3940,7 +3940,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
         historyScrollView.onRequestRemoteScroll = { [weak self] older, lines in
             guard let self, self.isRemoteScrollEnabled else { return }
-            self.inputController?.liveCmuxPane?.requestNativeScroll(older: older, lines: lines)
+            let targetRow = self.historyScrollView.store.preferredRemoteScrollRow
+            self.inputController?.liveCmuxPane?.requestNativeScroll(
+                older: older, lines: lines, viewportRow: targetRow)
             self.onTouchScroll?(older)
         }
         addSubview(historyScrollView)

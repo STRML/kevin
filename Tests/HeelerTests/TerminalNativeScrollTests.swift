@@ -1329,4 +1329,173 @@ struct TerminalNativeScrollTests {
             #expect(!store.bodyRows.contains(where: { $0.plainText.contains("> earlier prompt") }))
         }
     }
+
+    @Test("agy expanded todo list + queued message resize never duplicates checklist or freezes top rows")
+    func agyTodoListAndQueuedMessageResizeNeverBreaksScrolling() {
+        let rule = String(repeating: "─", count: 78)
+        let viewportRows = 30
+        let transcript = (0..<80).map { "transcript line \(String(format: "%02d", $0)) with real command output" }
+
+        func dock(
+            tick: Int,
+            scrollUp: Int,
+            activeStep: Int,
+            queuedLines: [String]
+        ) -> [String] {
+            let spinners = ["⣿", "⣷", "⣯", "⣟", "⡿", "⢿", "⣻", "⣽"]
+            let spinner = spinners[tick % spinners.count]
+            let left = "\(spinner)  \(activeStep)/5 steps · Executing the six-arm palindrome configuration... \(tick)s"
+            let header: String
+            if scrollUp > 0 {
+                let right = "↓ \(scrollUp) lines"
+                let pad = max(2, 78 - left.count - right.count)
+                header = left + String(repeating: " ", count: pad) + right
+            } else {
+                header = left
+            }
+            let stepTitles = [
+                "Build and install Round 8C fix",
+                "Run Round 8C TP4 and TP2 palindromes",
+                "Anti-slop cleanup and diff trim",
+                "Run cold verifier panel and promotion gates",
+                "Deploy live, update Nix and open PRs",
+            ]
+            let steps: [String] = stepTitles.enumerated().map { idx, title in
+                let glyph = idx < activeStep ? "✓" : (idx == activeStep ? "●" : "○")
+                return idx == 0 ? "  └ \(glyph) \(title)" : "    \(glyph) \(title)"
+            }
+            return [header] + steps + queuedLines + [
+                rule,
+                "> Let's not distract this session so after you report we will have an agent do",
+                rule,
+                "personal │ prefill-opt (main) │ auto │ Neon (H) │ 14% │ 5h 2%",
+            ]
+        }
+
+        func frame(
+            scrollUp: Int,
+            tick: Int,
+            activeStep: Int = 0,
+            queuedLines: [String] = ["▸ Can we start preparing PRs ..."]
+        ) -> CmuxGrid {
+            let footer = dock(tick: tick, scrollUp: scrollUp, activeStep: activeStep, queuedLines: queuedLines)
+            let bodyHeight = viewportRows - footer.count
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 80,
+                rows: Array(transcript[top..<bottom]) + footer,
+                tracksMouse: true)
+        }
+
+        var store = TerminalRowStore(maxRows: 500)
+        // Frame 0: live bottom with 5-step todo list (11-row dock).
+        _ = store.ingest(frame(scrollUp: 0, tick: 10))
+        // Even before the first scroll, preferredRemoteScrollRow must aim into the transcript
+        // body above the expanded todo list (rows 0..<19), not into the dock.
+        let initialTarget = store.preferredRemoteScrollRow
+        #expect(initialTarget != nil)
+        #expect((initialTarget ?? viewportRows) < viewportRows - 11)
+
+        // Scroll up 32 lines while spinner, timer, and `↓ NN lines` mutate every frame.
+        var tick = 11
+        for scrollUp in [4, 10, 18, 26, 32] {
+            tick += 1
+            _ = store.ingest(frame(scrollUp: scrollUp, tick: tick), preserveHistoryOnUnmatched: true)
+            #expect(store.pinnedTopRows.isEmpty)
+            #expect(store.pinnedBottomRows.count == 11)
+        }
+
+        // Now queued message expands from 1 row (`▸ Can we start...`) to 2 rows
+        // (`▸ Let's not distract...` + `  └ Sending to agent...`) while scrolled up at 32 lines
+        // AND keeping the top of the transcript anchored (same body top, 1 fewer visible body row).
+        let beforeDockGrow = frame(scrollUp: 32, tick: 23, activeStep: 0, queuedLines: [
+            "▸ Can we start preparing PRs ...",
+        ])
+        let afterDockGrowRows: [String] = {
+            let footer = dock(tick: 12, scrollUp: 32, activeStep: 0, queuedLines: [
+                "▸ Let's not distract this session so after you report we will have an agent do",
+                "  └ Sending to agent...",
+            ])
+            let bodyHeight = viewportRows - footer.count // 18 rows (down from 19)
+            let prevBodyHeight = viewportRows - 11 // 19 rows
+            let top = transcript.count - 32 - prevBodyHeight
+            return Array(transcript[top..<(top + bodyHeight)]) + footer
+        }()
+        let afterDockGrow = Self.makeGrid(
+            screen: .alternate,
+            columns: 80,
+            rows: afterDockGrowRows,
+            tracksMouse: true)
+
+        // Direct shift check must NOT mistake the 5 shifting todo rows for a `-1` transcript scroll.
+        let oldKeys = (0..<viewportRows).map { r in
+            beforeDockGrow.rowSpans.filter { $0.row == r }.map(\.text).joined()
+        }
+        #expect(TerminalRowStore.detectAlternateScrollShift(old: oldKeys, new: afterDockGrowRows, maximumShift: 6) == nil)
+
+        _ = store.ingest(beforeDockGrow, preserveHistoryOnUnmatched: true)
+        _ = store.ingest(afterDockGrow, preserveHistoryOnUnmatched: true)
+        #expect(store.pinnedTopRows.isEmpty)
+        #expect(store.pinnedBottomRows.count == 12)
+
+        // Advance active step (`● -> ✓`, `○ -> ●`) while scrolling down and back up.
+        _ = store.ingest(
+            frame(scrollUp: 24, tick: 13, activeStep: 1, queuedLines: [
+                "▸ Let's not distract this session so after you report we will have an agent do",
+                "  └ Sending to agent...",
+            ]),
+            preserveHistoryOnUnmatched: true)
+        #expect(store.pinnedTopRows.isEmpty)
+        #expect(store.pinnedBottomRows.count == 12)
+
+        // Collapse todo list completely back to plain 4-row input footer while scrolling down.
+        let plainFooter = [
+            rule,
+            "> ",
+            rule,
+            "personal │ prefill-opt (main) │ auto │ Neon (H) │ 14% │ 5h 2%",
+        ]
+        let collapsedBodyHeight = viewportRows - plainFooter.count
+        let collapsedBottom = transcript.count - 12
+        let collapsedTop = max(0, collapsedBottom - collapsedBodyHeight)
+        _ = store.ingest(
+            Self.makeGrid(
+                screen: .alternate,
+                columns: 80,
+                rows: Array(transcript[collapsedTop..<collapsedBottom]) + plainFooter,
+                tracksMouse: true),
+            preserveHistoryOnUnmatched: true)
+        #expect(store.pinnedTopRows.isEmpty)
+        #expect(store.pinnedBottomRows.count == plainFooter.count)
+
+        let bodyTexts = store.bodyRows.map(\.plainText)
+        #expect(!bodyTexts.contains(where: { $0.contains("0/5 steps") || $0.contains("1/5 steps") }))
+        #expect(!bodyTexts.contains(where: { $0.contains("Build and install Round 8C fix") }))
+        #expect(!bodyTexts.contains(where: { $0.contains("Can we start preparing PRs") }))
+        #expect(!bodyTexts.contains(where: { $0.contains("Sending to agent") }))
+        #expect(!bodyTexts.contains(where: { $0.contains("↓ ") }))
+    }
+
+    @Test("bottomInputDock ignores transcript bullets and Thought lines above the input rule")
+    func bottomInputDockDoesNotSwallowTranscriptBullets() {
+        let rule = String(repeating: "─", count: 60)
+        let rows = [
+            "transcript line 0",
+            "transcript line 1",
+            "▸ Thought for 18s, 953 tokens",
+            "  • First bullet in assistant prose",
+            "  ○ Second bullet in assistant prose",
+            rule,
+            "> ",
+            rule,
+            "personal │ prefill-opt (main) │ auto │ 14%",
+        ]
+        let dock = TerminalRowStore.bottomInputDock(in: rows)
+        #expect(dock != nil)
+        #expect(dock?.ruleRow == 5)
+        #expect(dock?.rowCount == 4)
+        #expect(dock?.hasLiveDock == false)
+    }
 }

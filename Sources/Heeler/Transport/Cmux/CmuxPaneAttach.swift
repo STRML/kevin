@@ -359,7 +359,7 @@ final class CmuxPaneAttach {
         prediction?.acceptPaste()
     }
 
-    func requestNativeScroll(older: Bool, lines: Int = 1) {
+    func requestNativeScroll(older: Bool, lines: Int = 1, viewportRow: Int? = nil) {
         guard !closed, lines > 0, lastGrid?.takesWheel == true, let shown else { return }
         if let previousOlder = lastNativeScrollOlder, previousOlder != older {
             forgetWheel()
@@ -367,7 +367,12 @@ final class CmuxPaneAttach {
         lastNativeScrollOlder = older
         prediction?.reset()
         let col = max(0, shown.grid.columns / 2)
-        let row = max(0, shown.grid.rows / 2)
+        let row: Int
+        if let viewportRow {
+            row = min(max(viewportRow + shown.top, 0), max(0, shown.grid.rows - 1))
+        } else {
+            row = max(0, shown.grid.rows / 2)
+        }
         for _ in 0..<(lines * CmuxWheel.notchesPerLine) {
             wheel.turn(older: older, column: col, row: row, at: now())
         }

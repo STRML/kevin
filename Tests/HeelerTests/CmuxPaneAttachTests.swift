@@ -1093,6 +1093,15 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
+    @Test(.timeLimit(.minutes(1))) func nativeScrollTargetsExplicitViewportRowOffsetByShownTop() async throws {
+        let wheel = Wheel()
+        // Clipped view keeps the bottom 20 rows of 40 (shown.top == 20).
+        let session = try await wheel.open(columns: 40, rows: 20, paneColumns: 80, paneRows: 40)
+        wheel.attach?.requestNativeScroll(older: true, lines: 1, viewportRow: 3)
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 40, row: 23)] }
+        await session.end()
+    }
+
     @Test(.timeLimit(.minutes(1))) func aCellBesideASmallerPaneScrollsAtItsEdge() async throws {
         let wheel = Wheel()
         let session = try await wheel.open(columns: 40, rows: 20, paneColumns: 30, paneRows: 10)
