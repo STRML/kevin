@@ -46,18 +46,10 @@ struct ActionQueueTabView<TabMenu: View>: View {
 
     @Environment(\.themeColors) private var themeColors
 
-    private struct EnrichmentID: Equatable {
-        let agentID: ConsoleAgent.ID
-        let hostReady: Bool
-    }
-
     var body: some View {
         let items = store.items(filteredByHostIDs: hostFilter)
         let groups = Dictionary(grouping: items, by: \.kind)
         let blockedIDs = groups[.blocked, default: []].map(\.id)
-        let enrichmentIDs = blockedIDs.map {
-            EnrichmentID(agentID: $0, hostReady: store.io.isHostReadyForInput($0.hostID))
-        }
         NavigationStack {
             Group {
                 if items.isEmpty {
@@ -106,7 +98,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
             }
         }
         .toolbarVisibility(hidesTabBar ? .hidden : .automatic, for: .tabBar)
-        .task(id: enrichmentIDs) {
+        .task(id: store.enrichmentIDs(for: blockedIDs)) {
             guard !blockedIDs.isEmpty else { return }
             await store.enrichVisible(ids: blockedIDs)
         }

@@ -40,6 +40,7 @@ struct ActionQueueDeckView: View {
     }
 
     var body: some View {
+        let blockedIDs = visibleBlockedIDs
         VStack(alignment: .leading, spacing: 10) {
             headerRow
             VStack(spacing: 8) {
@@ -90,9 +91,9 @@ struct ActionQueueDeckView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("action-queue.deck")
-        .task(id: visibleBlockedIDs) {
-            guard !visibleBlockedIDs.isEmpty else { return }
-            await store.enrichVisible(ids: visibleBlockedIDs)
+        .task(id: store.enrichmentIDs(for: blockedIDs)) {
+            guard !blockedIDs.isEmpty else { return }
+            await store.enrichVisible(ids: blockedIDs)
         }
     }
 

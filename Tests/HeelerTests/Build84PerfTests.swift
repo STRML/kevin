@@ -139,9 +139,11 @@ extension Build84PerfTests {
         io.canWriteInline = { _ in true }
         let store = ActionQueueStore(io: io)
         store.sync(agents: [agent])
+        let disconnected = store.enrichmentIDs(for: [agent.id])
         await store.enrich(agentID: agent.id)
         #expect(reads.withLock { $0 } == 0)
         store.io.isHostReadyForInput = { _ in true }
+        #expect(store.enrichmentIDs(for: [agent.id]) != disconnected)
         await store.enrich(agentID: agent.id)
         #expect(reads.withLock { $0 } == 1)
         #expect(store.item(for: agent.id)?.inlineChoices.contains { $0.role == .approve } == true)

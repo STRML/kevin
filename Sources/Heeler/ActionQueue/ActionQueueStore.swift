@@ -279,6 +279,15 @@ final class ActionQueueStore {
         if locallyDismissed.remove(id) != nil { rebuildItems() }
     }
 
+    struct EnrichmentID: Equatable {
+        let agentID: ConsoleAgent.ID
+        let hostReady: Bool
+    }
+
+    func enrichmentIDs(for blockedIDs: [ConsoleAgent.ID]) -> [EnrichmentID] {
+        blockedIDs.map { EnrichmentID(agentID: $0, hostReady: io.isHostReadyForInput($0.hostID)) }
+    }
+
     /// Enriches the visible blocked items on demand (cached and throttled, never a tight polling loop).
     func enrichVisible(ids: [ConsoleAgent.ID], force: Bool = false) async {
         for id in ids {
