@@ -726,7 +726,7 @@ struct AgentChatSurfaceView: View {
             } actions: {
                 Button("Reconnect") {
                     let hostID = agent.hostID
-                    Task { await console.retryHost(hostID) }
+                    _ = console.requestChatReconnect(for: hostID)
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("chat.reconnect")
@@ -843,11 +843,21 @@ struct AgentChatSurfaceView: View {
             var banner = Banner(
                 id: line.id, systemImage: line.systemImage, text: line.text, showsProgress: line.showsProgress)
             switch line {
-            case .connecting, .notConnected:
+            case .connecting:
+                // Only offer Reconnect while sleeping in retry backoff; avoid
+                // restarting an active `.connecting` dial on repeat taps.
+                if case .reconnecting = console.hostStatuses[agent.hostID] {
+                    banner.actionTitle = String(localized: "Reconnect")
+                    banner.action = {
+                        let hostID = agent.hostID
+                        _ = console.requestChatReconnect(for: hostID)
+                    }
+                }
+            case .notConnected:
                 banner.actionTitle = String(localized: "Reconnect")
                 banner.action = {
                     let hostID = agent.hostID
-                    Task { await console.retryHost(hostID) }
+                    _ = console.requestChatReconnect(for: hostID)
                 }
             case .readFailure:
                 banner.actionTitle = String(localized: "Retry")
@@ -1675,14 +1685,20 @@ struct AgentChatSurfaceView: View {
         }
     }
 
-    /// Coalesces idle header usage refresh and live screen reading behind the
-    /// initial transcript load, reusing one `readAgentScreen` read whenever
-    /// session settings already read the screen.
+    /// Waits for initial transcript load, then refreshes idle header usage and
+    /// performs the single coalesced screen read independently so a slow or
+    /// polling usage worker cannot starve footer or input-box reads.
     private func refreshScreenAndIdleUsage() async {
         await waitForInitialTranscriptLoad()
         guard !Task.isCancelled else { return }
-        await console.refreshIdleHeaderUsageIfConnected(for: agent.hostID)
-        guard !Task.isCancelled else { return }
+        let hostID = agent.hostID
+        let console = self.console
+        async let usageRefresh: Void = console.refreshIdleHeaderUsageIfConnected(for: hostID)
+        await performCoalescedScreenRead()
+        await usageRefresh
+    }
+
+    private func performCoalescedScreenRead() async {
         let didReadScreen = await readSessionSettingsFromScreen()
         guard !didReadScreen, !Task.isCancelled, !isSwitchingSetting, isOnStage(),
             console.isHostReadyForInput(agent.hostID)

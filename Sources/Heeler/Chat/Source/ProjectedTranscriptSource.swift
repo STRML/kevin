@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A `ChatTranscriptSource` backed by the Mac Host Helper's projected transcript index
 /// (`/v1/health`, `/v1/tail`, `/v1/page`, `/v1/since`, `/v1/blob`), with automatic fallback
@@ -26,7 +27,6 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         var rawByteLengthsByOffset: [UInt64: UInt64] = [:]
         var synthesizedToolUseIDsByOffset: [UInt64: [String]] = [:]
         var pendingClaudeToolUseIDs: [String] = []
-        var pendingPiToolCallIDs: [String] = []
     }
 
     let program: ChatProgram
@@ -45,6 +45,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
     private(set) var mode: Mode = .uninitialized
     private var resolvedPath: String?
+    private var forceSFTP = false
 
     init(
         program: ChatProgram,
@@ -223,7 +224,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     }
 
     mutating func open(_ files: ChatHostFiles) async throws -> [ChatLine]? {
-        if let client = await resolveClient(), await client.isAvailable() {
+        if !forceSFTP, let client = await resolveClient(), await client.isAvailable() {
             // Fast path when a path hint or explicit path is known: try /v1/tail directly
             // with zero SFTP locate calls.
             let candidate: String?
@@ -233,6 +234,10 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 candidate = await resolveCachedPathHint?()
             }
             if let candidate {
+                if ProjectedSFTPFallbackPaths.isMarked(client: client, path: candidate) {
+                    forceSFTP = true
+                    return try await openSFTP(files, resolvedPath: candidate)
+                }
                 do {
                     return try await openProjected(at: candidate, client: client)
                 } catch is CancellationError {
@@ -242,6 +247,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     resolvedPath = nil
                 } catch {
                     if Self.shouldFallbackToSFTP(error) {
+                        ProjectedSFTPFallbackPaths.mark(client: client, path: candidate)
+                        forceSFTP = true
                         return try await openSFTP(files, resolvedPath: candidate)
                     }
                     throw error
@@ -249,12 +256,18 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
 
             let locatedPath = try await locateTranscriptPath(files)
+            if ProjectedSFTPFallbackPaths.isMarked(client: client, path: locatedPath) {
+                forceSFTP = true
+                return try await openSFTP(files, resolvedPath: locatedPath)
+            }
             do {
                 return try await openProjected(at: locatedPath, client: client)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 if Self.shouldFallbackToSFTP(error) {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: locatedPath)
+                    forceSFTP = true
                     return try await openSFTP(files, resolvedPath: locatedPath)
                 }
                 throw error
@@ -309,8 +322,18 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     return .unchanged
                 }
 
-                let hydrated = await hydrateRows(newRows, in: state, client: client)
-                let lines = convertRows(newRows, into: &state, hydratedBySeq: hydrated)
+                let lines: [ChatLine]
+                if usesVerbatimRawHydration {
+                    guard let rawLines = await hydrateRawWindowRows(newRows, in: state, client: client) else {
+                        ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                        forceSFTP = true
+                        return try await fallbackPollToSFTP(files, path: state.path)
+                    }
+                    lines = convertVerbatimRows(newRows, into: &state, rawBySeq: rawLines)
+                } else {
+                    let hydrated = await hydrateOpenGatedTailRows(newRows, in: state, client: client)
+                    lines = convertRows(newRows, into: &state, hydratedBySeq: hydrated)
+                }
                 state.nextAfterSeq = max(state.nextAfterSeq, newRows.last?.seq ?? since.nextAfterCursor)
                 if let last = newRows.last {
                     state.readOffset = max(state.readOffset, last.byteOff + last.byteLen + 1, state.fileSize)
@@ -321,9 +344,13 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             } catch is CancellationError {
                 throw CancellationError()
             } catch ProjectedTranscriptClientError.httpStatus(404, _) {
+                ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                forceSFTP = true
                 return try await fallbackPollToSFTP(files, path: state.path)
             } catch {
                 if Self.shouldFallbackToSFTP(error) {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
                     return try await fallbackPollToSFTP(files, path: state.path)
                 }
                 throw error
@@ -373,13 +400,17 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     return .headReached
                 }
 
-                let hydrated: [Int: Data]
-                if program == .codex || program == .omp || program == .pi {
-                    hydrated = await hydrateRawWindowRows(olderRows, in: state, client: client)
+                let lines: [ChatLine]
+                if usesVerbatimRawHydration {
+                    guard let rawLines = await hydrateRawWindowRows(olderRows, in: state, client: client) else {
+                        ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                        forceSFTP = true
+                        return .rewritten
+                    }
+                    lines = convertVerbatimRows(olderRows, into: &state, rawBySeq: rawLines)
                 } else {
-                    hydrated = [:]
+                    lines = convertRows(olderRows, into: &state, updatesTailToolQueue: false)
                 }
-                let lines = convertRows(olderRows, into: &state, updatesTailToolQueue: false, hydratedBySeq: hydrated)
                 state.oldestLoadedSeq = olderRows.first?.seq ?? state.oldestLoadedSeq
                 state.oldestByteOffset = olderRows.first?.byteOff ?? state.oldestByteOffset
                 state.hasOlderRows = response.hasMore && (state.oldestLoadedSeq ?? 0) > 0
@@ -390,10 +421,13 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 throw CancellationError()
             } catch {
                 if Self.shouldFallbackToSFTP(error) {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
                     if case ProjectedTranscriptClientError.httpStatus(let code, _) = error,
                        code == 403 || code == 404
                     {
-                        // Path-specific refusal or missing file; keep client available for other sessions.
+                        // Path-specific refusal or missing page: switch this path to SFTP
+                        // while keeping the projected client available for other sessions.
                     } else {
                         await client.markUnavailable()
                     }
@@ -468,13 +502,17 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 mode = .projected(state)
                 return []
             }
-            let hydrated: [Int: Data]
-            if program == .codex || program == .omp || program == .pi {
-                hydrated = await hydrateRawWindowRows(bounded, in: state, client: client)
+            let lines: [ChatLine]
+            if usesVerbatimRawHydration {
+                guard let rawLines = await hydrateRawWindowRows(bounded, in: state, client: client) else {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
+                    return nil
+                }
+                lines = convertVerbatimRows(bounded, into: &state, rawBySeq: rawLines)
             } else {
-                hydrated = [:]
+                lines = convertRows(bounded, into: &state)
             }
-            let lines = convertRows(bounded, into: &state, hydratedBySeq: hydrated)
             state.nextAfterSeq = bounded.last?.seq ?? state.nextAfterSeq
             if let last = bounded.last {
                 state.readOffset = max(state.readOffset, last.byteOff + last.byteLen + 1)
@@ -614,17 +652,26 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             readOffset: max(tail.fileSize, lastRowEnd),
             oldestByteOffset: orderedRows.first?.byteOff ?? 0
         )
-        let hydrated = await hydrateRows(orderedRows, in: state, client: client)
-        if program == .codex || program == .omp || program == .pi {
-            state.head = await fetchProjectedHead(
+        let lines: [ChatLine]
+        if usesVerbatimRawHydration {
+            guard let rawLines = await hydrateRawWindowRows(orderedRows, in: state, client: client) else {
+                throw ProjectedTranscriptClientError.unavailable
+            }
+            guard let headBytes = await fetchProjectedHead(
                 at: canonicalPath,
                 fileSize: tail.fileSize,
                 orderedRows: orderedRows,
-                hydratedBySeq: hydrated,
+                rawBySeq: rawLines,
                 client: client
-            )
+            ) else {
+                throw ProjectedTranscriptClientError.unavailable
+            }
+            state.head = headBytes
+            lines = convertVerbatimRows(orderedRows, into: &state, rawBySeq: rawLines)
+        } else {
+            let hydrated = await hydrateOpenGatedTailRows(orderedRows, in: state, client: client)
+            lines = convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
         }
-        let lines = convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
         mode = .projected(state)
         return lines
     }
@@ -752,33 +799,34 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     private static let maxBatchBlobBytes: UInt64 = 2 * 1_024 * 1_024
     private static let maxBatchGapBytes: UInt64 = 64 * 1_024
 
-    private func hydrateRows(
-        _ rows: [ProjectedTranscriptRow],
-        in state: ProjectedState,
-        client: ProjectedTranscriptClient
-    ) async -> [Int: Data] {
-        switch program {
-        case .codex, .omp, .pi:
-            return await hydrateRawWindowRows(rows, in: state, client: client)
-        case .claude, .agy:
-            return await hydrateOpenGatedTailRows(rows, in: state, client: client)
-        default:
-            return [:]
-        }
+    /// Codex rollouts and Pi/OMP tree sessions require native payload fields
+    /// and `id`/`parentId` pointers that the generic helper compactor omits.
+    private var usesVerbatimRawHydration: Bool {
+        program == .codex || program == .omp || program == .pi
+    }
+
+    private struct HydratedRawLine: Sendable {
+        let data: Data
+        let fullLength: Int
     }
 
     /// Reads exact raw JSONL slices for `.codex` and `.omp`/`.pi` pages in as few
-    /// gzipped `/v1/blob` requests as possible (typically one per page) while
-    /// skipping multi-megabyte oversized rows so row mapping matches SFTP 100%.
+    /// gzipped `/v1/blob` requests as possible (typically one per page). Oversized
+    /// rows (>512 KiB) read only their leading prefix (`prefixCap`) and emit a
+    /// truncated `ChatLine` matching `TranscriptFollower`, preserving native OMP
+    /// `id`/`parentId` tree pointers and Codex `payload`/`ordinal` fields.
+    /// Returns `nil` if any non-empty row fails to hydrate so the caller falls
+    /// back to SFTP cleanly instead of dropping records or breaking the tree.
     private func hydrateRawWindowRows(
         _ rows: [ProjectedTranscriptRow],
         in state: ProjectedState,
         client: ProjectedTranscriptClient
-    ) async -> [Int: Data] {
-        let eligible = rows
-            .filter { $0.byteLen > 0 && $0.byteLen <= Self.maxHydratedRawRowBytes }
-            .sorted { $0.byteOff < $1.byteOff }
-        guard !eligible.isEmpty else { return [:] }
+    ) async -> [Int: HydratedRawLine]? {
+        let nonEmpty = rows.filter { $0.byteLen > 0 }.sorted { $0.byteOff < $1.byteOff }
+        guard !nonEmpty.isEmpty else { return [:] }
+
+        let normalRows = nonEmpty.filter { $0.byteLen <= Self.maxHydratedRawRowBytes }
+        let oversizedRows = nonEmpty.filter { $0.byteLen > Self.maxHydratedRawRowBytes }
 
         struct Span {
             var start: UInt64
@@ -787,7 +835,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         }
 
         var spans: [Span] = []
-        for row in eligible {
+        for row in normalRows {
             let rowEnd = row.byteOff + row.byteLen
             if var last = spans.last,
                row.byteOff >= last.end,
@@ -803,26 +851,57 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
         }
 
-        var hydrated: [Int: Data] = [:]
+        var hydrated: [Int: HydratedRawLine] = [:]
+        hydrated.reserveCapacity(nonEmpty.count)
         for span in spans {
             let length = span.end - span.start
-            guard length > 0, length <= Self.maxBatchBlobBytes else { continue }
+            guard length > 0, length <= Self.maxBatchBlobBytes else { return nil }
             guard let data = try? await client.blob(path: state.path, offset: span.start, length: length) else {
-                continue
+                return nil
             }
             for row in span.rows {
                 let relStart = Int(row.byteOff - span.start)
                 let relEnd = relStart + Int(row.byteLen)
-                guard relStart >= 0, relEnd <= data.count else { continue }
+                guard relStart >= 0, relEnd <= data.count else { return nil }
                 let startIdx = data.index(data.startIndex, offsetBy: relStart)
                 let endIdx = data.index(data.startIndex, offsetBy: relEnd)
                 let trimmed = Self.trimTrailingNewlines(Data(data[startIdx..<endIdx]))
-                if !trimmed.isEmpty {
-                    hydrated[row.seq] = trimmed
-                }
+                guard !trimmed.isEmpty else { return nil }
+                hydrated[row.seq] = HydratedRawLine(data: trimmed, fullLength: trimmed.count)
             }
         }
+
+        let prefixCap = UInt64(max(fallbackLimits.prefixCap, 4096))
+        for row in oversizedRows {
+            let prefixLen = min(row.byteLen, prefixCap)
+            guard let prefixData = try? await client.blob(path: state.path, offset: row.byteOff, length: prefixLen) else {
+                return nil
+            }
+            let trimmed = Self.trimTrailingNewlines(prefixData)
+            guard !trimmed.isEmpty else { return nil }
+            let fullLength = Int(min(row.byteLen, UInt64(Int.max)))
+            hydrated[row.seq] = HydratedRawLine(data: trimmed, fullLength: max(fullLength, trimmed.count))
+        }
+
+        guard hydrated.count == nonEmpty.count else { return nil }
         return hydrated
+    }
+
+    private func convertVerbatimRows(
+        _ rows: [ProjectedTranscriptRow],
+        into state: inout ProjectedState,
+        rawBySeq: [Int: HydratedRawLine]
+    ) -> [ChatLine] {
+        var lines: [ChatLine] = []
+        lines.reserveCapacity(rows.count)
+        for row in rows {
+            state.rowsBySeq[row.seq] = row
+            state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
+            if let raw = rawBySeq[row.seq] {
+                lines.append(ChatLine(offset: row.byteOff, length: raw.fullLength, data: raw.data))
+            }
+        }
+        return lines
     }
 
     /// Reads the leading header bytes (`session_meta` for Codex; `title`/`session`
@@ -832,53 +911,30 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         at filePath: String,
         fileSize: UInt64,
         orderedRows: [ProjectedTranscriptRow],
-        hydratedBySeq: [Int: Data],
+        rawBySeq: [Int: HydratedRawLine],
         client: ProjectedTranscriptClient
-    ) async -> Data {
+    ) async -> Data? {
         if let first = orderedRows.first, first.seq == 0, first.byteOff == 0,
-           let line0 = hydratedBySeq[0], !line0.isEmpty
+           let line0 = rawBySeq[0], !line0.data.isEmpty
         {
-            var head = line0
+            var head = line0.data
             head.append(0x0A)
             if (program == .omp || program == .pi),
                orderedRows.count > 1,
                orderedRows[1].seq == 1,
-               let line1 = hydratedBySeq[1], !line1.isEmpty
+               let line1 = rawBySeq[1], !line1.data.isEmpty
             {
-                head.append(line1)
+                head.append(line1.data)
                 head.append(0x0A)
             }
             return head
         }
-        if fileSize > 0 {
-            let readLen = min(fileSize, UInt64(64 << 10))
-            if let headBytes = try? await client.blob(path: filePath, offset: 0, length: readLen),
-               !headBytes.isEmpty
-            {
-                return headBytes
-            }
-        }
-        if program == .codex {
-            let payload: [String: Any] = [
-                "type": "session_meta",
-                "payload": ["id": sessionID, "cwd": ""],
-            ]
-            if var data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
-                data.append(0x0A)
-                return data
-            }
-        } else if program == .omp || program == .pi {
-            let payload: [String: Any] = [
-                "type": "session",
-                "version": 3,
-                "id": sessionID,
-            ]
-            if var data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
-                data.append(0x0A)
-                return data
-            }
-        }
-        return Data("projected:\(sessionID)".utf8)
+        guard fileSize > 0 else { return Data() }
+        let readLen = min(fileSize, UInt64(64 << 10))
+        guard let headBytes = try? await client.blob(path: filePath, offset: 0, length: readLen),
+              !headBytes.isEmpty
+        else { return nil }
+        return headBytes
     }
 
     /// Hydrates open trailing user-gated tool-call rows directly from the raw
@@ -958,7 +1014,6 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         var lines: [ChatLine] = []
         lines.reserveCapacity(rows.count)
         var toolQueue: [String] = updatesTailToolQueue ? state.pendingClaudeToolUseIDs : []
-        var piToolQueue: [String] = updatesTailToolQueue ? state.pendingPiToolCallIDs : []
         for row in rows {
             state.rowsBySeq[row.seq] = row
             state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
@@ -982,20 +1037,6 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 } else if let line = synthesizeAgyLine(for: row) {
                     lines.append(line)
                 }
-            case .codex:
-                if let rawData = hydratedBySeq[row.seq] {
-                    lines.append(ChatLine(offset: row.byteOff, data: rawData))
-                } else if let line = synthesizeCodexLine(for: row) {
-                    lines.append(line)
-                }
-            case .omp, .pi:
-                if let rawData = hydratedBySeq[row.seq] {
-                    lines.append(ChatLine(offset: row.byteOff, data: rawData))
-                } else if let line = synthesizePiLine(
-                    for: row, state: state, pendingToolCallIDs: &piToolQueue)
-                {
-                    lines.append(line)
-                }
             default:
                 if let line = synthesizeClaudeLine(
                     for: row, state: &state, pendingToolUseIDs: &toolQueue)
@@ -1006,7 +1047,6 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         }
         if updatesTailToolQueue {
             state.pendingClaudeToolUseIDs = toolQueue
-            state.pendingPiToolCallIDs = piToolQueue
         }
         return lines
     }
@@ -1194,177 +1234,6 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         return ChatLine(offset: row.byteOff, data: data)
     }
 
-    /// Fallback Codex rollout line synthesis when a row is oversized (>512 KiB)
-    /// or raw blob hydration is unavailable. Emits valid legacy-dialect envelopes
-    /// that `CodexLineClassifier` and `CodexRecordDecoder` accept cleanly.
-    private func synthesizeCodexLine(for row: ProjectedTranscriptRow) -> ChatLine? {
-        let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
-        let rawType = (row.type ?? normalizedRole).lowercased()
-        var envelope: [String: Any] = [:]
-        if let ts = row.ts, !ts.isEmpty {
-            envelope["timestamp"] = ts
-        }
-
-        if rawType == "session_meta" {
-            envelope["type"] = "session_meta"
-            envelope["payload"] = [
-                "id": sessionID,
-                "cwd": "",
-            ]
-        } else if rawType == "compacted" || rawType == "context_compacted" {
-            envelope["type"] = "event_msg"
-            envelope["payload"] = ["type": "context_compacted"]
-        } else if normalizedRole == "user" || rawType == "user" || rawType == "user_message" {
-            var message = row.text ?? ""
-            if message.isEmpty, let images = row.images, !images.isEmpty {
-                let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
-                message = "[image \(totalBytes) bytes]"
-            }
-            envelope["type"] = "event_msg"
-            envelope["payload"] = [
-                "type": "user_message",
-                "message": message,
-            ]
-        } else if normalizedRole == "assistant" || rawType == "assistant" || rawType == "agent_message" {
-            var message = row.text ?? ""
-            if message.isEmpty, let summary = row.tools?.first?.summary {
-                message = summary
-            }
-            envelope["type"] = "event_msg"
-            envelope["payload"] = [
-                "type": "agent_message",
-                "message": message,
-            ]
-        } else {
-            // Keep unmapped metadata lines as a known ignorable Codex record so
-            // `CodexRolloutReducer` never flags them invalid or unknown.
-            envelope["type"] = "token_usage_record"
-            envelope["payload"] = [String: Any]()
-        }
-
-        guard let data = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]) else {
-            return nil
-        }
-        return ChatLine(offset: row.byteOff, data: data)
-    }
-
-    /// Fallback Pi/OMP v3 tree line synthesis when a row is oversized (>512 KiB)
-    /// or raw blob hydration is unavailable. Maintains a connected `id`/`parentId`
-    /// chain so `PiTranscriptReducer` replays every synthesized record in order.
-    private func synthesizePiLine(
-        for row: ProjectedTranscriptRow,
-        state: ProjectedState,
-        pendingToolCallIDs: inout [String]
-    ) -> ChatLine? {
-        let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
-        let rawType = (row.type ?? normalizedRole).lowercased()
-
-        if rawType == "session" {
-            var payload: [String: Any] = [
-                "type": "session",
-                "version": 3,
-                "id": sessionID,
-            ]
-            if let ts = row.ts, !ts.isEmpty { payload["timestamp"] = ts }
-            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
-                return nil
-            }
-            return ChatLine(offset: row.byteOff, data: data)
-        }
-        if rawType == "title" {
-            let payload: [String: Any] = [
-                "type": "title",
-                "title": row.text ?? "",
-            ]
-            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
-                return nil
-            }
-            return ChatLine(offset: row.byteOff, data: data)
-        }
-
-        let id = "proj-\(row.seq)"
-        let previousType = row.seq > 0 ? state.rowsBySeq[row.seq - 1]?.type?.lowercased() : nil
-        let parentID: Any =
-            (row.seq > 0 && previousType != "session" && previousType != "title")
-            ? "proj-\(row.seq - 1)" : NSNull()
-
-        var payload: [String: Any] = [
-            "id": id,
-            "parentId": parentID,
-        ]
-        if let ts = row.ts, !ts.isEmpty {
-            payload["timestamp"] = ts
-        }
-
-        if rawType == "compaction" {
-            payload["type"] = "compaction"
-            if let text = row.text, !text.isEmpty { payload["summary"] = text }
-        } else if normalizedRole == "user" || rawType == "user" {
-            payload["type"] = "message"
-            var blocks: [[String: Any]] = []
-            if let text = row.text, !text.isEmpty {
-                blocks.append(["type": "text", "text": text])
-            }
-            if blocks.isEmpty, let images = row.images, !images.isEmpty {
-                let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
-                blocks.append(["type": "text", "text": "[image \(totalBytes) bytes]"])
-            }
-            payload["message"] = [
-                "role": "user",
-                "content": blocks,
-            ]
-        } else if normalizedRole == "assistant" || rawType == "assistant" {
-            payload["type"] = "message"
-            var blocks: [[String: Any]] = []
-            if let text = row.text, !text.isEmpty {
-                blocks.append(["type": "text", "text": text])
-            }
-            let tools = row.tools ?? []
-            for (idx, tool) in tools.enumerated() {
-                let callID = "proj-call-\(row.seq)-\(idx)"
-                pendingToolCallIDs.append(callID)
-                var arguments: [String: Any] = [:]
-                if let summary = tool.summary, !summary.isEmpty {
-                    arguments["command"] = summary
-                    arguments["path"] = summary
-                }
-                blocks.append([
-                    "type": "toolCall",
-                    "id": callID,
-                    "name": tool.name,
-                    "arguments": arguments,
-                ])
-            }
-            if blocks.isEmpty, let images = row.images, !images.isEmpty {
-                let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
-                blocks.append(["type": "text", "text": "[image \(totalBytes) bytes]"])
-            }
-            payload["message"] = [
-                "role": "assistant",
-                "content": blocks,
-                "stopReason": tools.isEmpty ? "stop" : "toolUse",
-            ]
-        } else if normalizedRole == "toolresult" || normalizedRole == "tool" || rawType == "toolresult" {
-            payload["type"] = "message"
-            let callID = pendingToolCallIDs.isEmpty ? "proj-call-\(row.seq)" : pendingToolCallIDs.removeFirst()
-            let toolName = row.tools?.first?.name ?? "tool"
-            let resultText = row.text ?? row.tools?.first?.summary ?? ""
-            payload["message"] = [
-                "role": "toolResult",
-                "toolCallId": callID,
-                "toolName": toolName,
-                "content": [["type": "text", "text": resultText]],
-            ]
-        } else {
-            payload["type"] = "custom"
-        }
-
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
-            return nil
-        }
-        return ChatLine(offset: row.byteOff, data: data)
-    }
-
     private static func agyToolArgs(for tool: ProjectedToolCall) -> [String: Any] {
         guard let summary = tool.summary, !summary.isEmpty else { return [:] }
         var args: [String: Any] = ["summary": summary]
@@ -1451,5 +1320,46 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         message["content"] = content
         obj["message"] = message
         return (try? JSONSerialization.data(withJSONObject: obj)) ?? rawData
+    }
+}
+
+/// Remembers specific `(client, path)` pairs whose projected endpoint failed
+/// (e.g. HTTP 403/404 on `/v1/page` or unavailable `/v1/blob` hydration) so a
+/// `.rewritten` reopen switches that path directly to SFTP instead of looping
+/// on `/v1/tail`, while keeping the same `ProjectedTranscriptClient` active
+/// for every other session on the Host.
+private enum ProjectedSFTPFallbackPaths {
+    private struct Key: Hashable, Sendable {
+        let clientID: ObjectIdentifier
+        let path: String
+    }
+
+    private static let ttl: Duration = .seconds(300)
+    private static let maxEntries = 128
+    private static let storage = OSAllocatedUnfairLock<[Key: ContinuousClock.Instant]>(initialState: [:])
+
+    static func mark(client: ProjectedTranscriptClient, path: String) {
+        let key = Key(clientID: ObjectIdentifier(client), path: path)
+        let now = ContinuousClock.now
+        storage.withLock { map in
+            map = map.filter { now.duration(to: $0.value) > -ttl }
+            if map.count >= maxEntries, let oldest = map.min(by: { $0.value < $1.value })?.key {
+                map.removeValue(forKey: oldest)
+            }
+            map[key] = now
+        }
+    }
+
+    static func isMarked(client: ProjectedTranscriptClient, path: String) -> Bool {
+        let key = Key(clientID: ObjectIdentifier(client), path: path)
+        let now = ContinuousClock.now
+        return storage.withLock { map in
+            guard let stamped = map[key] else { return false }
+            if stamped.duration(to: now) >= ttl {
+                map.removeValue(forKey: key)
+                return false
+            }
+            return true
+        }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Heeler
@@ -89,6 +90,111 @@ struct Build84UsabilityTests {
         let reloaded = ComposerDraftStore(fileURL: fileURL)
         #expect(reloaded.draft(for: hostID, paneID: "live-pane") == "Keep me")
         #expect(reloaded.draft(for: hostID, paneID: "gone-pane") == nil)
+    }
+
+    @Test func retiredComposerDetachesPersistenceAgainstLateRefusedSend() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "ComposerDraftRetireTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: "drafts.json")
+
+        let hostID = UUID()
+        let draftStore = ComposerDraftStore(fileURL: fileURL, saveDebounce: .seconds(10))
+        let composer = AgentComposerStore(target: "w1:p9") { _ in
+            throw TransportError.cancelled
+        }
+        composer.onDraftChanged = { text in
+            draftStore.setDraft(text, for: hostID, paneID: "w1:p9")
+        }
+        composer.replaceDraft(with: "Draft before pane close")
+        draftStore.flush()
+
+        var policy = ComposerDeliveryPolicy.terminal
+        policy.preflight = { _ in
+            // Simulate the pane closing/retiring while Send is awaiting preflight.
+            composer.retireDraft()
+            draftStore.clearDraft(for: hostID, paneID: "w1:p9")
+            draftStore.flush()
+            return .inputNotReady("Pane closed")
+        }
+
+        let result = await composer.send(policy: policy)
+        #expect(result == .refused(.inputNotReady("Pane closed")))
+        draftStore.flush()
+
+        // Even though the refused send returned text to the retired composer,
+        // disk persistence stayed detached and empty.
+        #expect(ComposerDraftStore(fileURL: fileURL).draft(for: hostID, paneID: "w1:p9") == nil)
+    }
+
+    @Test func composerDraftStoreEnforcesBoundsAndRetriesAfterWriteFailure() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "ComposerDraftBoundsTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: "drafts.json")
+
+        let hostID = UUID()
+        let shouldFail = Mutex(true)
+        let writeAttempts = Mutex(0)
+        struct DiskFullError: Error {}
+
+        let boundedStore = ComposerDraftStore(
+            fileURL: fileURL,
+            saveDebounce: .seconds(10),
+            maxDraftUTF8Bytes: 12,
+            maxEntries: 2,
+            maxFileBytes: 256,
+            writeData: { data, url in
+                writeAttempts.withLock { $0 += 1 }
+                if shouldFail.withLock({ $0 }) {
+                    throw DiskFullError()
+                }
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            }
+        )
+
+        // Single-draft byte clamping and LRU entry cap (maxEntries = 2).
+        boundedStore.setDraft("0123456789ABCDEF", for: hostID, paneID: "p1")
+        #expect(boundedStore.draft(for: hostID, paneID: "p1") == "0123456789AB")
+        boundedStore.setDraft("second", for: hostID, paneID: "p2")
+        boundedStore.setDraft("third", for: hostID, paneID: "p3")
+        #expect(boundedStore.entryCount == 2)
+        #expect(boundedStore.draft(for: hostID, paneID: "p1") == nil)
+        #expect(boundedStore.draft(for: hostID, paneID: "p2") == "second")
+        #expect(boundedStore.draft(for: hostID, paneID: "p3") == "third")
+
+        // Failed flush retains dirty state for retry.
+        #expect(boundedStore.flush() == false)
+        #expect(boundedStore.hasPendingWrite == true)
+        #expect(writeAttempts.withLock { $0 } == 1)
+
+        // Subsequent flush retries and persists cleanly once I/O recovers.
+        shouldFail.withLock { $0 = false }
+        #expect(boundedStore.flush() == true)
+        #expect(boundedStore.hasPendingWrite == false)
+        #expect(writeAttempts.withLock { $0 } == 2)
+
+        let reloaded = ComposerDraftStore(fileURL: fileURL, maxDraftUTF8Bytes: 12, maxEntries: 2, maxFileBytes: 256)
+        #expect(reloaded.draft(for: hostID, paneID: "p2") == "second")
+        #expect(reloaded.draft(for: hostID, paneID: "p3") == "third")
+
+        // Oversized file on disk (> maxFileBytes) is refused cleanly on synchronous load.
+        let oversizedURL = dir.appending(path: "oversized.json")
+        try Data(repeating: UInt8(ascii: " "), count: 1024).write(to: oversizedURL)
+        let skipped = ComposerDraftStore(fileURL: oversizedURL, maxFileBytes: 128)
+        #expect(skipped.entryCount == 0)
+    }
+
+    @Test func chatReconnectCoalescesRepeatTapsPerHost() async throws {
+        let host = Host.fixture(name: "workstation")
+        let console = ConsoleStore()
+        console.setHosts([host])
+
+        // First reconnect starts one in-flight task; an immediate repeat tap is coalesced.
+        #expect(console.requestChatReconnect(for: host.id) == true)
+        #expect(console.requestChatReconnect(for: host.id) == false)
     }
 
     // MARK: - Chat Skill Suggestion Fallthrough
