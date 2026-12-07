@@ -725,14 +725,14 @@ suite("an OMP pane", () => {
     assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "said", text: "All 42 tests pass.", at: START + 5000 });
   });
 
-  test("matches newest OMP session by cwd when session.id is absent", async () => {
+  test("shows nothing when session.id is absent even if OMP session files exist in cwd", async () => {
     writeOmp("2026-12-06T12-00-00_aaa.jsonl", [
       { type: "session", version: 3, id: "aaa", timestamp: at(0), cwd },
       { type: "message", id: "u1", parentId: null, timestamp: at(1), message: { role: "user", content: "fix the build" } },
     ]);
     const pane = paneOf({ kind: "omp", cwd, session: null });
     await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
-    assert.deepEqual(written().panes.ABC, { pid: PID, k: "prompt", text: "fix the build", at: START + 1000 });
+    assert.deepEqual(written().panes, {});
   });
 
   test("shows OMP error message when status is error", async () => {
@@ -746,7 +746,7 @@ suite("an OMP pane", () => {
     assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "error", text: "rate limit exceeded", at: START + 4000 });
   });
 
-  test("shows nothing when session.id is absent and two concurrent OMP sessions exist in cwd", async () => {
+  test("shows nothing when session.id is absent and multiple OMP sessions exist in cwd", async () => {
     writeOmp("2026-12-06T12-00-00_aaa.jsonl", [
       { type: "session", version: 3, id: "aaa", timestamp: at(0), cwd },
       { type: "message", id: "u1", parentId: null, timestamp: at(1), message: { role: "user", content: "pane A" } },

@@ -234,8 +234,8 @@ const READERS = {
       ompTail({
         ompHome: pane.homes?.omp || join(home, ".omp", "agent"),
         home,
-        sessionId: pane.session?.id ?? null,
-        cwd: pane.session?.cwd ?? pane.cwd ?? null,
+        sessionId: pane.session.id,
+        cwd: pane.session.cwd ?? pane.cwd ?? null,
         known,
         bytes,
       }),
@@ -382,7 +382,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const { pane, status } = item;
     const reader = READERS[pane.kind];
     if (reader === undefined) return null;
-    const missingKey = pane.session?.id ?? `${pane.kind}:${pane.cwd ?? pane.surface}`;
+    const missingKey = pane.session.id;
     if (missing.get(missingKey) > now()) return NOT_TRIED;
     const tail = await reader.tail(pane, home, { path: state.path, stamp: state.stamp });
     if (tail === null) {
@@ -414,9 +414,9 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
           ? wordsOf("ask", plain(pane.notice.body), pane.notice.createdAt)
           : null;
       // No request or open question found: the last thing it said, which is what it waits on.
-      return askedWords(detail, pane.notice, pane.entry, pane.agyPrompt) ?? agyAsk ?? (pane.session?.id || pane.kind === "omp" ? transcriptWords(item, state) : null);
+      return askedWords(detail, pane.notice, pane.entry, pane.agyPrompt) ?? agyAsk ?? (pane.session?.id ? transcriptWords(item, state) : null);
     }
-    return (pane.session?.id || pane.kind === "omp") && ["working", "idle", "error", "unknown"].includes(status)
+    return pane.session?.id && ["working", "idle", "error", "unknown"].includes(status)
       ? transcriptWords(item, state)
       : null;
   };
@@ -433,9 +433,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   const newsOf = ({ pane }) => JSON.stringify([pane.session?.id, pane.sessionPid, pane.sessionAt]);
 
   const canSummarize = ({ status, pane }) =>
-    Boolean(pane.session?.id) ||
-    (pane.kind === "omp" && Boolean(pane.cwd)) ||
-    (pane.kind === "agy" && status === "blocked" && Boolean(pane.agyPrompt));
+    Boolean(pane.session?.id) || (pane.kind === "agy" && status === "blocked" && Boolean(pane.agyPrompt));
 
   const keyOf = ({ status, counters, pane }) =>
     [pane.session?.id ?? "", pane.session?.workstream ?? "", pane.sessionPid, status, pane.notice?.id, pane.agyPrompt?.key ?? "", pane.strongAt, pane.requestAt, ...counters].join("\u0000");

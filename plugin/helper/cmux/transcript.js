@@ -353,16 +353,17 @@ function ompCandidateFolders(sessions, home, cwd) {
 
 /**
  * Oh My Pi's session log under `~/.omp/agent/sessions/<project>/`, matched by
- * `sessionId` when given or by newest `.jsonl` file in `cwd`'s project folder.
+ * `sessionId` across `cwd`'s project folders (both absolute and home-relative)
+ * and remaining project folders.
  */
-export async function ompTail({ ompHome, home = null, sessionId = null, cwd = null, known = null, bytes }) {
-  if (sessionId !== null && !isSessionId(sessionId)) return null;
+export async function ompTail({ ompHome, home = null, sessionId, cwd = null, known = null, bytes }) {
+  if (!isSessionId(sessionId)) return null;
   const sessions = join(ompHome, "sessions");
   const read = async (path, stamp) => {
     const tail = await readTail(sessions, path, { known: stamp, bytes });
     return tail === null ? null : { ...tail, path };
   };
-  if (sessionId !== null && known?.path) {
+  if (known?.path) {
     const again = await read(known.path, known.stamp);
     if (again !== null) return again;
   }
@@ -376,67 +377,35 @@ export async function ompTail({ ompHome, home = null, sessionId = null, cwd = nu
       queue.push(dir);
     }
   }
-  if (sessionId !== null) {
-    const others = await folderNames(sessions);
-    for (const name of others.slice(0, PROJECT_LIMIT)) {
-      const dir = join(sessions, name);
-      if (!visited.has(dir)) {
-        visited.add(dir);
-        queue.push(dir);
-      }
+  const others = await folderNames(sessions);
+  for (const name of others.slice(0, PROJECT_LIMIT)) {
+    const dir = join(sessions, name);
+    if (!visited.has(dir)) {
+      visited.add(dir);
+      queue.push(dir);
     }
   }
 
   const sessionsReal = await realpath(sessions).catch(() => null);
   if (sessionsReal === null) return null;
-  const allCandidates = [];
   for (const dir of queue) {
     let entries;
-    let targetDir;
     try {
-      targetDir = join(sessionsReal, relative(sessions, dir));
+      const targetDir = join(sessionsReal, relative(sessions, dir));
       if ((await reached(sessionsReal, targetDir)) === null) continue;
       entries = await readdir(targetDir, { withFileTypes: true });
     } catch {
       continue;
     }
-    if (sessionId !== null) {
-      const match = entries.find(
-        (entry) =>
-          entry.isFile() &&
-          (entry.name === `${sessionId}.jsonl` || entry.name.endsWith(`_${sessionId}.jsonl`)),
-      );
-      if (match !== undefined) {
-        const found = await read(join(dir, match.name), null);
-        if (found !== null) return found;
-      }
-      continue;
+    const match = entries.find(
+      (entry) =>
+        entry.isFile() &&
+        (entry.name === `${sessionId}.jsonl` || entry.name.endsWith(`_${sessionId}.jsonl`)),
+    );
+    if (match !== undefined) {
+      const found = await read(join(dir, match.name), null);
+      if (found !== null) return found;
     }
-
-    // No sessionId: collect regular .jsonl files across all cwd project layouts.
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-      const realFull = join(targetDir, entry.name);
-      const full = join(dir, entry.name);
-      try {
-        const st = await lstat(realFull);
-        if (st.isFile() && st.uid === process.getuid()) {
-          allCandidates.push({ path: full, mtimeMs: st.mtimeMs });
-        }
-      } catch {
-        // Ignore unreadable entries.
-      }
-    }
-  }
-  if (sessionId !== null || allCandidates.length === 0) return null;
-  allCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  // Refuse ambiguous cwd-only matching when two sessions were active concurrently.
-  if (allCandidates.length > 1 && allCandidates[0].mtimeMs - allCandidates[1].mtimeMs < 2 * 60 * 1000) {
-    return null;
-  }
-  for (const candidate of allCandidates) {
-    const found = await read(candidate.path, candidate.path === known?.path ? known.stamp : null);
-    if (found !== null) return found;
   }
   return null;
 }

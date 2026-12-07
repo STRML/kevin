@@ -233,40 +233,7 @@ suite("cmux transcript caching and incremental agyTail", () => {
     assert.equal(second.entries[0].msg, "bravo-5678");
   });
 
-  test("ompTail without sessionId switches to a newer session file in project dir", async (t) => {
-    const home = makeTempDir(t);
-    const ompHome = join(home, ".omp", "agent");
-    const cwd = "/work/api";
-    const projectDir = join(ompHome, "sessions", "--work-api--");
-    mkdirSync(projectDir, { recursive: true });
-
-    const older = join(projectDir, "2026-12-06T00-00-00_11111111-1111-4111-8111-111111111111.jsonl");
-    const newer = join(projectDir, "2026-12-06T00-05-00_22222222-2222-4222-8222-222222222222.jsonl");
-    writeFileSync(older, JSON.stringify({ type: "message", message: { role: "user", content: "old task" } }) + "\n");
-    const oldTime = new Date("2026-12-06T00:00:00Z");
-    utimesSync(older, oldTime, oldTime);
-
-    const first = await ompTail({ ompHome, home, sessionId: null, cwd });
-    assert.equal(first.path, older);
-    assert.equal(first.entries[0].message.content, "old task");
-
-    // Same newest file returns unchanged: true when stamp matches.
-    const same = await ompTail({ ompHome, home, sessionId: null, cwd, known: { path: first.path, stamp: first.stamp } });
-    assert.equal(same.unchanged, true);
-    assert.equal(same.path, older);
-
-    // Newer session file appears in the same project directory -> ompTail switches to it.
-    writeFileSync(newer, JSON.stringify({ type: "message", message: { role: "user", content: "new task" } }) + "\n");
-    const newTime = new Date("2026-12-06T00:05:00Z");
-    utimesSync(newer, newTime, newTime);
-
-    const switched = await ompTail({ ompHome, home, sessionId: null, cwd, known: { path: first.path, stamp: first.stamp } });
-    assert.equal(switched.unchanged, false);
-    assert.equal(switched.path, newer);
-    assert.equal(switched.entries[0].message.content, "new task");
-  });
-
-  test("ompTail without sessionId compares candidates across absolute and home-relative layouts", async (t) => {
+  test("ompTail requires sessionId and finds session across absolute and home-relative layouts", async (t) => {
     const home = makeTempDir(t);
     const ompHome = join(home, ".omp", "agent");
     const cwd = join(home, "work", "api");
@@ -277,17 +244,23 @@ suite("cmux transcript caching and incremental agyTail", () => {
     mkdirSync(absDir, { recursive: true });
     mkdirSync(relDir, { recursive: true });
 
-    const olderAbs = join(absDir, "2026-12-06T00-00-00_11111111-1111-4111-8111-111111111111.jsonl");
-    const newerRel = join(relDir, "2026-12-06T00-10-00_22222222-2222-4222-8222-222222222222.jsonl");
-    writeFileSync(olderAbs, JSON.stringify({ type: "message", message: { role: "user", content: "old abs" } }) + "\n");
-    writeFileSync(newerRel, JSON.stringify({ type: "message", message: { role: "user", content: "new rel" } }) + "\n");
-    const oldTime = new Date("2026-12-06T00:00:00Z");
-    const newTime = new Date("2026-12-06T00:10:00Z");
-    utimesSync(olderAbs, oldTime, oldTime);
-    utimesSync(newerRel, newTime, newTime);
+    const idA = "11111111-1111-4111-8111-111111111111";
+    const idB = "22222222-2222-4222-8222-222222222222";
+    const fileA = join(absDir, `2026-12-06T00-00-00_${idA}.jsonl`);
+    const fileB = join(relDir, `2026-12-06T00-10-00_${idB}.jsonl`);
+    writeFileSync(fileA, JSON.stringify({ type: "message", message: { role: "user", content: "session A" } }) + "\n");
+    writeFileSync(fileB, JSON.stringify({ type: "message", message: { role: "user", content: "session B" } }) + "\n");
 
-    const found = await ompTail({ ompHome, home, sessionId: null, cwd });
-    assert.equal(found.path, newerRel);
-    assert.equal(found.entries[0].message.content, "new rel");
+    // Without sessionId, ompTail returns null rather than guessing by cwd.
+    assert.equal(await ompTail({ ompHome, home, sessionId: null, cwd }), null);
+
+    // With sessionId, ompTail finds the exact session in either layout.
+    const foundA = await ompTail({ ompHome, home, sessionId: idA, cwd });
+    assert.equal(foundA.path, fileA);
+    assert.equal(foundA.entries[0].message.content, "session A");
+
+    const foundB = await ompTail({ ompHome, home, sessionId: idB, cwd });
+    assert.equal(foundB.path, fileB);
+    assert.equal(foundB.entries[0].message.content, "session B");
   });
 });
