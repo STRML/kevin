@@ -1826,13 +1826,46 @@ final class ComposerDraftStore {
             entryOrder.removeFirst()
             drafts.removeValue(forKey: oldest)
         }
-        var totalBytes = drafts.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count }
-        while totalBytes > maxFileBytes, entryOrder.count > 1, let oldest = entryOrder.first {
+        while entryOrder.count > 1, Self.encodedByteCount(drafts) > maxFileBytes, let oldest = entryOrder.first {
             entryOrder.removeFirst()
-            if let removed = drafts.removeValue(forKey: oldest) {
-                totalBytes -= oldest.utf8.count + removed.utf8.count
+            drafts.removeValue(forKey: oldest)
+        }
+        // If even a single draft exceeds `maxFileBytes` after JSON escaping
+        // (e.g. heavy backslash/control escaping), shrink that draft until
+        // the encoded JSON fits cleanly within `maxFileBytes`.
+        if let onlyKey = entryOrder.first, entryOrder.count == 1,
+           Self.encodedByteCount(drafts) > maxFileBytes,
+           let current = drafts[onlyKey]
+        {
+            if let fitted = Self.fitSingleDraft(current, forKey: onlyKey, maxFileBytes: maxFileBytes) {
+                drafts[onlyKey] = fitted
+            } else {
+                entryOrder.removeAll()
+                drafts.removeValue(forKey: onlyKey)
             }
         }
+    }
+
+    private static func encodedByteCount(_ payload: [String: String]) -> Int {
+        (try? JSONEncoder().encode(payload).count) ?? Int.max
+    }
+
+    private static func fitSingleDraft(_ text: String, forKey key: String, maxFileBytes: Int) -> String? {
+        guard encodedByteCount([key: ""]) <= maxFileBytes else { return nil }
+        var low = 0
+        var high = text.utf8.count
+        var best = ""
+        while low <= high {
+            let mid = (low + high) / 2
+            let candidate = clampedUTF8(text, maxBytes: mid)
+            if encodedByteCount([key: candidate]) <= maxFileBytes {
+                best = candidate
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : best
     }
 
     private func markDirtyAndScheduleSave() {
@@ -1889,17 +1922,22 @@ final class ComposerDraftStore {
               let decoded = try? JSONDecoder().decode([String: String].self, from: data)
         else { return [:] }
         var bounded: [String: String] = [:]
-        var totalBytes = 0
         for key in decoded.keys.sorted() {
             guard bounded.count < maxEntries else { break }
             guard let raw = decoded[key],
                   !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
             let clamped = clampedUTF8(raw, maxBytes: maxDraftUTF8Bytes)
-            let entryBytes = key.utf8.count + clamped.utf8.count
-            if totalBytes + entryBytes > maxFileBytes, !bounded.isEmpty { break }
-            bounded[key] = clamped
-            totalBytes += entryBytes
+            var candidate = bounded
+            candidate[key] = clamped
+            if encodedByteCount(candidate) <= maxFileBytes {
+                bounded = candidate
+            } else if bounded.isEmpty, let fitted = fitSingleDraft(clamped, forKey: key, maxFileBytes: maxFileBytes) {
+                bounded[key] = fitted
+                break
+            } else {
+                break
+            }
         }
         return bounded
     }

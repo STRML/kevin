@@ -1066,6 +1066,133 @@ struct ProjectedTranscriptClientTests {
         #expect(!reopenedA.isUsingProjectedIndex)
         #expect(tailCallsA.withLock { $0 } == 1)
     }
+
+    @Test func markedCachedPathThatMovedRelocatesAfresh() async throws {
+        let sessionID = "44444444-5555-6666-7777-888888888888"
+        let stalePath = "/tmp/dev/.claude/projects/-tmp-old/\(sessionID).jsonl"
+        let movedPath = "/tmp/dev/.claude/projects/-tmp-new/\(sessionID).jsonl"
+        let movedContent = """
+        {"uuid":"u1","parentUuid":null,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Moved session"}]}}
+        """ + "\n"
+
+        let files = VirtualHostFiles()
+        await files.write(movedContent, at: movedPath)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                let pathParam = req.queryItems.first(where: { $0.name == "path" })?.value ?? ""
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":93}"#.utf8))
+                case "/v1/tail":
+                    if pathParam == stalePath {
+                        return .init(statusCode: 403, body: Data(#"{"error":"forbidden"}"#.utf8))
+                    }
+                    let json = """
+                    {
+                      "path": "\(movedPath)",
+                      "fileSize": \(movedContent.utf8.count),
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": \(movedContent.utf8.count - 1), "type": "user", "role": "user", "ts": "2026-12-06T01:00:00Z", "text": "Moved session"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        // First open marks stalePath on 403; since stalePath is missing on SFTP too,
+        // non-explicit cachedPathHint locates movedPath afresh and opens in projected mode.
+        var source1 = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: sessionID,
+            directories: ["/tmp/new"],
+            transcriptRoot: "/tmp/dev/.claude",
+            cachedPathHint: stalePath,
+            client: client
+        )
+        let lines1 = try #require(try await source1.open(files.hostFiles()))
+        #expect(source1.path == movedPath)
+        #expect(source1.isUsingProjectedIndex)
+        #expect(lines1.count == 1)
+
+        // Second open with the now-marked stalePath still relocates to movedPath instead of returning nil.
+        var source2 = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: sessionID,
+            directories: ["/tmp/new"],
+            transcriptRoot: "/tmp/dev/.claude",
+            cachedPathHint: stalePath,
+            client: client
+        )
+        let lines2 = try #require(try await source2.open(files.hostFiles()))
+        #expect(source2.path == movedPath)
+        #expect(source2.isUsingProjectedIndex)
+        #expect(lines2.count == 1)
+    }
+
+    @Test func cancelledBlobHydrationPropagatesWithoutMarkingSFTPFallback() async throws {
+        let sessionID = "55555555-6666-7777-8888-999999999999"
+        let sessionPath = "/tmp/dev/.omp/agent/sessions/--tmp-dev-proj--/2026-12-06_\(sessionID).jsonl"
+        let line0 = #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-12-06T01:00:00Z","cwd":"/tmp/dev/proj"}"#
+        let line1 = #"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-06T01:00:01Z","message":{"role":"user","content":[{"type":"text","text":"Cancel safe"}]}}"#
+        let rawData = Data("\(line0)\n\(line1)\n".utf8)
+
+        let cancelFirstBlob = Mutex(true)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":94}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(sessionPath)",
+                      "fileSize": \(rawData.count),
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": \(line0.utf8.count), "type": "session", "role": "system", "ts": "2026-12-06T01:00:00Z", "text": ""},
+                        {"seq": 1, "byteOff": \(line0.utf8.count + 1), "byteLen": \(line1.utf8.count), "type": "message", "role": "user", "ts": "2026-12-06T01:00:01Z", "text": "Cancel safe"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    if cancelFirstBlob.withLock({ let was = $0; $0 = false; return was }) {
+                        throw CancellationError()
+                    }
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value.flatMap(Int.init) ?? 0
+                    let length = req.queryItems.first(where: { $0.name == "length" })?.value.flatMap(Int.init) ?? 0
+                    let end = min(rawData.count, offset + length)
+                    return .init(statusCode: 200, body: offset < end ? Data(rawData[offset..<end]) : Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source1 = ProjectedTranscriptSource(
+            program: .omp, sessionID: sessionPath, explicitPath: sessionPath, client: client)
+        do {
+            _ = try await source1.open(VirtualHostFiles().hostFiles())
+            Issue.record("Expected CancellationError to propagate")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        // Next open on the same (client, path) stays on the projected index rather than falling back to SFTP.
+        var source2 = ProjectedTranscriptSource(
+            program: .omp, sessionID: sessionPath, explicitPath: sessionPath, client: client)
+        let lines = try #require(try await source2.open(VirtualHostFiles().hostFiles()))
+        #expect(source2.isUsingProjectedIndex)
+        #expect(lines.count == 2)
+    }
 }
 
 private final class MockProjectedHTTPProtocol: URLProtocol, @unchecked Sendable {

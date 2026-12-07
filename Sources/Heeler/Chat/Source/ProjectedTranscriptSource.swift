@@ -235,23 +235,40 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
             if let candidate {
                 if ProjectedSFTPFallbackPaths.isMarked(client: client, path: candidate) {
-                    forceSFTP = true
-                    return try await openSFTP(files, resolvedPath: candidate)
-                }
-                do {
-                    return try await openProjected(at: candidate, client: client)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch ProjectedTranscriptClientError.httpStatus(404, _) where explicitPath == nil {
-                    // Cached hint may have moved (e.g. Claude /cd); locate afresh below.
-                    resolvedPath = nil
-                } catch {
-                    if Self.shouldFallbackToSFTP(error) {
-                        ProjectedSFTPFallbackPaths.mark(client: client, path: candidate)
+                    if let lines = try await openSFTP(files, resolvedPath: candidate) {
                         forceSFTP = true
-                        return try await openSFTP(files, resolvedPath: candidate)
+                        return lines
                     }
-                    throw error
+                    if explicitPath != nil {
+                        forceSFTP = true
+                        return nil
+                    }
+                    // Marked cached hint moved or vanished; locate afresh below.
+                    resolvedPath = nil
+                } else {
+                    do {
+                        return try await openProjected(at: candidate, client: client)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch ProjectedTranscriptClientError.httpStatus(404, _) where explicitPath == nil {
+                        // Cached hint may have moved (e.g. Claude /cd); locate afresh below.
+                        resolvedPath = nil
+                    } catch {
+                        if Self.shouldFallbackToSFTP(error) {
+                            ProjectedSFTPFallbackPaths.mark(client: client, path: candidate)
+                            if let lines = try await openSFTP(files, resolvedPath: candidate) {
+                                forceSFTP = true
+                                return lines
+                            }
+                            if explicitPath != nil {
+                                forceSFTP = true
+                                return nil
+                            }
+                            resolvedPath = nil
+                        } else {
+                            throw error
+                        }
+                    }
                 }
             }
 
@@ -324,14 +341,14 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
                 let lines: [ChatLine]
                 if usesVerbatimRawHydration {
-                    guard let rawLines = await hydrateRawWindowRows(newRows, in: state, client: client) else {
+                    guard let rawLines = try await hydrateRawWindowRows(newRows, in: state, client: client) else {
                         ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
                         forceSFTP = true
                         return try await fallbackPollToSFTP(files, path: state.path)
                     }
                     lines = convertVerbatimRows(newRows, into: &state, rawBySeq: rawLines)
                 } else {
-                    let hydrated = await hydrateOpenGatedTailRows(newRows, in: state, client: client)
+                    let hydrated = try await hydrateOpenGatedTailRows(newRows, in: state, client: client)
                     lines = convertRows(newRows, into: &state, hydratedBySeq: hydrated)
                 }
                 state.nextAfterSeq = max(state.nextAfterSeq, newRows.last?.seq ?? since.nextAfterCursor)
@@ -402,7 +419,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
                 let lines: [ChatLine]
                 if usesVerbatimRawHydration {
-                    guard let rawLines = await hydrateRawWindowRows(olderRows, in: state, client: client) else {
+                    guard let rawLines = try await hydrateRawWindowRows(olderRows, in: state, client: client) else {
                         ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
                         forceSFTP = true
                         return .rewritten
@@ -504,7 +521,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
             let lines: [ChatLine]
             if usesVerbatimRawHydration {
-                guard let rawLines = await hydrateRawWindowRows(bounded, in: state, client: client) else {
+                guard let rawLines = try await hydrateRawWindowRows(bounded, in: state, client: client) else {
                     ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
                     forceSFTP = true
                     return nil
@@ -654,10 +671,10 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         )
         let lines: [ChatLine]
         if usesVerbatimRawHydration {
-            guard let rawLines = await hydrateRawWindowRows(orderedRows, in: state, client: client) else {
+            guard let rawLines = try await hydrateRawWindowRows(orderedRows, in: state, client: client) else {
                 throw ProjectedTranscriptClientError.unavailable
             }
-            guard let headBytes = await fetchProjectedHead(
+            guard let headBytes = try await fetchProjectedHead(
                 at: canonicalPath,
                 fileSize: tail.fileSize,
                 orderedRows: orderedRows,
@@ -669,7 +686,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             state.head = headBytes
             lines = convertVerbatimRows(orderedRows, into: &state, rawBySeq: rawLines)
         } else {
-            let hydrated = await hydrateOpenGatedTailRows(orderedRows, in: state, client: client)
+            let hydrated = try await hydrateOpenGatedTailRows(orderedRows, in: state, client: client)
             lines = convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
         }
         mode = .projected(state)
@@ -821,7 +838,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         _ rows: [ProjectedTranscriptRow],
         in state: ProjectedState,
         client: ProjectedTranscriptClient
-    ) async -> [Int: HydratedRawLine]? {
+    ) async throws -> [Int: HydratedRawLine]? {
         let nonEmpty = rows.filter { $0.byteLen > 0 }.sorted { $0.byteOff < $1.byteOff }
         guard !nonEmpty.isEmpty else { return [:] }
 
@@ -856,7 +873,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         for span in spans {
             let length = span.end - span.start
             guard length > 0, length <= Self.maxBatchBlobBytes else { return nil }
-            guard let data = try? await client.blob(path: state.path, offset: span.start, length: length) else {
+            let data: Data
+            do {
+                data = try await client.blob(path: state.path, offset: span.start, length: length)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
                 return nil
             }
             for row in span.rows {
@@ -874,7 +896,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         let prefixCap = UInt64(max(fallbackLimits.prefixCap, 4096))
         for row in oversizedRows {
             let prefixLen = min(row.byteLen, prefixCap)
-            guard let prefixData = try? await client.blob(path: state.path, offset: row.byteOff, length: prefixLen) else {
+            let prefixData: Data
+            do {
+                prefixData = try await client.blob(path: state.path, offset: row.byteOff, length: prefixLen)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
                 return nil
             }
             let trimmed = Self.trimTrailingNewlines(prefixData)
@@ -913,7 +940,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         orderedRows: [ProjectedTranscriptRow],
         rawBySeq: [Int: HydratedRawLine],
         client: ProjectedTranscriptClient
-    ) async -> Data? {
+    ) async throws -> Data? {
         if let first = orderedRows.first, first.seq == 0, first.byteOff == 0,
            let line0 = rawBySeq[0], !line0.data.isEmpty
         {
@@ -931,9 +958,15 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         }
         guard fileSize > 0 else { return Data() }
         let readLen = min(fileSize, UInt64(64 << 10))
-        guard let headBytes = try? await client.blob(path: filePath, offset: 0, length: readLen),
-              !headBytes.isEmpty
-        else { return nil }
+        let headBytes: Data
+        do {
+            headBytes = try await client.blob(path: filePath, offset: 0, length: readLen)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+        guard !headBytes.isEmpty else { return nil }
         return headBytes
     }
 
@@ -945,7 +978,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         _ rows: [ProjectedTranscriptRow],
         in state: ProjectedState,
         client: ProjectedTranscriptClient
-    ) async -> [Int: Data] {
+    ) async throws -> [Int: Data] {
         guard !rows.isEmpty else { return [:] }
         var candidates: [ProjectedTranscriptRow] = []
         var subsequentResults = 0
@@ -994,7 +1027,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         guard !candidates.isEmpty else { return [:] }
         var hydrated: [Int: Data] = [:]
         for row in candidates.prefix(2) {
-            guard let blob = try? await client.blob(path: state.path, offset: row.byteOff, length: row.byteLen) else {
+            let blob: Data
+            do {
+                blob = try await client.blob(path: state.path, offset: row.byteOff, length: row.byteLen)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
                 continue
             }
             let trimmed = Self.trimTrailingNewlines(blob)

@@ -4004,7 +4004,6 @@ final class ConsoleStore {
     }
 
     private func pruneComposerSessions(scopedHostIDs: Set<Host.ID>?) {
-        let departedIDs = Set(departedAgents.map(\.id))
         let shownIDs = Set(agentViewers.values.map(\.agent))
         for departed in departedAgents where chatDeparture(of: departed.id) != .restarting {
             if let scopedHostIDs, !scopedHostIDs.contains(departed.hostID) { continue }
@@ -4018,6 +4017,7 @@ final class ConsoleStore {
             }
         }
         let targetHostIDs = scopedHostIDs ?? Set(projections.keys)
+        var confirmedLivePanesByHost: [Host.ID: Set<String>] = [:]
         for hostID in targetHostIDs {
             guard hostStatuses[hostID] == .connected,
                 !hostsAwaitingSnapshot.contains(hostID)
@@ -4027,27 +4027,22 @@ final class ConsoleStore {
             for departed in departedAgents where departed.hostID == hostID && chatDeparture(of: departed.id) == .restarting {
                 keptPanes.insert(departed.agent.paneID)
             }
-            for (id, session) in composerSessions where id.hostID == hostID && !departedIDs.contains(id) {
-                if shownIDs.contains(id) || session.composer.hasUnsentDraft {
-                    keptPanes.insert(id.paneID)
-                }
-            }
+            confirmedLivePanesByHost[hostID] = keptPanes
             composerDrafts.pruneAbsentPanes(on: hostID, keeping: keptPanes)
         }
         guard !composerSessions.isEmpty else { return }
         for (id, session) in Array(composerSessions) {
-            if let scopedHostIDs, !scopedHostIDs.contains(id.hostID) { continue }
-            guard hostStatuses[id.hostID] == .connected,
-                !hostsAwaitingSnapshot.contains(id.hostID),
-                !listedAgentIDs.contains(id),
-                !departedIDs.contains(id),
-                !panesAwaitingForeground.contains(id),
-                !shownIDs.contains(id),
-                !session.composer.hasUnsentDraft
+            guard let keptPanes = confirmedLivePanesByHost[id.hostID],
+                !keptPanes.contains(id.paneID)
             else { continue }
+            // Fresh inventory confirmed this pane is gone (including externally
+            // closed tmux panes that emit no departed entry). Retire its live
+            // draft and persistence, and drop the session once off-screen.
             session.composer.retireDraft()
-            session.end()
-            composerSessions[id] = nil
+            if !shownIDs.contains(id) {
+                session.end()
+                composerSessions[id] = nil
+            }
         }
     }
 

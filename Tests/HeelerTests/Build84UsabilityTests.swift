@@ -185,6 +185,26 @@ struct Build84UsabilityTests {
         try Data(repeating: UInt8(ascii: " "), count: 1024).write(to: oversizedURL)
         let skipped = ComposerDraftStore(fileURL: oversizedURL, maxFileBytes: 128)
         #expect(skipped.entryCount == 0)
+
+        // Heavy JSON-escaped content (backslashes double in size when encoded) stays within maxFileBytes on disk and reloads cleanly.
+        let escapedURL = dir.appending(path: "escaped.json")
+        let escapedStore = ComposerDraftStore(
+            fileURL: escapedURL,
+            saveDebounce: .seconds(10),
+            maxDraftUTF8Bytes: 120,
+            maxEntries: 10,
+            maxFileBytes: 200)
+        escapedStore.setDraft(String(repeating: "\\", count: 80), for: hostID, paneID: "b1")
+        escapedStore.setDraft(String(repeating: "\\", count: 80), for: hostID, paneID: "b2")
+        #expect(escapedStore.flush() == true)
+        let encodedBytes = try Data(contentsOf: escapedURL).count
+        #expect(encodedBytes <= 200)
+        let reloadedEscaped = ComposerDraftStore(
+            fileURL: escapedURL,
+            maxDraftUTF8Bytes: 120,
+            maxEntries: 10,
+            maxFileBytes: 200)
+        #expect(reloadedEscaped.entryCount >= 1)
     }
 
     @Test func chatReconnectCoalescesRepeatTapsPerHost() async throws {
