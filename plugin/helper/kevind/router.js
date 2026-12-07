@@ -218,7 +218,7 @@ export function createKevindRouter({ store, swarm, unread, subscriptions, pathVa
                 const subState = { cursorSeq: initialMeta.nextSeq - 1, unsub: null };
                 subState.unsub = subscriptions.acquireChatWatcher(canonical, (res, prevSeq) => {
                   const deltaRes =
-                    subState.cursorSeq === prevSeq
+                    res.reset || subState.cursorSeq === prevSeq
                       ? res
                       : store.sinceResult(canonical, subState.cursorSeq, 500);
                   if (!deltaRes.reset && deltaRes.rowCount === 0) return;
@@ -261,11 +261,14 @@ export function createKevindRouter({ store, swarm, unread, subscriptions, pathVa
                   const subState = { lastRev: snap.rev, unsub: null };
                   subState.unsub = subscriptions.acquireSwarmWatcher(canonicalBrain, snap.swarmDir, (watcherSnap) => {
                     let delta;
+                    const hasReset =
+                      Number.isFinite(watcherSnap?.resetAtRev) && watcherSnap.resetAtRev > subState.lastRev;
                     if (
                       watcherSnap &&
                       Array.isArray(watcherSnap.posts) &&
                       subState.lastRev <= watcherSnap.rev &&
-                      !watcherSnap.reset
+                      !watcherSnap.reset &&
+                      !hasReset
                     ) {
                       delta =
                         subState.lastRev === 0

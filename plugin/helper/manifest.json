@@ -11,11 +11,11 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "df67f1c25fb463032082cb6a48ccd2bc5fe8cebb12052313a873f639f00f298e"
+      "sha256": "f70d7136c08abd76ac7432efebde4212c0360d9cc02af7bc0996e77d9de7c86d"
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "6207de41f8e58f4ec03f37a55a65051aaa333a90a578897cdb9b7afbc5bbd2ea"
+      "sha256": "c6ce5a8cc5a185be70bffab9327cf7db07732b798962317486be23fceef319ee"
     },
     {
       "path": "cmux/host.js",
@@ -47,7 +47,7 @@
     },
     {
       "path": "cmux/transcript.js",
-      "sha256": "49c005f64b1600ee11e896501c9329519684f458bd9ad81b6cffe4b2981c4613"
+      "sha256": "8702e4ef6bc8398dffaab0e52ab2155d7600612c804774e518f50ac264f0644b"
     },
     {
       "path": "cmux/turn-state.js",
@@ -115,7 +115,7 @@
     },
     {
       "path": "kevind/router.js",
-      "sha256": "97f33d804628f659edcb5daeae94a345763144ee0326a077fe762e2913dcf65e"
+      "sha256": "a77347e3592d99c3a2350f02fd1a88d68d09e3a5d75e165c97fcd2f4f2363150"
     },
     {
       "path": "kevind/unread.js",
@@ -387,7 +387,7 @@
     },
     {
       "path": "transcript-index/paths.js",
-      "sha256": "2aeb9dcb537495b6afb9c3c4de6216d38db6b68d8275b26482cc0c82ba6bc512"
+      "sha256": "f378935c035e3d86c0f9c2f63d242ea1d8c6f2ab67d530fd091d5cf5b7a79bcd"
     },
     {
       "path": "transcript-index/server.js",
@@ -395,11 +395,11 @@
     },
     {
       "path": "transcript-index/store.js",
-      "sha256": "ebf1fd73864d351511bd5f3bd60360ae40d8a030072eda3541682b4990f78f91"
+      "sha256": "0a3fcdc9f7eab1108a7fce308541dafb38823503f39fd42a8928b4d0f9b0b399"
     },
     {
       "path": "transcript-index/swarm.js",
-      "sha256": "3649878f48547b213465e9fdccc1c646a4b1f72112f35070a831341b99f135bf"
+      "sha256": "648534b631e12136cb33f785f36ea240ca2d8a667e75ce10ba577b8010929828"
     },
     {
       "path": "usage-agy-reader.js",

@@ -463,7 +463,7 @@ suite("proactive agy prompt end-to-end follower", () => {
     }
   }
 
-  function startHelper() {
+  function startHelper(overrides = {}) {
     helper = start({
       directory,
       home,
@@ -476,6 +476,7 @@ suite("proactive agy prompt end-to-end follower", () => {
         return "ok";
       },
       timings: TIMINGS,
+      ...overrides,
     });
   }
 
@@ -507,7 +508,7 @@ suite("proactive agy prompt end-to-end follower", () => {
   test("detects run_command approval without hooks, survives read notice and subagent PreInvocation, handles back-to-back prompts, and exits when cleared", async () => {
     cmux.addPane("a", { source: "agy", cwd: "/work/repo" });
     cmux.setScreen("a", "Working...\n? for shortcuts");
-    startHelper();
+    startHelper({ userActive: async () => true });
     await waitFor(() => cmux.streaming && cmux.snapshots >= 2, "initial sync");
 
     // Older read Completed notice from an earlier turn.
@@ -647,5 +648,27 @@ suite("proactive agy prompt end-to-end follower", () => {
       { type: "GENERIC", status: "DONE", content: "ok" },
     ]);
     await waitFor(() => readJson(statusesPath())?.panes?.[surfaceId("a")]?.status !== "blocked", "fallback blocked cleared");
+  });
+
+  test("checks focus after probing new-tick agy dialog so focused pane does not false-push", async () => {
+    cmux.addPane("a", { source: "agy", cwd: "/work/repo" });
+    cmux.focused = surfaceId("a");
+    cmux.frontmost = true;
+    cmux.setScreen("a", "Working...\n? for shortcuts");
+    startHelper({ userActive: async () => true });
+    await waitFor(() => cmux.streaming && cmux.snapshots >= 2, "initial sync");
+    assert.equal(sent.length, 0);
+
+    const nowIso = new Date().toISOString();
+    cmux.hook("a", "SessionStart", 500, "agy", { session_id: workstream(PARENT_SESSION, "agy"), cwd: "/work/repo" });
+    writeTranscript(PARENT_SESSION, [
+      { type: "USER_INPUT", source: "USER_EXPLICIT", created_at: nowIso, content: "<USER_REQUEST>\nRun checks\n</USER_REQUEST>" },
+      { type: "PLANNER_RESPONSE", source: "MODEL", step_index: 1, created_at: nowIso, tool_calls: [{ name: "run_command", args: { CommandLine: "npm test" } }] },
+    ]);
+    cmux.setScreen("a", "Requesting permission for: run_command\nRun this command?\n  npm test\n> Yes\n  No\n↑/↓ Navigate  enter Submit");
+
+    await waitFor(() => readJson(statusesPath())?.panes?.[surfaceId("a")]?.status === "blocked", "blocked status while focused");
+    await sleep(120);
+    assert.equal(sent.length, 0);
   });
 });

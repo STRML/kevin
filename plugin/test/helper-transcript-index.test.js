@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
@@ -53,6 +53,26 @@ suite("transcript-index paths", () => {
     clock += 30_001;
     assert.equal(validator.validate(claudePath).ok, true);
   });
+
+  test("rejects deleted symlinked root immediately without 30s fail-open TOCTOU", (t) => {
+    const home = makeTempDir(t);
+    const external = makeTempDir(t, "heeler-ext-");
+    const linkRoot = join(home, ".omp");
+    symlinkSync(external, linkRoot);
+    const linkTarget = join(linkRoot, "agent", "s1.jsonl");
+    const extTarget = join(external, "agent", "s1.jsonl");
+    mkdirSync(join(external, "agent"), { recursive: true });
+    writeFileSync(extTarget, "{}\n");
+
+    let clock = 1000;
+    const validator = createPathValidator({ home, now: () => clock });
+    assert.equal(validator.validate(linkTarget).ok, true);
+
+    // Delete the symlink: even within 30s, external target must be rejected immediately.
+    unlinkSync(linkRoot);
+    clock += 500;
+    assert.equal(validator.validate(extTarget).ok, false);
+  });
 });
 
 suite("transcript-index store", () => {
@@ -82,6 +102,17 @@ suite("transcript-index store", () => {
     const truncated = store.sinceResult(file, delta.nextSeq - 1, 50);
     assert.equal(truncated.reset, true);
     assert.equal(truncated.totalRows, 1);
+
+    // Same-inode larger rewrite (O_TRUNC) must also detect anchor change and reset.
+    const replacement1 = JSON.stringify({ type: "user", message: { content: "replaced first line with much longer text" }, timestamp: "2026-01-01T00:00:02Z" }) + "\n";
+    const replacement2 = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "replaced second line with even more text" }] }, timestamp: "2026-01-01T00:00:03Z" }) + "\n";
+    writeFileSync(file, replacement1 + replacement2);
+    const rewritten = store.sinceResult(file, truncated.nextSeq - 1, 50);
+    assert.equal(rewritten.reset, true);
+    assert.equal(rewritten.totalRows, 2);
+    const tail = JSON.parse(store.tailJson(file, 10));
+    assert.equal(tail.rows.length, 2);
+    assert.equal(tail.rows[0].text, "replaced first line with much longer text");
   });
 });
 
@@ -160,6 +191,79 @@ suite("kevind router fan-out", () => {
     assert.equal(swarmCalls, 1);
     assert.equal(events.length, 2);
     assert.deepEqual(events[1].payload.posts, [{ rev: 3, seq: 3 }]);
+  });
+
+  test("forwards reset: true on chat truncation and swarm resetAtRev > lastRev", () => {
+    let sinceCalls = 0;
+    let swarmCalls = 0;
+    const store = {
+      tailResult: () => ({ nextSeq: 5, rowCount: 0, totalRows: 5, fileSize: 100, reset: false, json: "{}" }),
+      tailJson: () => '{"rows":[]}',
+      sinceResult: () => {
+        sinceCalls += 1;
+        return { nextSeq: 2, rowCount: 0, totalRows: 2, fileSize: 20, reset: false, json: '{"rows":[]}' };
+      },
+    };
+    let currentResetAtRev = 3;
+    const swarm = {
+      summarizeSwarm: (_brain, afterRev) => {
+        swarmCalls += 1;
+        return {
+          brain: "/tmp/b1",
+          swarmDir: "/tmp/swarm",
+          rev: 4,
+          resetAtRev: currentResetAtRev,
+          reset: afterRev > 0 && currentResetAtRev > afterRev,
+          head: 1,
+          posts: [{ rev: 4, seq: 1 }],
+        };
+      },
+    };
+    let chatCallback = null;
+    let swarmCallback = null;
+    const subscriptions = {
+      acquireChatWatcher: (_path, cb) => {
+        chatCallback = cb;
+        return () => {};
+      },
+      acquireSwarmWatcher: (_brain, _dir, cb) => {
+        swarmCallback = cb;
+        return () => {};
+      },
+    };
+    const pathValidator = { validate: (p) => ({ ok: true, resolved: p, real: p }) };
+    const router = createKevindRouter({ store, swarm, unread: {}, subscriptions, pathValidator });
+
+    const events = [];
+    const client = {
+      onClose: () => {},
+      sendText: () => {},
+      sendJson: () => {},
+      sendEvent: (ch, op, payload) => events.push({ ch, op, payload }),
+    };
+    const handler = router.attachWebSocketClient(client);
+
+    handler.onText(JSON.stringify({ id: 1, ch: "chat", op: "subscribe", data: { path: "/tmp/t.jsonl" } }));
+    // Watcher emits reset: true even if subscriber cursorSeq !== prevSeq.
+    const resetRes = { nextSeq: 2, rowCount: 2, totalRows: 2, fileSize: 20, reset: true, json: '{"reset":true,"rows":[{"seq":0},{"seq":1}]}' };
+    chatCallback(resetRes, 999);
+    assert.equal(sinceCalls, 0);
+    assert.equal(events[0].payload.reset, true);
+
+    handler.onText(JSON.stringify({ id: 2, ch: "swarm", op: "subscribe", data: { brain: "/tmp/b1" } }));
+    // Initial lastRev is 4; simulate board reset at rev 5 with new rev 6.
+    currentResetAtRev = 5;
+    swarmCallback({
+      brain: "/tmp/b1",
+      swarmDir: "/tmp/swarm",
+      rev: 6,
+      resetAtRev: 5,
+      reset: false,
+      head: 1,
+      posts: [{ rev: 6, seq: 1 }],
+    });
+    assert.equal(swarmCalls, 2);
+    assert.equal(events[1].payload.reset, true);
   });
 });
 

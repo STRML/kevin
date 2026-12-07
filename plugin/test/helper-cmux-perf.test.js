@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { suite, test } from "node:test";
 
 import { hookSessions } from "../helper/cmux/hook-sessions.js";
-import { agyBrainHomes, agyTail, invalidateAgyBrainHomesCache } from "../helper/cmux/transcript.js";
+import { agyBrainHomes, agyTail, invalidateAgyBrainHomesCache, readTail } from "../helper/cmux/transcript.js";
 
 function makeTempDir(t, prefix = "heeler-cmux-perf-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -81,6 +81,43 @@ suite("cmux hookSessions surfaceOf cache", () => {
     assert.equal(s4.get(surface)?.id, sessionId);
     assert.equal(surfaceCalls, 2);
   });
+
+  test("does not poison surfaceCache when surfaceOf(pid) transiently returns null", async (t) => {
+    const home = makeTempDir(t);
+    const cmuxDir = join(home, ".cmuxterm");
+    mkdirSync(cmuxDir, { recursive: true });
+    const surface = "11111111-1111-4111-8111-111111111111";
+    const sessionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    writeFileSync(
+      join(cmuxDir, "claude-hook-sessions.json"),
+      JSON.stringify({
+        sessions: [{ surfaceId: surface, sessionId, pid: 5151, pidStartSeconds: 1000, updatedAt: 100, cwd: "/work" }],
+      }),
+    );
+
+    let clock = 10_000;
+    let surfaceAnswer = null;
+    let surfaceCalls = 0;
+    const reader = hookSessions({
+      home,
+      now: () => clock,
+      starts: async () => new Map([[5151, { start: 1000, isForeground: true }]]),
+      surfaceOf: async () => {
+        surfaceCalls += 1;
+        return surfaceAnswer;
+      },
+    });
+
+    const s1 = await reader.read([surface]);
+    assert.equal(s1.size, 0);
+    assert.equal(surfaceCalls, 1);
+
+    clock += 15_000;
+    surfaceAnswer = surface;
+    const s2 = await reader.read([surface]);
+    assert.equal(s2.get(surface)?.id, sessionId);
+    assert.equal(surfaceCalls, 2);
+  });
 });
 
 suite("cmux transcript caching and incremental agyTail", () => {
@@ -149,5 +186,27 @@ suite("cmux transcript caching and incremental agyTail", () => {
     assert.equal(t4.incremental, false);
     assert.equal(t4.entries.length, 1);
     assert.equal(t4.entries[0].type, "USER_INPUT");
+  });
+
+  test("readTail caps incremental reads at bytes and avoids UTF-8 mid-codepoint offset overshoot", async (t) => {
+    const home = makeTempDir(t);
+    const file = join(home, "chat.jsonl");
+    const emojiLine = JSON.stringify({ text: "🚀🎉🔥✨" }) + "\n";
+    writeFileSync(file, emojiLine.repeat(6));
+    const fullSize = Buffer.byteLength(emojiLine.repeat(6), "utf8");
+
+    // Slice mid-codepoint by choosing bytes smaller than fullSize.
+    const mid = await readTail(home, file, { bytes: fullSize - 42 });
+    assert.equal(mid.offset <= fullSize, true);
+    assert.equal(mid.offset, fullSize);
+
+    // Incremental delta exceeding bytes cap falls back to bounded non-incremental tail read.
+    appendFileSync(file, emojiLine.repeat(10));
+    const capped = await readTail(home, file, {
+      bytes: 120,
+      known: { stamp: mid.stamp, incremental: true, offset: mid.offset, tailSig: mid.tailSig, ino: mid.ino, dev: mid.dev },
+    });
+    assert.equal(capped.incremental, false);
+    assert.equal(capped.size - capped.from <= 120, true);
   });
 });

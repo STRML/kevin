@@ -88,10 +88,20 @@ async function readEntries(root, name, known) {
     const stamp = `${status.dev}:${status.ino}:${status.size}:${status.mtimeMs}`;
     if (stamp === known?.stamp) return known;
     // The file may have grown since it was looked at.
-    const buffer = Buffer.alloc(Math.min(status.size + 1, MAX_FILE_BYTES + 1));
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MAX_FILE_BYTES) return null;
-    const document = JSON.parse(buffer.toString("utf8", 0, bytesRead));
+    const chunks = [];
+    let totalRead = 0;
+    let chunkSize = Math.min(status.size + 1, MAX_FILE_BYTES + 1);
+    while (totalRead <= MAX_FILE_BYTES) {
+      const buffer = Buffer.allocUnsafe(Math.min(chunkSize, MAX_FILE_BYTES + 1 - totalRead));
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, totalRead);
+      if (bytesRead === 0) break;
+      chunks.push(buffer.subarray(0, bytesRead));
+      totalRead += bytesRead;
+      if (totalRead > MAX_FILE_BYTES) return null;
+      if (bytesRead < buffer.length) break;
+      chunkSize = 64 * 1024;
+    }
+    const document = JSON.parse(Buffer.concat(chunks, totalRead).toString("utf8"));
     const sessions = Array.isArray(document?.sessions) ? document.sessions : Object.values(document?.sessions ?? {});
     const bySurface = new Map();
     for (const entry of sessions.map(entryFrom).filter((candidate) => candidate !== null)) {
@@ -149,7 +159,7 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
           } else {
             // Only a process that holds its terminal is asked where that terminal is.
             surface = ((await surfaceOf(pid).catch(() => null)) ?? null)?.toUpperCase() ?? null;
-            surfaceCache.set(pid, { start: alone.start, surface });
+            if (surface !== null) surfaceCache.set(pid, { start: alone.start, surface });
           }
         }
         proofs.set(pid, { at, ...alone, surface });

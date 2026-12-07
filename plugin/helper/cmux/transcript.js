@@ -53,6 +53,7 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
     const stamp = stampOf(status);
     const knownStamp = typeof known === "string" ? known : known?.stamp;
     if (stamp === knownStamp) return { stamp, unchanged: true, entries: null, size: status.size, mtimeMs: status.mtimeMs };
+    const maxBytes = Math.min(bytes, DEEPEST_TAIL_BYTES);
     let isIncremental =
       known?.incremental === true &&
       known.ino === status.ino &&
@@ -60,6 +61,8 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
       typeof known.offset === "number" &&
       known.offset >= 0 &&
       status.size >= known.offset &&
+      status.size - known.offset <= maxBytes &&
+      known.offset >= (known.tailSig?.length ?? 0) &&
       (known.offset === 0 || (Buffer.isBuffer(known.tailSig) && known.tailSig.length > 0));
     if (isIncremental && status.size === known.offset && known.offset === 0) {
       return {
@@ -76,7 +79,7 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
         dev: status.dev,
       };
     }
-    let from = isIncremental ? known.offset : Math.max(0, status.size - Math.min(bytes, DEEPEST_TAIL_BYTES));
+    let from = isIncremental ? known.offset : Math.max(0, status.size - maxBytes);
     let buffer;
     let bytesRead;
     if (isIncremental && known.offset > 0) {
@@ -85,9 +88,9 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
       const totalBuf = Buffer.alloc(status.size - readFrom);
       const res = await file.read(totalBuf, 0, totalBuf.length, readFrom);
       if (res.bytesRead < sigLen || !totalBuf.subarray(0, sigLen).equals(known.tailSig)) {
-        // In-place rewrite on same inode: fall back to full tail read.
+        // In-place rewrite on same inode: fall back to bounded full tail read.
         isIncremental = false;
-        from = Math.max(0, status.size - Math.min(bytes, DEEPEST_TAIL_BYTES));
+        from = Math.max(0, status.size - maxBytes);
         buffer = Buffer.alloc(status.size - from);
         bytesRead = (await file.read(buffer, 0, buffer.length, from)).bytesRead;
       } else {
@@ -98,14 +101,15 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
       buffer = Buffer.alloc(status.size - from);
       bytesRead = (await file.read(buffer, 0, buffer.length, from)).bytesRead;
     }
-    const raw = buffer.toString("utf8", 0, bytesRead);
-    const lastNewline = raw.lastIndexOf("\n");
-    const advanceBytes = lastNewline >= 0 ? Buffer.byteLength(raw.slice(0, lastNewline + 1), "utf8") : 0;
+    const slice = buffer.subarray(0, bytesRead);
+    const lastNewlineByte = slice.lastIndexOf(0x0a);
+    const advanceBytes = lastNewlineByte >= 0 ? lastNewlineByte + 1 : 0;
     const nextOffset = from + advanceBytes;
     const tailSig =
       advanceBytes > 0
-        ? Buffer.from(buffer.subarray(Math.max(0, advanceBytes - 64), advanceBytes))
+        ? Buffer.from(slice.subarray(Math.max(0, advanceBytes - 64), advanceBytes))
         : (isIncremental ? known.tailSig : Buffer.alloc(0));
+    const raw = slice.toString("utf8");
     // The first line of a non-incremental mid-file slice may be cut short, and the last still being written.
     const lines = raw.split("\n").slice(!isIncremental && from > 0 ? 1 : 0, -1);
     const entries = lines.flatMap((line) => {
@@ -383,10 +387,14 @@ export async function ompTail({ ompHome, home = null, sessionId = null, cwd = nu
     }
   }
 
+  const sessionsReal = await realpath(sessions).catch(() => null);
+  if (sessionsReal === null) return null;
   for (const dir of queue) {
     let entries;
     try {
-      entries = await readdir(dir, { withFileTypes: true });
+      const targetDir = join(sessionsReal, relative(sessions, dir));
+      if ((await reached(sessionsReal, targetDir)) === null) continue;
+      entries = await readdir(targetDir, { withFileTypes: true });
     } catch {
       continue;
     }

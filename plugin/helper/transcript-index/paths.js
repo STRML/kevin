@@ -12,9 +12,10 @@ export function invalidateAllowedRootsCache(home = null) {
     allowedRootsCache.clear();
     return;
   }
-  const homeReal = safeRealpath(resolve(home)) ?? resolve(home);
+  const homeResolved = resolve(home);
+  const homeReal = safeRealpath(homeResolved) ?? homeResolved;
   for (const key of allowedRootsCache.keys()) {
-    if (key.startsWith(`${homeReal}\0`)) {
+    if (key.startsWith(`${homeResolved}\0`) || key.includes(`\0${homeReal}\0`)) {
       allowedRootsCache.delete(key);
     }
   }
@@ -87,7 +88,37 @@ export function createPathValidator({
   const homeResolved = resolve(home);
   const homeReal = safeRealpath(homeResolved) ?? homeResolved;
 
-  function computeAllowedRoots() {
+  function getAgyDirNames() {
+    const readAgyNames = () => {
+      const names = [];
+      if (existsSync(homeReal)) {
+        try {
+          for (const entry of readdirSync(homeReal, { withFileTypes: true })) {
+            if (entry.name.startsWith(".agy")) names.push(entry.name);
+          }
+        } catch {
+          // Ignore unreadable home; dynamic ~/.agy* check still covers valid paths.
+        }
+      }
+      return names;
+    };
+
+    if (allowRoots !== null || rootsCacheTtlMs <= 0) {
+      return readAgyNames();
+    }
+    const envRoots = process.env.KEVIN_INDEX_ALLOW_ROOTS ?? "";
+    const cacheKey = `${homeResolved}\0${homeReal}\0${envRoots}`;
+    const currentTime = now();
+    const cached = allowedRootsCache.get(cacheKey);
+    if (cached && currentTime < cached.expiresAt) {
+      return cached.agyNames;
+    }
+    const agyNames = readAgyNames();
+    allowedRootsCache.set(cacheKey, { agyNames, expiresAt: currentTime + rootsCacheTtlMs });
+    return agyNames;
+  }
+
+  function buildAllowedRoots() {
     const roots = new Set();
     const addRoot = (dir) => {
       const res = resolve(dir);
@@ -101,17 +132,9 @@ export function createPathValidator({
       if (homeReal !== homeResolved) addRoot(join(homeReal, name));
     }
 
-    if (existsSync(homeReal)) {
-      try {
-        for (const entry of readdirSync(homeReal, { withFileTypes: true })) {
-          if (entry.name.startsWith(".agy")) {
-            addRoot(join(homeReal, entry.name));
-            if (homeReal !== homeResolved) addRoot(join(homeResolved, entry.name));
-          }
-        }
-      } catch {
-        // Ignore unreadable home; dynamic ~/.agy* check still covers valid paths.
-      }
+    for (const name of getAgyDirNames()) {
+      addRoot(join(homeReal, name));
+      if (homeReal !== homeResolved) addRoot(join(homeResolved, name));
     }
 
     const extra = allowRoots !== null ? parseAllowRoots(allowRoots) : parseAllowRoots(process.env.KEVIN_INDEX_ALLOW_ROOTS);
@@ -119,22 +142,6 @@ export function createPathValidator({
       if (isAbsolute(root)) addRoot(root);
     }
     return [...roots];
-  }
-
-  function buildAllowedRoots() {
-    if (allowRoots !== null || rootsCacheTtlMs <= 0) {
-      return computeAllowedRoots();
-    }
-    const envRoots = process.env.KEVIN_INDEX_ALLOW_ROOTS ?? "";
-    const cacheKey = `${homeReal}\0${envRoots}`;
-    const currentTime = now();
-    const cached = allowedRootsCache.get(cacheKey);
-    if (cached && currentTime < cached.expiresAt) {
-      return cached.roots;
-    }
-    const roots = computeAllowedRoots();
-    allowedRootsCache.set(cacheKey, { roots, expiresAt: currentTime + rootsCacheTtlMs });
-    return roots;
   }
 
   return {

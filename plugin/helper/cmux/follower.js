@@ -65,14 +65,7 @@ const wakesALook = (event, signal, priorProgramState) =>
   signal?.activity === "strong" ||
   (signal?.programState !== undefined && (signal.programState === "blocked" || signal.programState !== priorProgramState));
 
-async function snapshot(requests, { complain, hasDialog = () => false }) {
-  // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
-  const focusRead = (method) =>
-    requests.request(method).catch((error) => {
-      if (!(error instanceof CmuxRequestError)) throw error;
-      complain(error.message);
-      return null;
-    });
+async function snapshot(requests) {
   const [inventory, list] = await Promise.all([
     requests.request("mobile.workspace.list"),
     requests.request("notification.list"),
@@ -81,18 +74,25 @@ async function snapshot(requests, { complain, hasDialog = () => false }) {
     .flatMap((workspace) => workspace.terminals ?? [])
     .filter((terminal) => typeof terminal.id === "string");
   const notices = noticesBySurface(list?.notifications);
-  const hasUnreadNotice = [...notices.values()].some((notice) => notice.read === false);
-  let focused = null;
-  if (hasUnreadNotice || hasDialog(terminals)) {
-    const [windows, identity] = await Promise.all([
-      focusRead("window.list"),
-      focusRead("system.identify"),
-    ]);
-    const frontmost = windows?.windows?.some((window) => window.key === true) === true;
-    focused = frontmost ? (identity?.focused?.surface_id?.toUpperCase() ?? null) : null;
-  }
+  return { terminals, notices };
+}
+
+async function readFocus(requests, terminals, { complain }) {
+  // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
+  const focusRead = (method) =>
+    requests.request(method).catch((error) => {
+      if (!(error instanceof CmuxRequestError)) throw error;
+      complain(error.message);
+      return null;
+    });
+  const [windows, identity] = await Promise.all([
+    focusRead("window.list"),
+    focusRead("system.identify"),
+  ]);
+  const frontmost = windows?.windows?.some((window) => window.key === true) === true;
+  const focused = frontmost ? (identity?.focused?.surface_id?.toUpperCase() ?? null) : null;
   const isInView = focused !== null && terminals.some((terminal) => terminal.id.toUpperCase() === focused);
-  return { terminals, notices, focused, isInView };
+  return { focused, isInView };
 }
 
 /**
@@ -453,19 +453,9 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
       }
       await queue;
       const boot = book.boot;
-      const preTerminals = notifier.sessionNamed(CMUX_SESSION).terminals;
-      const hasDialog = (terminals) =>
-        terminals.some((terminal) => {
-          if (preTerminals.get(terminal.id)?.turns?.phase === "blocked") return true;
-          const surface = terminal.id.toUpperCase();
-          if (agyStates.get(surface)?.agyPrompt != null) return true;
-          const pane = withSeed(book.paneFor(surface), seeds.get(surface));
-          const kind = pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind);
-          return holdsDialog({ ...pane, kind });
-        });
       let state;
       try {
-        state = await snapshot(connection, { complain, hasDialog });
+        state = await snapshot(connection);
       } catch (error) {
         if (isRefusal(error)) throw error;
         complain(error.message);
@@ -498,6 +488,30 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
         .catch(() => new Map());
       if (book.boot !== boot) continue;
       agyStates = probedAgy;
+      const hasUnreadNotice = [...state.notices.values()].some((notice) => notice.read === false);
+      const hasOpenDialog = state.terminals.some((terminal) => {
+        if (activeTerminals.get(terminal.id)?.turns?.phase === "blocked") return true;
+        const surface = terminal.id.toUpperCase();
+        if (agyStates.get(surface)?.agyPrompt != null) return true;
+        const pane = withSeed(book.paneFor(surface), seeds.get(surface));
+        const kind = pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind);
+        return holdsDialog({ ...pane, kind });
+      });
+      if (hasUnreadNotice || hasOpenDialog) {
+        try {
+          const focus = await readFocus(connection, state.terminals, { complain });
+          state.focused = focus.focused;
+          state.isInView = focus.isInView;
+        } catch (error) {
+          if (isRefusal(error)) throw error;
+          complain(error.message);
+          state.focused = null;
+          state.isInView = false;
+        }
+      } else {
+        state.focused = null;
+        state.isInView = false;
+      }
       // Presence only matters to a notice nobody has read, or an open dialog.
       let watched = null;
       if (state.isInView) {

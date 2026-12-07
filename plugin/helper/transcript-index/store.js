@@ -286,16 +286,8 @@ export function createTranscriptStore({ cacheDir, maxOpenDbs = DEFAULT_MAX_OPEN_
       const hadPriorIndex = state.schemaVersion !== "";
       let needsRebuild = !hadPriorIndex || state.schemaVersion !== SCHEMA_VERSION || stat.size < state.indexedOffset;
       let anchorBuf = null;
-      const isMonotonicAppend =
-        !needsRebuild &&
-        hadPriorIndex &&
-        state.indexedOffset > 0 &&
-        stat.size > state.fileSize &&
-        stat.ino === state.ino &&
-        stat.dev === state.dev &&
-        stat.mtimeNs >= state.mtimeNs;
 
-      if (!needsRebuild && state.indexedOffset > 0 && !isMonotonicAppend) {
+      if (!needsRebuild && state.indexedOffset > 0) {
         const checkLen = state.anchorLen > 0 ? Math.min(state.anchorLen, stat.size) : Math.min(ANCHOR_BYTES, stat.size);
         anchorBuf = readRangeSync(fd, 0, Math.min(ANCHOR_BYTES, stat.size));
         if (checkLen > 0) {
