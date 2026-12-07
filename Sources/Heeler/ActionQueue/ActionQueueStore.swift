@@ -65,7 +65,8 @@ final class ActionQueueStore {
     /// Used when `unread` is nil (e.g. standalone unit tests) so dismiss still works.
     private var locallyDismissed: Set<ConsoleAgent.ID> = []
     @ObservationIgnored private var lastReadMonotonic: [ConsoleAgent.ID: ContinuousClock.Instant] = [:]
-    @ObservationIgnored private var inFlightReads: Set<ConsoleAgent.ID> = []
+    @ObservationIgnored private var inFlightReads: [ConsoleAgent.ID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var isDismissingBatch = false
     @ObservationIgnored private var inFlightExecutions: Set<ConsoleAgent.ID> = []
 
     init(
@@ -80,14 +81,31 @@ final class ActionQueueStore {
         self.timing = timing
         self.clock = clock
         self.now = now
+        observeUnreadChanges()
+    }
+
+    private(set) var items: [ActionQueueItem] = []
+    private(set) var badgeCount = 0
+
+    private func observeUnreadChanges() {
+        guard let unread else { return }
+        // The unread store advances revision after updating its complete read state.
+        withObservationTracking {
+            _ = unread.revision
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.rebuildItems()
+                self?.observeUnreadChanges()
+            }
+        }
     }
 
     /// Unified Action Queue sorted by priority:
     /// Tier 0: `.blocked` (oldest waiting first)
     /// Tier 1: `.error` (newest first)
     /// Tier 2: unacknowledged `.done` or unread `.idle` turns (newest first)
-    var items: [ActionQueueItem] {
-        _ = unread?.revision
+    private func rebuildItems() {
+        guard !isDismissingBatch else { return }
         let built = attentionAgents.compactMap { agent -> ActionQueueItem? in
             let kind: ActionQueueKind
             if let unread {
@@ -102,8 +120,7 @@ final class ActionQueueStore {
                 if resolved != .blocked, locallyDismissed.contains(agent.id) { return nil }
                 kind = resolved
             }
-            let fallbackTimestamp = kind == .blocked ? now() : (lastActivityByAgent[agent.id] ?? now())
-            let since = waitingSince[agent.id] ?? fallbackTimestamp
+            let since = waitingSince[agent.id] ?? lastActivityByAgent[agent.id] ?? now()
             let title = AgentTerminalView.displayTitle(for: agent)
             let harness = AgentKindMark(kind: agent.agent.kind).label
             let workspace = agent.workspaceContext ?? agent.hostName
@@ -119,12 +136,9 @@ final class ActionQueueStore {
                 prompt: prompts[agent.id] ?? .idle,
                 execution: executions[agent.id] ?? .idle)
         }
-        return Self.sortItems(built)
-    }
-
-    /// Total actionable count for the Agents tab badge and sidebar badge.
-    var badgeCount: Int {
-        items.count
+        let sorted = Self.sortItems(built)
+        if items != sorted { items = sorted }
+        if badgeCount != sorted.count { badgeCount = sorted.count }
     }
 
     /// Lookup helper for a single item currently in the Action Queue.
@@ -156,6 +170,7 @@ final class ActionQueueStore {
         messageSummaries: [ConsoleAgent.ID: String] = [:]
     ) {
         let currentTime = now()
+        var needsRebuild = false
         var nextAttention: [ConsoleAgent] = []
         var activeIDs: Set<ConsoleAgent.ID> = []
         var nextKinds: [ConsoleAgent.ID: ActionQueueKind] = [:]
@@ -184,6 +199,7 @@ final class ActionQueueStore {
 
             if isActiveInQueue, let kind {
                 if trackedKind[agent.id] != kind || waitingSince[agent.id] == nil {
+                    needsRebuild = true
                     waitingSince[agent.id] = kind == .blocked ? currentTime : (activityDates[agent.id] ?? currentTime)
                     if kind == .blocked {
                         prompts[agent.id] = nil
@@ -191,12 +207,13 @@ final class ActionQueueStore {
                         lastReadMonotonic[agent.id] = nil
                     }
                 }
-            } else {
-                waitingSince[agent.id] = nil
+            } else if waitingSince.removeValue(forKey: agent.id) != nil {
+                needsRebuild = true
             }
 
-            if kind == .blocked, prompts[agent.id] == nil {
-                seedPromptFromExistingChatIfAvailable(for: agent, at: currentTime)
+            if kind == .blocked, prompts[agent.id] == nil,
+               seedPromptFromExistingChatIfAvailable(for: agent, at: currentTime) {
+                needsRebuild = true
             }
         }
 
@@ -211,18 +228,25 @@ final class ActionQueueStore {
         for id in Array(executions.keys) where nextKinds[id] != .blocked {
             executions[id] = nil
         }
+        for id in inFlightReads.keys where nextKinds[id] != .blocked {
+            inFlightReads.removeValue(forKey: id)?.cancel()
+        }
         locallyDismissed = locallyDismissed.intersection(activeIDs)
 
         trackedKind = nextKinds
         if lastActivityByAgent != activityDates {
+            needsRebuild = true
             lastActivityByAgent = activityDates
         }
         if fallbackSummaries != messageSummaries {
+            needsRebuild = true
             fallbackSummaries = messageSummaries
         }
         if attentionAgents != nextAttention {
+            needsRebuild = true
             attentionAgents = nextAttention
         }
+        if needsRebuild { rebuildItems() }
     }
 
     /// Marks an item read / dismissed, clearing `.done` (including unread `.idle`) and `.error` from the queue and badge.
@@ -235,10 +259,16 @@ final class ActionQueueStore {
             locallyDismissed.insert(id)
         }
         waitingSince[id] = nil
+        rebuildItems()
     }
 
     /// Marks every non-blocked item currently visible in the queue as read.
     func dismissAllDismissable(filteredByHostIDs hostFilter: Set<Host.ID> = []) {
+        isDismissingBatch = true
+        defer {
+            isDismissingBatch = false
+            rebuildItems()
+        }
         for item in items(filteredByHostIDs: hostFilter) where item.kind != .blocked {
             dismiss(item.id)
         }
@@ -246,7 +276,7 @@ final class ActionQueueStore {
 
     /// Clears a standalone local dismissal (e.g. if an agent transitions back to working and returns).
     func clearLocalDismissal(_ id: ConsoleAgent.ID) {
-        locallyDismissed.remove(id)
+        if locallyDismissed.remove(id) != nil { rebuildItems() }
     }
 
     /// Enriches the visible blocked items on demand (cached and throttled, never a tight polling loop).
@@ -262,9 +292,25 @@ final class ActionQueueStore {
         guard let agent = attentionAgents.first(where: { $0.id == agentID }),
             agent.agent.status == .blocked
         else { return }
-        guard !inFlightReads.contains(agentID), !inFlightExecutions.contains(agentID) else { return }
+        guard !inFlightExecutions.contains(agentID) else { return }
+
+        guard io.isHostReadyForInput(agent.hostID) else {
+            inFlightReads.removeValue(forKey: agentID)?.cancel()
+            prompts[agentID] = ActionQueuePromptSnapshot(
+                state: .failed(String(localized: "Host is reconnecting. Open Terminal once connected.")),
+                readAt: now())
+            lastReadMonotonic[agentID] = nil
+            rebuildItems()
+            return
+        }
+
+        if let read = inFlightReads[agentID] {
+            await read.value
+            return
+        }
 
         if !force, seedPromptFromExistingChatIfAvailable(for: agent, at: now()) {
+            rebuildItems()
             return
         }
 
@@ -280,24 +326,30 @@ final class ActionQueueStore {
                 state: .needsTerminal(reason: String(localized: "Open Terminal to view and answer this prompt.")),
                 readAt: now())
             lastReadMonotonic[agentID] = monoNow
+            rebuildItems()
             return
         }
-
-        guard io.isHostReadyForInput(agent.hostID) else {
-            prompts[agentID] = ActionQueuePromptSnapshot(
-                state: .failed(String(localized: "Host is reconnecting. Open Terminal once connected.")),
-                readAt: now())
-            lastReadMonotonic[agentID] = monoNow
-            return
-        }
-
-        inFlightReads.insert(agentID)
-        defer { inFlightReads.remove(agentID) }
 
         if prompts[agentID] == nil || prompts[agentID]?.state == .idle || force {
             prompts[agentID] = ActionQueuePromptSnapshot(state: .loading, readAt: prompts[agentID]?.readAt)
+            rebuildItems()
         }
 
+        let read = Task {
+            await refreshPrompt(for: agent, program: program)
+        }
+        inFlightReads[agentID] = read
+        await read.value
+    }
+
+    private func refreshPrompt(for agent: ConsoleAgent, program: ChatProgram) async {
+        let agentID = agent.id
+        defer {
+            if !Task.isCancelled {
+                inFlightReads[agentID] = nil
+                rebuildItems()
+            }
+        }
         do {
             let screen = try await readScreenBounded(for: agent)
             guard !Task.isCancelled else { return }
@@ -309,13 +361,13 @@ final class ActionQueueStore {
                 program: program,
                 canWriteInline: canWrite,
                 readAt: now())
-            lastReadMonotonic[agentID] = clock.now()
+            lastReadMonotonic[agentID] = io.isHostReadyForInput(agent.hostID) ? clock.now() : nil
         } catch {
             guard !Task.isCancelled else { return }
             prompts[agentID] = ActionQueuePromptSnapshot(
                 state: .failed(String(localized: "Could not read live screen. Open Chat or Terminal.")),
                 readAt: now())
-            lastReadMonotonic[agentID] = clock.now()
+            lastReadMonotonic[agentID] = io.isHostReadyForInput(agent.hostID) ? clock.now() : nil
         }
     }
 
@@ -325,6 +377,7 @@ final class ActionQueueStore {
     @discardableResult
     func performChoice(_ choice: ActionQueueChoice, for agentID: ConsoleAgent.ID) async -> Bool {
         guard !inFlightExecutions.contains(agentID) else { return false }
+        defer { rebuildItems() }
         guard let agent = attentionAgents.first(where: { $0.id == agentID }),
             agent.agent.status == .blocked,
             let program = ChatProgram(rawValue: agent.agent.kind)
@@ -357,6 +410,7 @@ final class ActionQueueStore {
         inFlightExecutions.insert(agentID)
         defer { inFlightExecutions.remove(agentID) }
         executions[agentID] = .sending(choiceID: choice.id)
+        rebuildItems()
 
         // Step 1: Mandatory live screen re-read and re-parse before sending any keys.
         let freshScreen: ANSIScreen
@@ -444,6 +498,7 @@ final class ActionQueueStore {
     ) async -> Bool {
         let agentID = agent.id
         guard !inFlightExecutions.contains(agentID) else { return false }
+        defer { rebuildItems() }
         guard io.isHostReadyForInput(agent.hostID),
             io.canWriteInline(agent),
             let program = ChatProgram(rawValue: agent.agent.kind),

@@ -51,6 +51,7 @@ struct ActionQueueDeckView: View {
                                 _ = await store.performChoice(choice, for: item.id)
                             }
                         },
+                        onRetry: { Task { await store.enrich(agentID: item.id, force: true) } },
                         onOpenAgent: { onOpenAgent(item.id) },
                         onOpenChat: { onOpenChat(item.id) },
                         onOpenTerminal: { onOpenTerminal(item.id) },
@@ -129,6 +130,7 @@ struct ActionQueueDeckView: View {
 private struct ActionQueueDeckCard: View {
     let item: ActionQueueItem
     let onPerformChoice: @MainActor (ActionQueueChoice) -> Void
+    let onRetry: @MainActor () -> Void
     let onOpenAgent: @MainActor () -> Void
     let onOpenChat: @MainActor () -> Void
     let onOpenTerminal: @MainActor () -> Void
@@ -284,6 +286,12 @@ private struct ActionQueueDeckCard: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(Color.accentColor)
                 } else {
+                    if case .failed = item.prompt.state {
+                        Button("Retry", action: onRetry)
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                    }
                     Button(action: onOpenChat) {
                         Text("Open Chat")
                             .font(.caption.weight(.semibold))

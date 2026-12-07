@@ -1071,7 +1071,6 @@ final class AgentChatStore {
         rawAgySwarm = nil
         agySwarm = nil
         projectedAgySwarmFollower.reset()
-        ChatMarkdownRenderCache.shared.removeAll()
         if isBackgroundWorkRunningForTurns { isBackgroundWorkRunningForTurns = false }
         notifyRunningBackgroundWorkIfNeeded()
     }
@@ -1081,7 +1080,6 @@ final class AgentChatStore {
         warmedPrefetchKey = nil
         timeline.reset()
         swarmBoard?.reset()
-        ChatMarkdownRenderCache.shared.removeAll()
         if !hasRunningBackgroundWork {
             rawAgySwarm = nil
             agySwarm = nil

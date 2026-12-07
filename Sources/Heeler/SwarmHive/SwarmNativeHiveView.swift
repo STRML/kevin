@@ -3,6 +3,7 @@ import SwiftUI
 /// A room's hive drawn natively: the coordinator as queen above one cluster of hexagons for each
 /// track or role. Each hexagon is at least a fingertip wide and tall; tapping one opens the member.
 struct SwarmNativeHiveView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let store: SwarmHiveStore
     let showTerminalHive: () -> Void
     var showTerminalBoard: (() -> Void)? = nil
@@ -10,6 +11,8 @@ struct SwarmNativeHiveView: View {
     @State private var selected: SwarmHiveBee?
 
     private static let refreshEvery: Duration = .seconds(4)
+
+    private var shouldRefresh: Bool { isActive && scenePhase == .active }
 
     var body: some View {
         GeometryReader { proxy in
@@ -23,8 +26,8 @@ struct SwarmNativeHiveView: View {
             .refreshable { await store.refresh() }
         }
         .accessibilityIdentifier("swarms.hive")
-        .task(id: isActive) {
-            guard isActive else { return }
+        .task(id: shouldRefresh) {
+            guard shouldRefresh else { return }
             await keepFresh()
         }
         .sheet(item: $selected) { bee in

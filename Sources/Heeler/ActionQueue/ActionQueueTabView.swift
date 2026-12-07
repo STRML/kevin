@@ -46,37 +46,25 @@ struct ActionQueueTabView<TabMenu: View>: View {
 
     @Environment(\.themeColors) private var themeColors
 
-    private var items: [ActionQueueItem] {
-        store.items(filteredByHostIDs: hostFilter)
-    }
-
-    private var blockedItems: [ActionQueueItem] {
-        items.filter { $0.kind == .blocked }
-    }
-
-    private var errorItems: [ActionQueueItem] {
-        items.filter { $0.kind == .error }
-    }
-
-    private var doneItems: [ActionQueueItem] {
-        items.filter { $0.kind == .done }
-    }
-
-    private var blockedIDs: [ConsoleAgent.ID] {
-        blockedItems.map(\.id)
-    }
-
-    private var hasDismissableItems: Bool {
-        !errorItems.isEmpty || !doneItems.isEmpty
+    private struct EnrichmentID: Equatable {
+        let agentID: ConsoleAgent.ID
+        let hostReady: Bool
     }
 
     var body: some View {
+        let items = store.items(filteredByHostIDs: hostFilter)
+        let groups = Dictionary(grouping: items, by: \.kind)
+        let blockedIDs = groups[.blocked, default: []].map(\.id)
+        let enrichmentIDs = blockedIDs.map {
+            EnrichmentID(agentID: $0, hostReady: store.io.isHostReadyForInput($0.hostID))
+        }
         NavigationStack {
             Group {
                 if items.isEmpty {
                     allClearView
                 } else {
-                    queueList
+                    queueList(groups)
+                        .refreshable { await store.enrichVisible(ids: blockedIDs, force: true) }
                 }
             }
             .background(themeColors.background.ignoresSafeArea())
@@ -85,7 +73,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
                 if showsTabMenu {
                     ToolbarItem(placement: .topBarLeading) { tabMenu() }
                 }
-                if !blockedItems.isEmpty {
+                if !blockedIDs.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
                             Task { @MainActor in
@@ -97,7 +85,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
                         .accessibilityIdentifier("action-queue.tab.refresh")
                     }
                 }
-                if hasDismissableItems {
+                if items.count > blockedIDs.count {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
                             onDismissAllRead()
@@ -118,7 +106,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
             }
         }
         .toolbarVisibility(hidesTabBar ? .hidden : .automatic, for: .tabBar)
-        .task(id: blockedIDs) {
+        .task(id: enrichmentIDs) {
             guard !blockedIDs.isEmpty else { return }
             await store.enrichVisible(ids: blockedIDs)
         }
@@ -139,24 +127,24 @@ struct ActionQueueTabView<TabMenu: View>: View {
         .accessibilityIdentifier("action-queue.tab.all-clear")
     }
 
-    private var queueList: some View {
+    private func queueList(_ groups: [ActionQueueKind: [ActionQueueItem]]) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
-                if !blockedItems.isEmpty {
+                if let blockedItems = groups[.blocked] {
                     queueSection(
                         title: String(localized: "Waiting for Input"),
                         count: blockedItems.count,
                         accent: Color(uiColor: AgentStatusPalette.redInk),
                         sectionItems: blockedItems)
                 }
-                if !errorItems.isEmpty {
+                if let errorItems = groups[.error] {
                     queueSection(
                         title: String(localized: "Errors"),
                         count: errorItems.count,
                         accent: Color(uiColor: AgentStatusPalette.redInk),
                         sectionItems: errorItems)
                 }
-                if !doneItems.isEmpty {
+                if let doneItems = groups[.done] {
                     queueSection(
                         title: String(localized: "Ready to Review"),
                         count: doneItems.count,

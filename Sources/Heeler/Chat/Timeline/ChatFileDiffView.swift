@@ -491,16 +491,14 @@ struct ChatFileDiffSheet: View {
     @Environment(\.chatFonts) private var chatFonts
     let file: ChatFileChange
     let path: String
-    private let diff: ChatFileDiff
+    @State private var diff: ChatFileDiff?
 
     init(file: ChatFileChange, path: String) {
         self.file = file
         self.path = path
-        self.diff = ChatFileDiff(file)
     }
 
     var body: some View {
-        let diff = self.diff
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -512,21 +510,39 @@ struct ChatFileDiffSheet: View {
                 .accessibilityElement(children: .combine)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                ForEach(diff.flatRows) { @Sendable row in
-                    MainActorContent {
-                        ChatFileDiffFlatRowView(row: row, diff: diff)
+                if let diff {
+                    ForEach(diff.flatRows) { @Sendable row in
+                        MainActorContent {
+                            ChatFileDiffFlatRowView(row: row, diff: diff)
+                        }
                     }
-                }
-                if diff.hiddenLines > 0 {
-                    Text(verbatim: ChatFileDiffFooter.hiddenLinesNote(diff.hiddenLines))
-                        .font(chatFonts.caption)
+                    if diff.hiddenLines > 0 {
+                        Text(verbatim: ChatFileDiffFooter.hiddenLinesNote(diff.hiddenLines))
+                            .font(chatFonts.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(16)
+                    }
+                } else {
+                    ProgressView()
                         .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
                         .padding(16)
                 }
             }
         }
         .background(Color(uiColor: DiffSurface.system.background))
         .accessibilityIdentifier("chat.file-diff")
+        .task(id: file) {
+            diff = nil
+            let parsed = await Self.prepare(file)
+            guard !Task.isCancelled else { return }
+            diff = parsed
+        }
+    }
+
+    @concurrent private static func prepare(_ file: ChatFileChange) async -> ChatFileDiff? {
+        guard !Task.isCancelled else { return nil }
+        return ChatFileDiff(file)
     }
 }
 
