@@ -85,10 +85,9 @@ INITIAL_SCROLLBACK_ROWS = 2000
 SUMMARY_LIMIT = 256 * 1024
 SUMMARY_KINDS = ("ask", "said", "prompt", "error")
 HELPER_STATUSES = ("blocked", "error", "working", "idle")
-AGY_SOURCES = ("agy", "antigravity")
 CMUX_WORKING_WORDS = (
     "running", "waiting", "reading", "editing", "writing", "searching", "search", "grep",
-    "fetching", "web", "working",
+    "fetching", "web", "working", "thinking",
 )
 SUMMARY_BYTES = 700
 SUMMARY_FORBIDDEN = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c")
@@ -503,14 +502,6 @@ def sound_status(entry):
 
 def read_statuses(path, boot):
     return read_helper_panes(path, boot, sound_status)
-
-
-def is_agy_terminal(terminal):
-    source = terminal.get("agent_source")
-    if isinstance(source, str) and source.lower() in AGY_SOURCES:
-        return True
-    exe = terminal.get("foreground_executable")
-    return isinstance(exe, str) and os.path.basename(exe).lower() in AGY_SOURCES
 
 
 CMUX_ATTENTION_WORDS = (
@@ -1416,7 +1407,7 @@ class Loop:
                       and not is_cmux_working_state(terminal.get("agent_state"))
                       and not is_cmux_attention_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "working"
-                elif (helper_status == "idle" and is_agy_terminal(terminal)
+                elif (helper_status == "idle"
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
                 elif summary is not None and summary.get("k") == "ask" and terminal.get("agent_state") not in (

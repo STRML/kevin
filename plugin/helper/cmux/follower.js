@@ -63,6 +63,8 @@ const coveredByTmux = (directory) => (verdict) =>
 const wakesALook = (event, signal, priorProgramState) =>
   event.name === "notification.created" ||
   signal?.activity === "strong" ||
+  signal?.hookEvent === "Stop" ||
+  signal?.hookEvent === "StopFailure" ||
   (signal?.programState !== undefined && (signal.programState === "blocked" || signal.programState !== priorProgramState));
 
 async function snapshot(requests) {
@@ -163,6 +165,11 @@ function fallbackStatusFor(pane) {
     if (pane.programState === "error" || pane.programState === "failed") return "error";
     if (pane.programState === "idle" || pane.programState === "done") return "idle";
   }
+  const programAt = pane.programAt ?? 0;
+  const entryAt = pane.entry?.updatedAt ?? 0;
+  const stopAt = pane.stopAt ?? 0;
+  if (pane.programState === "working" && programAt >= Math.max(entryAt, stopAt)) return "working";
+  if ((pane.programState === "idle" || pane.programState === "done") && programAt >= entryAt) return "idle";
   return statusOfEntry(pane.entry);
 }
 

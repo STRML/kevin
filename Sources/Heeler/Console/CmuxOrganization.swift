@@ -68,6 +68,7 @@ enum CmuxOrganization {
     /// `describeToolUse` and the claude-hook `pre-tool-use` case).
     private static let workPrefixes = [
         "running", "waiting", "reading", "editing", "writing", "searching", "search", "grep", "fetching", "web search",
+        "thinking",
     ]
     /// The agent names cmux puts before "needs input" and "error" (its agent
     /// catalog's display names), lowercased.

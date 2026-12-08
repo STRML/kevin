@@ -19,9 +19,11 @@ const emptyPane = () => ({
   excluded: false,
   /** Excluded only because the process could not be judged yet. */
   unsure: false,
+  excludedPid: null,
   strongAt: 0,
   weakAt: 0,
   requestAt: 0,
+  stopAt: 0,
   programState: null,
   programAt: 0,
   /** The session the last accepted hook named, and where its Agent keeps its files. */
@@ -124,11 +126,37 @@ export class PaneBook {
         pane.unsure = judged.unsure === true;
         if (judged.eligible) {
           pane.pid = judged.pid;
+          pane.excludedPid = null;
           pane.homes = judged.homes ?? {};
+        } else {
+          pane.excludedPid = judged.pid;
         }
       } else if (kind !== null && pane.kind !== null && kind !== pane.kind) {
         // What was learned of another Agent's process says nothing of this one.
-        Object.assign(pane, { pid: null, excluded: false, unsure: false });
+        Object.assign(pane, { pid: null, excluded: false, unsure: false, excludedPid: null });
+      }
+    } else if (programState !== undefined && pane.excluded && !pane.unsure) {
+      const priorPid = pane.excludedPid ?? pane.sessionPid ?? pane.pid;
+      if (priorPid !== null) {
+        let alive = true;
+        try {
+          alive = (await this.#inspect(priorPid, at)) !== null;
+        } catch {
+          alive = true;
+        }
+        if (boot !== this.#book.boot) return;
+        if (!alive) {
+          Object.assign(pane, {
+            kind: null,
+            pid: null,
+            excluded: false,
+            unsure: false,
+            excludedPid: null,
+            session: null,
+            sessionPid: null,
+            sessionAt: 0,
+          });
+        }
       }
     }
     const effectiveKind = kind ?? pane.kind;
@@ -161,6 +189,9 @@ export class PaneBook {
     }
     const field = ACTIVITY_FIELDS[activity];
     if (field !== undefined) pane[field] = Math.max(pane[field] ?? 0, at);
+    if (hookEvent === "Stop" || hookEvent === "StopFailure") {
+      pane.stopAt = Math.max(pane.stopAt ?? 0, at);
+    }
     this.#book.panes[surface] = pane;
   }
 

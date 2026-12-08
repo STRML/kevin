@@ -71,8 +71,11 @@ export class CmuxTurnState {
     else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt);
     if (sample.kind === "omp" || (sample.kind === null && sample.programState != null)) {
       this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
+    } else if (sample.kind === "agy") {
+      this.#noteAgyState(sample, since);
+    } else if (sample.kind !== null) {
+      this.#noteHookAgentState(sample);
     }
-    if (sample.kind === "agy") this.#noteAgyState(sample, since);
     if (notice === null && !held) {
       this.#noteCleared();
     }
@@ -186,6 +189,62 @@ export class CmuxTurnState {
       ) {
         this.phase = null;
         this.#settledIdle = true;
+      }
+    }
+  }
+
+  #noteHookAgentState(sample) {
+    const {
+      entry,
+      programState,
+      programAt = 0,
+      strongAt = 0,
+      weakAt = 0,
+      stopAt = 0,
+    } = sample;
+    const entryAt = entry?.updatedAt ?? 0;
+    const entryStatus = entry ? statusOfEntry(entry) : "unknown";
+    const programIsIdle = programState === "done" || programState === "idle";
+    const entryIsIdle = entryStatus === "idle";
+    const latestWorkAt = Math.max(this.since, strongAt, weakAt);
+    const latestIdleAt = Math.max(
+      stopAt,
+      programIsIdle ? programAt : 0,
+      entryIsIdle ? entryAt : 0,
+    );
+
+    if (this.phase === "working") {
+      if (latestIdleAt > latestWorkAt) {
+        // Settle to idle without synthesizing a finished turn or pushing this.since
+        // past a concurrent Completed notification's whole-second timestamp.
+        this.phase = null;
+        this.#settledIdle = true;
+        this.passedOver = Math.max(this.passedOver, weakAt);
+        return;
+      }
+      if (programState === "clear" && programAt > latestWorkAt) {
+        this.phase = null;
+        this.#settledIdle = false;
+        this.passedOver = Math.max(this.passedOver, weakAt);
+      }
+      return;
+    }
+
+    if (ATTENTION.has(this.phase)) return;
+
+    if (programState === "working" && programAt > Math.max(this.since, latestIdleAt)) {
+      this.#move("working", programAt);
+      return;
+    }
+    if (entryStatus === "working" && entryAt > Math.max(this.since, latestIdleAt)) {
+      this.#move("working", entryAt);
+      return;
+    }
+    if (this.phase === null) {
+      if (programIsIdle && programAt > this.since) {
+        this.#settledIdle = true;
+      } else if (programState === "clear" && programAt > this.since) {
+        this.#settledIdle = false;
       }
     }
   }
@@ -366,10 +425,13 @@ export function cmuxDecisionSignature(pane, turns) {
     pane.notice?.read ?? null,
     pane.programState,
     pane.programAt,
+    pane.stopAt ?? 0,
     pane.agyPrompt?.key ?? null,
     pane.entry?.lifecycle ?? null,
+    pane.entry?.updatedAt ?? 0,
     turns.noticeId,
     turns.phase,
+    turns.agentStatus,
     turns.episode,
     turns.turn,
     turns.seen,

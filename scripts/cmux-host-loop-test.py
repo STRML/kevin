@@ -3166,6 +3166,18 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(first[0]["agent_state"], "Claude Code needs input")
         self.assertEqual(first[1]["agent_state"], "idle")
 
+    def test_claude_helper_statuses_promote_working_and_clear_stale_running(self):
+        fake = FakeCmux()
+        fake.workspaces[0]["terminals"][0].update(agent_source=None, agent_state=None)
+        fake.workspaces[0]["terminals"][1].update(agent_source="claude_code", agent_state="Reading main.swift")
+        write_statuses(fake, {
+            ONE: {"session": "s1", "status": "working"},
+            TWO: {"session": "s2", "status": "idle"},
+        })
+        first = self.start(fake).expect("inventory")["workspaces"][0]["terminals"]
+        self.assertEqual(first[0]["agent_state"], "working")
+        self.assertEqual(first[1]["agent_state"], "idle")
+
     @unittest.skipUnless(os.uname().sysname == "Darwin", "cmux uses macOS PTYs")
     def test_omp_age_follows_output_on_its_own_terminal_without_a_summary(self):
         master, slave = os.openpty()

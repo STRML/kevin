@@ -218,6 +218,7 @@ struct CmuxConsoleProjectionTests {
             (["agent_source": "claude_code", "agent_state": "Fetching URL"], .working),
             (["agent_source": "claude_code", "agent_state": "Search: error"], .working),
             (["agent_source": "claude_code", "agent_state": "Web search"], .working),
+            (["agent_source": "claude_code", "agent_state": "Thinking"], .working),
             // Codex's failures, as cmux words them.
             (["agent_source": "codex", "agent_state": "Codex rate limit"], .error),
             (["agent_source": "codex", "agent_state": "Codex auth error"], .error),
@@ -253,7 +254,7 @@ struct CmuxConsoleProjectionTests {
         let counts = Dictionary(grouping: agents.values.map { ConsoleAgentStatusFilter($0.agent.status) }) { $0 }
             .mapValues(\.count)
         #expect(ConsoleAgentStatusFilter.allCases.map { counts[$0] ?? 0 }.reduce(0, +) == agents.count)
-        #expect(counts == [.working: 13, .blocked: 7, .idle: 8])
+        #expect(counts == [.working: 14, .blocked: 7, .idle: 8])
         // Choosing any one filter, an agent shows under exactly one of them.
         for agent in agents.values {
             let shown = ConsoleAgentStatusFilter.allCases.filter { Set([$0]).admits(agent) }

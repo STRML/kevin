@@ -1225,3 +1225,110 @@ suite("omp program status mirroring", () => {
     );
   });
 });
+
+suite("claude code working and idle status mirroring", () => {
+  test("mirrors Claude OSC 7501 working, done, idle, and clear to statuses.json without blocking pushes", async () => {
+    cmux.addPane("a", { source: "claude_code" });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    cmux.program("a", "idle");
+    await settle();
+    assert.equal(statusOf(), "idle");
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    // Claude programStatus blocked must never trigger a push or override working.
+    cmux.program("a", "blocked");
+    await settle();
+    assert.equal(statusOf(), "working");
+    assert.deepEqual(sent, []);
+
+    cmux.program("a", "done");
+    await settle();
+    assert.equal(statusOf(), "idle");
+
+    // Next turn resumes working via OSC 7501 without UserPromptSubmit.
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.program("a", "clear");
+    await settle();
+    assert.equal(statusOf(), undefined);
+    assert.deepEqual(sent, []);
+  });
+
+  test("settles Claude working to idle on Stop hook without Completed notice, and still pushes if Completed arrives", async () => {
+    cmux.addPane("a", { source: "claude_code" });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    // Verbose sidebar working status during turn must not bounce back to working after Stop.
+    cmux.event("sidebar.metadata.updated", "sidebar", surfaceId("a"), {
+      command: "set_status",
+      args: `claude Reading main.swift --panel=${surfaceId("a")} --pid=100`,
+    });
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.hook("a", "Stop");
+    await settle();
+    assert.equal(statusOf(), "idle");
+    assert.deepEqual(sent, []);
+
+    // A Completed notification arriving right after Stop still delivers the Done push.
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.equal(statusOf(), "idle");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+
+    // Subsequent turn starting via OSC 7501 working moves out of phase="done" back to working.
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.program("a", "idle");
+    await settle();
+    assert.equal(statusOf(), "idle");
+  });
+
+  test("clears stale excluded state when an earlier excluded worker exited and a new agent emits OSC 7501", async () => {
+    cmux.addPane("a", { source: null });
+    processes[700] = "headless";
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    // Excluded headless worker runs and gets excluded.
+    cmux.hook("a", "UserPromptSubmit", 700, "codex");
+    await settle();
+    assert.equal(statusOf(), undefined);
+
+    // While excluded worker is still alive, program_status stays excluded.
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), undefined);
+
+    // Once the old excluded worker exits, a new interactive agent emitting OSC 7501 is mirrored.
+    processes[700] = "gone";
+    cmux.program("a", "idle");
+    await settle();
+    assert.equal(statusOf(), "idle");
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+  });
+});

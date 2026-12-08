@@ -21,6 +21,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Automatically remove delivered iOS Notification Center notifications (`AgentNotificationCleaner`) when an Agent is viewed, its blocked/error/done state clears (e.g. after answering a prompt), or its Action Queue item is dismissed.
 - Changed `/` skill autocomplete (`SkillSuggestionTrigger`) to strict command/name prefix matching instead of substring and description matching so queries like `/session` surface `/session-close-sweep` immediately.
 - Fixed cmux New Agent launch discovery (`HerdrCoreShellLaunch.discoveryScript` now runs a login interactive shell `-lic`), immediate post-create process/tree inventory refresh in `CmuxHostLoop`, and instant pending-agent recognition in `CmuxConsoleProjection`.
+- Fixed Claude Code working/idle status propagation on cmux Hosts: mirror OSC 7501 `program_status.changed` (`working`/`idle`/`done`/`clear`), `Stop` hooks, verbose sidebar working statuses, and `claude-hook-sessions.json` lifecycle transitions in the cmux Host Helper (`0.5.28`), clear stale excluded state once an earlier excluded worker exits, and allow `CmuxHostLoop` to clear stale working `agent_state` for Claude Code as well as Antigravity.
 
 ## [Kevin 0.1.18 (Build 62)]
 

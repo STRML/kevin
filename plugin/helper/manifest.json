@@ -1,9 +1,9 @@
 {
-  "version": "0.5.27",
+  "version": "0.5.28",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
-      "sha256": "a1d2de769cae0a47fb9053321798ef6aff86f9c85f899b2c02e1b31116d31256"
+      "sha256": "890cda47672a8ce5648aab7978e44be4c10aa0a46e44bb63ed55f10d6438d879"
     },
     {
       "path": "cmux/detail.js",
@@ -11,7 +11,7 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "f70d7136c08abd76ac7432efebde4212c0360d9cc02af7bc0996e77d9de7c86d"
+      "sha256": "c88892673f0816b18ca16ec8a54a1ce1ea5ecae3a20ee470e5d2569cecc5a46e"
     },
     {
       "path": "cmux/hook-sessions.js",
@@ -27,11 +27,11 @@
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "a8e632ca0b6dad7dc79e47ba49a87af07275b2e233514175205eea39ef4c5f54"
+      "sha256": "783775de5288aa5ec9ebde50a48f5d7aec4b22029aeb90f4706be4700b825d26"
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "8fc10af15b1800a300181de2c3e0e3d7d1bc198ec662d9c7ebbf788bd8b46080"
+      "sha256": "c96048247d04b75a93e684f7d67749407adffd10f9e0aacd97089ef0ed3bb18c"
     },
     {
       "path": "cmux/socket.js",
@@ -51,7 +51,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "9020c07c168a618028d6eedcb38155ca424a160bbf7b2b8cc9c7bfacb3706d37"
+      "sha256": "9e62c1f4a7c74383743f105221b7713d150165914755c16646dd7eb579fde294"
     },
     {
       "path": "core/agent-rule.js",
@@ -435,7 +435,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "dba4ef406dfb0fbb62ba07033d387c3eab5df471c81029aa1bd00e876b16b387"
+      "sha256": "0a98dd3746cd31bd64dc8f70a620fc3836a97aec32e08c53cba7949eb3623b38"
     }
   ]
 }

@@ -31,6 +31,20 @@ const AGENT_KINDS = new Map([
 ]);
 
 const SIDEBAR_WORKING = "running";
+const SIDEBAR_WORKING_WORDS = new Set([
+  "running",
+  "waiting",
+  "reading",
+  "editing",
+  "writing",
+  "searching",
+  "search",
+  "grep",
+  "fetching",
+  "web",
+  "working",
+  "thinking",
+]);
 // The hooks by which an Agent starts work or asks the user something.
 const HOOK_ACTIVITY = new Map([
   ["UserPromptSubmit", "strong"],
@@ -119,7 +133,8 @@ function sidebarSignal(event) {
     if (option) options.set(option[1], option[2]);
     else if (options.size === 0) words.push(word);
   }
-  const isWorking = options.get("work") === SIDEBAR_WORKING || words.join(" ").toLowerCase() === SIDEBAR_WORKING;
+  const firstWord = (words[0] ?? "").toLowerCase().replace(/[^a-z]+/g, "");
+  const isWorking = options.get("work") === SIDEBAR_WORKING || SIDEBAR_WORKING_WORDS.has(firstWord);
   return {
     surface: surfaceNamed(options.get("panel")),
     kind: agentKindNamed(key),
