@@ -10,8 +10,14 @@ struct StartAgentView: View {
     /// The form's store, made once per presentation. A sheet's parent builds
     /// this view again on every pass of its `body`; a store made in `init`
     /// would be made each time, only for `@State` to keep the first.
+    private enum DirectoryBrowserTarget {
+        case newWorkspace
+        case existingWorkspace
+    }
+
     @State private var storage: LazyStore
     @State private var directoryBrowser: RemoteDirectoryBrowser?
+    @State private var directoryBrowserTarget: DirectoryBrowserTarget = .newWorkspace
     private let onStarted: (ConsoleAgent.ID) -> Void
     private let console: ConsoleStore
     private let hosts: [Host]
@@ -117,9 +123,16 @@ struct StartAgentView: View {
                             isNewWorkspaceSelected: store.launchTarget == .newWorkspace,
                             canBrowse: store.selectedHostID != nil,
                             offersNewWorkspace: store.offersNewWorkspace,
+                            showsWorkspaceDirectory: store.workspacesHaveDirectories,
                             onSelect: store.selectExistingWorkspace,
                             onSelectNewWorkspace: store.selectNewWorkspace,
-                            onNewWorkspace: openDirectoryBrowser,
+                            onNewWorkspace: {
+                                if store.workspacesHaveDirectories {
+                                    openDirectoryBrowser(for: .newWorkspace)
+                                } else {
+                                    store.selectNewWorkspace()
+                                }
+                            },
                             home: store.selectedHostID.flatMap { console.knownHomeDirectory(on: $0) })
                         if store.launchTarget == .newWorkspace {
                             if store.offersWorkspaceName && !store.startsInNewWorktree {
@@ -128,18 +141,39 @@ struct StartAgentView: View {
                                     text: $store.newWorkspaceLabel)
                                     .autocorrectionDisabled()
                             }
-                            if store.newWorkspaceDirectory.isEmpty {
-                                Label(
-                                    "Directory: the Host's home directory",
-                                    systemImage: "house")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
+                            if store.workspacesHaveDirectories {
+                                directoryFieldRow(
+                                    placeholder: String(localized: "Directory path (optional)"),
+                                    text: $store.newWorkspaceDirectory,
+                                    canBrowse: store.selectedHostID != nil,
+                                    onBrowse: { openDirectoryBrowser(for: .newWorkspace) })
+                                if store.newWorkspaceDirectory.isEmpty {
+                                    Label(
+                                        store.defaultDirectory.map { String(localized: "Directory: \($0)") }
+                                            ?? String(localized: "Directory: the Host's home directory"),
+                                        systemImage: "house")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
+                        } else if store.workspacesHaveDirectories && !store.startsInNewWorktree {
+                            directoryFieldRow(
+                                placeholder: String(localized: "Directory (optional)"),
+                                text: $store.existingWorkspaceDirectory,
+                                canBrowse: store.selectedHostID != nil,
+                                onBrowse: { openDirectoryBrowser(for: .existingWorkspace) })
+                        }
+                        if store.workspacesHaveDirectories, let message = store.directoryErrorMessage {
+                            errorRow(message, .directory)
                         }
                     } header: {
                         Text("Workspace")
                     } footer: {
-                        if store.launchTarget == .newWorkspace && store.startsInNewWorktree {
+                        if !store.workspacesHaveDirectories {
+                            Text(store.launchTarget == .newWorkspace
+                                ? String(localized: "Creates a new pane group on the Host. An empty name uses the directory's name.")
+                                : String(localized: "Workspaces are pane groups on cmux. Choose any directory below."))
+                        } else if store.launchTarget == .newWorkspace && store.startsInNewWorktree {
                             Text("Creates a fresh Workspace in the new worktree, named after its branch.")
                         } else if store.launchTarget == .newWorkspace {
                             Text(store.offersWorkspaceName
@@ -147,6 +181,31 @@ struct StartAgentView: View {
                                 : String(localized: "Creates a Workspace in this directory, named after its folder."))
                         } else if let note = store.gitHubWorkspaceNote {
                             Text(note)
+                        }
+                    }
+
+                    if !store.workspacesHaveDirectories && !store.startsInNewWorktree {
+                        let isNew = store.launchTarget == .newWorkspace
+                        let dirBinding = isNew ? $store.newWorkspaceDirectory : $store.existingWorkspaceDirectory
+                        Section {
+                            directoryFieldRow(
+                                placeholder: store.defaultDirectory ?? String(localized: "~/ or /path/to/directory"),
+                                text: dirBinding,
+                                canBrowse: store.selectedHostID != nil,
+                                onBrowse: {
+                                    openDirectoryBrowser(for: isNew ? .newWorkspace : .existingWorkspace)
+                                })
+                            if let message = store.directoryErrorMessage {
+                                errorRow(message, .directory)
+                            }
+                        } header: {
+                            Text("Directory")
+                        } footer: {
+                            if let configured = store.defaultDirectory {
+                                Text("Empty uses your default directory (\(configured)) from Settings › Agents & Accounts.")
+                            } else {
+                                Text("Enter any path or browse. Set a default directory in Settings › Agents & Accounts.")
+                            }
                         }
                     }
                 }
@@ -368,6 +427,7 @@ struct StartAgentView: View {
             // when the form fits it.
             .contentMargins(.bottom, 20, for: .scrollContent)
             .modifier(RevealsFormErrors(errors: [
+                .directory: store.directoryErrorMessage,
                 .branch: store.worktreeBranchErrorMessage,
                 .name: store.nameErrorMessage,
                 .arguments: store.offersArguments ? store.argumentErrorMessage : nil,
@@ -413,7 +473,7 @@ struct StartAgentView: View {
             // presentation cannot capture an empty browser from an older view.
             .sheet(item: $directoryBrowser) { browser in
                 RemoteDirectoryBrowserView(browser: browser) { path in
-                    store.applyBrowsedDirectory(path)
+                    store.applyBrowsedDirectory(path, forExistingWorkspace: directoryBrowserTarget == .existingWorkspace)
                     directoryBrowser = nil
                 }
             }
@@ -463,10 +523,50 @@ struct StartAgentView: View {
         .accessibilityIdentifier("startAgent.agent")
     }
 
+    private func directoryFieldRow(
+        placeholder: String,
+        text: Binding<String>,
+        canBrowse: Bool,
+        onBrowse: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            TextField(placeholder, text: text)
+                .font(.callout.monospaced())
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .accessibilityIdentifier("startAgent.directory")
+            if !text.wrappedValue.isEmpty {
+                Button {
+                    text.wrappedValue = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Clear directory")
+            }
+            Button(action: onBrowse) {
+                Image(systemName: "folder")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canBrowse)
+            .accessibilityLabel("Browse directories")
+        }
+    }
+
     private func openDirectoryBrowser() {
+        openDirectoryBrowser(for: .newWorkspace)
+    }
+
+    private func openDirectoryBrowser(for target: DirectoryBrowserTarget) {
         guard let hostID = store.selectedHostID else { return }
+        directoryBrowserTarget = target
+        let initialPath = target == .existingWorkspace
+            ? store.initialExistingWorkspaceBrowseDirectory
+            : store.initialBrowseDirectory
         directoryBrowser = RemoteDirectoryBrowser(
-            initialPath: store.initialBrowseDirectory,
+            initialPath: initialPath,
             resolveHome: { try await console.remoteHomeDirectory(on: hostID) },
             list: { try await console.listRemoteDirectories(at: $0, on: hostID) })
     }
@@ -474,6 +574,8 @@ struct StartAgentView: View {
 
 /// The form's error lines, in the order the form shows them.
 private enum FormError: CaseIterable {
+    /// Under the Workspace directory field.
+    case directory
     /// Under the Worktree's Branch and Base fields.
     case branch
     /// Under the Agent name field.
@@ -590,6 +692,7 @@ struct StartWorkspacePicker: View {
     let isNewWorkspaceSelected: Bool
     let canBrowse: Bool
     let offersNewWorkspace: Bool
+    var showsWorkspaceDirectory: Bool = true
     let onSelect: (String) -> Void
     let onSelectNewWorkspace: () -> Void
     let onNewWorkspace: () -> Void
@@ -620,7 +723,7 @@ struct StartWorkspacePicker: View {
             Text("None reported").tag(Selection?.none)
         }
         ForEach(workspaces) { @Sendable workspace in
-            if let directory = workspace.launchDirectory {
+            if showsWorkspaceDirectory, let directory = workspace.launchDirectory {
                 Button {} label: {
                     Text(workspace.label)
                     Text(verbatim: RemoteHostPath.middleTruncated(directory))
@@ -630,14 +733,15 @@ struct StartWorkspacePicker: View {
                 Text(workspace.label).tag(Selection?.some(.existing(workspace.id)))
             }
         }
-        if let newDirectory {
+        if showsWorkspaceDirectory, let newDirectory {
             Button {} label: {
                 Text(directoryName)
                 Text(verbatim: RemoteHostPath.middleTruncated(RemoteHostPath.abbreviatingHome(newDirectory, home: home)))
             }
             .tag(Selection?.some(.newWorkspace))
         } else if isNewWorkspaceSelected {
-            Text("Home").tag(Selection?.some(.newWorkspace))
+            Text(showsWorkspaceDirectory ? String(localized: "Home") : String(localized: "New Workspace"))
+                .tag(Selection?.some(.newWorkspace))
         }
         if offersNewWorkspace {
             Divider()
@@ -654,6 +758,7 @@ struct StartWorkspacePicker: View {
     /// anchored on the first line's trailing edge and gives the path the full
     /// row width on the second line.
     private var selectedDirectory: String? {
+        guard showsWorkspaceDirectory else { return nil }
         if isNewWorkspaceSelected { return newDirectory.map { RemoteHostPath.abbreviatingHome($0, home: home) } }
         return workspaces.first { $0.id == selectedWorkspaceID }?.launchDirectory
     }

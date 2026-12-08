@@ -259,6 +259,7 @@ final class ActionQueueStore {
             locallyDismissed.insert(id)
         }
         waitingSince[id] = nil
+        AgentNotificationCleaner.removeDelivered(for: [id])
         rebuildItems()
     }
 

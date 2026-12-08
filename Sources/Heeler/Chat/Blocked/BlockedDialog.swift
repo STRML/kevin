@@ -63,6 +63,9 @@ enum BlockedDialogKind: String, Sendable, Hashable, CaseIterable {
     /// Antigravity CLI's `Accessing workspace:` at start, before its first
     /// prompt: `Yes, I trust this folder`, or `No, exit`.
     case agyWorkspaceTrust
+    /// Antigravity CLI's inline subagent approval card rendered above the live
+    /// composer (`<agent> needs approval for <tool>` with `ctrl+k approve · alt+j manage`).
+    case agySubagentApproval
 
     case devinWorkspaceTrust, devinPermission, devinQuestion, devinPlan
     case droidWorkspaceTrust, droidPermission, droidQuestion, droidQuestionReview
@@ -85,7 +88,7 @@ enum BlockedDialogKind: String, Sendable, Hashable, CaseIterable {
             .grok
         case .openCodePermission, .openCodeQuestion:
             .opencode
-        case .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agyWorkspaceTrust:
+        case .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agyWorkspaceTrust, .agySubagentApproval:
             .agy
         }
     }

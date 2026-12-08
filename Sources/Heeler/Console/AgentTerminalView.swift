@@ -1122,7 +1122,7 @@ struct AgentTerminalView: View {
             colorScheme: terminal.themes.selection(for: themeAppearance)
                 .chromeColorScheme(for: themeAppearance),
             edge: sizeNoticeEdge,
-            top: 8,
+            top: terminalTopInset + 8,
             bottom: 8, isHidden: isHeaderDrawerOpen))
         // Above alternateScreenBottomRegion; only the buttons take hits —
         // see MessageJumpChromeContainer.
@@ -1151,10 +1151,20 @@ struct AgentTerminalView: View {
             edgeKeyColumn
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ComposerStagingStatusBar(staging: session.staging)
-                .ridesKeyboard(
-                    keyboardInset, layoutInset: composerKeyboardLayout.contentInset,
-                    isEnabled: composerRidesKeyboard)
+            VStack(spacing: 0) {
+                AgentUsageStrip(
+                    model: sessionUsage.usage.model,
+                    contextText: sessionUsage.contextText,
+                    costText: sessionUsage.usage.costText,
+                    rateText: sessionUsage.showsTokenRate ? sessionUsage.usage.rateText : nil,
+                    isReserved: agent.sessionFilePath != nil,
+                    palette: themePalette,
+                    dividerEdge: .top)
+                ComposerStagingStatusBar(staging: session.staging)
+            }
+            .ridesKeyboard(
+                keyboardInset, layoutInset: composerKeyboardLayout.contentInset,
+                isEnabled: composerRidesKeyboard)
         }
         // Below the keyboard's own inset, so the strip rides above the
         // keyboard while it is up and rests on the screen's edge once it is
@@ -1198,16 +1208,6 @@ struct AgentTerminalView: View {
                 .accessibilityHidden(!isToolsShown)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            AgentUsageStrip(
-                model: sessionUsage.usage.model,
-                contextText: sessionUsage.contextText,
-                costText: sessionUsage.usage.costText,
-                rateText: sessionUsage.showsTokenRate ? sessionUsage.usage.rateText : nil,
-                isReserved: agent.sessionFilePath != nil,
-                palette: themePalette)
-        }
-        .padding(.top, terminalTopInset)
         .agentDetailNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,

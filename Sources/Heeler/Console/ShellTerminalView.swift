@@ -293,7 +293,7 @@ struct ShellTerminalView: View {
                 store: store, palette: themePalette,
                 colorScheme: terminal.themes.selection(for: themeAppearance)
                     .chromeColorScheme(for: themeAppearance),
-                edge: sizeNoticeEdge, top: sizeNoticeTop - terminalTopInset,
+                edge: sizeNoticeEdge, top: sizeNoticeTop,
                 bottom: sizeNoticeBottom, isHidden: isHeaderDrawerOpen))
             .overlay(alignment: .bottomTrailing) { passwordButton }
             .overlay { statusOverlay }
@@ -360,10 +360,6 @@ struct ShellTerminalView: View {
             // Keyboard avoidance is owned by `TerminalKeyboardInset`; UIKit's
             // keyboard safe area would resize Ghostty a second time.
             .ignoresSafeArea(.keyboard, edges: .bottom)
-            // No title bar, as on Agent detail: the navigation bar stays
-            // only as the owner of the status bar appearance, and this inset
-            // keeps terminal output below the system clock.
-            .padding(.top, terminalTopInset)
             .overlay(alignment: .top) {
                 AgentDetailHeader(
                     palette: themePalette,

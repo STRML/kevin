@@ -74,14 +74,25 @@ struct SkillSuggestionTriggerTests {
         #expect(trigger.matches(in: skills).map(\.name) == ["pdf-tools"])
     }
 
-    @Test func typingFiltersByNameAndDescriptionCaseInsensitively() {
+    @Test func typingFiltersByNamePrefixCaseInsensitively() {
+        let skills = [
+            Self.skill("session-close-sweep", description: "Close out a session"),
+            Self.skill("orchestrate-background-sessions", description: "Coordinate background sessions"),
+            Self.skill("clear-handoff", description: "Save a handoff for resuming this session"),
+            Self.skill("deploy", description: nil),
+        ]
+        let trigger = SkillSuggestionTrigger(token: "/Session", prefix: "/")
+        #expect(trigger.matches(in: skills).map(\.name) == ["session-close-sweep"])
+    }
+
+    @Test func typingDoesNotMatchMidNameOrDescriptionOnly() {
         let skills = [
             Self.skill("code-review", description: "Review a pull request"),
             Self.skill("tdd", description: "REVIEW nothing, test first"),
-            Self.skill("deploy", description: nil),
+            Self.skill("review", description: "Run review"),
         ]
         let trigger = SkillSuggestionTrigger(token: "/Rev", prefix: "/")
-        #expect(trigger.matches(in: skills).map(\.name) == ["code-review", "tdd"])
+        #expect(trigger.matches(in: skills).map(\.name) == ["review"])
     }
 
     @Test func aPartialMultiCharacterPrefixStillOffersItsSkills() {

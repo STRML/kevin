@@ -12,6 +12,10 @@ struct TerminalAgentSwitcherItem: Equatable, Sendable {
     /// The program name after the title when another chip reads the same;
     /// see `AgentTitleQualifier`.
     var qualifier: String? = nil
+    var kind: String = ""
+    var repoName: String? = nil
+    var workspaceLabel: String? = nil
+    var hostName: String? = nil
 }
 
 extension TerminalAgentSwitcherItem {
@@ -77,7 +81,12 @@ extension TerminalAgentSwitcherItem {
             title: AgentCardPresentation(agent: agent, layout: layout, hiding: Self.statusFields).switcherTitle,
             status: agent.agent.status,
             isPinned: pins.isPinned(hostID: agent.hostID, paneID: agent.agent.paneID),
-            qualifier: qualifier)
+            qualifier: qualifier,
+            kind: agent.agent.kind,
+            repoName: agent.repositoryCheckout?.repoName
+                ?? (agent.agent.cwd.isEmpty ? nil : RemoteHostPath.lastComponent(of: agent.agent.cwd)),
+            workspaceLabel: agent.workspaceLabel,
+            hostName: agent.hostName)
     }
 
     /// The strip's chips, in the Console's order. A chip shows only Row 1,
@@ -185,7 +194,12 @@ extension TerminalAgentSwitcherItem {
                 title: entry.title,
                 status: agent.agent.status,
                 isPinned: pins.isPinned(hostID: agent.hostID, paneID: agent.agent.paneID),
-                qualifier: qualifiers[agent.id])
+                qualifier: qualifiers[agent.id],
+                kind: agent.agent.kind,
+                repoName: agent.repositoryCheckout?.repoName
+                    ?? (agent.agent.cwd.isEmpty ? nil : RemoteHostPath.lastComponent(of: agent.agent.cwd)),
+                workspaceLabel: agent.workspaceLabel,
+                hostName: agent.hostName)
         }
         cachedItems = (cacheKey, built)
         return built
@@ -1098,13 +1112,14 @@ final class TerminalAgentChip: UIControl {
         label.font = initialFont
         label.adjustsFontForContentSizeCategory = true
         label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         qualifierLabel.font = initialFont
         qualifierLabel.adjustsFontForContentSizeCategory = true
+        qualifierLabel.lineBreakMode = .byTruncatingTail
         qualifierLabel.isHidden = true
         qualifierLabel.setContentHuggingPriority(.required, for: .horizontal)
-        qualifierLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        qualifierLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let titleRow = UIStackView(arrangedSubviews: [label, qualifierLabel])
         titleRow.axis = .horizontal
         titleRow.alignment = .firstBaseline

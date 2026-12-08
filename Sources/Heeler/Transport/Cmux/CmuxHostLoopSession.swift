@@ -534,7 +534,7 @@ actor CmuxHostLoopSession {
             guard reply != nil else { return }
             current.forget(attachment)
             viewports.remove(attachment)
-        case .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeWorkspace:
+        case .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .createWorkspace, .closeWorkspace:
             break
         }
     }
@@ -686,7 +686,7 @@ extension CmuxCommand {
     fileprivate var isRelease: Bool {
         switch self {
         case .detach, .clearViewport: true
-        case .attach, .attachWithViewport, .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeSurface,
+        case .attach, .attachWithViewport, .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .createWorkspace, .closeSurface,
             .closeWorkspace:
             false
         }

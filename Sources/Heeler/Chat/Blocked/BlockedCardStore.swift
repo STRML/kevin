@@ -451,6 +451,7 @@ final class BlockedCardStore {
     /// Why the newest turn failed, for a program whose card explains a
     /// block without a dialog.
     @ObservationIgnored private var latestFailure: String?
+    @ObservationIgnored private var hasRunningAgySubagent = false
     @ObservationIgnored private var resolvedToolUseIDs: Set<String> = []
     /// Calls the transcript shows past their approval: running or resolved.
     @ObservationIgnored private var startedToolUseIDs: Set<String> = []
@@ -582,6 +583,8 @@ final class BlockedCardStore {
         let waiting = Set(pendingRequests.compactMap(\.callID))
         let transcriptAdvanced = rexRecordEnd != recordEnd || pendingRequests != transcript.pendingRequests
         pendingRequests = transcript.pendingRequests
+        hasRunningAgySubagent = program == .agy
+            && transcript.listedBackgroundWork.contains { $0.state == .running && $0.id.hasPrefix("agy:subagent:") }
         rexRecordEnd = recordEnd
         let openCalls = Set(pendingRequests.compactMap(\.callID))
         if delivery?.phase == .answering { delivery?.advanceTranscriptFence(to: recordEnd) }
@@ -838,10 +841,14 @@ final class BlockedCardStore {
         updateWatching()
     }
 
+    private var readsAgySubagentApproval: Bool {
+        program == .agy && hasRunningAgySubagent && activity != .unknown
+    }
+
     /// Whether the screen may show a dialog the card answers.
     private var readsScreen: Bool {
         let canReadPending = activity != .unknown || (program == .devin && !io.holdsDialogsWhileUnknown)
-        return delivery != nil || (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsIdleTrust || readsUnknownTrust
+        return delivery != nil || (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsAgySubagentApproval || readsIdleTrust || readsUnknownTrust
             || readsWorkingTrust || checksCmuxClaude || readsIdleOnce
     }
 
@@ -2016,7 +2023,7 @@ final class BlockedCardStore {
 
     private func stillAnswersRex(_ card: BlockedCard) -> Bool {
         let allowsUnknown = checksCmuxClaude
-            || (program == .agy && (card.dialog.kind == .agyWorkspaceTrust || awaitingSession))
+            || (program == .agy && (card.dialog.kind == .agyWorkspaceTrust || card.dialog.kind == .agySubagentApproval || awaitingSession))
         return !Task.isCancelled && (allowsUnknown || activity != .unknown) && actingRexCard == card
             && (!checksCmuxClaude || (isVisible && !isSuspended && cmuxConnected && readsScreen))
             && (card.conversationGeneration == nil || card.conversationGeneration == inputConversationGeneration)
@@ -2330,7 +2337,7 @@ final class BlockedCardStore {
         guard readsIdleTrust || readsUnknownTrust || readsWorkingTrust else { return observation }
         switch observation.result.dialog?.kind {
         case .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
-             .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion:
+             .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agySubagentApproval:
             return observation
         default:
             return observation.withoutDialog

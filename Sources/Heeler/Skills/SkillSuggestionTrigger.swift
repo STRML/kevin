@@ -32,17 +32,19 @@ struct SkillSuggestionTrigger: Equatable {
     }
 
     /// The skills worth suggesting for this token: those whose full command
-    /// continues it (so `/sk` already offers `/skill:web`), and — once a
-    /// query exists — same-prefix skills whose name or description contains
-    /// it. Skills on another prefix never match a foreign token.
+    /// starts with it (so `/session` matches `/session-close-sweep` and `/sk`
+    /// already offers `/skill:web`), or same-prefix skills whose name starts
+    /// with the query. Skills on another prefix, mid-name substrings, and
+    /// description-only matches never match.
     func matches(in skills: [AgentSkill]) -> [AgentSkill] {
-        skills.filter { skill in
-            if skill.command.lowercased().hasPrefix(token.lowercased()) {
+        let loweredToken = token.lowercased()
+        let loweredQuery = query.lowercased()
+        return skills.filter { skill in
+            if skill.command.lowercased().hasPrefix(loweredToken) {
                 return true
             }
-            guard skill.commandPrefix == prefix, !query.isEmpty else { return false }
-            return skill.name.localizedStandardContains(query)
-                || (skill.description?.localizedStandardContains(query) ?? false)
+            guard skill.commandPrefix == prefix else { return false }
+            return loweredQuery.isEmpty || skill.name.lowercased().hasPrefix(loweredQuery)
         }
     }
 }

@@ -40,6 +40,11 @@ const LEADING_CHROME = /^[\s│┃╭╮╰╯─━┌┐└┘├┤┬┴┼�
 const QUESTION_HEADER = /\bQuestion\s*\(?(\d+)\s*\/\s*(\d+)\)?/i;
 const QUESTION_LINE = /\bQuestion\s+(\d+)\s*\/\s*(\d+)\s*:\s*(.*)$/i;
 const NAV_FOOTER = /(?:↑\s*\/\s*↓\s*Navigate|\benter\s+Submit\b)/i;
+const SUBAGENT_APPROVE_HINT = /\bctrl\+k\s+approve\b/i;
+const SUBAGENT_MANAGE_HINT = /\balt\+j\s+manage\b/i;
+const SUBAGENT_HEADER = /^(.+?)\s+needs\s+approval\s+for\s+(.+)$/i;
+const SUBAGENT_RULE = /^[─━-]{4,}$/;
+const SUBAGENT_ID_RE = /\bconversationId["']?\s*[:=]\s*["']?([0-9a-f-]{8,})/gi;
 
 const instant = (value) => {
   const at = Date.parse(value);
@@ -110,10 +115,11 @@ export function openAgyToolCalls(entries) {
   }
 
   const openCalls = remaining.filter(({ call }) => !AGY_AGENT_TOOLS.has(call.name));
+  const agentCalls = remaining.filter(({ call }) => AGY_AGENT_TOOLS.has(call.name));
   const gatedCalls = openCalls.filter(({ call }) => AGY_USER_GATED_TOOLS.has(call.name));
   const stepKey = plan.step_index ?? plan.created_at ?? planIdx;
   const planAt = instant(plan.created_at);
-  return { plan, planIdx, stepKey, planAt, openCalls, gatedCalls };
+  return { plan, planIdx, stepKey, planAt, openCalls, agentCalls, gatedCalls };
 }
 
 function cleanLine(line) {
@@ -192,6 +198,9 @@ export function detectAgyScreenPrompt(text) {
     };
   }
 
+  const subagentPrompt = detectSubagentApprovalPrompt(tail);
+  if (subagentPrompt !== null) return subagentPrompt;
+
   const permPatterns = [
     ["permission", /Requesting permission for:\s*(.*)$/i],
     ["command", /Run this command\?/i],
@@ -246,6 +255,56 @@ export function detectAgyScreenPrompt(text) {
   return null;
 }
 
+function stripSubagentBorder(line) {
+  if (!/^[│┃]/.test(line)) return null;
+  return line.slice(1).trim();
+}
+
+function detectSubagentApprovalPrompt(tail) {
+  const hintIdx = tail.findLastIndex((line) => {
+    const stripped = stripSubagentBorder(line);
+    return stripped !== null && SUBAGENT_APPROVE_HINT.test(stripped);
+  });
+  if (hintIdx < 0) return null;
+  let cardEnd = hintIdx;
+  if (hintIdx + 1 < tail.length) {
+    const nextStripped = stripSubagentBorder(tail[hintIdx + 1]);
+    if (nextStripped !== null && SUBAGENT_MANAGE_HINT.test(nextStripped)) {
+      cardEnd = hintIdx + 1;
+    }
+  }
+  // Ensure only composer/status chrome sits below the card.
+  if (tail.length - 1 - cardEnd > 10) return null;
+
+  let cardTop = hintIdx;
+  while (cardTop > 0 && stripSubagentBorder(tail[cardTop - 1]) !== null) {
+    cardTop -= 1;
+  }
+  if (cardTop >= hintIdx) return null;
+
+  const strippedLines = tail.slice(cardTop, hintIdx).map(stripSubagentBorder);
+  const headerEnd = strippedLines.findIndex((line) => line === "" || SUBAGENT_RULE.test(line));
+  const headerSlice = headerEnd >= 0 ? strippedLines.slice(0, headerEnd) : strippedLines;
+  const headerText = headerSlice.join(" ").trim();
+  const headerMatch = SUBAGENT_HEADER.exec(headerText);
+  if (!headerMatch) return null;
+  const head = `${headerMatch[1].trim()} needs approval for ${headerMatch[2].trim()}`;
+
+  const bodyLines = (headerEnd >= 0 ? strippedLines.slice(headerEnd) : [])
+    .filter((line) => line !== "" && !SUBAGENT_RULE.test(line))
+    .map((line) => line.replace(/^[●•]\s*/, "").trim())
+    .filter((line) => line !== "");
+  const text = bodyLines.join(" ") || head;
+  const cardLines = tail.slice(cardTop, cardEnd + 1);
+  return {
+    kind: "permission",
+    category: "subagent",
+    questionIndex: 0,
+    fingerprint: fingerprintOf("subagent", cardLines),
+    detail: { k: "permission", head, text },
+  };
+}
+
 const isDialogState = (state) => state === "blocked" || state === "unconfirmed";
 
 /**
@@ -277,6 +336,8 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
         dev: -1,
         entries: [],
         open: null,
+        activeSubagentIds: new Set(),
+        hasSubagentLaunch: false,
         missingUntil: 0,
         transcriptKey: null,
         transcriptFirstSeenAt: 0,
@@ -299,6 +360,8 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       state.path = null;
       state.stamp = null;
       state.open = null;
+      state.activeSubagentIds.clear();
+      state.hasSubagentLaunch = false;
       return null;
     }
     const activityStamp = Math.max(pane.strongAt ?? 0, pane.weakAt ?? 0, pane.entry?.updatedAt ?? 0);
@@ -313,6 +376,8 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       state.dev = -1;
       state.entries = [];
       state.open = null;
+      state.activeSubagentIds.clear();
+      state.hasSubagentLaunch = false;
       state.missingUntil = 0;
     } else if (activityStamp > state.activityStamp) {
       state.activityStamp = activityStamp;
@@ -352,6 +417,30 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       state.ino = tail.ino ?? state.ino;
       state.dev = tail.dev ?? state.dev;
       const incoming = tail.entries ?? [];
+      if (!tail.incremental) {
+        state.activeSubagentIds.clear();
+        state.hasSubagentLaunch = false;
+      }
+      for (const entry of incoming) {
+        if (entry?.type === "PLANNER_RESPONSE" && Array.isArray(entry.tool_calls)) {
+          if (entry.tool_calls.some((call) => typeof call?.name === "string" && AGY_AGENT_TOOLS.has(call.name))) {
+            state.hasSubagentLaunch = true;
+          }
+        } else if (entry?.type === "GENERIC" && typeof entry.content === "string") {
+          for (const match of entry.content.matchAll(SUBAGENT_ID_RE)) {
+            state.activeSubagentIds.add(match[1]);
+          }
+        } else if (entry?.type === "SYSTEM_MESSAGE" && typeof entry.content === "string") {
+          for (const id of [...state.activeSubagentIds]) {
+            if (entry.content.includes(id)) {
+              state.activeSubagentIds.delete(id);
+            }
+          }
+          if (state.activeSubagentIds.size === 0 && /subagent|completed|finished|exited/i.test(entry.content)) {
+            state.hasSubagentLaunch = false;
+          }
+        }
+      }
       const merged = tail.incremental ? [...state.entries, ...incoming] : incoming;
       const lastPlanIdx = merged.findLastIndex((entry) => entry?.type === "PLANNER_RESPONSE");
       state.entries = lastPlanIdx >= 0 ? merged.slice(lastPlanIdx) : merged.slice(-500);
@@ -434,20 +523,23 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
         const programBlocked = isDialogState(pane.programState);
         const isUnbound = !pane.session?.id;
         const isTrackingBlocked = activeBlocked.has(surface) || state.screenPrompt !== null;
+        const hasActiveSubagent =
+          (open?.agentCalls?.length ?? 0) > 0 || state.activeSubagentIds.size > 0 || state.hasSubagentLaunch;
 
         const wantsScreen =
           (firstGated !== null && graceElapsed) ||
           needsInput ||
           programBlocked ||
           isUnbound ||
-          isTrackingBlocked;
+          isTrackingBlocked ||
+          hasActiveSubagent;
 
         if (!wantsScreen) {
           results.set(surface, { agyPrompt: null, agyScreenClearedAt: 0 });
           continue;
         }
 
-        const intervalMs = isUnbound && !isTrackingBlocked ? unboundScreenPollMs : screenPollMs;
+        const intervalMs = (isUnbound || hasActiveSubagent) && !isTrackingBlocked ? unboundScreenPollMs : screenPollMs;
         const screen = await readScreen(pane.terminalId, requests, state, {
           bookSince,
           isFirst,

@@ -7,6 +7,7 @@ struct AgentsAndAccountsSettingsView: View {
     let console: ConsoleStore
     let hosts: [Host]
     @State private var editing: Editing?
+    @AppStorage(RecentLaunchStore.defaultDirectoryKey) private var defaultDirectory = ""
 
     private struct Editing: Identifiable {
         let preset: LaunchPreset?
@@ -17,6 +18,30 @@ struct AgentsAndAccountsSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                HStack(spacing: 8) {
+                    TextField(String(localized: "Default directory (e.g. ~/git)"), text: $defaultDirectory)
+                        .font(.callout.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("settings.agents.defaultDirectory")
+                    if !defaultDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button {
+                            defaultDirectory = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Clear default directory")
+                    }
+                }
+            } header: {
+                Text("Default Directory")
+            } footer: {
+                Text("Starting directory for new agents when no directory is picked. Supports absolute paths and ~/…. Leave empty to use the Host's home directory.")
+            }
+
             Section {
                 ForEach(presets.presets) { preset in
                     Button {

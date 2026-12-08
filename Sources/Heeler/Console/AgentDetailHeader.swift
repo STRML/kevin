@@ -869,9 +869,14 @@ struct AgentDetailHeaderTitle: Equatable {
     let title: String
     let kind: String
     let directory: String?
+    var repoName: String? = nil
     var connection: String?
 
     var folder: String? { directory.map(RemoteHostPath.lastComponent(of:)) }
+    var repoOrFolder: String? {
+        if let repoName, !repoName.isEmpty { return repoName }
+        return folder
+    }
 }
 
 extension AgentDetailHeaderTitle {
@@ -882,7 +887,8 @@ extension AgentDetailHeaderTitle {
         self.init(
             title: AgentTerminalView.displayTitle(for: agent),
             kind: agent.agent.kind,
-            directory: agent.agent.cwd.isEmpty ? nil : agent.agent.cwd)
+            directory: agent.agent.cwd.isEmpty ? nil : agent.agent.cwd,
+            repoName: agent.repositoryCheckout?.repoName)
     }
 
     init(hostName: String, serverKind: ServerKind?) {
@@ -2399,6 +2405,7 @@ struct AgentBottomControlBar: View {
     }
 
     @State private var barWidth: CGFloat = 0
+    @State private var isShowingSessionSheet = false
     @Environment(\.displayScale) private var displayScale
 
     private var hairline: CGFloat { 1 / max(displayScale, 1) }
@@ -2411,11 +2418,19 @@ struct AgentBottomControlBar: View {
         model.sessionControls.flatMap { $0.modelChoices.isEmpty ? nil : $0 }
     }
 
-    private var inlineModelTitle: String? {
-        Self.inlineModelText(
-            for: barWidth,
-            settings: model.sessionSettings,
-            connectionStatusTitle: model.connectionStatusTitle)
+    private var inlineRepoTitle: String? {
+        guard model.connectionStatusTitle == nil,
+              let repo = model.title.repoOrFolder?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !repo.isEmpty,
+              repo.caseInsensitiveCompare(model.title.title) != .orderedSame
+        else { return nil }
+        return repo
+    }
+
+    private var offersSessionSheet: Bool {
+        switcher.items.count > 1
+            || controls != nil
+            || (model.sessionSettings?.modelLine?.isEmpty == false)
     }
 
     private var usageDisplayMode: UsageDisplay {
@@ -2517,27 +2532,33 @@ struct AgentBottomControlBar: View {
         case .upToDate where model.connectionStatusTitle == nil: String(localized: "Up to date")
         default: nil
         }
-        let spokenValue = ([primary, spokenStatus].compactMap { $0 }).joined(separator: ", ")
+        let spokenValue = ([primary, inlineRepoTitle, spokenStatus].compactMap { $0 }).joined(separator: ", ")
 
         let pillLabel = HStack(spacing: 5) {
             titleStatusIndicator
+                .fixedSize()
+                .layoutPriority(3)
             Text(verbatim: primary)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(Color(uiColor: .label))
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let inlineModel = inlineModelTitle {
-                Text(verbatim: "· \(inlineModel)")
+                .layoutPriority(2)
+            if let repo = inlineRepoTitle {
+                Text(verbatim: "· \(repo)")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .layoutPriority(0)
             }
             Spacer(minLength: 0)
-            if switcher.items.count > 1 {
+            if offersSessionSheet {
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .layoutPriority(3)
                     .accessibilityHidden(true)
             }
         }
@@ -2549,29 +2570,16 @@ struct AgentBottomControlBar: View {
         .contentShape(.capsule)
 
         return Group {
-            if switcher.items.count > 1 {
-                Menu {
-                    ForEach(switcher.items, id: \.id) { item in
-                        Button {
-                            switcher.onSelect(item.id)
-                        } label: {
-                            Label {
-                                Text(verbatim: item.qualifier.map { "\(item.title) · \($0)" } ?? item.title)
-                            } icon: {
-                                Image(systemName: switcherItemIcon(item))
-                            }
-                        }
-                    }
+            if offersSessionSheet {
+                Button {
+                    isShowingSessionSheet = true
                 } label: {
                     pillLabel
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .menuOrder(.fixed)
-                .accessibilityLabel("Switch agent")
+                .accessibilityLabel("Session and agents")
                 .accessibilityValue(Text(verbatim: spokenValue))
-                .accessibilityHint("Switches between open agents")
+                .accessibilityHint("Opens model settings and switches between open agents")
             } else {
                 pillLabel
                     .accessibilityLabel("Agent")
@@ -2580,6 +2588,14 @@ struct AgentBottomControlBar: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity)
         .accessibilityIdentifier("agent-header-model")
+        .sheet(isPresented: $isShowingSessionSheet) {
+            AgentSessionSwitcherSheet(
+                model: model,
+                switcher: switcher,
+                controls: controls)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
     }
 
     private func switcherItemIcon(_ item: TerminalAgentSwitcherItem) -> String {
@@ -2700,6 +2716,312 @@ struct AgentBottomControlBar: View {
     }
 }
 
+/// Rich bottom-bar session inspector and agent switcher sheet presented when
+/// tapping the title pill: displays the active session header, model/effort
+/// controls (removed from the bar itself so session + repo own the pill), and
+/// styled agent switcher cards with status avatars, workspace/repo metadata,
+/// and status pills.
+private struct AgentSessionSwitcherSheet: View {
+    let model: AgentBottomControlBarModel
+    let switcher: TerminalAgentSwitcher
+    let controls: AgentSessionControls?
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+
+    private var hairline: CGFloat { 1 / max(displayScale, 1) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    currentSessionCard
+                    if controls != nil || model.sessionSettings?.modelLine != nil {
+                        modelSection
+                    }
+                    if switcher.items.count > 1 {
+                        agentsSection
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("Session")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var currentSessionCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                AgentStatusAvatar(
+                    mark: AgentKindMark(kind: model.title.kind),
+                    status: model.status,
+                    diameter: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: model.title.title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        if let repo = model.title.repoOrFolder {
+                            Label {
+                                Text(verbatim: repo)
+                                    .lineLimit(1)
+                            } icon: {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 10))
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        }
+                        if let statusTitle = model.status.displayTitle {
+                            statusBadge(status: model.status, title: statusTitle)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            if let directory = model.title.directory {
+                Text(verbatim: directory)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: hairline)
+        )
+    }
+
+    @ViewBuilder
+    private var modelSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Model")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+                .padding(.horizontal, 4)
+
+            VStack(alignment: .leading, spacing: 12) {
+                if let controls {
+                    let isInteractive = controls.isEnabled && model.connectionStatusTitle == nil
+                    let selectedModelID = controls.modelChoices.first {
+                        controls.modelMatches(model.sessionSettings?.model, $0.id)
+                    }?.id
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(controls.modelChoices, id: \.id) { choice in
+                                let isSelected = choice.id == selectedModelID
+                                Button {
+                                    controls.setModel(choice.id)
+                                    dismiss()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if isSelected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 11, weight: .bold))
+                                        }
+                                        Text(verbatim: choice.title)
+                                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .foregroundStyle(isSelected ? Color.white : Color(uiColor: .label))
+                                    .background(
+                                        Capsule().fill(isSelected ? Color.accentColor : Color(uiColor: .tertiarySystemFill))
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!isInteractive)
+                                .opacity(isInteractive ? 1 : 0.55)
+                            }
+                        }
+                    }
+
+                    if !controls.effortChoices.isEmpty {
+                        Divider()
+                        HStack(spacing: 8) {
+                            Text("Effort")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(controls.effortChoices, id: \.self) { level in
+                                        let isSelected = model.sessionSettings?.effort?.caseInsensitiveCompare(level) == .orderedSame
+                                        Button {
+                                            controls.setEffort(level)
+                                            dismiss()
+                                        } label: {
+                                            Text(verbatim: level)
+                                                .font(.caption.weight(isSelected ? .semibold : .medium))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .foregroundStyle(isSelected ? Color.white : Color(uiColor: .label))
+                                                .background(
+                                                    Capsule().fill(isSelected ? Color.accentColor : Color(uiColor: .tertiarySystemFill))
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!isInteractive)
+                                        .opacity(isInteractive ? 1 : 0.55)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !isInteractive {
+                        Text(model.connectionStatusTitle != nil
+                            ? String(localized: "Reconnect to switch models.")
+                            : String(localized: "Model switching is available while the agent is idle."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let line = model.sessionSettings?.modelLine {
+                    HStack(spacing: 8) {
+                        Image(systemName: "cpu")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: line)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: hairline)
+            )
+        }
+    }
+
+    private var agentsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Open Agents")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer()
+                Text(switcher.items.count.formatted())
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(switcher.items.enumerated()), id: \.element.id) { index, item in
+                    let isSelected = item.id == switcher.selectedID
+                    if index > 0 {
+                        Divider().padding(.leading, 58)
+                    }
+                    Button {
+                        dismiss()
+                        if !isSelected {
+                            switcher.onSelect(item.id)
+                        }
+                    } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            AgentStatusAvatar(
+                                mark: AgentKindMark(kind: item.kind),
+                                status: item.status,
+                                diameter: 34)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(verbatim: item.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    if item.isPinned {
+                                        Image(systemName: "pin.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                let meta = Self.subtitleParts(for: item)
+                                if !meta.isEmpty {
+                                    Text(verbatim: meta.joined(separator: " · "))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if let statusTitle = item.status.displayTitle {
+                                statusBadge(status: item.status, title: statusTitle)
+                            }
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(isSelected ? Color.accentColor.opacity(0.08) : Color.clear)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: hairline)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private func statusBadge(status: AgentStatus, title: String) -> some View {
+        let ink = Color(uiColor: status.inkUIColor)
+        return Text(verbatim: title)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(ink.opacity(0.14)))
+    }
+
+    private static func subtitleParts(for item: TerminalAgentSwitcherItem) -> [String] {
+        var parts: [String] = []
+        if let ws = item.workspaceLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
+            parts.append(ws)
+        }
+        if let repo = item.repoName?.trimmingCharacters(in: .whitespacesAndNewlines), !repo.isEmpty,
+           !parts.contains(where: { $0.caseInsensitiveCompare(repo) == .orderedSame }) {
+            parts.append(repo)
+        }
+        if let qualifier = item.qualifier?.trimmingCharacters(in: .whitespacesAndNewlines), !qualifier.isEmpty {
+            parts.append(qualifier)
+        }
+        return parts
+    }
+}
+
 /// Quiet single-line metadata strip rendered beneath `AgentBottomControlBar`
 /// while the keyboard is closed, occupying the upper band of the bottom safe
 /// area without shrinking the conversation viewport. Each segment is silently
@@ -2775,6 +3097,7 @@ struct AgentBottomClosedFooter: View {
         let showsChangesGroup = showsGit || showsTotals
         let openChanges = showsChangesGroup ? changes?.open : nil
         let showsStatus = model.status.displayTitle != nil || showStatusExplanation != nil
+        let folderName = model.title.folder ?? model.title.repoName
         let usageText = model.usageSummary.flatMap { Self.usageText(for: $0, width: footerWidth) }
 
         HStack(spacing: 0) {
@@ -2782,13 +3105,18 @@ struct AgentBottomClosedFooter: View {
                 statusItem
                     .layoutPriority(2)
             }
-            if showsPermissionMode, let session = model.sessionSettings {
+            if let folderName, !folderName.isEmpty {
                 if showsStatus { footerDivider }
+                workingDirectoryItem(name: folderName, fullPath: model.title.directory)
+                    .layoutPriority(1.5)
+            }
+            if showsPermissionMode, let session = model.sessionSettings {
+                if showsStatus || folderName != nil { footerDivider }
                 AgentPermissionModeLabel(settings: session, controls: model.sessionControls)
                     .layoutPriority(1)
             }
             if showsChangesGroup, let store {
-                if showsStatus || showsPermissionMode { footerDivider }
+                if showsStatus || folderName != nil || showsPermissionMode { footerDivider }
                 changesItem(store: store, open: openChanges)
                     .layoutPriority(-1)
             }
@@ -2825,6 +3153,22 @@ struct AgentBottomClosedFooter: View {
             .frame(width: 1, height: 9)
             .padding(.horizontal, 6)
             .accessibilityHidden(true)
+    }
+
+    private func workingDirectoryItem(name: String, fullPath: String?) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "folder")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(verbatim: name)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(String(localized: "Working directory"))
+        .accessibilityValue(Text(verbatim: fullPath ?? name))
     }
 
     @ViewBuilder

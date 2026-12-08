@@ -93,6 +93,15 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private(set) var terminalsByPane: [String: ConsoleTerminal] = [:]
     private(set) var agentsByPane: [String: ConsoleAgent] = [:]
     private(set) var lastKnownAgentsByPane: [String: ConsoleAgent] = [:]
+    /// Newly launched agents held briefly until cmux inventory reports their
+    /// foreground process, so `waitForAgent` opens the fresh pane immediately.
+    struct PendingLaunchedAgent {
+        let agent: Agent
+        let workspaceLabel: String
+        let expiresAt: ContinuousClock.Instant
+        var sawTerminalInInventory = false
+    }
+    var pendingLaunchedAgents: [String: PendingLaunchedAgent] = [:]
     /// A Claude foreground process can leave and return between Chat reads.
     /// Its run follows the process on this connection across status reports.
     private(set) var claudeRuns: [String: (pid: Int, id: UUID)] = [:]
@@ -319,6 +328,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             let previous = self.inventory
             self.inventory = inventory
             if status == .connected, let previous, inventory.hasSameRows(as: previous),
+               pendingLaunchedAgents.isEmpty,
                inventory.continuousAgentPanes?.isSuperset(of: claudeRuns.keys) != false {
                 if updateSummaryCells(inventory) { onActivityChange() }
                 return
@@ -345,15 +355,54 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 updated.startsTerminalsInWindowsDirectories = row.startsTerminalsInWindowsDirectories
                 agents[pane] = updated
             }
+            let paths = Dictionary(inventory.workspaces.compactMap { space in
+                space.currentDirectory.map { (space.id, $0) }
+            }, uniquingKeysWith: { first, _ in first })
+            let nextWorkspaces = rows.workspaceRows { paths[$0] }
+            let nextTerminals = rows.terminalRows(agents: agents, liveChange: { _ in nil })
+            let now = ContinuousClock.now
+            for pane in Array(pendingLaunchedAgents.keys) {
+                guard var pending = pendingLaunchedAgents[pane] else { continue }
+                if agents[pane] != nil || now >= pending.expiresAt {
+                    pendingLaunchedAgents.removeValue(forKey: pane)
+                    continue
+                }
+                if let terminal = nextTerminals[pane] {
+                    pending.sawTerminalInInventory = true
+                    pendingLaunchedAgents[pane] = pending
+                    let workspaceLabel = nextWorkspaces.first(where: { $0.id == terminal.workspaceID })?.label
+                        ?? pending.workspaceLabel
+                    var agent = pending.agent
+                    if agent.cwd.isEmpty, !terminal.cwd.isEmpty {
+                        agent = Agent(
+                            terminalID: agent.terminalID, kind: agent.kind, title: agent.title, status: agent.status,
+                            workspaceID: terminal.workspaceID, tabID: agent.tabID, paneID: agent.paneID,
+                            cwd: terminal.cwd, revision: agent.revision, name: agent.name)
+                    }
+                    agents[pane] = ConsoleAgent(
+                        hostID: host.id, hostName: host.displayName, agent: agent,
+                        workspaceLabel: workspaceLabel,
+                        repositoryCheckout: terminals[pane]?.consoleCheckout,
+                        backend: .cmux, hostUsername: host.username,
+                        tabLabel: terminal.tabLabel, tabPosition: terminal.tabPosition,
+                        snapshotOrder: terminal.snapshotOrder, paneLabel: terminal.paneLabel)
+                } else if pending.sawTerminalInInventory {
+                    pendingLaunchedAgents.removeValue(forKey: pane)
+                } else {
+                    let workspaceLabel = nextWorkspaces.first(where: { $0.id == pending.agent.workspaceID })?.label
+                        ?? pending.workspaceLabel
+                    agents[pane] = ConsoleAgent(
+                        hostID: host.id, hostName: host.displayName, agent: pending.agent,
+                        workspaceLabel: workspaceLabel, repositoryCheckout: nil,
+                        backend: .cmux, hostUsername: host.username)
+                }
+            }
             terminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
             agentsByPane = agents
             updateSummaryCells(inventory)
             updateClaudeRuns(inventory)
             lastKnownAgentsByPane = agents
-            let paths = Dictionary(inventory.workspaces.compactMap { space in
-                space.currentDirectory.map { (space.id, $0) }
-            }, uniquingKeysWith: { first, _ in first })
-            workspaces = rows.workspaceRows { paths[$0] }
+            workspaces = nextWorkspaces
             for id in surfaces.keys.filter({ terminalsByPane[$0] == nil }) { drop(id, reason: TerminalProgramEnd.finished) }
             sidebarRevision &+= 1
             status = .connected
@@ -530,6 +579,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         for id in Array(surfaces.keys) { drop(id, reason: reason) }
         detaching.removeAll()
         chatTypings.removeAll()
+        pendingLaunchedAgents.removeAll()
         agentsByPane.removeAll()
         if keepRowsBriefly && !workspaces.isEmpty {
             // These two collections can still draw the sidebar. Opening or
@@ -920,6 +970,27 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         _ command: CmuxCommand, to surface: Surface, withdrawal: CmuxCancellation? = nil
     ) async throws -> CmuxReply {
         try await surface.transport.send(command, generation: surface.generation, withdrawal: withdrawal)
+    }
+
+    func notifyProjectionChanged() {
+        onChange()
+    }
+
+    func registerPendingLaunchedAgent(_ agent: Agent, workspaceLabel: String) {
+        pendingLaunchedAgents[agent.paneID] = PendingLaunchedAgent(
+            agent: agent,
+            workspaceLabel: workspaceLabel,
+            expiresAt: ContinuousClock.now + .seconds(15))
+        if agentsByPane[agent.paneID] == nil {
+            let row = ConsoleAgent(
+                hostID: host.id, hostName: host.displayName, agent: agent,
+                workspaceLabel: workspaceLabel, repositoryCheckout: nil,
+                backend: .cmux, hostUsername: host.username)
+            agentsByPane[agent.paneID] = row
+            lastKnownAgentsByPane[agent.paneID] = row
+            sidebarRevision &+= 1
+            onChange()
+        }
     }
 
     func refreshTerminalInventory() async {

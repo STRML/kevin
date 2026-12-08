@@ -305,7 +305,13 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private lazy var gapTap = UITapGestureRecognizer(target: self, action: #selector(tapGap(_:)))
     private var pressedGapTarget: ChatRowID?
     private(set) var actions: ChatTimelineActions
-    weak var timelineModel: ChatTimelineModel?
+    weak var timelineModel: ChatTimelineModel? {
+        didSet {
+            guard timelineModel !== oldValue else { return }
+            restartTimelineObservation()
+        }
+    }
+    private var timelineObservationToken = 0
 
     private enum ScrollAnchor {
         case end
@@ -408,6 +414,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private var requestedOlderAtRowCount: Int?
     /// From a drag's start until the finger lifts.
     private var isPulling = false
+    /// Whether the active drag was backed by a live UIKit gesture (as opposed
+    /// to a synthetic delegate call in unit tests).
+    private var userScrollObservedGesture = false
     /// True between `scrollViewShouldScrollToTop` and `scrollViewDidScrollToTop`.
     private var isScrollToTopAnimating = false
     /// The drag pulled the list past its top far enough to load earlier
@@ -568,6 +577,14 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             guard let self else { return false }
             return latch.isFollowing && !isJumpAnimating
         }
+        collectionView.onWindowChange = { [weak self] inWindow in
+            guard let self else { return }
+            if inWindow {
+                self.restartTimelineObservation()
+            } else {
+                self.stopTimelineObservation()
+            }
+        }
         layout.itemIDs = { [weak self] in self?.shownIDs ?? [] }
         layout.structureGeneration = { [weak self] in self?.structureGeneration ?? 0 }
         layout.rowRevision = { [weak self] id in
@@ -682,11 +699,44 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         projectionCache.removeAll()
         isHoldingTopJump = false
         isPulling = false
+        userScrollObservedGesture = false
         isScrollToTopAnimating = false
         cancelTopJumpHoldLoad()
         pendingTopJumpLoad = nil
         topJumpHoldSawFailure = false
         PerfTrace.setContext("chat", nil)
+    }
+
+    private func stopTimelineObservation() {
+        timelineObservationToken &+= 1
+    }
+
+    /// Observes `timelineModel.state` directly while mounted in a window so
+    /// new messages still apply even if SwiftUI stops calling
+    /// `updateUIViewController` after a spurious `onDisappear`.
+    private func restartTimelineObservation() {
+        stopTimelineObservation()
+        guard isViewLoaded, collectionView.window != nil, timelineModel != nil else { return }
+        let token = timelineObservationToken
+        observeTimelineModel(token: token)
+    }
+
+    private func observeTimelineModel(token: Int) {
+        guard token == timelineObservationToken,
+              collectionView.window != nil,
+              let model = timelineModel
+        else { return }
+        let latest = withObservationTracking {
+            model.state
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.timelineObservationToken == token else { return }
+                self.observeTimelineModel(token: token)
+            }
+        }
+        if applied?.generation != latest.generation || applied?.revision != latest.revision {
+            apply(latest)
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -2374,11 +2424,20 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     /// stays frozen indefinitely.
     private func reconcileStaleUserScrollSessionIfNeeded() {
         guard latch.isUserScrolling,
-            !isPulling,
-            !isScrollToTopAnimating,
             !collectionView.isTracking,
+            !collectionView.isDragging,
             !collectionView.isDecelerating
         else { return }
+        if isPulling {
+            guard userScrollObservedGesture else { return }
+            isPulling = false
+            isPullArmed = false
+        }
+        if isScrollToTopAnimating {
+            guard collectionView.window == nil else { return }
+            isScrollToTopAnimating = false
+        }
+        userScrollObservedGesture = false
         latch.userScrollEnded(isAtEnd: disclosureAnchor == nil && isAtEnd)
         noteFollowing()
     }
@@ -2448,6 +2507,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         isTopJumpAnimating = false
         activeMessageJumpTarget = nil
         isPulling = true
+        userScrollObservedGesture = scrollView.isTracking || scrollView.isDragging
         isPullArmed = false
         isScrollToTopAnimating = false
         if olderPull.phase != .requested {
@@ -2475,6 +2535,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         isPulling = false
+        userScrollObservedGesture = false
         if isPullArmed {
             isPullArmed = false
             olderPull.phase = .requested
@@ -2488,6 +2549,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        userScrollObservedGesture = false
         // A finger that catches the momentum or the bounce stops it here,
         // past the end as often as not; the list rests where it was caught,
         // and following there would pin it to the end under the finger.
@@ -2695,6 +2757,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 final class ChatCollectionView: UICollectionView {
     var prepareInitialPinIfNeeded: () -> Void = {}
     var shouldPin: () -> Bool = { false }
+    var onWindowChange: ((Bool) -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChange?(window != nil)
+    }
 
     /// Maximum synchronous pin-to-end adjustments allowed within one runloop
     /// turn so oscillating cell measurements or inset updates can never trap

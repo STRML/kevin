@@ -10,15 +10,41 @@ extension CmuxConsoleProjection {
         guard let kind = SupportedAgentKind(rawValue: request.kind) else { throw unavailable }
         let program = HerdrCoreLaunch.agentStart(kind: kind, arguments: request.arguments,
                                                 environment: request.environment, openCodeVersion: nil)
-        let reply = try await create(workspace: request.workspaceID, cwd: request.cwd,
+        let workspace = workspaces.first(where: { $0.id == request.workspaceID })
+        let cwd = request.cwd
+        let reply = try await create(workspace: request.workspaceID, cwd: cwd,
                                      argv: program.program, environment: program.environment)
-        return Agent(terminalID: reply.pane, kind: kind.rawValue, title: request.name, status: .unknown,
-                     workspaceID: reply.workspace, tabID: reply.pane, paneID: reply.pane,
-                     cwd: request.cwd ?? "", revision: 0, name: request.name)
+        let agent = Agent(terminalID: reply.pane, kind: kind.rawValue, title: request.name, status: .unknown,
+                          workspaceID: reply.workspace, tabID: reply.pane, paneID: reply.pane,
+                          cwd: cwd ?? "", revision: 0, name: request.name)
+        registerPendingLaunchedAgent(agent, workspaceLabel: workspace?.label ?? RemoteHostPath.lastComponent(of: cwd ?? ""))
+        return agent
+    }
+
+    func startAgentInNewWorkspace(_ request: AgentLaunchRequest, workspace: NewWorkspaceSpec) async throws -> Agent {
+        guard let kind = SupportedAgentKind(rawValue: request.kind) else { throw unavailable }
+        let program = HerdrCoreLaunch.agentStart(kind: kind, arguments: request.arguments,
+                                                environment: request.environment, openCodeVersion: nil)
+        let title = workspace.label ?? RemoteHostPath.lastComponent(of: workspace.directory)
+        let reply = try await createWorkspace(title: title, cwd: workspace.directory,
+                                              argv: program.program, environment: program.environment)
+        let agent = Agent(terminalID: reply.pane, kind: kind.rawValue, title: request.name, status: .unknown,
+                          workspaceID: reply.workspace, tabID: reply.pane, paneID: reply.pane,
+                          cwd: workspace.directory, revision: 0, name: request.name)
+        registerPendingLaunchedAgent(agent, workspaceLabel: title)
+        return agent
     }
 
     func createShellTerminal(_ request: ShellTerminalCreationRequest) async throws -> ShellTerminalIdentity {
-        let reply = try await create(workspace: request.workspaceID, cwd: request.cwd, argv: [], environment: [:])
+        let workspace = workspaces.first(where: { $0.id == request.workspaceID })
+        let cwd = request.cwd ?? workspace?.launchDirectory
+        let reply = try await create(workspace: request.workspaceID, cwd: cwd, argv: [], environment: [:])
+        return ShellTerminalIdentity(paneID: reply.pane, tabID: reply.pane, terminalID: reply.pane)
+    }
+
+    func createShellWorkspace(_ workspace: NewWorkspaceSpec, tabLabel: String?) async throws -> ShellTerminalIdentity {
+        let title = workspace.label ?? RemoteHostPath.lastComponent(of: workspace.directory)
+        let reply = try await createWorkspace(title: title, cwd: workspace.directory, argv: [], environment: [:])
         return ShellTerminalIdentity(paneID: reply.pane, tabID: reply.pane, terminalID: reply.pane)
     }
 
@@ -29,6 +55,17 @@ extension CmuxConsoleProjection {
                                                               environment: environment), generation: generation)
         guard let pane = reply.surfaceID, UUID(uuidString: pane) != nil else { throw CmuxFailure.deliveryUnknown }
         return (pane, reply.workspaceID ?? workspace)
+    }
+
+    private func createWorkspace(title: String?, cwd: String, argv: [String], environment: [String: String]) async throws -> (pane: String, workspace: String) {
+        guard status == .connected, let generation, let transport else { throw CmuxFailure.notConnected }
+        let reply = try await transport.send(.createWorkspace(title: title, cwd: cwd, argv: argv,
+                                                               environment: environment), generation: generation)
+        guard let pane = reply.surfaceID, UUID(uuidString: pane) != nil,
+              let workspace = reply.workspaceID, UUID(uuidString: workspace) != nil else {
+            throw CmuxFailure.deliveryUnknown
+        }
+        return (pane, workspace)
     }
 
     /// cmux closes a terminal only for an attachment of it.
@@ -52,8 +89,6 @@ extension CmuxConsoleProjection {
     }
 
     func startAgentInNewWorktree(_ request: AgentLaunchRequest, worktree: WorktreeSpec) async throws -> Agent { throw unavailable }
-    func startAgentInNewWorkspace(_ request: AgentLaunchRequest, workspace: NewWorkspaceSpec) async throws -> Agent { throw unavailable }
-    func createShellWorkspace(_ workspace: NewWorkspaceSpec, tabLabel: String?) async throws -> ShellTerminalIdentity { throw unavailable }
     func listWorktrees(forWorkspaceID workspaceID: String) async throws -> WorktreeListResponse { throw unavailable }
     func removeWorktree(_ request: WorktreeRemovalRequest) async throws -> WorktreeRemovalReceipt { throw unavailable }
     func worktreeRemovalRisk(_ request: WorktreeRemovalRequest) async throws -> WorktreeRemovalRisk? { throw unavailable }

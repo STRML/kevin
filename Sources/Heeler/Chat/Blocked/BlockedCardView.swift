@@ -407,6 +407,10 @@ private struct BlockedDialogCard: View {
                     text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request),
                     isCommand: dialog.subject.toolName == nil)
             }
+        case .agySubagentApproval:
+            BlockedCodeBox(
+                text: subject.command ?? dialog.body.joined(separator: "\n"),
+                isCommand: subject.command != nil)
         case .agyFileEdit, .agyFileCreate:
             BlockedCodeBox(text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request))
             let lines = BlockedRequestMatch.agyChanges(on: dialog, call: card.request)
@@ -1356,7 +1360,7 @@ private extension BlockedDialog {
     /// running, and on Antigravity CLI's trust prompt, where what Esc does
     /// isn't known.
     var canStop: Bool {
-        ![.codexAsyncQuestion, .grokQuestion, .grokCancelTurn, .grokFork, .agyWorkspaceTrust].contains(kind)
+        ![.codexAsyncQuestion, .grokQuestion, .grokCancelTurn, .grokFork, .agyWorkspaceTrust, .agySubagentApproval].contains(kind)
     }
 
     /// Whether the open card offers Esc itself: only when no option
@@ -1374,6 +1378,8 @@ extension BlockedDialog {
         case .claudeBash, .codexExec: "terminal"
         case .agyCommand:
             subject.toolName == "plan" ? "list.bullet" : subject.toolName != nil ? "hand.raised" : "terminal"
+        case .agySubagentApproval:
+            subject.command != nil ? "terminal" : "hand.raised"
         case .claudeFileEdit, .claudeFileCreate, .codexPatch, .agyFileEdit, .agyFileCreate: "pencil"
         case .claudeFileRead: "doc.text"
         case .claudeFetch, .codexNetwork: "globe"

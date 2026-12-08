@@ -1004,4 +1004,51 @@ struct AgyDialogParserTests {
         let excerpt = try #require(AgyDialogParser.parse(openAnswer).excerpt)
         #expect(excerpt.numbered.isEmpty)
     }
+
+    // MARK: Subagent approval
+
+    @Test func readsInlineSubagentApprovalCardAboveLiveComposer() throws {
+        let rule = String(repeating: "─", count: 70)
+        let screen = ScreenFixture.synthetic([
+            "│ self needs approval for Bash",
+            "│ \(rule)",
+            "│",
+            "│ ● Bash(/Users/samuelreed/git/oss/local-llm/bench/studio-cluster/studio-sprint.sh sync studio2",
+            "│ /Users/samuelreed/.gemini/antigravity-cli/brain/ffd98bd5/scratch/pr1574-base",
+            "│ pr1574-base)",
+            "│",
+            "│ ctrl+k approve · alt+j manage",
+            rule,
+            "> ",
+            rule,
+            "● Agent(self: MLX Idx NAX PR1574 Fixer) · Gemini 4 Neon  Blocked · Bash · 53m21s",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agySubagentApproval)
+        #expect(dialog.title == "self needs approval for Bash")
+        #expect(dialog.subject.toolName == "Bash")
+        #expect(
+            dialog.subject.command
+                == "/Users/samuelreed/git/oss/local-llm/bench/studio-cluster/studio-sprint.sh sync studio2 /Users/samuelreed/.gemini/antigravity-cli/brain/ffd98bd5/scratch/pr1574-base pr1574-base")
+        #expect(dialog.options.map(\.label) == ["Approve", "Manage"])
+        #expect(dialog.options.map(\.shortcut) == ["ctrl+k", "alt+j"])
+        #expect(dialog.options.map(\.role) == [.approve, .answer])
+    }
+
+    @Test func ignoresStaleSubagentApprovalScrolledAboveOutput() {
+        let rule = String(repeating: "─", count: 70)
+        let screen = ScreenFixture.synthetic([
+            "│ self needs approval for Bash",
+            "│ \(rule)",
+            "│ ● Bash(echo ok)",
+            "│ ctrl+k approve · alt+j manage",
+            "● Ran echo ok",
+            rule,
+            "> ",
+            rule,
+        ])
+
+        #expect(AgyDialogParser.parse(screen) == .none)
+    }
 }

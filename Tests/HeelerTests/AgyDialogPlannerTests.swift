@@ -441,4 +441,30 @@ struct AgyDialogPlannerTests {
             try AgyDialogPlanner(dialog: claude).plan(.dismiss)
         }
     }
+
+    @Test func subagentApprovalSendsCtrlKAndAltJ() throws {
+        let rule = String(repeating: "─", count: 70)
+        let screen = ScreenFixture.synthetic([
+            "│ self needs approval for Bash",
+            "│ \(rule)",
+            "│ ● Bash(npm test)",
+            "│ ctrl+k approve · alt+j manage",
+            rule,
+            "> ",
+            rule,
+        ])
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        let approve = try DialogActionPlanner.plan(.choose(ordinal: 1), for: dialog, toolUseID: nil)
+        let manage = try DialogActionPlanner.plan(.choose(ordinal: 2), for: dialog, toolUseID: nil)
+
+        #expect(approve == DialogActionPlan(steps: [.keys(["ctrl+k"])], confirmation: .fingerprintChangeOrUnblocked))
+        #expect(manage == DialogActionPlan(steps: [.keys(["alt+j"])], confirmation: .fingerprintChangeOrUnblocked))
+        #expect(HerdrKeyGrammar.accepts("ctrl+k"))
+        #expect(HerdrKeyGrammar.accepts("alt+j"))
+        #expect(CmuxPaneAttach.Input.keystroke("ctrl+k") == .key("ctrl-k"))
+        #expect(CmuxPaneAttach.Input.keystroke("alt+j") == .key("alt-j"))
+        #expect(throws: DialogPlanError.self) {
+            try AgyDialogPlanner(dialog: dialog).plan(.dismiss)
+        }
+    }
 }

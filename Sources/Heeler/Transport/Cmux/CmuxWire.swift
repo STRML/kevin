@@ -111,6 +111,10 @@ enum CmuxCommand: Equatable, Sendable {
     /// typed into a shell to launch it. No `argv` opens a shell.
     case createTerminal(
         workspaceID: String?, cwd: String? = nil, argv: [String] = [], environment: [String: String] = [:])
+    /// Opens a fresh workspace on the Mac, starting `argv` as its initial
+    /// terminal's program under the login shell. No `argv` opens a shell.
+    case createWorkspace(
+        title: String? = nil, cwd: String? = nil, argv: [String] = [], environment: [String: String] = [:])
     case closeSurface(CmuxAttachment, force: Bool)
     case closeWorkspace(workspaceID: String, force: Bool)
 
@@ -136,13 +140,14 @@ enum CmuxCommand: Equatable, Sendable {
         var direction: String?
         var force: Bool?
         var reopen: Bool?
+        var title: String?
         var cwd: String?
         var argv: [String]?
         var env: [String: String]?
 
         enum CodingKeys: String, CodingKey {
             case id, gen, cmd, deadline, attachment, text, paste, key, columns, rows, take, lines, column, row
-            case direction, force, reopen, cwd, argv, env
+            case direction, force, reopen, title, cwd, argv, env
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -156,7 +161,7 @@ enum CmuxCommand: Equatable, Sendable {
             .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _),
             .wheel(let attachment, _, _, _, _):
             attachment
-        case .attach, .attachWithViewport, .refresh, .createTerminal, .closeWorkspace:
+        case .attach, .attachWithViewport, .refresh, .createTerminal, .createWorkspace, .closeWorkspace:
             nil
         }
     }
@@ -205,6 +210,11 @@ enum CmuxCommand: Equatable, Sendable {
             line.cwd = cwd
             line.argv = argv.isEmpty ? nil : argv
             line.env = environment.isEmpty ? nil : environment
+        case .createWorkspace(let title, let cwd, let argv, let environment):
+            line.title = title
+            line.cwd = cwd
+            line.argv = argv.isEmpty ? nil : argv
+            line.env = environment.isEmpty ? nil : environment
         case .closeSurface(_, let force):
             line.force = force
         case .closeWorkspace(let workspace, let force):
@@ -230,6 +240,7 @@ enum CmuxCommand: Equatable, Sendable {
         case .click: "click"
         case .wheel: "wheel"
         case .createTerminal: "create_terminal"
+        case .createWorkspace: "create_workspace"
         case .closeSurface, .closeWorkspace: "close"
         }
     }

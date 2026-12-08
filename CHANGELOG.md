@@ -7,6 +7,21 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ## [Unreleased]
 
+### Added
+
+- Enabled New Workspace creation on cmux Hosts (`workspace.create` with direct login-shell launch), decoupled arbitrary directory selection from cmux pane-group workspaces in **New Agent**, and added a **Default Directory** setting in **Settings › Agents & Accounts**.
+- Added native detection and Approve (`ctrl+k`) / Manage (`alt+j`) action buttons for Antigravity CLI inline subagent approval cards (`<agent> needs approval for <tool>` rendered above the live composer) in Chat, Action Queue, and the cmux Host Helper.
+- Replaced the unstyled bottom-bar native switcher menu with a rich **Session** sheet (`AgentSessionSwitcherSheet`) showing the active session card, inline Model & Effort chip selectors, and styled Open Agents rows with live status avatars, workspace/repo metadata, and status badges.
+
+### Fixed
+
+- Terminal mode (`AgentTerminalView` and `ShellTerminalView`) now extends edge-to-edge to the top of the screen matching Chat mode, with `AgentUsageStrip` docked cleanly above the bottom composer chrome.
+- Hardened Chat mode live message delivery (`ChatSurfaceSyncMount`, direct `ChatTimelineController` model observation, interrupted drag reconciliation, and immediate poll wakeup in `AgentChatStore.show`) so newest messages always appear even after spurious SwiftUI `onDisappear` events or interrupted scroll gestures.
+- Changed the bottom control bar pill (`AgentBottomControlBar`) to show Session Name first (highest layout priority) followed by Repo Name, moving model selection into the rich Session sheet when tapping the title pill; also prioritized session labels in `TerminalAgentChip`.
+- Automatically remove delivered iOS Notification Center notifications (`AgentNotificationCleaner`) when an Agent is viewed, its blocked/error/done state clears (e.g. after answering a prompt), or its Action Queue item is dismissed.
+- Changed `/` skill autocomplete (`SkillSuggestionTrigger`) to strict command/name prefix matching instead of substring and description matching so queries like `/session` surface `/session-close-sweep` immediately.
+- Fixed cmux New Agent launch discovery (`HerdrCoreShellLaunch.discoveryScript` now runs a login interactive shell `-lic`), immediate post-create process/tree inventory refresh in `CmuxHostLoop`, and instant pending-agent recognition in `CmuxConsoleProjection`.
+
 ## [Kevin 0.1.18 (Build 62)]
 
 ### Changed

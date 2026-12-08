@@ -87,20 +87,81 @@ struct StartAgentStoreTests {
             generateWorktreeBranch: generateWorktreeBranch)
     }
 
-    @Test func switchingToCmuxDiscardsANewWorkspaceDraft() {
-        let mac = Host(address: "studio", username: "dev", serverKind: .herdrCore)
+    @Test func switchingToCmuxOffersNewWorkspaceAndRawDirectorySelection() async {
         let cmux = Host(address: "studio", username: "dev", serverKind: .cmux)
-        let workspace = ConsoleWorkspace(id: "live", label: "Build", order: 0)
-        let store = makeStore(hosts: [mac, cmux], workspaces: { _ in [workspace] }, recorder: StartRecorder())
-        store.selectedHostID = mac.id
-        store.applyBrowsedDirectory("/previously/browsed")
-        #expect(store.launchTarget == .newWorkspace)
-        store.selectedHostID = cmux.id
+        let workspace = ConsoleWorkspace(id: "live", label: "Personal", order: 0)
+        let recorder = StartRecorder()
+        let store = makeStore(
+            hosts: [cmux],
+            workspaces: { _ in [workspace] },
+            remoteHome: { _ in "/Users/dev" },
+            recorder: recorder)
+        await store.discoverAgents()
+        #expect(store.offersNewWorkspace)
+
+        // Raw directory override inside an existing workspace (including ~/ expansion).
+        store.existingWorkspaceDirectory = "~/git/forks/muesli"
+        #expect(store.directoryErrorMessage == nil)
+        #expect(store.canSubmit)
+        await store.submit()
+        #expect(recorder.destinations == [.existingWorkspace])
+        #expect(recorder.params.first?.workspaceID == workspace.id)
+        #expect(recorder.params.first?.cwd == "/Users/dev/git/forks/muesli")
+
+        // New workspace at a raw directory on cmux.
         store.selectNewWorkspace()
-        store.applyBrowsedDirectory("/previously/browsed")
-        #expect(!store.offersNewWorkspace)
-        #expect(store.launchTarget == .existingWorkspace)
-        #expect(store.selectedWorkspaceID == workspace.id)
+        store.newWorkspaceDirectory = "/Users/dev/git/oss/kevin"
+        store.newWorkspaceLabel = "Kevin"
+        #expect(store.launchTarget == .newWorkspace)
+        #expect(store.canSubmit)
+        await store.submit()
+        #expect(recorder.destinations.last == .newWorkspace(NewWorkspaceSpec(directory: "/Users/dev/git/oss/kevin", label: "Kevin")))
+    }
+
+    @Test func relativeRawDirectoryShowsValidationErrorAndBlocksSubmit() async {
+        let cmux = Host(address: "studio", username: "dev", serverKind: .cmux)
+        let workspace = ConsoleWorkspace(id: "live", label: "Personal", order: 0)
+        let store = makeStore(hosts: [cmux], workspaces: { _ in [workspace] }, recorder: StartRecorder())
+        await store.discoverAgents()
+
+        store.existingWorkspaceDirectory = "relative/path"
+        #expect(store.directoryErrorMessage != nil)
+        #expect(!store.canSubmit)
+
+        store.existingWorkspaceDirectory = "/abs/path"
+        #expect(store.directoryErrorMessage == nil)
+        #expect(store.canSubmit)
+    }
+
+    @Test func cmuxKeepsArbitraryDirectoryAcrossWorkspaceSwitchesAndUsesDefaultDirectory() async {
+        let defaults = UserDefaults(suiteName: "start-agent-default-dir-\(UUID().uuidString)")!
+        let recents = RecentLaunchStore(defaults: defaults)
+        recents.setDefaultDirectory("~/git/oss")
+        let cmux = Host(address: "studio", username: "dev", serverKind: .cmux)
+        let ws1 = ConsoleWorkspace(id: "w1", label: "Personal", order: 0, launchDirectory: "/Users/dev/random")
+        let ws2 = ConsoleWorkspace(id: "w2", label: "Rush", order: 1, launchDirectory: "/Users/dev/other")
+        let recorder = StartRecorder()
+        let store = makeStore(
+            hosts: [cmux],
+            workspaces: { _ in [ws1, ws2] },
+            remoteHome: { _ in "/Users/dev" },
+            recents: recents,
+            recorder: recorder)
+        await store.discoverAgents()
+
+        #expect(!store.workspacesHaveDirectories)
+        #expect(store.existingWorkspaceDirectory == "~/git/oss")
+
+        // Switching pane-group workspace on cmux preserves the chosen arbitrary directory.
+        store.existingWorkspaceDirectory = "/Users/dev/custom/project"
+        store.selectExistingWorkspace(ws2.id)
+        #expect(store.existingWorkspaceDirectory == "/Users/dev/custom/project")
+
+        // Clearing falls back to Settings Default Directory (expanded via remoteHome), not workspace.launchDirectory.
+        store.existingWorkspaceDirectory = ""
+        await store.submit()
+        #expect(recorder.params.first?.workspaceID == ws2.id)
+        #expect(recorder.params.first?.cwd == "/Users/dev/git/oss")
     }
 
     /// The `.started` state a default-recorder submit lands in: the recorder's

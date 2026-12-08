@@ -89,12 +89,18 @@ enum AgentNotificationRenderer {
             rewritten.categoryIdentifier = ""
         }
         rewritten.threadIdentifier = opened.map { record, payload in
-            let identity = Data((record.hostID.uuidString + "\0" + payload.paneID).utf8)
-            return Data(SHA256.hash(data: identity)).base64URLEncodedString()
+            Self.threadIdentifier(hostID: record.hostID, paneID: payload.paneID)
         } ?? ""
         rewritten.body = alert.body
         rewritten.sound = .default
         return rewritten
+    }
+
+    /// Deterministic thread identifier tying every push for one Host + pane
+    /// together, shared with the main app when clearing delivered alerts.
+    static func threadIdentifier(hostID: UUID, paneID: String) -> String {
+        let identity = Data((hostID.uuidString + "\0" + paneID).utf8)
+        return Data(SHA256.hash(data: identity)).base64URLEncodedString()
     }
 
     private static func alert(for payload: NotificationPayload) -> AgentNotificationAlert {

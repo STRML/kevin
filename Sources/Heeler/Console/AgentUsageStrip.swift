@@ -21,6 +21,7 @@ struct AgentUsageStrip: View {
     /// Whether to hold the row's height while no figure is known yet.
     let isReserved: Bool
     let palette: TerminalThemePalette
+    var dividerEdge: Alignment = .bottom
 
     static let preferredHeight: CGFloat = 24
 
@@ -45,7 +46,7 @@ struct AgentUsageStrip: View {
             .padding(.horizontal, 12)
             .frame(height: Self.preferredHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(alignment: .bottom) {
+            .background(alignment: dividerEdge) {
                 Rectangle()
                     .fill(palette.foreground.opacity(0.15))
                     .frame(height: 1 / max(displayScale, 1))

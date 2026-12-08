@@ -27,6 +27,8 @@ struct AgyDialogPlanner {
             try question(action)
         case .agyWorkspaceTrust:
             try trust(action)
+        case .agySubagentApproval:
+            try subagentApproval(action)
         case .claudeBash, .claudeFileEdit, .claudeFileCreate, .claudeFileRead, .claudeFetch, .claudePlan,
             .claudeQuestion, .claudeQuestionReview, .claudeWorkspaceTrust, .codexExec, .codexPatch, .codexNetwork,
             .codexQuestion, .codexAsyncCollapsed, .codexAsyncQuestion, .codexWorkspaceTrust, .ompApproval, .ompQuestion,
@@ -255,6 +257,27 @@ struct AgyDialogPlanner {
         case .dismiss, .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion,
             .previousQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The trust prompt has no such action."))
+        }
+    }
+
+    // MARK: Subagent approval
+
+    /// Subagent approval prompts render inline above the live composer and are
+    /// answered directly by their shortcut keys (`ctrl+k` approve, `alt+j` manage).
+    private func subagentApproval(_ action: DialogAction) throws(DialogPlanError) -> DialogActionPlan {
+        switch action {
+        case .choose(let ordinal):
+            guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
+            guard let shortcut = option.shortcut, !shortcut.isEmpty else {
+                throw .unsupported(String(localized: "Option \(ordinal) has no shortcut key. Answer it in the terminal."))
+            }
+            return DialogActionPlan(
+                steps: [.keys([shortcut])],
+                confirmation: .fingerprintChangeOrUnblocked,
+                focusesComposer: false)
+        case .dismiss, .amend, .respond, .approvePlan, .submitSelection, .expandQuestions, .skipQuestion,
+            .previousQuestion, .focus, .openNote:
+            throw .unsupported(String(localized: "The subagent approval prompt has no such action."))
         }
     }
 

@@ -904,9 +904,9 @@ def text_of(value):
     return isinstance(value, str) and "\0" not in value
 
 
-def launch_of(command, state):
-    """The `surface.create` fields that start a terminal with its program, in one request,
-    and the file that carries them, if any."""
+def launch_of(command, state, for_workspace=False):
+    """The `surface.create` or `workspace.create` fields that start a terminal with its program,
+    in one request, and the file that carries them, if any."""
     cwd = command.get("cwd")
     arguments = command.get("argv", [])
     environment = command.get("env", {})
@@ -917,7 +917,12 @@ def launch_of(command, state):
     if not isinstance(environment, dict) or not all(
             VARIABLE.match(name) and text_of(value) for name, value in environment.items()):
         raise Failure("invalid", "env must map variable names to strings")
-    fields = {} if cwd is None else {"working_directory": cwd}
+    if for_workspace:
+        fields = {"focus": False, "eager_load_terminal": True}
+        if cwd is not None:
+            fields["cwd"] = cwd
+    else:
+        fields = {} if cwd is None else {"working_directory": cwd}
     if not arguments and not environment:
         return fields, None
     shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/zsh"
@@ -926,9 +931,14 @@ def launch_of(command, state):
     script += ["export %s=%s" % (name, shlex.quote(value)) for name, value in sorted(environment.items())]
     script += [SHIMS, REPORT_TTY]
     script.append("exec " + " ".join(map(shlex.quote, arguments or [shell, "-l"])))
-    fields["initial_command"] = "%s -lic %s" % (shlex.quote(starter), shlex.quote(LAUNCH))
     path = state.create("\n".join(script) + "\n", "launch-", ".sh")
-    fields["startup_environment"] = {"KEVIN_LAUNCH": path}
+    if for_workspace:
+        # cmux's `workspace.create` ignores `startup_environment`; pass the launch file directly.
+        fields["initial_command"] = "%s -lic %s" % (
+            shlex.quote(starter), shlex.quote("exec /bin/sh " + shlex.quote(path)))
+    else:
+        fields["initial_command"] = "%s -lic %s" % (shlex.quote(starter), shlex.quote(LAUNCH))
+        fields["startup_environment"] = {"KEVIN_LAUNCH": path}
     return fields, path
 
 
@@ -1100,6 +1110,7 @@ class Loop:
             "viewport": self.viewport,
             "clear_viewport": self.clear_viewport,
             "create_terminal": self.create_terminal,
+            "create_workspace": self.create_workspace,
             "close": self.close_target,
         }
 
@@ -2190,12 +2201,48 @@ class Loop:
             if launch:
                 self.state.remove(launch)
             raise Failure("error", "cmux did not name the terminal it created")
-        # Attachable before the next list.
+        # Attachable before the next list; also reset process/tree timers so
+        # the new surface's foreground agent is discovered on the next tick.
         self.listed[surface] = workspace
         self.list_at = 0.0
+        self.tree_at = 0.0
+        self.environments_at = 0.0
+        self.processes_at = 0.0
         if launch:
             try:
                 # Reading a terminal starts one the Mac has not shown, while its launch file waits.
+                self.call("mobile.terminal.replay", replay_of(surface))
+            except Failure:
+                pass
+        return {"surface_id": surface, "workspace_id": workspace}
+
+    def create_workspace(self, command):
+        title = command.get("title")
+        if title is not None and not (text_of(title) and title):
+            raise Failure("invalid", "title must be a non-empty string")
+        params, launch = launch_of(command, self.state, for_workspace=True)
+        if title is not None:
+            params["title"] = title
+        if launch:
+            self.tell_guard({"launch": launch})
+        try:
+            result = self.call("workspace.create", params)
+        except Failure as error:
+            if launch and error.code != "unknown_delivery":
+                self.state.remove(launch)
+            raise
+        workspace, surface = result.get("workspace_id"), result.get("surface_id")
+        if not workspace or not surface:
+            if launch:
+                self.state.remove(launch)
+            raise Failure("error", "cmux did not name the workspace and terminal it created")
+        self.listed[surface] = workspace
+        self.list_at = 0.0
+        self.tree_at = 0.0
+        self.environments_at = 0.0
+        self.processes_at = 0.0
+        if launch:
+            try:
                 self.call("mobile.terminal.replay", replay_of(surface))
             except Failure:
                 pass

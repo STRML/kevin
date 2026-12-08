@@ -46,6 +46,7 @@ struct AgentChatSurfaceView: View {
     @State private var floatingControls = ChatFloatingControlsState()
     @State private var entriesMemo = ChatTimelineEntriesMemo()
     @State private var feedSync = ChatTimelineFeedSync()
+    @State private var surfaceSync = ChatSurfaceSyncMount()
     /// The banners' height over the timeline's top edge.
     @State private var bannerHeight: CGFloat = 0
     /// Where the Composer and what sits on it begin, in the global space,
@@ -194,6 +195,7 @@ struct AgentChatSurfaceView: View {
         let currentFeed = timelineFeed
         let _ = scheduleFallbackTimelineSyncIfNeeded(currentFeed)
         let _ = ensureChatVisibleIfOnStage()
+        let _ = surfaceSync.refreshContext(surfaceSyncContext)
         AgentDetailViewport(window: sceneWindow?.window ?? mountedWindow.window) {
             presentedSurface
                 .environment(\.agentDisplayDensity, density)
@@ -304,7 +306,8 @@ struct AgentChatSurfaceView: View {
     /// Hides the Chat in place once the router says Chat left.
     private func watchStageExit() {
         stageExit?.cancel()
-        stageExit = ChatStageExit.watch(isOnStage: isOnStage) { [chat, viewerID, composer] in
+        stageExit = ChatStageExit.watch(isOnStage: isOnStage) { [chat, viewerID, composer, surfaceSync] in
+            surfaceSync.stop()
             chat?.hide(viewerID)
             composer.voice.composerDidLeaveScreen()
             answerSwitch(false)
@@ -321,6 +324,7 @@ struct AgentChatSurfaceView: View {
             closer.didReturnToScreen()
             stageExit?.cancel()
             stageExit = nil
+            surfaceSync.start(surfaceSyncContext)
             if isOnStage() {
                 // The outgoing surface may have paused the shared inset for
                 // its tools dock.
@@ -1055,6 +1059,21 @@ struct AgentChatSurfaceView: View {
             guard onStage(), !chat.viewerTokens.contains(viewer) else { return }
             chat.show(viewer)
         }
+    }
+
+    private var surfaceSyncContext: ChatSurfaceSyncMount.Context {
+        ChatSurfaceSyncMount.Context(
+            console: console,
+            agent: agent,
+            program: program,
+            composer: composer,
+            viewerID: viewerID,
+            isOnStage: isOnStage,
+            fallbackTimeline: fallbackTimeline,
+            entriesMemo: entriesMemo,
+            feedSync: feedSync,
+            foldsFinishedTurns: foldsFinishedTurns,
+            sendRules: sendRules)
     }
 
     private var timelineFeed: TimelineFeed {
@@ -2640,6 +2659,13 @@ private final class ChatTimelineFeedSync {
         scheduledFeed = nil
     }
 
+    func shouldApply(_ feed: AgentChatSurfaceView.TimelineFeed) -> Bool {
+        guard feed != syncedFeed else { return false }
+        syncedFeed = feed
+        scheduledFeed = nil
+        return true
+    }
+
     func shouldScheduleFallback(for feed: AgentChatSurfaceView.TimelineFeed) -> Bool {
         guard feed != syncedFeed, feed != scheduledFeed else { return false }
         scheduledFeed = feed
@@ -2661,6 +2687,141 @@ private final class ChatTimelineFeedSync {
 
     func endShowRecovery() {
         isRecoveringShow = false
+    }
+}
+
+/// Keeps `AgentChatStore` and `ChatTimelineModel` synchronized via
+/// `withObservationTracking` from `.onAppear` until real stage exit, so new
+/// messages still flow into the timeline even if SwiftUI's iPhone spurious
+/// `onDisappear` silences `.onChange` and suspends `AgentChatSurfaceView.body`.
+@MainActor
+private final class ChatSurfaceSyncMount {
+    struct Context {
+        let console: ConsoleStore
+        let agent: ConsoleAgent
+        let program: ChatProgram
+        let composer: AgentComposerStore
+        let viewerID: UUID
+        let isOnStage: () -> Bool
+        let fallbackTimeline: ChatTimelineModel
+        let entriesMemo: ChatTimelineEntriesMemo
+        let feedSync: ChatTimelineFeedSync
+        let foldsFinishedTurns: Bool
+        let sendRules: ChatSendRules
+    }
+
+    private var context: Context?
+    private var isActive = false
+    private var token = 0
+    private var observedChatID: ObjectIdentifier?
+    private var lastSentMessages: [AgentChatStore.SentMessage] = []
+
+    func start(_ context: Context) {
+        self.context = context
+        guard !isActive else { return }
+        isActive = true
+        token &+= 1
+        sync(token: token)
+    }
+
+    func refreshContext(_ context: Context) {
+        self.context = context
+    }
+
+    func stop() {
+        isActive = false
+        token &+= 1
+        observedChatID = nil
+    }
+
+    private func sync(token activeToken: Int) {
+        guard isActive, activeToken == token, let context else { return }
+        let snapshot = withObservationTracking {
+            let currentChat = context.console.chatStore(for: context.agent, program: context.program)
+            let hostStatus = context.console.hostStatuses[context.agent.hostID]
+            let composerMessages = context.composer.messages
+            let feed = Self.buildFeed(
+                chat: currentChat,
+                hostStatus: hostStatus,
+                composerMessages: composerMessages,
+                foldsFinishedTurns: context.foldsFinishedTurns)
+            return (chat: currentChat, composerMessages: composerMessages, feed: feed)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive, self.token == activeToken else { return }
+                self.sync(token: activeToken)
+            }
+        }
+
+        let currentChat = snapshot.chat
+        let currentChatID = currentChat.map(ObjectIdentifier.init)
+        if currentChatID != observedChatID {
+            observedChatID = currentChatID
+            ChatStageEntry.chatDidChange(to: currentChat, viewer: context.viewerID, isOnStage: context.isOnStage())
+        }
+        if let currentChat, context.isOnStage(), !currentChat.viewerTokens.contains(context.viewerID) {
+            currentChat.show(context.viewerID)
+        }
+
+        let sent = ChatComposerEchoes.sentMessages(snapshot.composerMessages, rules: context.sendRules)
+        if sent != lastSentMessages {
+            lastSentMessages = sent
+            currentChat?.updateSends(sent)
+        }
+
+        if context.feedSync.shouldApply(snapshot.feed) {
+            let transcript = currentChat?.conversation.transcript
+            let resolved = context.entriesMemo.resolve(
+                generation: snapshot.feed.generation,
+                revision: snapshot.feed.revision,
+                history: snapshot.feed.history,
+                outputs: snapshot.feed.outputs,
+                rawEntries: transcript?.entries ?? [])
+            let timeline = currentChat?.timeline ?? context.fallbackTimeline
+            timeline.updateIfNeeded(
+                conversation: snapshot.feed.generation,
+                input: ChatTimelineInput(
+                    entries: resolved.entries,
+                    pending: snapshot.feed.pending,
+                    older: snapshot.feed.older,
+                    entriesRevision: resolved.entriesRevision),
+                turns: transcript?.turns ?? [],
+                precedingTurnEnd: transcript?.precedingTurnEnd,
+                signals: snapshot.feed.signals,
+                isReady: snapshot.feed.isReady)
+        }
+    }
+
+    private static func buildFeed(
+        chat: AgentChatStore?,
+        hostStatus: EventsSessionStatus?,
+        composerMessages: [AgentComposerStore.Message],
+        foldsFinishedTurns: Bool
+    ) -> AgentChatSurfaceView.TimelineFeed {
+        guard let chat else {
+            return AgentChatSurfaceView.TimelineFeed(
+                generation: 0, revision: 0, older: .reachedStart, pending: [], history: BlockedHistory(),
+                outputs: ChatToolOutputs(), signals: ChatTurnSignals(), isReady: false)
+        }
+        let conversation = chat.conversation
+        let pending = ChatComposerEchoes.pending(composerMessages, statuses: chat.sendStatuses)
+        var isReady = !conversation.transcript.entries.isEmpty || !pending.isEmpty
+        if case .locating = conversation.phase {} else { isReady = true }
+        let signals = ChatTurnSignals(
+            activity: ChatAgentActivity(chat.agent.status),
+            isBackgroundWorkRunning: chat.isBackgroundWorkRunningForTurns,
+            foldsFinishedTurns: foldsFinishedTurns,
+            isLive: ChatTurnSignals.isLive(hostStatus: hostStatus, conversation: conversation),
+            olderAwaitsUser: conversation.olderAwaitsUser)
+        return AgentChatSurfaceView.TimelineFeed(
+            generation: chat.conversationGeneration,
+            revision: conversation.revision,
+            older: conversation.older,
+            pending: pending,
+            history: chat.blocked.history,
+            outputs: chat.outputs,
+            signals: signals,
+            isReady: isReady)
     }
 }
 

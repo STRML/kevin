@@ -437,7 +437,7 @@ struct HerdrCoreLaunchTests {
         #expect(form.agentDiscoveryState == .loaded)
         #expect(form.availableAgentKinds == [.claude, .cursor, .opencode])
         let script = try #require(await fixture.transport.discoveryScripts.first)
-        #expect(script.hasPrefix("'\(Self.zsh)' -ic '"))
+        #expect(script.hasPrefix("'\(Self.zsh)' -lic '"))
         #expect(script.contains("opencode"))
         #expect(script.contains("--version"))
 

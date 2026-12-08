@@ -429,6 +429,17 @@ class FakeCmux:
         self.workspaces[0]["terminals"].append(terminal(NEW, "new"))
         return ok({"workspace_id": params.get("workspace_id", WORKSPACE), "surface_id": NEW})
 
+    def _workspace_create(self, params):
+        if self.unnamed:
+            return ok({})
+        ws_id = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
+        self.screens[NEW] = ""
+        ws = workspace(ws_id, [terminal(NEW, params.get("title") or "new")])
+        ws["title"] = params.get("title") or "ws"
+        ws["current_directory"] = params.get("cwd") or "/tmp"
+        self.workspaces.append(ws)
+        return ok({"workspace_id": ws_id, "surface_id": NEW})
+
     def _events_stream(self, params):
         return {"type": "ack", "protocol": "cmux.events", "boot_id": self.boot, "replay_count": 0}
 
@@ -1307,6 +1318,41 @@ class LifecycleTests(unittest.TestCase):
     def test_a_new_terminal_with_a_program_is_started_at_once(self):
         loop, _ = self.unrun()
         self.assertEqual([p["surface_id"] for p in loop.fake.called("mobile.terminal.replay")], [NEW])
+
+    def test_creates_a_workspace_with_direct_launch_script_and_replays(self):
+        fake = FakeCmux()
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        loop.send(
+            id=1, gen=1, cmd="create_workspace", title="muesli",
+            cwd="/tmp/muesli", argv=["agy"], env={"FOO": "bar"})
+        created = loop.result(1)
+        loop.assert_ok(created)
+        self.assertEqual(created["surface_id"], NEW)
+        self.assertEqual(created["workspace_id"], "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD")
+        calls = fake.called("workspace.create")
+        self.assertEqual(len(calls), 1)
+        call = calls[0]
+        self.assertEqual(call["title"], "muesli")
+        self.assertEqual(call["cwd"], "/tmp/muesli")
+        self.assertIs(call["focus"], False)
+        self.assertIs(call["eager_load_terminal"], True)
+        self.assertNotIn("startup_environment", call)
+        self.assertIn("exec /bin/sh ", call["initial_command"])
+        self.assertEqual([p["surface_id"] for p in fake.called("mobile.terminal.replay")], [NEW])
+        launch_files = list(Path(fake.state.name).glob("launch-*"))
+        self.assertEqual(len(launch_files), 1)
+        self.assertIn("export FOO=bar", launch_files[0].read_text())
+        self.assertIn("exec agy", launch_files[0].read_text())
+
+    def test_a_workspace_cmux_refuses_leaves_no_launch_file(self):
+        fake = FakeCmux()
+        fake.errors["workspace.create"] = ("error", "Unable to create workspace")
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="create_workspace", title="bad", cwd="/tmp", argv=["claude"])
+        self.assertEqual(loop.result(1)["error"]["code"], "error")
+        self.assertEqual(list(Path(fake.state.name).glob("launch-*")), [])
 
     def test_a_launch_file_nobody_ran_goes_while_the_loop_runs(self):
         loop, path = self.unrun(timing={"launch": 0.4, "sweep": 0.05})

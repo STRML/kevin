@@ -184,6 +184,27 @@ suite("openAgyToolCalls and screen prompt detection", () => {
     assert.equal(plan.kind, "plan");
     assert.deepEqual(plan.detail, { k: "plan", text: "Approve plan" });
 
+    const subagent = detectAgyScreenPrompt(
+      [
+        "│ self needs approval for Bash",
+        "│ ──────────────────────────────────────────────────────────────────────",
+        "│",
+        "│ ● Bash(/Users/samuelreed/git/oss/local-llm/bench/studio-cluster/studio-sprint.sh sync studio2",
+        "│ /Users/samuelreed/.gemini/antigravity-cli/brain/ffd98bd5/scratch/pr1574-base",
+        "│ pr1574-base)",
+        "│",
+        "│ ctrl+k approve · alt+j manage",
+        "────────────────────────────────────────────────────────────────────────",
+        ">",
+        "────────────────────────────────────────────────────────────────────────",
+        "● Agent(self: MLX Idx NAX PR1574 Fixer) · Gemini 4 Neon  Blocked · Bash · 53m21s",
+      ].join("\n"),
+    );
+    assert.equal(subagent.kind, "permission");
+    assert.equal(subagent.category, "subagent");
+    assert.equal(subagent.detail.head, "self needs approval for Bash");
+    assert.match(subagent.detail.text, /studio-sprint\.sh sync studio2/);
+
     assert.equal(detectAgyScreenPrompt("Working on tests...\nRunning npm test (12s)\n? for shortcuts"), null);
   });
 });

@@ -885,6 +885,25 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentBottomControlBar.inlineModelText(for: 400, settings: settings, connectionStatusTitle: nil) == "Opus 4.7 · high")
         #expect(AgentBottomControlBar.inlineModelText(for: 466, settings: settings, connectionStatusTitle: "Reconnecting…") == nil)
 
+        let titleWithRepo = AgentDetailHeaderTitle(
+            title: "Fix Session", kind: "agy", directory: "/Users/dev/git/oss/kevin/sub", repoName: "kevin")
+        #expect(titleWithRepo.repoOrFolder == "kevin")
+        let titleWithoutRepo = AgentDetailHeaderTitle(
+            title: "Fix Session", kind: "agy", directory: "/Users/dev/git/oss/kevin", repoName: nil)
+        #expect(titleWithoutRepo.repoOrFolder == "kevin")
+
+        let hostID = UUID()
+        let targetID = ConsoleAgent.ID(hostID: hostID, paneID: "pane-1")
+        let otherID = ConsoleAgent.ID(hostID: hostID, paneID: "pane-2")
+        let matching = AgentNotificationCleaner.matchingIdentifiers(
+            in: [
+                ("n1", AgentNotificationCleaner.threadIdentifier(for: targetID)),
+                ("n2", AgentNotificationCleaner.threadIdentifier(for: otherID)),
+                ("n3", ""),
+            ],
+            for: [targetID])
+        #expect(matching == ["n1"])
+
         // Portrait safe area (34 pt): 40 pt bar + 22 pt footer - 18 pt overlap = 44 pt layout height (16 pt clearance).
         #expect(AgentBottomClosedFooter.safeAreaOverlap(bottomSafeArea: 34) == 18)
         #expect(AgentBottomClosedFooter.horizontalInset(bottomSafeArea: 34) == 22)

@@ -208,7 +208,9 @@ final class StartAgentStore {
                 selectedTemplate = nil
                 agentDiscoveryState = .idle
                 launchTarget = .existingWorkspace
-                newWorkspaceDirectory = ""
+                let seededDir = selectedHost?.serverKind == .cmux ? (recents.defaultDirectory ?? "") : ""
+                existingWorkspaceDirectory = seededDir
+                newWorkspaceDirectory = seededDir
                 newWorkspaceLabel = ""
                 startsInNewWorktree = false
                 worktreeBranch = ""
@@ -405,12 +407,40 @@ final class StartAgentStore {
             }
         }
     }
+    /// Optional raw directory for an Existing Workspace launch. On cmux,
+    /// workspaces are pane groups with no directory of their own, so this is
+    /// the agent's working directory (seeded from Settings › Default Directory).
+    var existingWorkspaceDirectory: String = ""
     /// Remote directory for a New Workspace launch. Optional: empty resolves
-    /// to the Host's home directory at submit. Trimmed before use.
+    /// to Default Directory or the Host's home directory at submit.
     var newWorkspaceDirectory: String = ""
+    var defaultDirectory: String? { recents.defaultDirectory }
+    /// Whether existing workspaces on the selected Host own a directory.
+    /// On cmux, workspaces are pane groups and the directory is chosen independently.
+    var workspacesHaveDirectories: Bool { selectedHost?.serverKind != .cmux }
+
     var initialBrowseDirectory: String? {
         if let current = Self.nonEmptyTrimmed(newWorkspaceDirectory), RemoteHostPath.isAbsolute(current) {
             return current
+        }
+        if let configured = recents.defaultDirectory, RemoteHostPath.isAbsolute(configured) {
+            return configured
+        }
+        guard let connection = selectedHostConnection else { return nil }
+        return recents.directory(for: connection)
+    }
+
+    var initialExistingWorkspaceBrowseDirectory: String? {
+        if let current = Self.nonEmptyTrimmed(existingWorkspaceDirectory), RemoteHostPath.isAbsolute(current) {
+            return current
+        }
+        if workspacesHaveDirectories,
+           let workspaceDir = workspaces.first(where: { $0.id == selectedWorkspaceID })?.launchDirectory,
+           RemoteHostPath.isAbsolute(workspaceDir) {
+            return workspaceDir
+        }
+        if let configured = recents.defaultDirectory, RemoteHostPath.isAbsolute(configured) {
+            return configured
         }
         guard let connection = selectedHostConnection else { return nil }
         return recents.directory(for: connection)
@@ -419,9 +449,24 @@ final class StartAgentStore {
     /// Selecting a directory switches the draft destination without starting
     /// an Agent, and remembers the path for this Host. Dismissing the browser
     /// never changes the current selection.
-    func applyBrowsedDirectory(_ path: String) {
-        guard offersNewWorkspace, RemoteHostPath.isAbsolute(path) else { return }
+    func applyBrowsedDirectory(_ path: String, forExistingWorkspace: Bool = false) {
+        guard RemoteHostPath.isAbsolute(path) else { return }
+        if forExistingWorkspace {
+            guard origin == nil else { return }
+            existingWorkspaceDirectory = path
+            if !workspacesHaveDirectories {
+                newWorkspaceDirectory = path
+            }
+            if let connection = selectedHostConnection {
+                recents.rememberDirectory(path, for: connection)
+            }
+            return
+        }
+        guard offersNewWorkspace else { return }
         newWorkspaceDirectory = path
+        if !workspacesHaveDirectories {
+            existingWorkspaceDirectory = path
+        }
         if let connection = selectedHostConnection {
             recents.rememberDirectory(path, for: connection)
         }
@@ -430,7 +475,7 @@ final class StartAgentStore {
 
     /// Switches the draft destination to a New Workspace launch. Allowed
     /// without a browsed directory: a name-only workspace resolves to the
-    /// Host's home directory at submit.
+    /// Default Directory or Host's home directory at submit.
     func selectNewWorkspace() {
         guard offersNewWorkspace else { return }
         launchTarget = .newWorkspace
@@ -438,6 +483,9 @@ final class StartAgentStore {
 
     func selectExistingWorkspace(_ id: String) {
         guard origin == nil, workspaces.contains(where: { $0.id == id }) else { return }
+        if workspacesHaveDirectories, selectedWorkspaceID != id {
+            existingWorkspaceDirectory = ""
+        }
         selectedWorkspaceID = id
         launchTarget = .existingWorkspace
     }
@@ -587,6 +635,10 @@ final class StartAgentStore {
             ?? recents.preferredHostID(in: hosts)
             ?? (hostChoices.count == 1 ? hostChoices.first?.servers.first?.id : nil)
         pickedWorkspaceID = gitHubLaunch?.workspaceID
+        if origin == nil, selectedHost?.serverKind == .cmux, let configured = recents.defaultDirectory {
+            existingWorkspaceDirectory = configured
+            newWorkspaceDirectory = configured
+        }
         remembersHostPicks = true
     }
 
@@ -723,7 +775,9 @@ final class StartAgentStore {
     /// Whether New Workspace asks for a name. A herdr-core Host has none of its
     /// own, so only while its desktop app can apply one.
     var offersWorkspaceName: Bool {
-        offersWorkspaceAndTabNames || selectedHostID.map(offersDesktopAppNames) == true
+        offersWorkspaceAndTabNames
+            || selectedHost.map { capabilities($0).namesNewWorkspaces } == true
+            || selectedHostID.map(offersDesktopAppNames) == true
     }
 
     /// A herdr-core Host, and a tmux Host, find Agents through the user's
@@ -739,7 +793,22 @@ final class StartAgentStore {
     /// Whether the form offers Existing vs New Workspace. Origin launches
     /// inherit the origin agent's Workspace and directory, so the choice
     /// would contradict that inheritance.
-    var offersNewWorkspace: Bool { origin == nil && selectedHost?.serverKind != .cmux }
+    var offersNewWorkspace: Bool { origin == nil }
+
+    var directoryErrorMessage: String? {
+        guard origin == nil else { return nil }
+        let raw: String? = switch launchTarget {
+        case .newWorkspace:
+            Self.nonEmptyTrimmed(newWorkspaceDirectory)
+        case .existingWorkspace:
+            startsInNewWorktree ? nil : Self.nonEmptyTrimmed(existingWorkspaceDirectory)
+        }
+        guard let raw else { return nil }
+        if RemoteHostPath.isAbsolute(raw) || raw == "~" || raw.hasPrefix("~/") {
+            return nil
+        }
+        return String(localized: "Enter an absolute directory path (e.g. /path/to/repo or ~/repo).")
+    }
 
     /// The workspaces the selected Host knows; empty when no Host is picked.
     var workspaces: [ConsoleWorkspace] {
@@ -832,6 +901,7 @@ final class StartAgentStore {
     /// Whether the form is complete enough to dispatch.
     var canSubmit: Bool {
         discoveryHostID != nil && hasLaunchTarget
+            && directoryErrorMessage == nil
             && nameErrorMessage == nil
             && hasCompleteAgentChoice
             && worktreeBranchErrorMessage == nil
@@ -925,41 +995,73 @@ final class StartAgentStore {
             !isStarting,
             let hostID = discoveryHostID,
             let launch = pendingLaunch,
+            directoryErrorMessage == nil,
             worktreeBranchErrorMessage == nil,
             nameErrorMessage == nil
         else { return }
         let preset = selectedPreset
         isStarting = true
         defer { isStarting = false }
-        // A name-only New Workspace launch has no browsed directory: fall
-        // back to the Host's home directory, resolved at submit so an
-        // unreachable Host is reported here instead of blocking the form.
-        // isStarting flips before the first await so a double-tap cannot
-        // dispatch twice while the probe is in flight.
-        if origin == nil, launchTarget == .newWorkspace,
-            Self.nonEmptyTrimmed(newWorkspaceDirectory) == nil
-        {
-            state = .starting
-            do {
-                let home = try await remoteHome(hostID)
-                // The form stays editable while the probe is in flight;
-                // discard the answer if it no longer applies.
-                guard selectedHostID == hostID,
-                    launchTarget == .newWorkspace,
-                    Self.nonEmptyTrimmed(newWorkspaceDirectory) == nil
-                else {
-                    state = .editing
+        // Resolve an empty or `~`-prefixed directory against Default Directory
+        // and the Host's home directory at submit so an unreachable Host reports
+        // here instead of blocking editing.
+        if origin == nil, launchTarget == .newWorkspace {
+            let typed = Self.nonEmptyTrimmed(newWorkspaceDirectory)
+            let candidate = typed ?? recents.defaultDirectory
+            if candidate == nil || candidate == "~" || candidate?.hasPrefix("~/") == true {
+                state = .starting
+                do {
+                    let home = try await remoteHome(hostID)
+                    guard selectedHostID == hostID,
+                        launchTarget == .newWorkspace,
+                        Self.nonEmptyTrimmed(newWorkspaceDirectory) == typed
+                    else {
+                        state = .editing
+                        return
+                    }
+                    guard RemoteHostPath.isAbsolute(home) else {
+                        state = .failed(
+                            String(localized: "The Host's home directory is not a usable path: \(home)"))
+                        return
+                    }
+                    newWorkspaceDirectory = Self.expandTilde(candidate, home: home)
+                } catch {
+                    state = .failed(Self.homeProbeMessage(for: error))
                     return
                 }
-                guard RemoteHostPath.isAbsolute(home) else {
-                    state = .failed(
-                        String(localized: "The Host's home directory is not a usable path: \(home)"))
-                    return
+            } else if let candidate, typed == nil {
+                newWorkspaceDirectory = candidate
+            }
+        }
+        var resolvedExistingDirectory: String?
+        if origin == nil, launchTarget == .existingWorkspace, !startsInNewWorktree {
+            let typed = Self.nonEmptyTrimmed(existingWorkspaceDirectory)
+            let candidate = typed ?? (workspacesHaveDirectories ? nil : recents.defaultDirectory)
+            if let candidate {
+                if candidate == "~" || candidate.hasPrefix("~/") {
+                    state = .starting
+                    do {
+                        let home = try await remoteHome(hostID)
+                        guard selectedHostID == hostID,
+                            launchTarget == .existingWorkspace,
+                            Self.nonEmptyTrimmed(existingWorkspaceDirectory) == typed
+                        else {
+                            state = .editing
+                            return
+                        }
+                        guard RemoteHostPath.isAbsolute(home) else {
+                            state = .failed(
+                                String(localized: "The Host's home directory is not a usable path: \(home)"))
+                            return
+                        }
+                        resolvedExistingDirectory = Self.expandTilde(candidate, home: home)
+                    } catch {
+                        state = .failed(Self.homeProbeMessage(for: error))
+                        return
+                    }
+                } else {
+                    resolvedExistingDirectory = candidate
                 }
-                newWorkspaceDirectory = home
-            } catch {
-                state = .failed(Self.homeProbeMessage(for: error))
-                return
             }
         }
         guard let formDestination = launchDestination else { return }
@@ -1045,6 +1147,7 @@ final class StartAgentStore {
         case .existingWorkspace, .newWorktree:
             workspaceID = target.workspaceID
         }
+        let launchCWD = origin?.cwd ?? resolvedExistingDirectory
         do {
             let agent: Agent
             switch launch {
@@ -1055,7 +1158,7 @@ final class StartAgentStore {
                         name: agentName,
                         arguments: launchArguments,
                         workspaceID: workspaceID,
-                        cwd: origin?.cwd,
+                        cwd: launchCWD,
                         tabLabel: offersWorkspaceAndTabNames ? Self.nonEmptyTrimmed(target.tabLabel) : nil,
                         environment: environment),
                     destination, hostID)
@@ -1067,11 +1170,21 @@ final class StartAgentStore {
                 agent = try await startTemplate(
                     TemplateLaunchRequest(
                         template: template.name, name: agentName, workspaceID: workspaceID,
-                        cwd: origin?.cwd, newWorkspace: newWorkspace, worktree: worktree),
+                        cwd: launchCWD, newWorkspace: newWorkspace, worktree: worktree),
                     hostID)
             }
             if origin == nil {
                 recents.rememberHost(hostID)
+                if let connection = selectedHostConnection {
+                    let chosenDir: String? = switch destination {
+                    case .newWorkspace(let spec): spec.directory
+                    case .existingWorkspace: resolvedExistingDirectory
+                    case .newWorktree(let spec): spec.sourceDirectory
+                    }
+                    if let chosenDir, RemoteHostPath.isAbsolute(chosenDir) {
+                        recents.rememberDirectory(chosenDir, for: connection)
+                    }
+                }
             }
             recents.rememberWorkspace(workspaceID ?? agent.workspaceID, for: hostID)
             if case .kind(let kind, _, _) = launch {
@@ -1109,6 +1222,15 @@ final class StartAgentStore {
         let destination: LaunchDestination
         let workspaceID: String?
         let tabLabel: String
+    }
+
+    private static func expandTilde(_ path: String?, home: String) -> String {
+        guard let path, !path.isEmpty, path != "~" else { return home }
+        if path.hasPrefix("~/") {
+            let trimmedHome = home.hasSuffix("/") ? String(home.dropLast()) : home
+            return trimmedHome + "/" + path.dropFirst(2)
+        }
+        return path
     }
 
     /// Assembles the Transport variant from the current form. Nil when the

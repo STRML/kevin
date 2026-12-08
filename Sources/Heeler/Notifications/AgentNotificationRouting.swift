@@ -88,3 +88,36 @@ enum AgentNotificationRouting {
         return target.agentID == presentedAgent
     }
 }
+
+/// Clears delivered iOS Notification Center items for an Agent once the user
+/// views it, answers its prompt, or clears/dismisses its notification in-app.
+enum AgentNotificationCleaner {
+    static func threadIdentifier(for agentID: ConsoleAgent.ID) -> String {
+        AgentNotificationRenderer.threadIdentifier(hostID: agentID.hostID, paneID: agentID.paneID)
+    }
+
+    static func matchingIdentifiers(
+        in delivered: [(identifier: String, threadIdentifier: String)],
+        for agentIDs: Set<ConsoleAgent.ID>
+    ) -> [String] {
+        guard !agentIDs.isEmpty else { return [] }
+        let threads = Set(agentIDs.map(threadIdentifier(for:)))
+        return delivered.compactMap { item in
+            guard !item.threadIdentifier.isEmpty, threads.contains(item.threadIdentifier) else { return nil }
+            return item.identifier
+        }
+    }
+
+    static func removeDelivered(for agentIDs: Set<ConsoleAgent.ID>) {
+        guard !agentIDs.isEmpty else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let pairs = delivered.map { (identifier: $0.request.identifier, threadIdentifier: $0.request.content.threadIdentifier) }
+            let matching = matchingIdentifiers(in: pairs, for: agentIDs)
+            if !matching.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: matching)
+            }
+        }
+    }
+}

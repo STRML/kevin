@@ -37,6 +37,9 @@ import Foundation
 enum AgyDialogParser {
     static func parse(_ screen: ANSIScreen) -> DialogParseResult {
         let agy = AgyScreen(screen)
+        if let subagent = subagentApproval(screen, agy: agy) {
+            return .dialog(subagent)
+        }
         guard agy.composer == nil, agy.showsDialog else { return .none }
         let rows = screen.rows
         guard let frame = AgyDialogFrame(rows, columns: screen.columns) else {
@@ -448,6 +451,160 @@ enum AgyDialogParser {
     }
 
     private static let trustQuestion = "Do you trust the contents of this project?"
+
+    // MARK: Subagent approval
+
+    /// Inline subagent approval card drawn above the live `>` composer:
+    /// ```
+    /// │ self needs approval for Bash
+    /// │ ────────────────────────────────────────────
+    /// │
+    /// │ ● Bash(command...)
+    /// │
+    /// │ ctrl+k approve · alt+j manage
+    /// ```
+    private static func subagentApproval(_ screen: ANSIScreen, agy: AgyScreen) -> BlockedDialog? {
+        let rows = screen.rows
+        let searchEnd = agy.composer?.topRule ?? rows.count
+        guard searchEnd > 0 else { return nil }
+
+        guard let approveRow = (0..<searchEnd).last(where: { index in
+            guard let stripped = strippedBorderText(rows[index]) else { return false }
+            let lowered = stripped.lowercased()
+            return lowered.contains("ctrl+k") && lowered.contains("approve")
+        }) else { return nil }
+
+        var cardEnd = approveRow
+        var hintParts = [strippedBorderText(rows[approveRow]) ?? ""]
+        if approveRow + 1 < searchEnd,
+           let nextStripped = strippedBorderText(rows[approveRow + 1]),
+           nextStripped.lowercased().contains("alt+j") && nextStripped.lowercased().contains("manage")
+        {
+            cardEnd = approveRow + 1
+            hintParts.append(nextStripped)
+        }
+
+        // Only match an active card sitting directly above the composer (or screen bottom),
+        // never a stale approval block scrolled up into transcript history.
+        let trailingEnd: Int
+        if agy.composer != nil {
+            trailingEnd = searchEnd
+        } else if let composerTop = (cardEnd + 1..<searchEnd).first(where: { index in
+            isSubagentCardRule(rows[index].trimmedText)
+                && ((index + 1)..<min(searchEnd, index + 4)).contains(where: { rows[$0].trimmedText.hasPrefix(">") })
+        }) {
+            trailingEnd = composerTop
+        } else {
+            trailingEnd = searchEnd
+        }
+        for index in (cardEnd + 1)..<trailingEnd {
+            if !rows[index].isBlank { return nil }
+        }
+
+        var cardTop = approveRow
+        while cardTop > 0, strippedBorderText(rows[cardTop - 1]) != nil {
+            cardTop -= 1
+        }
+        guard cardTop < approveRow else { return nil }
+
+        let strippedRows = (cardTop..<approveRow).map { strippedBorderText(rows[$0]) ?? "" }
+        let headerEnd = strippedRows.firstIndex(where: { $0.isEmpty || isSubagentCardRule($0) }) ?? strippedRows.count
+        guard headerEnd > 0 else { return nil }
+        let headerText = strippedRows[..<headerEnd].joined(separator: " ")
+        guard let marker = headerText.range(of: " needs approval for ", options: .caseInsensitive) else {
+            return nil
+        }
+        let agentName = headerText[..<marker.lowerBound].trimmingCharacters(in: .whitespaces)
+        let toolName = headerText[marker.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard !agentName.isEmpty, !toolName.isEmpty else { return nil }
+        let title = "\(agentName) needs approval for \(toolName)"
+
+        var bodyStart = headerEnd
+        while bodyStart < strippedRows.count,
+              strippedRows[bodyStart].isEmpty || isSubagentCardRule(strippedRows[bodyStart])
+        {
+            bodyStart += 1
+        }
+        let bodyBlocks = strippedRows[bodyStart...]
+            .split(whereSeparator: { $0.isEmpty || isSubagentCardRule($0) })
+            .map { block in
+                block.map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+            }
+            .filter { !$0.isEmpty }
+        let body = bodyBlocks.isEmpty ? [title] : bodyBlocks
+
+        var subject = DialogSubject()
+        subject.toolName = toolName
+        let rawDetail = bodyBlocks.joined(separator: "\n")
+        let detail = rawDetail.hasPrefix("● ")
+            ? String(rawDetail.dropFirst(2))
+            : rawDetail.hasPrefix("• ")
+                ? String(rawDetail.dropFirst(2))
+                : rawDetail
+        let loweredTool = toolName.lowercased()
+        if loweredTool == "bash" || loweredTool == "run_command" {
+            subject.command = Self.unwrapToolCall(detail, toolName: toolName)
+        } else if !detail.isEmpty {
+            subject.command = nil
+        }
+
+        let combinedHint = hintParts.joined(separator: " ").lowercased()
+        var options = [
+            DialogOption(
+                ordinal: 1, number: nil, label: String(localized: "Approve"),
+                shortcut: "ctrl+k", role: .approve, isFocused: true)
+        ]
+        if combinedHint.contains("alt+j") && combinedHint.contains("manage") {
+            options.append(
+                DialogOption(
+                    ordinal: 2, number: nil, label: String(localized: "Manage"),
+                    shortcut: "alt+j", role: .answer, isFocused: false))
+        }
+
+        return BlockedDialog(
+            kind: .agySubagentApproval,
+            title: title,
+            sourceSuffix: nil,
+            positionLabel: nil,
+            body: body,
+            progress: nil,
+            options: options,
+            rows: cardTop..<(cardEnd + 1),
+            fingerprint: DialogFingerprint(
+                program: .agy,
+                kind: .agySubagentApproval,
+                title: title,
+                sourceSuffix: nil,
+                body: body,
+                progress: nil,
+                options: options),
+            focus: DialogFocusState(focusedOrdinal: 1),
+            subject: subject,
+            terminalChoices: [])
+    }
+
+    private static func strippedBorderText(_ row: ScreenRow) -> String? {
+        let trimmed = row.trimmedText
+        guard let first = trimmed.first, first == "│" || first == "┃" else { return nil }
+        return trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func isSubagentCardRule(_ text: String) -> Bool {
+        guard text.count >= 4 else { return false }
+        return text.allSatisfy { $0 == "─" || $0 == "━" || $0 == "-" }
+    }
+
+    private static func unwrapToolCall(_ text: String, toolName: String) -> String {
+        let prefix = "\(toolName)("
+        if text.lowercased().hasPrefix(prefix.lowercased()), text.hasSuffix(")") {
+            let inner = text.dropFirst(prefix.count).dropLast()
+            let trimmed = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return text
+    }
 
     // MARK: Building
 

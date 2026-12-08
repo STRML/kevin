@@ -23,6 +23,7 @@ struct RecentLaunchStore {
         var path: String
     }
 
+    static let defaultDirectoryKey = "agent-default-directory"
     private static let hostIDsKey = "recent-host-ids"
     private static let workspaceKey = "recent-workspace-by-host"
     private static let directoryKey = "recent-directory-by-host"
@@ -70,6 +71,22 @@ struct RecentLaunchStore {
         var updated = workspacesByHost
         updated[hostID.uuidString] = workspaceID
         defaults.set(updated, forKey: Self.workspaceKey)
+    }
+
+    /// User-configured default starting directory from Settings › Agents & Accounts.
+    var defaultDirectory: String? {
+        guard let raw = defaults.string(forKey: Self.defaultDirectoryKey) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func setDefaultDirectory(_ path: String?) {
+        let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: Self.defaultDirectoryKey)
+        } else {
+            defaults.set(trimmed, forKey: Self.defaultDirectoryKey)
+        }
     }
 
     func directory(for connection: HostMachine.Connection) -> String? {

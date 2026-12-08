@@ -148,7 +148,7 @@ final class NewTerminalStore {
         offersWorkspaceAndTabNames || selectedHostID.map(offersDesktopAppNames) == true
     }
 
-    var offersNewWorkspace: Bool { hosts.first(where: { $0.id == selectedHostID })?.serverKind != .cmux }
+    var offersNewWorkspace: Bool { true }
 
     var canSubmit: Bool {
         guard selectedHostID != nil, state != .creating else { return false }

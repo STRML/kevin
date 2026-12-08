@@ -3103,6 +3103,7 @@ final class ConsoleStore {
         if let shown {
             unread.opened(shown)
             prioritizeColdOpen(for: shown)
+            AgentNotificationCleaner.removeDelivered(for: [shown])
         }
         for hostID in Set([previous?.hostID, shown?.hostID].compactMap(\.self)) {
             projections[hostID]?.setShownAgents(shownAgents(on: hostID))
@@ -4769,7 +4770,13 @@ final class ConsoleStore {
                 #endif
             }
             if switcherChanged { switcherAgents = line }
-            if attentionAgentIDs != attention { attentionAgentIDs = attention }
+            if attentionAgentIDs != attention {
+                let cleared = attentionAgentIDs.subtracting(attention)
+                attentionAgentIDs = attention
+                if !cleared.isEmpty {
+                    AgentNotificationCleaner.removeDelivered(for: cleared)
+                }
+            }
         }
     }
 

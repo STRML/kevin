@@ -412,7 +412,11 @@ final class HeelerAppModel {
         guard console.isHostReadyForInput(target.hostID), consoleHasAgent(target.agentID) else {
             return false
         }
-        return await console.performNotificationPermissionAction(action, target: target)
+        let answered = await console.performNotificationPermissionAction(action, target: target)
+        if answered {
+            AgentNotificationCleaner.removeDelivered(for: [target.agentID])
+        }
+        return answered
     }
 
     private func consoleHasAgent(_ id: ConsoleAgent.ID) -> Bool {

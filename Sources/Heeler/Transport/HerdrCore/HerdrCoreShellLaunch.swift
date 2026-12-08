@@ -88,7 +88,7 @@ enum HerdrCoreShellLaunch {
             "exit 0",
         ]
         let executable = shell.map(quoted) ?? #""${SHELL:-/bin/sh}""#
-        return Data("\(executable) -ic \(quoted(lines.joined(separator: "\n")))".utf8)
+        return Data("\(executable) -lic \(quoted(lines.joined(separator: "\n")))".utf8)
     }
 
     /// A script for `/bin/sh` that asks the program an Agent runs for its version,

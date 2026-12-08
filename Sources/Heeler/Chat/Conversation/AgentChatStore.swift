@@ -932,6 +932,7 @@ final class AgentChatStore {
     /// its own token, so one window leaving does not stop another's.
     func show(_ viewer: UUID = AgentChatStore.soleViewer) {
         guard !viewers.contains(viewer) else { return }
+        let wasHidden = viewers.isEmpty || isWatchingWhileHidden
         if viewers.isEmpty {
             consecutiveAgentRefreshLinkFailures = 0
             // Background prefetches back off looking for a missing
@@ -966,6 +967,8 @@ final class AgentChatStore {
         refreshCodexModelCatalogIfNeeded()
         if isWatchingWhileHidden {
             isWatchingWhileHidden = false
+        }
+        if wasHidden, loop != nil {
             wake()
         }
         startLoop()
