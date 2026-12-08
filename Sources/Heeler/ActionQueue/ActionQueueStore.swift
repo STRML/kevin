@@ -14,6 +14,8 @@ struct ActionQueueIO: Sendable {
     var isHostReadyForInput: @MainActor @Sendable (Host.ID) -> Bool
     var canWriteInline: @MainActor @Sendable (ConsoleAgent) -> Bool
     var playSuccessHaptic: @MainActor @Sendable () -> Void
+    var agyProjectContext: @MainActor @Sendable (ConsoleAgent) -> AgyProjectConfigStore.ProjectContext? = { _ in nil }
+    var saveAgyProjectPermissionRules: (@Sendable ([String], AgyProjectConfigStore.ProjectContext, ConsoleAgent) async throws -> AgyProjectConfigStore.Target)? = nil
 
     static let unavailable = ActionQueueIO(
         readScreen: { _ in throw TransportError.hostFeatureUnavailable(feature: String(localized: "Action Queue")) },
@@ -370,7 +372,9 @@ final class ActionQueueStore {
                 screen: screen,
                 program: program,
                 canWriteInline: canWrite,
-                readAt: now())
+                readAt: now(),
+                agyProjectContext: io.saveAgyProjectPermissionRules != nil ? io.agyProjectContext(agent) : nil,
+                request: io.existingBlockedCard(agentID)?.request)
             lastReadMonotonic[agentID] = io.isHostReadyForInput(agent.hostID) ? clock.now() : nil
         } catch {
             guard !Task.isCancelled else { return }
@@ -447,29 +451,53 @@ final class ActionQueueStore {
                 screen: freshScreen,
                 program: program,
                 canWriteInline: io.canWriteInline(agent),
-                readAt: now())
+                readAt: now(),
+                agyProjectContext: io.saveAgyProjectPermissionRules != nil ? io.agyProjectContext(agent) : nil,
+                request: io.existingBlockedCard(agentID)?.request)
             lastReadMonotonic[agentID] = clock.now()
             executions[agentID] = .failed(BlockedCardStore.changedMessage)
             return false
         }
 
-        // Step 2: Plan verified keystrokes via DialogActionPlanner.
+        // Step 2: Plan verified keystrokes via DialogActionPlanner (and persist project rule first if requested).
         let plan: DialogActionPlan
         let answerKind: BlockedAnswerKind
+        var savedProjectTarget: AgyProjectConfigStore.Target?
         do {
             switch freshResult {
             case .dialog(let freshDialog):
-                guard let ordinal = choice.ordinal,
-                    let liveOption = freshDialog.option(ordinal),
-                    liveOption.role == choice.role,
-                    DialogRowScanner.comparable(liveOption.label) == DialogRowScanner.comparable(choice.label)
-                else {
-                    executions[agentID] = .failed(BlockedCardStore.changedMessage)
-                    return false
+                if let projectRules = choice.projectAllowRules, !projectRules.isEmpty {
+                    guard program == .agy,
+                        let save = io.saveAgyProjectPermissionRules,
+                        let context = io.agyProjectContext(agent),
+                        let approveOrdinal = BlockedCardStore.agyProjectApprovalOrdinal(
+                            in: freshDialog, for: projectRules)
+                    else {
+                        executions[agentID] = .failed(BlockedCardStore.changedMessage)
+                        return false
+                    }
+                    let action = DialogAction.choose(ordinal: approveOrdinal)
+                    plan = try DialogActionPlanner.plan(action, for: freshDialog)
+                    answerKind = BlockedCardStore.answerKind(action, on: freshDialog, plan: plan)
+                    do {
+                        savedProjectTarget = try await save(projectRules, context, agent)
+                    } catch {
+                        executions[agentID] = .failed(error.localizedDescription)
+                        return false
+                    }
+                } else {
+                    guard let ordinal = choice.ordinal,
+                        let liveOption = freshDialog.option(ordinal),
+                        liveOption.role == choice.role,
+                        DialogRowScanner.comparable(liveOption.label) == DialogRowScanner.comparable(choice.label)
+                    else {
+                        executions[agentID] = .failed(BlockedCardStore.changedMessage)
+                        return false
+                    }
+                    let action = DialogAction.choose(ordinal: ordinal)
+                    plan = try DialogActionPlanner.plan(action, for: freshDialog)
+                    answerKind = BlockedCardStore.answerKind(action, on: freshDialog, plan: plan)
                 }
-                let action = DialogAction.choose(ordinal: ordinal)
-                plan = try DialogActionPlanner.plan(action, for: freshDialog)
-                answerKind = BlockedCardStore.answerKind(action, on: freshDialog, plan: plan)
             case .unrecognized(let freshExcerpt):
                 guard let number = choice.number,
                     freshExcerpt.numbered[number] != nil
@@ -490,7 +518,13 @@ final class ActionQueueStore {
 
         // Step 3: Execute steps with expectation verification.
         let sent = await executePlan(plan, fingerprint: freshFingerprint, program: program, agent: agent)
-        guard sent else { return false }
+        guard sent else {
+            if let savedProjectTarget, case .failed(let message) = executions[agentID] {
+                executions[agentID] = .failed(
+                    String(localized: "Saved to \(savedProjectTarget.projectID).json. \(message)"))
+            }
+            return false
+        }
 
         await io.recordAnswer(answerKind, agent)
         io.playSuccessHaptic()
@@ -577,7 +611,9 @@ final class ActionQueueStore {
             prompts[agent.id] = ActionQueuePromptExtractor.snapshot(
                 from: card.dialog,
                 canWriteInline: canWrite,
-                readAt: date)
+                readAt: date,
+                agyProjectContext: io.saveAgyProjectPermissionRules != nil ? io.agyProjectContext(agent) : nil,
+                request: card.request)
             lastReadMonotonic[agent.id] = clock.now()
             return true
         }

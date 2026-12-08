@@ -13,6 +13,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Added native detection and Approve (`ctrl+k`) / Manage (`alt+j`) action buttons for Antigravity CLI inline subagent approval cards (`<agent> needs approval for <tool>` rendered above the live composer) in Chat, Action Queue, and the cmux Host Helper.
 - Replaced the unstyled bottom-bar native switcher menu with a rich **Session** sheet (`AgentSessionSwitcherSheet`) showing the active session card, inline Model & Effort chip selectors, and styled Open Agents rows with live status avatars, workspace/repo metadata, and status badges.
 - Added the current git repository name and working folder (`AgentStatusLocationView`, with a silent tap menu to inspect the full path, **Open Files**, or **Copy Path**) to both the keyboard-closed bottom status bar (`AgentBottomClosedFooter`) and the keyboard-open / Direct Input status bar (`AgentDetailStatusChrome`).
+- Added an **Always allow for `<project>`** option (with smart command/MCP/file rule inference and an inline rule editor) on Antigravity CLI permission prompts in Chat (`BlockedCardView`) and Action Queue, saving project-scoped `permissionGrants` into `~/.gemini/config/projects/<id>.json` for `agy` and `agy-sigint`.
 
 ### Fixed
 

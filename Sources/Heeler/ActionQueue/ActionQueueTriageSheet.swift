@@ -350,7 +350,11 @@ struct ActionQueueTriageSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(choiceForeground(choice))
                     Spacer(minLength: 4)
-                    if choice.isPersistentOrModeSwitch {
+                    if choice.projectAllowRules != nil {
+                        Text("Project")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    } else if choice.isPersistentOrModeSwitch {
                         Text("Persists")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -358,7 +362,7 @@ struct ActionQueueTriageSheet: View {
                 }
                 if let detail = choice.detail, !detail.isEmpty {
                     Text(verbatim: detail)
-                        .font(.caption)
+                        .font(choice.projectAllowRules != nil ? .caption.monospaced() : .caption)
                         .foregroundStyle(choice.isPrimary ? .white.opacity(0.85) : .secondary)
                         .lineLimit(2)
                 }

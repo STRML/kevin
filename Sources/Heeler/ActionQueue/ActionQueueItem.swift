@@ -81,6 +81,9 @@ struct ActionQueueChoice: Identifiable, Hashable, Sendable {
     let ordinal: Int?
     /// Explicit numbered choice key, when parsed from a numbered or generic prompt.
     let number: Int?
+    /// When non-nil, choosing this option first persists these Antigravity CLI rules into
+    /// `~/.gemini/config/projects/<id>.json` before sending the terminal approval key.
+    var projectAllowRules: [String]? = nil
 
     var isPrimary: Bool {
         switch role {
@@ -318,7 +321,9 @@ enum ActionQueuePromptExtractor {
         screen: ANSIScreen,
         program: ChatProgram,
         canWriteInline: Bool,
-        readAt: Date
+        readAt: Date,
+        agyProjectContext: AgyProjectConfigStore.ProjectContext? = nil,
+        request: ChatPendingRequest? = nil
     ) -> ActionQueuePromptSnapshot {
         if screen.cmuxDialogRead?.showsLiveRows == false {
             return ActionQueuePromptSnapshot(
@@ -328,7 +333,12 @@ enum ActionQueuePromptExtractor {
         }
         switch result {
         case .dialog(let dialog):
-            return snapshot(from: dialog, canWriteInline: canWriteInline, readAt: readAt)
+            return snapshot(
+                from: dialog,
+                canWriteInline: canWriteInline,
+                readAt: readAt,
+                agyProjectContext: agyProjectContext,
+                request: request)
         case .unrecognized(let excerpt):
             let lines = excerpt.displayLines ?? excerpt.rows.map(\.trimmedText)
             let excerptText = lines
@@ -377,7 +387,9 @@ enum ActionQueuePromptExtractor {
     static func snapshot(
         from dialog: BlockedDialog,
         canWriteInline: Bool,
-        readAt: Date
+        readAt: Date,
+        agyProjectContext: AgyProjectConfigStore.ProjectContext? = nil,
+        request: ChatPendingRequest? = nil
     ) -> ActionQueuePromptSnapshot {
         let content = extractContent(from: dialog)
         var requiresTerminalReason: String? = nil
@@ -409,6 +421,35 @@ enum ActionQueuePromptExtractor {
                     role: option.role,
                     ordinal: option.ordinal,
                     number: option.number))
+            }
+            if dialog.program == .agy,
+                let projectContext = agyProjectContext,
+                let inference = AgyProjectPermissionRule.infer(
+                    for: dialog,
+                    request: request,
+                    agentDirectory: projectContext.directory,
+                    projectRoot: projectContext.canonicalProjectRoot),
+                let approveOrdinal = BlockedCardStore.agyProjectApprovalOrdinal(
+                    in: dialog, for: inference.primary.rules),
+                (try? DialogActionPlanner.plan(.choose(ordinal: approveOrdinal), for: dialog)) != nil
+            {
+                let projectLabel = projectContext.displayName.map {
+                    String(localized: "Always allow for \($0)")
+                } ?? String(localized: "Always allow for project")
+                let projectChoice = ActionQueueChoice(
+                    id: "agy-project-allow",
+                    label: projectLabel,
+                    detail: inference.primary.rules.joined(separator: " · "),
+                    role: .approvePersistent,
+                    ordinal: approveOrdinal,
+                    number: nil,
+                    projectAllowRules: inference.primary.rules)
+                // Insert right after the primary approve/decline choices so it is easy to reach.
+                if let insertAt = choices.firstIndex(where: { $0.isPersistentOrModeSwitch }) {
+                    choices.insert(projectChoice, at: insertAt)
+                } else {
+                    choices.append(projectChoice)
+                }
             }
             if choices.isEmpty {
                 requiresTerminalReason = String(localized: "This prompt requires typed input. Open Chat or Terminal.")

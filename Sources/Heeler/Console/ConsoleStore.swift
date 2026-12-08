@@ -632,8 +632,47 @@ final class ConsoleStore {
             },
             playSuccessHaptic: {
                 ActionQueueStore.triggerSuccessHaptic()
+            },
+            agyProjectContext: { [weak self] agent in
+                self?.agyProjectContext(for: agent)
+            },
+            saveAgyProjectPermissionRules: { [weak self] rules, context, agent in
+                guard let self else { throw TransportError.cancelled }
+                return try await self.saveAgyProjectPermissionRules(rules, context: context, on: agent.hostID)
             }
         )
+    }
+
+    private func agyProjectContext(for agent: ConsoleAgent) -> AgyProjectConfigStore.ProjectContext? {
+        guard agent.agent.kind == ChatProgram.agy.rawValue else { return nil }
+        guard hostPlatforms[agent.hostID] != .nativeWindows else { return nil }
+        let capabilities = capabilities(for: agent.hostID)
+        guard !capabilities.readOnlyChatPrograms.contains(.agy), !capabilities.requiresBoundAntigravity else {
+            return nil
+        }
+        guard let directory = agent.directory, !directory.isEmpty, directory.hasPrefix("/") else { return nil }
+        return AgyProjectConfigStore.ProjectContext(
+            directory: directory,
+            repoRoot: agent.repositoryCheckout?.repoRoot,
+            checkoutPath: agent.repositoryCheckout?.checkoutPath,
+            repoName: agent.repositoryCheckout?.repoName)
+    }
+
+    private func agyProjectContext(hostID: Host.ID, paneID: String) -> AgyProjectConfigStore.ProjectContext? {
+        guard let agent = projections[hostID]?.agentsByPane[paneID] else { return nil }
+        return agyProjectContext(for: agent)
+    }
+
+    private func saveAgyProjectPermissionRules(
+        _ rules: [String],
+        context: AgyProjectConfigStore.ProjectContext,
+        on hostID: Host.ID
+    ) async throws -> AgyProjectConfigStore.Target {
+        let services = try await harnessEditServices(on: hostID)
+        return try await AgyProjectConfigStore.addAllowRules(
+            rules,
+            context: context,
+            over: HostServicesAgyProjectFileAccess(services: services))
     }
 
     private func syncActionQueue(displayedLive: [ConsoleAgent]) {
@@ -1919,6 +1958,15 @@ final class ConsoleStore {
             source.sessionEvidence = { try await amp.evidence() }
         }
         if program == .agy {
+            if !capabilities.requiresBoundAntigravity, !capabilities.readOnlyChatPrograms.contains(.agy) {
+                source.screen.agyProjectAllowContext = { [weak self] in
+                    self?.agyProjectContext(hostID: hostID, paneID: paneID)
+                }
+                source.screen.saveAgyProjectPermissionRules = { [weak self] rules, context in
+                    guard let self else { throw TransportError.cancelled }
+                    return try await self.saveAgyProjectPermissionRules(rules, context: context, on: hostID)
+                }
+            }
             source.onAgyConversationBound = { [weak self] root, rootID in
                 guard let self, let projection = self.projections[hostID],
                     let current = projection.agentsByPane[paneID] ?? projection.departedAgentsByPane[paneID]

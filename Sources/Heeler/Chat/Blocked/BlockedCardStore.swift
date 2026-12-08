@@ -58,6 +58,10 @@ struct BlockedScreenIO: Sendable {
     var prepareAnswerRetry: (@MainActor @Sendable () async throws -> Void)? = nil
     /// Called once a final answer's keys have left Heeler (ADR 0046).
     var recordAnswer: (@Sendable (BlockedAnswerKind) async -> Void)? = nil
+    /// Live project directory/repo context for saving Antigravity CLI project-scoped permissions.
+    var agyProjectAllowContext: (@MainActor @Sendable () -> AgyProjectConfigStore.ProjectContext?)? = nil
+    /// Persists one or more `agy` permission rules into `~/.gemini/config/projects/<id>.json` on the Host.
+    var saveAgyProjectPermissionRules: (@Sendable ([String], AgyProjectConfigStore.ProjectContext) async throws -> AgyProjectConfigStore.Target)? = nil
 
     func type(_ typing: Typing, whileShowing check: @escaping @Sendable (ANSIScreen) async -> Bool) async throws {
         if let typeWhileShowing {
@@ -322,6 +326,16 @@ final class BlockedCardStore {
     /// Whether Stop acts: also after an answer that showed no effect, as a
     /// way out of a dialog that keeps the card waiting.
     var canStop: Bool { delivery == nil && (readRexRequests == nil ? progress != .acting : progress == .ready) }
+
+    /// Current project context for saving Antigravity CLI project-scoped rules.
+    var agyProjectContext: AgyProjectConfigStore.ProjectContext? {
+        guard program == .agy, io.saveAgyProjectPermissionRules != nil else { return nil }
+        return io.agyProjectAllowContext?()
+    }
+
+    var canAllowForAgyProject: Bool {
+        agyProjectContext != nil
+    }
 
     /// Whether the card takes the Composer's place: while it shows, and
     /// while herdr reports Blocked before a read has decided it, when the
@@ -1157,6 +1171,70 @@ final class BlockedCardStore {
                 droidRevision = DroidRevision(session: session)
             }
         }
+    }
+
+    /// Saves `rules` into `~/.gemini/config/projects/<id>.json` on the Host, then approves the
+    /// live Antigravity CLI permission dialog (using in-conversation approval when its prefix is
+    /// no broader than `rules`, otherwise single-use approval). Never writes to disk if the live
+    /// screen changed, and never sends approval keys if saving failed.
+    func allowForAgyProject(rules: [String], shownCard: BlockedCard? = nil) async {
+        guard program == .agy, delivery == nil, progress == .ready, case .card(let shown) = content else { return }
+        if let shownCard, shownCard != shown {
+            notice = Self.changedMessage
+            return
+        }
+        guard let save = io.saveAgyProjectPermissionRules, let context = io.agyProjectAllowContext?() else {
+            notice = String(localized: "Project permission config is unavailable on this Host.")
+            return
+        }
+        let cleanRules = rules
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.contains("…") }
+        guard !cleanRules.isEmpty else {
+            notice = AgyProjectConfigError.noValidRules.localizedDescription
+            return
+        }
+
+        progress = .acting
+        notice = nil
+
+        // Step 1: Verify the live screen still shows the exact same permission dialog before mutating Host config.
+        guard let fresh = await observeBeforeActing() else {
+            finish(notice: Self.unreadMessage)
+            return
+        }
+        present(fresh)
+        guard fresh.result.fingerprint == shown.dialog.fingerprint,
+            let freshDialog = fresh.result.dialog,
+            let approveOrdinal = Self.agyProjectApprovalOrdinal(in: freshDialog, for: cleanRules)
+        else {
+            finish(notice: Self.changedMessage)
+            return
+        }
+
+        // Step 2: Persist the project rule(s) to `~/.gemini/config/projects/<id>.json`.
+        let savedTarget: AgyProjectConfigStore.Target
+        do {
+            savedTarget = try await save(cleanRules, context)
+        } catch {
+            finish(notice: error.localizedDescription)
+            return
+        }
+
+        // Step 3: Approve the currently waiting dialog in the terminal.
+        progress = .ready
+        let currentCard: BlockedCard? = if case .card(let current) = content { current } else { nil }
+        await perform(.choose(ordinal: approveOrdinal), shownCard: currentCard)
+        if let existingNotice = notice, !existingNotice.isEmpty {
+            notice = String(localized: "Saved to \(savedTarget.projectID).json. \(existingNotice)")
+        }
+    }
+
+    nonisolated static func agyProjectApprovalOrdinal(in dialog: BlockedDialog, for rules: [String]) -> Int? {
+        if let safeInConv = AgyProjectPermissionRule.safeInConversationOptionOrdinal(in: dialog, for: rules) {
+            return safeInConv
+        }
+        return dialog.options.first(where: { $0.role == .approve })?.ordinal
     }
 
     private func checkDroidApprovalDetails(_ card: BlockedCard, command: String) async -> Bool {

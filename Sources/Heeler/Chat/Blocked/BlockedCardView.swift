@@ -103,6 +103,8 @@ private struct BlockedDialogCard: View {
     let maxHeight: CGFloat
     @State private var text = ""
     @State private var isAddingNote = false
+    @State private var isEditingProjectRule = false
+    @State private var projectRuleText = ""
     /// Whether the answers past the decision show (`moreAnswers`).
     @State private var showsMoreAnswers = false
     @State private var selection: Set<Int>
@@ -111,6 +113,7 @@ private struct BlockedDialogCard: View {
     @State private var previewChoice: Int?
     @State private var pinnedChoicesHeight: CGFloat = 0
     @FocusState private var isTextFocused: Bool
+    @FocusState private var isProjectRuleFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(card: BlockedCard, store: BlockedCardStore, maxHeight: CGFloat) {
@@ -152,9 +155,9 @@ private struct BlockedDialogCard: View {
                         .foregroundStyle(.secondary)
                     }
                     content
-                    // A note takes the answers' place: its buttons send
-                    // the same answers with it.
-                    if !isAddingNote {
+                    // A note or project-rule editor takes the answers' place:
+                    // its buttons send the same answers with it.
+                    if !isAddingNote && !isEditingProjectRule {
                         choices
                     }
                 }
@@ -595,6 +598,11 @@ private struct BlockedDialogCard: View {
             VStack(spacing: 10) {
                 if let lead {
                     decision(going: [lead], leaving: decline.map { [$0] } ?? [])
+                    if let projectPermission = agyProjectPermission {
+                        agyProjectAllowRow(
+                            context: projectPermission.context,
+                            inference: projectPermission.inference)
+                    }
                     moreAnswers(rest)
                 } else {
                     optionRows(rest, row: answerRow)
@@ -897,6 +905,17 @@ private struct BlockedDialogCard: View {
 
     @ViewBuilder
     private var textEntry: some View {
+        if isEditingProjectRule, let projectPermission = agyProjectPermission {
+            agyProjectRuleEditor(
+                context: projectPermission.context,
+                inference: projectPermission.inference)
+        } else {
+            standardTextEntry
+        }
+    }
+
+    @ViewBuilder
+    private var standardTextEntry: some View {
         switch dialog.kind {
         case .claudeBash, .claudeFileEdit, .claudeFileCreate, .claudeFileRead:
             noteEntry
@@ -1189,8 +1208,175 @@ private struct BlockedDialogCard: View {
         }
     }
 
+    private var agyProjectPermission: (
+        context: AgyProjectConfigStore.ProjectContext,
+        inference: AgyProjectPermissionRule.Inference
+    )? {
+        guard dialog.program == .agy,
+            let context = store.agyProjectContext,
+            let inference = AgyProjectPermissionRule.infer(
+                for: dialog,
+                request: card.request,
+                agentDirectory: context.directory,
+                projectRoot: context.canonicalProjectRoot),
+            BlockedCardStore.agyProjectApprovalOrdinal(in: dialog, for: inference.primary.rules) != nil
+        else { return nil }
+        return (context, inference)
+    }
+
+    private var agyDefaultRuleWrapper: String {
+        switch dialog.kind {
+        case .agyFileEdit, .agyFileCreate: "write_file"
+        case .agyCommand where dialog.subject.toolName == "call_mcp_tool": "mcp"
+        default: "command"
+        }
+    }
+
+    private func projectAllowTitle(for context: AgyProjectConfigStore.ProjectContext) -> String {
+        if let name = context.displayName, !name.isEmpty {
+            return String(localized: "Always allow for \(name)")
+        }
+        return String(localized: "Always allow for this project")
+    }
+
+    private func projectAllowFootnote(for context: AgyProjectConfigStore.ProjectContext) -> String {
+        let slug = AgyProjectConfigStore.sanitizeProjectSlug(context.displayName ?? "project")
+        return String(localized: "Saves to ~/.gemini/config/projects/\(slug).json")
+    }
+
+    private func agyProjectAllowRow(
+        context: AgyProjectConfigStore.ProjectContext,
+        inference: AgyProjectPermissionRule.Inference
+    ) -> some View {
+        BlockedOptionGroup {
+            HStack(spacing: 0) {
+                Button {
+                    performProjectAllow(rules: inference.primary.rules)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: projectAllowTitle(for: context))
+                            .font(chatFonts.callout.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text(verbatim: inference.primary.displayRuleText)
+                            .font(chatFonts.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Label {
+                            Text(verbatim: projectAllowFootnote(for: context))
+                        } icon: {
+                            Image(systemName: "folder.badge.plus")
+                        }
+                        .font(chatFonts.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 1)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, BlockedCardStyle.rowInset)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(BlockedRowStyle())
+                .accessibilityIdentifier("chat.blocked.agy-project-allow")
+
+                Button {
+                    projectRuleText = inference.primary.displayRuleText
+                    isEditingProjectRule = true
+                    isProjectRuleFocused = true
+                } label: {
+                    Label("Edit", systemImage: "square.and.pencil")
+                        .labelStyle(.iconOnly)
+                        .font(chatFonts.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, BlockedCardStyle.rowInset)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Edit project rule")
+                .accessibilityIdentifier("chat.blocked.agy-project-allow.edit")
+            }
+        }
+    }
+
+    private func agyProjectRuleEditor(
+        context: AgyProjectConfigStore.ProjectContext,
+        inference: AgyProjectPermissionRule.Inference
+    ) -> some View {
+        let editedRules = AgyProjectPermissionRule.normalizeEditedRules(
+            projectRuleText, defaultWrapper: agyDefaultRuleWrapper)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: projectAllowTitle(for: context))
+                .font(chatFonts.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+
+            if inference.allSuggestions.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(inference.allSuggestions.enumerated()), id: \.offset) { _, suggestion in
+                            let selected = projectRuleText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                == suggestion.displayRuleText
+                            Button {
+                                projectRuleText = suggestion.displayRuleText
+                            } label: {
+                                Text(verbatim: suggestion.label)
+                                    .font(chatFonts.caption.monospaced())
+                                    .lineLimit(1)
+                                    .foregroundStyle(selected ? .white : .primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(selected ? Color.accentColor : ThemeVeil.control, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            BlockedTextField(
+                placeholder: String(localized: "command(...)"),
+                text: $projectRuleText,
+                isFocused: $isProjectRuleFocused,
+                isMultiline: projectRuleText.contains("\n"))
+                .font(chatFonts.caption.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("chat.blocked.agy-project-allow.field")
+
+            Text(verbatim: projectAllowFootnote(for: context))
+                .font(chatFonts.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    isProjectRuleFocused = false
+                    isEditingProjectRule = false
+                    projectRuleText = ""
+                }
+                .buttonStyle(BlockedButtonStyle())
+                Button {
+                    performProjectAllow(rules: editedRules)
+                } label: {
+                    Text("Save & Allow")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(BlockedButtonStyle(tone: .filled))
+                .disabled(editedRules.isEmpty)
+                .accessibilityIdentifier("chat.blocked.agy-project-allow.save")
+            }
+        }
+    }
+
+    private func performProjectAllow(rules: [String]) {
+        isTextFocused = false
+        isProjectRuleFocused = false
+        isEditingProjectRule = false
+        Task { await store.allowForAgyProject(rules: rules, shownCard: card) }
+    }
+
     private func perform(_ action: DialogAction) {
         isTextFocused = false
+        isProjectRuleFocused = false
         Task { await store.perform(action, shownCard: card) }
     }
 }
