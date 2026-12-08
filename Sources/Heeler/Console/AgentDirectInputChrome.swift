@@ -63,7 +63,9 @@ struct AgentDirectInputChrome: View {
             if density.showsStatus(typing: presentation.isKeyboardUp, revealed: revealsStatus) {
                 AgentDetailStatusChrome(
                     status: presentation.status, hostTelemetry: presentation.hostTelemetry,
-                    changes: presentation.changes, chromeColorScheme: presentation.chromeColorScheme)
+                    changes: presentation.changes, title: presentation.bottomBar?.title,
+                    onOpenFiles: presentation.bottomBar?.onOpenFiles,
+                    chromeColorScheme: presentation.chromeColorScheme)
             }
             AgentTerminalKeyStrip(
                 surface: .directInput, percent: presentation.textPercent, keyboardControl: interactions.keyboardControl,

@@ -870,6 +870,8 @@ struct AgentDetailHeaderTitle: Equatable {
     let kind: String
     let directory: String?
     var repoName: String? = nil
+    var repoRoot: String? = nil
+    var checkoutPath: String? = nil
     var connection: String?
 
     var folder: String? { directory.map(RemoteHostPath.lastComponent(of:)) }
@@ -888,7 +890,9 @@ extension AgentDetailHeaderTitle {
             title: AgentTerminalView.displayTitle(for: agent),
             kind: agent.agent.kind,
             directory: agent.agent.cwd.isEmpty ? nil : agent.agent.cwd,
-            repoName: agent.repositoryCheckout?.repoName)
+            repoName: agent.repositoryCheckout?.repoName,
+            repoRoot: agent.repositoryCheckout?.repoRoot,
+            checkoutPath: agent.repositoryCheckout?.checkoutPath)
     }
 
     init(hostName: String, serverKind: ServerKind?) {
@@ -2339,6 +2343,7 @@ struct AgentBottomControlBarModel {
     var surfaceSwitch: AgentDetailSurfaceSwitch? = nil
     var usageSummary: AgentHeaderUsageSummary? = nil
     var onRefreshUsage: (@MainActor () -> Void)? = nil
+    var onOpenFiles: (@MainActor () -> Void)? = nil
     /// Compact per-session context readout (e.g. `273K` or `44.0%`).
     var sessionContextText: String? = nil
 }
@@ -3097,7 +3102,7 @@ struct AgentBottomClosedFooter: View {
         let showsChangesGroup = showsGit || showsTotals
         let openChanges = showsChangesGroup ? changes?.open : nil
         let showsStatus = model.status.displayTitle != nil || showStatusExplanation != nil
-        let folderName = model.title.folder ?? model.title.repoName
+        let location = AgentStatusLocation.resolve(title: model.title, changes: store)
         let usageText = model.usageSummary.flatMap { Self.usageText(for: $0, width: footerWidth) }
 
         HStack(spacing: 0) {
@@ -3105,18 +3110,25 @@ struct AgentBottomClosedFooter: View {
                 statusItem
                     .layoutPriority(2)
             }
-            if let folderName, !folderName.isEmpty {
+            if let location {
                 if showsStatus { footerDivider }
-                workingDirectoryItem(name: folderName, fullPath: model.title.directory)
-                    .layoutPriority(1.5)
+                AgentStatusLocationView(
+                    location: location,
+                    font: .system(size: 11.5, weight: .medium),
+                    iconSize: 10,
+                    alignment: .center,
+                    touchSlop: Self.touchSlop,
+                    onOpenFiles: model.onOpenFiles,
+                    accessibilityIdentifier: "agent.footer.location")
+                    .layoutPriority(0.5)
             }
             if showsPermissionMode, let session = model.sessionSettings {
-                if showsStatus || folderName != nil { footerDivider }
+                if showsStatus || location != nil { footerDivider }
                 AgentPermissionModeLabel(settings: session, controls: model.sessionControls)
                     .layoutPriority(1)
             }
             if showsChangesGroup, let store {
-                if showsStatus || folderName != nil || showsPermissionMode { footerDivider }
+                if showsStatus || location != nil || showsPermissionMode { footerDivider }
                 changesItem(store: store, open: openChanges)
                     .layoutPriority(-1)
             }
@@ -3153,22 +3165,6 @@ struct AgentBottomClosedFooter: View {
             .frame(width: 1, height: 9)
             .padding(.horizontal, 6)
             .accessibilityHidden(true)
-    }
-
-    private func workingDirectoryItem(name: String, fullPath: String?) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: "folder")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text(verbatim: name)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(String(localized: "Working directory"))
-        .accessibilityValue(Text(verbatim: fullPath ?? name))
     }
 
     @ViewBuilder

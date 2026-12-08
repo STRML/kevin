@@ -525,14 +525,19 @@ struct AgentComposerView<InputReplacement: View>: View {
                 status: status,
                 hostTelemetryProvider: hostTelemetryProvider,
                 changes: changes,
+                bottomBarFallback: bottomBar,
+                bottomBarProvider: bottomBarProvider,
                 session: session,
                 sessionControls: sessionControls,
                 chromeColorScheme: chromeColorScheme)
         } else {
+            let resolvedBottomBar = bottomBarProvider?() ?? bottomBar
             AgentDetailStatusChrome(
                 status: status,
                 hostTelemetry: hostTelemetry,
                 changes: changes,
+                title: resolvedBottomBar?.title,
+                onOpenFiles: resolvedBottomBar?.onOpenFiles,
                 session: session,
                 sessionControls: sessionControls,
                 chromeColorScheme: chromeColorScheme)
@@ -1203,15 +1208,20 @@ private struct ComposerStatusChromeSlot: View {
     let status: AgentStatus
     let hostTelemetryProvider: @MainActor () -> HostTelemetryPresentation?
     let changes: AgentDetailChanges?
+    let bottomBarFallback: AgentBottomControlBarModel?
+    let bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)?
     let session: AgentSessionSettings?
     let sessionControls: AgentSessionControls?
     let chromeColorScheme: ColorScheme
 
     var body: some View {
+        let resolvedBottomBar = bottomBarProvider?() ?? bottomBarFallback
         AgentDetailStatusChrome(
             status: status,
             hostTelemetry: hostTelemetryProvider(),
             changes: changes,
+            title: resolvedBottomBar?.title,
+            onOpenFiles: resolvedBottomBar?.onOpenFiles,
             session: session,
             sessionControls: sessionControls,
             chromeColorScheme: chromeColorScheme)

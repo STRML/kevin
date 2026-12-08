@@ -12,6 +12,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Enabled New Workspace creation on cmux Hosts (`workspace.create` with direct login-shell launch), decoupled arbitrary directory selection from cmux pane-group workspaces in **New Agent**, and added a **Default Directory** setting in **Settings › Agents & Accounts**.
 - Added native detection and Approve (`ctrl+k`) / Manage (`alt+j`) action buttons for Antigravity CLI inline subagent approval cards (`<agent> needs approval for <tool>` rendered above the live composer) in Chat, Action Queue, and the cmux Host Helper.
 - Replaced the unstyled bottom-bar native switcher menu with a rich **Session** sheet (`AgentSessionSwitcherSheet`) showing the active session card, inline Model & Effort chip selectors, and styled Open Agents rows with live status avatars, workspace/repo metadata, and status badges.
+- Added the current git repository name and working folder (`AgentStatusLocationView`, with a silent tap menu to inspect the full path, **Open Files**, or **Copy Path**) to both the keyboard-closed bottom status bar (`AgentBottomClosedFooter`) and the keyboard-open / Direct Input status bar (`AgentDetailStatusChrome`).
 
 ### Fixed
 

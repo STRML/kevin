@@ -9,7 +9,7 @@ SCHEME  := Heeler
 ARCHIVE := build/Heeler.xcarchive
 EXPORT_DIR := build/export
 EXPORT_OPTIONS := scripts/kevin-export-options.plist
-IPA := $(EXPORT_DIR)/Heeler.ipa
+IPA := $(EXPORT_DIR)/Kevin.ipa
 ASC_APP_ID ?=
 ASC_GROUP ?= Internal Testers
 ASC_KEY_FILE = $(patsubst ~/%,$(HOME)/%,$(ASC_PRIVATE_KEY_PATH))
@@ -229,7 +229,7 @@ archive: generate ## Archive Release (VERSION=X.Y.Z BUILD=N; ASC_KEY_ID, ASC_ISS
 		HEELER_SOURCE_REVISION=$$(scripts/source-revision.sh) archive
 
 .PHONY: kevin-export kevin-upload kevin-testflight
-kevin-export: ## Export the archive to build/export/Heeler.ipa for App Store Connect
+kevin-export: ## Export the archive to build/export/Kevin.ipa for App Store Connect
 	rm -rf '$(EXPORT_DIR)'
 	PATH="/usr/bin:$$PATH" xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath '$(EXPORT_DIR)' \
 		-exportOptionsPlist $(EXPORT_OPTIONS) -allowProvisioningUpdates $(ASC_XCODE_AUTH)

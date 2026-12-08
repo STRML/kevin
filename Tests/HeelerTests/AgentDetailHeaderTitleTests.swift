@@ -1066,4 +1066,193 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentTerminalTopInset.resolve(statusBarInset: 82, windowControlsHeight: 0, isDuoInnerPortrait: true) == 4)
         #expect(AgentTerminalTopInset.resolve(statusBarInset: 82, windowControlsHeight: 38, isDuoInnerPortrait: true) == 38)
     }
+
+    @MainActor @Test func statusLocationResolvesRepoNameAndFolderAcrossCheckoutShapes() throws {
+        // Repo root: shows repo name once without duplicating folder.
+        let atRoot = try #require(AgentStatusLocation.resolve(
+            directory: "/Users/sam/git/oss/kevin",
+            repoName: "kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/oss/kevin"))
+        #expect(atRoot.repoName == "kevin")
+        #expect(atRoot.folder == nil)
+        #expect(atRoot.displayText == "kevin")
+        #expect(atRoot.fullPath == "/Users/sam/git/oss/kevin")
+
+        // Subdirectory inside primary checkout: shows repo/relative-folder.
+        let subdir = try #require(AgentStatusLocation.resolve(
+            directory: "/Users/sam/git/oss/kevin/Sources/Heeler/",
+            repoName: "kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/oss/kevin"))
+        #expect(subdir.repoName == "kevin")
+        #expect(subdir.folder == "Sources/Heeler")
+        #expect(subdir.isSubfolderOfRepo == true)
+        #expect(subdir.displayText == "kevin/Sources/Heeler")
+
+        // Linked worktree at root: shows repo · worktree-folder.
+        let worktreeRoot = try #require(AgentStatusLocation.resolve(
+            directory: "/Users/sam/git/worktrees/kevin-b86",
+            repoName: "kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/worktrees/kevin-b86"))
+        #expect(worktreeRoot.repoName == "kevin")
+        #expect(worktreeRoot.folder == "kevin-b86")
+        #expect(worktreeRoot.isSubfolderOfRepo == false)
+        #expect(worktreeRoot.displayText == "kevin · kevin-b86")
+
+        // Subdirectory inside a linked worktree: shows repo · worktree-folder/subpath.
+        let worktreeSubdir = try #require(AgentStatusLocation.resolve(
+            directory: "/Users/sam/git/worktrees/kevin-b86/plugin/helper",
+            repoName: "kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/worktrees/kevin-b86"))
+        #expect(worktreeSubdir.repoName == "kevin")
+        #expect(worktreeSubdir.folder == "kevin-b86/plugin/helper")
+        #expect(worktreeSubdir.isSubfolderOfRepo == false)
+        #expect(worktreeSubdir.displayText == "kevin · kevin-b86/plugin/helper")
+
+        // Outside git: shows standalone folder only.
+        let nonGit = try #require(AgentStatusLocation.resolve(
+            directory: "/Users/sam/Desktop/scratch",
+            repoName: nil))
+        #expect(nonGit.repoName == nil)
+        #expect(nonGit.folder == "scratch")
+        #expect(nonGit.displayText == "scratch")
+
+        // ChangesStore fallback populates repo + subfolder when repositoryCheckout is absent.
+        let checkout = CheckoutLocation(
+            topLevel: Data("/Users/sam/git/oss/kevin".utf8),
+            isLinkedWorktree: false,
+            displayPath: "~/git/oss/kevin")
+        let loadedChanges = CheckoutChanges(
+            checkout: checkout,
+            head: CheckoutHead(branch: .named("main"), commit: "abcdef1", latestCommit: nil),
+            files: [])
+        let fromChanges = try #require(AgentStatusLocation.resolve(
+            directory: "/Users/sam/git/oss/kevin/Sources/Heeler",
+            repoName: nil,
+            changesPhase: .loaded(loadedChanges),
+            directoryPrefix: Data("Sources/Heeler/".utf8)))
+        #expect(fromChanges.repoName == "kevin")
+        #expect(fromChanges.folder == "Sources/Heeler")
+        #expect(fromChanges.displayText == "kevin/Sources/Heeler")
+
+        // Explicit .notAGitWorkingTree suppresses stale repoName and shows plain folder.
+        let leftRepo = try #require(AgentStatusLocation.resolve(
+            directory: "/tmp/scratch",
+            repoName: "kevin",
+            changesPhase: .notAGitWorkingTree))
+        #expect(leftRepo.repoName == nil)
+        #expect(leftRepo.folder == "scratch")
+        #expect(leftRepo.displayText == "scratch")
+
+        // Empty directory and repo resolves to nil.
+        #expect(AgentStatusLocation.resolve(directory: nil, repoName: nil) == nil)
+
+        // AgentDetailHeaderTitle forwards checkout paths from ConsoleAgent.
+        let agent = Agent(
+            terminalID: "term_w1:p1", kind: "claude", title: "Status fix", status: .idle,
+            workspaceID: "w1", tabID: "w1:t1", paneID: "w1:p1",
+            cwd: "/Users/sam/git/oss/kevin/Sources/Heeler", revision: 1)
+        let consoleAgent = ConsoleAgent(
+            hostID: Host.fixture(name: "studio").id, hostName: "studio", agent: agent,
+            workspaceLabel: "kevin",
+            repositoryCheckout: RepositoryCheckout(
+                repoKey: "/Users/sam/git/oss/kevin",
+                repoName: "kevin",
+                repoRoot: "/Users/sam/git/oss/kevin",
+                checkoutPath: "/Users/sam/git/oss/kevin",
+                isLinkedWorktree: false),
+            hostUsername: "sam")
+        let headerTitle = AgentDetailHeaderTitle(consoleAgent)
+        #expect(headerTitle.repoName == "kevin")
+        #expect(headerTitle.repoRoot == "/Users/sam/git/oss/kevin")
+        #expect(headerTitle.checkoutPath == "/Users/sam/git/oss/kevin")
+        #expect(AgentStatusLocation.resolve(title: headerTitle, changes: nil)?.displayText == "kevin/Sources/Heeler")
+    }
+
+    @MainActor @Test func statusBarsMountRepoAndFolderAccessibilityElements() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.overrideUserInterfaceStyle = .dark
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+
+        let title = AgentDetailHeaderTitle(
+            title: "Status Bar",
+            kind: "claude",
+            directory: "/Users/sam/git/oss/kevin/Sources/Heeler",
+            repoName: "kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/oss/kevin")
+        let model = AgentBottomControlBarModel(
+            palette: .system,
+            status: .idle,
+            title: title)
+
+        let combined = VStack(spacing: 8) {
+            AgentBottomClosedFooter(model: model, chromeColorScheme: .dark, bottomSafeArea: 34)
+                .frame(width: 390, height: AgentBottomClosedFooter.height)
+            AgentDetailStatusChrome(
+                status: .idle,
+                hostTelemetry: nil,
+                changes: nil,
+                title: title,
+                chromeColorScheme: .dark)
+                .frame(width: 390, height: 22)
+        }
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
+
+        let host = UIHostingController(rootView: combined)
+        root.addChild(host)
+        root.view.addSubview(host.view)
+        host.view.frame = CGRect(x: 0, y: 120, width: 390, height: 60)
+        host.didMove(toParent: root)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+
+        var spokenLocations: [String] = []
+        var visited = Set<ObjectIdentifier>()
+        func visit(_ object: NSObject) {
+            guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+            if object.accessibilityLabel == "Repository and folder",
+               let value = object.accessibilityValue {
+                spokenLocations.append(value)
+            }
+            if let elements = object.accessibilityElements {
+                for case let child as NSObject in elements { visit(child) }
+            } else {
+                let count = object.accessibilityElementCount()
+                if count > 0, count != NSNotFound {
+                    for index in 0..<count {
+                        if let child = object.accessibilityElement(at: index) as? NSObject { visit(child) }
+                    }
+                }
+            }
+            (object as? UIView)?.subviews.forEach(visit)
+        }
+        visit(host.view)
+
+        let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        let pixels = try #require(image.cgImage)
+        try VNImageRequestHandler(cgImage: pixels).perform([request])
+        let recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+
+        #expect(spokenLocations == [
+            "kevin, /Users/sam/git/oss/kevin/Sources/Heeler",
+            "kevin, /Users/sam/git/oss/kevin/Sources/Heeler",
+        ])
+        #expect(recognized.filter { $0.contains("kevin/Sources/Heeler") }.count == 2)
+    }
 }

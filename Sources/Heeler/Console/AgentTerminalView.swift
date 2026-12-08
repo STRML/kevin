@@ -1251,6 +1251,14 @@ struct AgentTerminalView: View {
         let onRevealAction: (() -> Void)? = showsBackButton ? nil : revealDetailSidebar.map { reveal in
             { reveal() }
         }
+        let onOpenFilesAction: (@MainActor () -> Void)? = if let showFiles {
+            {
+                hideKeyboard()
+                showFiles()
+            }
+        } else {
+            nil
+        }
         return AgentBottomControlBarModel(
             palette: themePalette,
             status: agent.agent.status,
@@ -1263,6 +1271,7 @@ struct AgentTerminalView: View {
             surfaceSwitch: chatSurfaceSwitch,
             usageSummary: headerUsageSummary,
             onRefreshUsage: refreshHeaderUsage,
+            onOpenFiles: onOpenFilesAction,
             sessionContextText: sessionUsage.contextText ?? console.terminalStatusContextText(for: agent.id))
     }
 

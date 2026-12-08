@@ -1,4 +1,302 @@
 import SwiftUI
+import UIKit
+
+/// Current git repository name and working folder resolved for Agent detail
+/// status bars (`AgentBottomClosedFooter` and `AgentDetailStatusChrome`).
+struct AgentStatusLocation: Equatable, Sendable {
+    /// Git repository name when the working directory sits in a repository.
+    let repoName: String?
+    /// Current working folder (relative subfolder inside the repo/checkout,
+    /// worktree folder name, or standalone folder name when outside git).
+    /// Nil when the working directory is the repository root with the same name.
+    let folder: String?
+    /// True when `folder` is a relative subdirectory directly beneath the
+    /// primary checkout named `repoName` (rendered as `repo/folder` instead of
+    /// `repo · folder`).
+    let isSubfolderOfRepo: Bool
+    /// Full working directory path for VoiceOver and the inspection menu.
+    let fullPath: String?
+
+    /// Compact single-string summary for accessibility and tests.
+    var displayText: String {
+        switch (repoName, folder) {
+        case (let repo?, let folder?):
+            isSubfolderOfRepo ? "\(repo)/\(folder)" : "\(repo) · \(folder)"
+        case (let repo?, nil):
+            repo
+        case (nil, let folder?):
+            folder
+        case (nil, nil):
+            ""
+        }
+    }
+
+    var accessibilityLabel: String {
+        switch (repoName, folder) {
+        case (.some, .some): String(localized: "Repository and folder")
+        case (.some, nil): String(localized: "Repository")
+        case (nil, .some), (nil, nil): String(localized: "Working directory")
+        }
+    }
+
+    var accessibilityValue: String {
+        switch (repoName, fullPath ?? folder) {
+        case (let repo?, let path?) where path.caseInsensitiveCompare(repo) != .orderedSame:
+            "\(repo), \(path)"
+        case (let repo?, _):
+            repo
+        case (nil, let path?):
+            path
+        case (nil, nil):
+            ""
+        }
+    }
+
+    @MainActor
+    static func resolve(
+        title: AgentDetailHeaderTitle?,
+        changes: ChangesStore?
+    ) -> AgentStatusLocation? {
+        guard let title else { return nil }
+        return resolve(
+            directory: title.directory,
+            repoName: title.repoName,
+            repoRoot: title.repoRoot,
+            checkoutPath: title.checkoutPath,
+            changesPhase: changes?.phase,
+            timedOutKeepingContent: changes?.timedOutKeepingContent ?? false,
+            directoryPrefix: changes?.directoryPrefix ?? Data())
+    }
+
+    static func resolve(
+        directory: String?,
+        repoName: String?,
+        repoRoot: String? = nil,
+        checkoutPath: String? = nil,
+        changesPhase: ChangesStore.Phase? = nil,
+        timedOutKeepingContent: Bool = false,
+        directoryPrefix: Data = Data()
+    ) -> AgentStatusLocation? {
+        let cleanDir = nonempty(directory).map(strippingTrailingSeparators)
+        let isExplicitlyNotGit = changesPhase == .notAGitWorkingTree
+        let gitCheckout: CheckoutLocation? =
+            if case .loaded(let loaded) = changesPhase, !timedOutKeepingContent {
+                loaded.checkout
+            } else {
+                nil
+            }
+        let gitCheckoutName = gitCheckout.flatMap { nonempty($0.name) }
+        let gitTopLevel = gitCheckout.flatMap {
+            nonempty(String(data: $0.topLevel, encoding: .utf8)).map(strippingTrailingSeparators)
+        }
+        let gitPrefix = gitCheckout == nil
+            ? nil
+            : nonempty(String(data: directoryPrefix, encoding: .utf8)).map(strippingTrailingSeparators)
+
+        let effectiveRepoName: String? = isExplicitlyNotGit
+            ? nil
+            : (nonempty(repoName) ?? gitCheckoutName)
+
+        if let repo = effectiveRepoName {
+            guard let cleanDir else {
+                return AgentStatusLocation(
+                    repoName: repo, folder: nil, isSubfolderOfRepo: false, fullPath: nil)
+            }
+            let effectiveCheckoutPath =
+                nonempty(checkoutPath).map(strippingTrailingSeparators)
+                ?? gitTopLevel
+                ?? nonempty(repoRoot).map(strippingTrailingSeparators)
+
+            if let root = effectiveCheckoutPath {
+                if cleanDir == root {
+                    let checkoutLeaf = nonempty(RemoteHostPath.lastComponent(of: root))
+                    if let checkoutLeaf, checkoutLeaf.caseInsensitiveCompare(repo) != .orderedSame {
+                        return AgentStatusLocation(
+                            repoName: repo, folder: checkoutLeaf, isSubfolderOfRepo: false, fullPath: cleanDir)
+                    }
+                    return AgentStatusLocation(
+                        repoName: repo, folder: nil, isSubfolderOfRepo: false, fullPath: cleanDir)
+                }
+                if let relative = relativeSubpath(of: cleanDir, under: root) {
+                    let checkoutLeaf = nonempty(RemoteHostPath.lastComponent(of: root))
+                    if let checkoutLeaf, checkoutLeaf.caseInsensitiveCompare(repo) != .orderedSame {
+                        return AgentStatusLocation(
+                            repoName: repo, folder: "\(checkoutLeaf)/\(relative)",
+                            isSubfolderOfRepo: false, fullPath: cleanDir)
+                    }
+                    return AgentStatusLocation(
+                        repoName: repo, folder: relative, isSubfolderOfRepo: true, fullPath: cleanDir)
+                }
+            }
+
+            if let gitPrefix, !gitPrefix.isEmpty {
+                return AgentStatusLocation(
+                    repoName: repo, folder: gitPrefix, isSubfolderOfRepo: true, fullPath: cleanDir)
+            }
+
+            if let leaf = nonempty(RemoteHostPath.lastComponent(of: cleanDir)),
+               leaf.caseInsensitiveCompare(repo) != .orderedSame {
+                return AgentStatusLocation(
+                    repoName: repo, folder: leaf, isSubfolderOfRepo: false, fullPath: cleanDir)
+            }
+            return AgentStatusLocation(
+                repoName: repo, folder: nil, isSubfolderOfRepo: false, fullPath: cleanDir)
+        }
+
+        if let cleanDir, let leaf = nonempty(RemoteHostPath.lastComponent(of: cleanDir)) {
+            return AgentStatusLocation(
+                repoName: nil, folder: leaf, isSubfolderOfRepo: false, fullPath: cleanDir)
+        }
+        return nil
+    }
+
+    private static func relativeSubpath(of cleanDir: String, under cleanRoot: String) -> String? {
+        guard !cleanRoot.isEmpty, cleanDir != cleanRoot else { return nil }
+        let prefix = cleanRoot.hasSuffix("/") || cleanRoot.hasSuffix("\\") ? cleanRoot : cleanRoot + "/"
+        let altPrefix = cleanRoot.contains("\\") ? cleanRoot + "\\" : prefix
+        let matchedPrefix: String? =
+            cleanDir.hasPrefix(prefix) ? prefix : (cleanDir.hasPrefix(altPrefix) ? altPrefix : nil)
+        guard let matchedPrefix else { return nil }
+        let relative = strippingTrailingSeparators(String(cleanDir.dropFirst(matchedPrefix.count)))
+        return relative.isEmpty ? nil : relative
+    }
+
+    private static func strippingTrailingSeparators(_ path: String) -> String {
+        var result = path
+        while result.count > 1, let last = result.last, last == "/" || last == "\\" {
+            result.removeLast()
+        }
+        return result
+    }
+
+    private static func nonempty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+/// Compact, silently tappable git repository + working folder readout shared by
+/// `AgentBottomClosedFooter` and `AgentDetailStatusChrome`.
+struct AgentStatusLocationView: View {
+    let location: AgentStatusLocation
+    let font: Font
+    var iconSize: CGFloat = 10
+    var alignment: VerticalAlignment = .center
+    var touchSlop: CGFloat = 0
+    var onOpenFiles: (@MainActor () -> Void)? = nil
+    var accessibilityIdentifier: String = "agent.footer.location"
+
+    var body: some View {
+        let content = labelContent
+            .font(font)
+            .padding(.vertical, touchSlop)
+            .contentShape(Rectangle())
+            .padding(.vertical, -touchSlop)
+
+        Menu {
+            Section(location.accessibilityLabel) {
+                if let repo = location.repoName {
+                    Button(action: {}) {
+                        Label(repo, systemImage: "book.closed")
+                    }
+                    .disabled(true)
+                }
+                if let path = location.fullPath ?? location.folder {
+                    Button(action: {}) {
+                        Label(path, systemImage: "folder")
+                    }
+                    .disabled(true)
+                }
+            }
+            if onOpenFiles != nil || location.fullPath != nil {
+                Section {
+                    if let onOpenFiles {
+                        Button("Open Files", systemImage: "folder", action: onOpenFiles)
+                    }
+                    if let fullPath = location.fullPath {
+                        Button("Copy Path", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = fullPath
+                        }
+                    }
+                }
+            }
+        } label: {
+            content
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel(location.accessibilityLabel)
+        .accessibilityValue(Text(verbatim: location.accessibilityValue))
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+
+    @ViewBuilder
+    private var labelContent: some View {
+        if let repo = location.repoName {
+            HStack(alignment: alignment, spacing: 3) {
+                Image(systemName: "book.closed")
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                if let folder = location.folder {
+                    if location.isSubfolderOfRepo {
+                        HStack(alignment: alignment, spacing: 0) {
+                            Text(verbatim: repo)
+                                .foregroundStyle(Color(uiColor: .label).opacity(0.78))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
+                            Text(verbatim: "/\(folder)")
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .layoutPriority(0)
+                        }
+                    } else {
+                        HStack(alignment: alignment, spacing: 3) {
+                            Text(verbatim: repo)
+                                .foregroundStyle(Color(uiColor: .label).opacity(0.78))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
+                            Text(verbatim: "·")
+                                .foregroundStyle(.tertiary)
+                                .fixedSize()
+                            Image(systemName: "folder")
+                                .font(.system(size: iconSize, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            Text(verbatim: folder)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .layoutPriority(0)
+                        }
+                    }
+                } else {
+                    Text(verbatim: repo)
+                        .foregroundStyle(Color(uiColor: .label).opacity(0.78))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        } else if let folder = location.folder {
+            HStack(alignment: alignment, spacing: 3) {
+                Image(systemName: "folder")
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(verbatim: folder)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+}
 
 /// Shared Agent Status + Tide git item + Checkout totals + Host telemetry
 /// caption used by Composer and Direct Input. One presentation keeps
@@ -10,18 +308,25 @@ struct AgentDetailStatusChrome: View {
     /// The Agent's Checkout, as a Tide git item and the totals its Agents
     /// list row shows.
     var changes: AgentDetailChanges? = nil
+    /// Current repository and working folder for the status line.
+    var title: AgentDetailHeaderTitle? = nil
+    /// Opens the Host's Files browser for this Agent when available.
+    var onOpenFiles: (@MainActor () -> Void)? = nil
     /// The conversation's permission mode, from Chat's transcript.
     var session: AgentSessionSettings? = nil
     var sessionControls: AgentSessionControls? = nil
     let chromeColorScheme: ColorScheme
     @Environment(\.showAgentStatusExplanation) private var showStatusExplanation
 
-    private var largeContentSummary: String {
+    private func largeContentSummary(location: AgentStatusLocation?) -> String {
         var parts: [String] = []
         if let title = status.displayTitle {
             parts.append(title)
         } else if showStatusExplanation != nil {
             parts.append(String(localized: "Unknown"))
+        }
+        if let location, !location.displayText.isEmpty {
+            parts.append(location.displayText)
         }
         if let session,
             let mode = session.notablePermissionMode
@@ -45,26 +350,40 @@ struct AgentDetailStatusChrome: View {
             ChangesBadge(phase: $0.phase, timedOutKeepingContent: $0.timedOutKeepingContent) != nil
         } ?? false
         let open = showsGit || showsTotals ? changes?.open : nil
+        let location = AgentStatusLocation.resolve(title: title, changes: store)
+        let showsLocation = location != nil
         let showsSession = session?.notablePermissionMode != nil
             || (session != nil && sessionControls?.setPermissionMode != nil)
-        let summary = largeContentSummary
+        let summary = largeContentSummary(location: location)
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             if let title = status.displayTitle {
                 statusLabel(title)
                     .lineLimit(1)
                     .fixedSize()
                     .layoutPriority(2)
-                if showsGit || showsSession { StatusLineDivider() }
+                if showsLocation || showsGit || showsSession { StatusLineDivider() }
             } else if let showStatusExplanation {
                 unknownStatusButton(showStatusExplanation)
                     .lineLimit(1)
                     .fixedSize()
                     .layoutPriority(2)
-                if showsGit || showsSession { StatusLineDivider() }
+                if showsLocation || showsGit || showsSession { StatusLineDivider() }
             } else {
                 Text(verbatim: "\u{200B}")
                     .font(chatFonts.caption2.weight(.medium))
                     .accessibilityHidden(true)
+            }
+            if let location {
+                AgentStatusLocationView(
+                    location: location,
+                    font: chatFonts.caption2.weight(.medium),
+                    iconSize: 9.5,
+                    alignment: .firstTextBaseline,
+                    touchSlop: 6,
+                    onOpenFiles: onOpenFiles,
+                    accessibilityIdentifier: "agent-status-location")
+                    .layoutPriority(0.5)
+                if showsGit || showsSession { StatusLineDivider() }
             }
             if let session, showsSession {
                 AgentPermissionModeLabel(settings: session, controls: sessionControls)

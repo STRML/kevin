@@ -2500,6 +2500,14 @@ struct AgentChatSurfaceView: View {
         let onRevealAction: (() -> Void)? = showsBackButton ? nil : revealDetailSidebar.map { reveal in
             { reveal() }
         }
+        let onOpenFilesAction: (@MainActor () -> Void)? = if let showFiles {
+            {
+                composerKeyboardDismissRequest += 1
+                showFiles()
+            }
+        } else {
+            nil
+        }
         return AgentBottomControlBarModel(
             palette: themePalette,
             status: composerStatus,
@@ -2515,6 +2523,7 @@ struct AgentChatSurfaceView: View {
             surfaceSwitch: terminalSurfaceSwitch,
             usageSummary: headerUsageSummary,
             onRefreshUsage: refreshHeaderUsage,
+            onOpenFiles: onOpenFilesAction,
             sessionContextText: chat?.conversation.transcript.contextTokens.map(AgentSessionUsage.compactTokens)
                 ?? console.terminalStatusContextText(for: agent.id))
     }
