@@ -1343,6 +1343,30 @@ struct AgentHeaderUsageSummary: Equatable, Sendable {
         var compactWindowsText: String {
             windows.map(\.compactText).joined(separator: " · ")
         }
+
+        /// Formats all active limit windows together with each window's own
+        /// reset countdown (e.g. both 5h and 7d resets instead of only the
+        /// soonest one).
+        func subtitle(now: Date, locale: Locale) -> String {
+            if windows.count <= 1 {
+                let metrics = compactWindowsText
+                guard let reset = windows.first?.resetsAt, reset > now else {
+                    return metrics
+                }
+                let countdown = AgentUsageStyle.countdown(to: reset, now: now, locale: locale)
+                return "\(metrics) · \(String(localized: "resets in \(countdown)"))"
+            }
+            return windows.map { window in
+                guard let reset = window.resetsAt, reset > now else {
+                    return window.compactText
+                }
+                let countdown = AgentUsageStyle.countdown(to: reset, now: now, locale: locale)
+                    .replacingOccurrences(of: " ", with: "\u{00A0}")
+                let resetText = String(localized: "resets \(countdown)")
+                    .replacingOccurrences(of: " ", with: "\u{00A0}")
+                return "\(window.compactText)\u{00A0}(\(resetText))"
+            }.joined(separator: " · ")
+        }
     }
 
     let rows: [SubscriptionRow]
@@ -1633,12 +1657,7 @@ private struct AgentHeaderUsageMenuContent: View {
         now: Date,
         locale: Locale
     ) -> String {
-        let metrics = row.compactWindowsText
-        guard let soonest = row.windows.compactMap(\.resetsAt).filter({ $0 > now }).min() else {
-            return metrics
-        }
-        let countdown = AgentUsageStyle.countdown(to: soonest, now: now, locale: locale)
-        return "\(metrics) · \(String(localized: "resets in \(countdown)"))"
+        row.subtitle(now: now, locale: locale)
     }
 }
 
