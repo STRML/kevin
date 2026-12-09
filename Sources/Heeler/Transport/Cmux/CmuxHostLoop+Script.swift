@@ -697,17 +697,21 @@ def give_back_held(held, connect, timing, state, client, policy_held=None):
 
 
 def foreground_by_tty(table):
-    """Each terminal's foreground group, named by its leader or its lowest surviving member."""
+    """Each terminal's foreground group, named by its leader or its lowest surviving member.
+    When cmux starts a terminal with initial_command via /usr/bin/login, login stays as the
+    group leader while the launched program runs as its child in the same foreground group."""
     found = {}
     for line in table.splitlines():
         fields = line.split(None, 9)
         if len(fields) != 10 or fields[1] != fields[2] or not fields[0].isdigit():
             continue
         pid, group, _, tty = fields[:4]
-        candidate = (pid != group, int(pid), fields[9], " ".join(fields[4:9]))
+        command = fields[9]
+        is_login = os.path.basename(command.strip()) == "login"
+        candidate = (is_login, pid != group, int(pid), command, " ".join(fields[4:9]))
         if tty not in found or candidate < found[tty]:
             found[tty] = candidate
-    return {tty: (pid, command, born) for tty, (_, pid, command, born) in found.items()}
+    return {tty: (pid, command, born) for tty, (_, _, pid, command, born) in found.items()}
 
 
 def ttys_of(tree):

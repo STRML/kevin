@@ -325,6 +325,10 @@ final class ConsoleStore {
     /// its Host's platform.
     @ObservationIgnored private let chatAdapter: @Sendable (ChatProgram) -> ChatTranscriptAdapter?
     @ObservationIgnored private var chatStores: [ConsoleAgent.ID: AgentChatStore] = [:]
+    /// Folders explicitly selected by the user when launching an Agent from Kevin.
+    /// Kept briefly so startup workspace trust prompts for that folder are auto-accepted once.
+    @ObservationIgnored private var launchedTrustDirectories: [ConsoleAgent.ID: (directory: String, expiresAt: ContinuousClock.Instant)] = [:]
+    private static let launchedTrustTTL: Duration = .seconds(120)
     @ObservationIgnored private var visibleClaudeDialogs: [ConsoleAgent.ID: UUID] = [:]
     @ObservationIgnored private var visibleAgyDialogs: Set<ConsoleAgent.ID> = []
     @ObservationIgnored private var agyDialogObservationTokens: [ConsoleAgent.ID: UUID] = [:]
@@ -1957,6 +1961,18 @@ final class ConsoleStore {
             source.picks = nil
             source.sessionEvidence = { try await amp.evidence() }
         }
+        if !capabilities.readOnlyChatPrograms.contains(program),
+           !(program == .agy && capabilities.requiresBoundAntigravity),
+           files.amp?.isReadOnly != true
+        {
+            let trustAgentID = agent.id
+            source.screen.autoTrustDirectory = { [weak self] in
+                self?.autoTrustDirectory(for: trustAgentID)
+            }
+            source.screen.onAutoTrusted = { [weak self] in
+                self?.clearAutoTrustDirectory(for: trustAgentID)
+            }
+        }
         if program == .agy {
             if !capabilities.requiresBoundAntigravity, !capabilities.readOnlyChatPrograms.contains(.agy) {
                 source.screen.agyProjectAllowContext = { [weak self] in
@@ -2773,6 +2789,12 @@ final class ConsoleStore {
     ) async throws -> Agent {
         let request = DevinSession.localLaunch(request, platform: hostPlatforms[hostID])
         let agent = try await projection(for: hostID).startAgent(request)
+        let workspaceDirectory = request.workspaceID.flatMap { workspaceID in
+            workspaces(for: hostID).first(where: { $0.id == workspaceID })?.launchDirectory
+        }
+        recordLaunchedTrustDirectory(
+            request.cwd ?? (agent.cwd.isEmpty ? workspaceDirectory : agent.cwd),
+            for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
         flushScheduledRebuild()
         return agent
     }
@@ -2838,6 +2860,9 @@ final class ConsoleStore {
         let request = DevinSession.localLaunch(request, platform: hostPlatforms[hostID])
         let agent = try await projection(for: hostID).startAgentInNewWorktree(
             request, worktree: worktree)
+        recordLaunchedTrustDirectory(
+            agent.cwd.isEmpty ? request.cwd : agent.cwd,
+            for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
         flushScheduledRebuild()
         return agent
     }
@@ -2851,8 +2876,31 @@ final class ConsoleStore {
         let request = DevinSession.localLaunch(request, platform: hostPlatforms[hostID])
         let agent = try await projection(for: hostID).startAgentInNewWorkspace(
             request, workspace: workspace)
+        recordLaunchedTrustDirectory(
+            workspace.directory,
+            for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
         flushScheduledRebuild()
         return agent
+    }
+
+    func recordLaunchedTrustDirectory(_ directory: String?, for id: ConsoleAgent.ID) {
+        guard let trimmed = directory?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return
+        }
+        launchedTrustDirectories[id] = (trimmed, ContinuousClock.now + Self.launchedTrustTTL)
+    }
+
+    func autoTrustDirectory(for id: ConsoleAgent.ID) -> String? {
+        guard let entry = launchedTrustDirectories[id] else { return nil }
+        if ContinuousClock.now >= entry.expiresAt {
+            launchedTrustDirectories.removeValue(forKey: id)
+            return nil
+        }
+        return entry.directory
+    }
+
+    func clearAutoTrustDirectory(for id: ConsoleAgent.ID) {
+        launchedTrustDirectories.removeValue(forKey: id)
     }
 
     /// Suspends until `id` is reported by its Host's sync machinery, its program

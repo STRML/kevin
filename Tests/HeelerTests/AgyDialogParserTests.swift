@@ -1051,4 +1051,28 @@ struct AgyDialogParserTests {
 
         #expect(AgyDialogParser.parse(screen) == .none)
     }
+
+    @Test func readsWorkspaceTrustPromptWithoutBoldTitleAndIndentedCursor() throws {
+        let screen = ScreenFixture.synthetic([
+            "Accessing workspace:",
+            "",
+            "/Users/samuelreed/git/oss",
+            "",
+            "Do you trust the contents of this project?",
+            "",
+            "Antigravity CLI requires permission to read, edit, and execute files here.",
+            "",
+            "  > Yes, I trust this folder",
+            "    No, exit",
+            "",
+            "  ↑/↓ Navigate · enter Confirm",
+            "personal | oss | auto | Gemini 4 Neon (High) | 0% | 5h 15% (1h34m) | 7d 57% (3d19h)",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyWorkspaceTrust)
+        #expect(dialog.subject.workspacePath == "/Users/samuelreed/git/oss")
+        #expect(dialog.options.map(\.role) == [.trust, .exitProgram])
+        #expect(dialog.focus.focusedOrdinal == 1)
+    }
 }

@@ -4541,6 +4541,97 @@ struct BlockedCardStoreTests {
             return
         }
     }
+
+    @Test func autoAcceptsWorkspaceTrustForKevinLaunchedFolderOnly() async throws {
+        let holder = CmuxChatHolder(
+            surfaceID: "pane", connectionID: UUID(), pid: 88, program: .agy, start: "birth")
+        let liveStamp = CmuxDialogRead(holder: holder, showsLiveRows: true, localWrites: 0)
+        var trustScreen = ScreenFixture.synthetic([
+            "Accessing workspace:",
+            "",
+            "/Users/samuelreed/git/oss",
+            "",
+            "Do you trust the contents of this project?",
+            "",
+            "Antigravity CLI requires permission to read, edit, and execute files here.",
+            "",
+            "> Yes, I trust this folder",
+            "  No, exit",
+            "",
+            "  ↑/↓ Navigate · enter Confirm",
+        ])
+        trustScreen.cmuxDialogRead = liveStamp
+        let readyScreen = try ScreenFixture.screen("agy-02-idle-empty-120x40")
+
+        // 1. Matching folder launched by Kevin auto-clicks through and notifies once.
+        let matchingPane = FakePane(trustScreen)
+        await matchingPane.react(to: ["enter"], with: readyScreen)
+        var autoTrustedCount = 0
+        let store = BlockedCardStore(
+            program: .agy,
+            io: BlockedScreenIO(
+                readScreen: { try await matchingPane.read() },
+                sendKeys: { await matchingPane.send($0) },
+                paste: { await matchingPane.paste($0) },
+                autoTrustDirectory: { "/Users/samuelreed/git/oss/" },
+                onAutoTrusted: { autoTrustedCount += 1 }),
+            clock: ManualClock().clock)
+        store.readRexRequests = { [] }
+        store.update(awaitingSession: true)
+        await store.refresh()
+        await store.waitForAutoTrustForTesting()
+
+        #expect(await matchingPane.keys == [["enter"]])
+        #expect(store.content == .none)
+        #expect(autoTrustedCount == 1)
+
+        // 2. Mismatched folder stays manual and sends no keys.
+        let mismatchPane = FakePane(trustScreen)
+        let mismatchStore = BlockedCardStore(
+            program: .agy,
+            io: BlockedScreenIO(
+                readScreen: { try await mismatchPane.read() },
+                sendKeys: { await mismatchPane.send($0) },
+                paste: { await mismatchPane.paste($0) },
+                autoTrustDirectory: { "/Users/samuelreed/git/other" }),
+            clock: ManualClock().clock)
+        mismatchStore.readRexRequests = { [] }
+        mismatchStore.update(awaitingSession: true)
+        await mismatchStore.refresh()
+        await mismatchStore.waitForAutoTrustForTesting()
+
+        #expect(await mismatchPane.keys.isEmpty)
+        guard case .card(let shown) = mismatchStore.content else {
+            Issue.record("Expected mismatched folder trust prompt to remain manual, got \(mismatchStore.content)")
+            return
+        }
+        #expect(shown.dialog.kind == .agyWorkspaceTrust)
+
+        // 3. Unlaunched pane (nil autoTrustDirectory) stays manual and sends no keys.
+        let manualPane = FakePane(trustScreen)
+        let manualStore = Self.store(.agy, pane: manualPane)
+        manualStore.readRexRequests = { [] }
+        manualStore.update(awaitingSession: true)
+        await manualStore.refresh()
+        await manualStore.waitForAutoTrustForTesting()
+
+        #expect(await manualPane.keys.isEmpty)
+        if case .card(let manualCard) = manualStore.content {
+            #expect(manualCard.dialog.kind == .agyWorkspaceTrust)
+        } else {
+            Issue.record("Expected unlaunched trust prompt to remain manual, got \(manualStore.content)")
+        }
+    }
+
+    @Test func workspaceTrustPathMatchingHandlesTildeAndTrailingSlash() {
+        #expect(BlockedCardStore.workspaceTrustMatches(dialogPath: "/Users/sam/git/oss", expectedDirectory: "/Users/sam/git/oss"))
+        #expect(BlockedCardStore.workspaceTrustMatches(dialogPath: "/Users/sam/git/oss", expectedDirectory: "/Users/sam/git/oss/"))
+        #expect(BlockedCardStore.workspaceTrustMatches(dialogPath: "/Users/sam/git/oss", expectedDirectory: "~/git/oss"))
+        #expect(BlockedCardStore.workspaceTrustMatches(dialogPath: "~/git/oss", expectedDirectory: "/Users/sam/git/oss"))
+        #expect(BlockedCardStore.workspaceTrustMatches(dialogPath: "/private/tmp/proj", expectedDirectory: "/tmp/proj"))
+        #expect(!BlockedCardStore.workspaceTrustMatches(dialogPath: "/Users/sam/git/kevin", expectedDirectory: "/Users/sam/git/oss"))
+        #expect(!BlockedCardStore.workspaceTrustMatches(dialogPath: "/Users/sam/other/oss", expectedDirectory: "~/oss"))
+    }
 }
 
 @MainActor

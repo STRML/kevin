@@ -980,7 +980,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         pendingLaunchedAgents[agent.paneID] = PendingLaunchedAgent(
             agent: agent,
             workspaceLabel: workspaceLabel,
-            expiresAt: ContinuousClock.now + .seconds(15))
+            expiresAt: ContinuousClock.now + .seconds(30))
         if agentsByPane[agent.paneID] == nil {
             let row = ConsoleAgent(
                 hostID: host.id, hostName: host.displayName, agent: agent,

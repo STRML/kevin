@@ -427,7 +427,7 @@ enum AgyDialogParser {
         var options: [DialogOption] = []
         for index in blocks[3] {
             let row = rows[index]
-            let isFocused = row.text.hasPrefix(">")
+            let isFocused = row.trimmedText.hasPrefix(">")
             let label =
                 isFocused ? String(row.trimmedText.dropFirst()).trimmingCharacters(in: .whitespaces) : row.trimmedText
             let role: DialogOptionRole
@@ -722,7 +722,6 @@ private struct AgyDialogFrame {
         guard let hint = rows.indices.last(where: { Self.isHint(rows[$0]) }) else { return nil }
         for index in stride(from: hint - 1, through: 0, by: -1) {
             let row = rows[index]
-            guard let palette = Self.titlePalette(row) else { continue }
             let title = row.trimmedText
             if title == AgyDialogParser.trustTitle {
                 self.init(
@@ -730,6 +729,7 @@ private struct AgyDialogFrame {
                     edge: rows.map(\.contentWidth).max() ?? 0)
                 return
             }
+            guard let palette = Self.titlePalette(row) else { continue }
             // A past prompt's rule is at most 60 columns (or columns - 3 on
             // narrower screens), so a bold row over it never frames a dialog
             // without colors. Under NO_COLOR, capping the required width at 61

@@ -871,6 +871,11 @@ final class AgentChatStore {
         self.resolution = resolution
         conversation = ChatConversationSnapshot()
         blocked = BlockedCardStore(program: program, io: source.screen)
+        blocked.onAutoTrusted = { [weak self] in
+            guard let self else { return }
+            self.sessionEvidenceMayHaveChanged()
+            self.wake()
+        }
         if source.requiresIndependentInputSession, !program.pinsComposerToSession {
             blocked.captureSessionCheck = { [weak self] in
                 guard let self, let session = followed?.sessionID else { return nil }

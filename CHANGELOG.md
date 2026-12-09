@@ -41,6 +41,8 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Dismiss the in-app Agent prompt banner (`AgentNotificationBannerView`) immediately on tapping an inline Allow/Deny choice instead of keeping it transparent while the answer submits (the Agents deck and Queue tab still show the dimmed spinner state until the server clears).
 - Increased Chat scrollback depth and smoothness: raised `ProjectedTranscriptSource` default window sizes from 50/50 rows to 250 initial tail / 300 older-page rows (and `TranscriptFollower.Limits.olderPage` to 1 MiB for SFTP hosts), and added upward-scroll top-proximity prefetching (`1.5×` viewport height) in `ChatTimelineController` so earlier history loads seamlessly before hitting the top edge.
 - Made **Location (3 km)** the default/recommended silent background connection mode with `showsBackgroundLocationIndicator = false` (no Live Activity banner and no blue status-bar indicator once Always Location access is granted).
+- Fixed New Agent creation on cmux Hosts showing "Can't Tell the Conversation", refusing the first draft, and disappearing after 15 seconds: deprioritized `/usr/bin/login` in `CmuxHostLoop` `foreground_by_tty` and updated `HostProcessReader` `darwinForegroundTTY` to follow the active foreground process group so launched agents (`agy`, `claude`, `codex`, etc.) are recognized immediately instead of `/usr/bin/login`.
+- Automatically accept startup workspace trust prompts (e.g., Antigravity CLI's `Accessing workspace:`) once when Kevin launches a new Agent into a folder the user explicitly selected, keeping unlaunched or mismatched folders manual.
 
 ## [Kevin 0.1.18 (Build 62)]
 

@@ -348,7 +348,7 @@ enum HostProcessReader {
         let parents: String
         if let tty = request.darwinForegroundTTY {
             parents = "/bin/ps -ax -o pid=,ppid=,pgid=,tpgid=,tty= </dev/null"
-                + " | awk -v r=\"$1\" -v tty='\(tty)' '$3==r && $4==r && $5==tty {print $1,$2}'"
+                + " | awk -v r=\"$1\" -v tty='\(tty)' '$3==$4 && $5==tty {A[$1]=$2;G[$1]=$3;if($1==r)g=$3} END{if(g)for(p in A)if(G[p]==g)print p,A[p]}'"
         } else {
             parents = request.prefersDarwinChildPIDs ? "child_parents \"$1\"" : "/bin/ps -ax -o pid=,ppid= </dev/null"
         }

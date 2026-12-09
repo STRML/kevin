@@ -193,6 +193,11 @@ import Testing
         #expect(merged.workspaces[0].terminals.first?.title == "t1")
         #expect(merged.workspaces[1].terminals.first?.title == "t2-new")
     }
+
+    @Test func foregroundByTtyPrefersLaunchedAgentOverLoginLeader() {
+        #expect(CmuxHostLoop.program.contains(#"is_login = os.path.basename(command.strip()) == "login""#))
+        #expect(CmuxHostLoop.program.contains("candidate = (is_login, pid != group, int(pid), command,"))
+    }
 }
 
 /// The reader can decode all these frames before a consumer takes a single one.

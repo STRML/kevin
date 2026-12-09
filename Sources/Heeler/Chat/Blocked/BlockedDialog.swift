@@ -92,6 +92,16 @@ enum BlockedDialogKind: String, Sendable, Hashable, CaseIterable {
             .agy
         }
     }
+
+    var isWorkspaceTrust: Bool {
+        switch self {
+        case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust,
+            .devinWorkspaceTrust, .droidWorkspaceTrust:
+            true
+        default:
+            false
+        }
+    }
 }
 
 /// What choosing an option does, which sets its button style: the first

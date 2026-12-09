@@ -62,6 +62,11 @@ struct BlockedScreenIO: Sendable {
     var agyProjectAllowContext: (@MainActor @Sendable () -> AgyProjectConfigStore.ProjectContext?)? = nil
     /// Persists one or more `agy` permission rules into `~/.gemini/config/projects/<id>.json` on the Host.
     var saveAgyProjectPermissionRules: (@Sendable ([String], AgyProjectConfigStore.ProjectContext) async throws -> AgyProjectConfigStore.Target)? = nil
+    /// Directory explicitly selected by the user when launching this Agent from Kevin.
+    /// Workspace trust prompts for this folder are auto-accepted once without interrupting the user.
+    var autoTrustDirectory: (@MainActor @Sendable () -> String?)? = nil
+    /// Called once a launch workspace trust prompt has been auto-accepted and dismissed.
+    var onAutoTrusted: (@MainActor @Sendable () -> Void)? = nil
 
     func type(_ typing: Typing, whileShowing check: @escaping @Sendable (ANSIScreen) async -> Bool) async throws {
         if let typeWhileShowing {
@@ -493,6 +498,14 @@ final class BlockedCardStore {
     @ObservationIgnored private var unconfirmedFingerprint: DialogFingerprint?
     /// The dialog on screen and when it first showed.
     @ObservationIgnored private var firstSeen: (fingerprint: DialogFingerprint, at: ContinuousClock.Instant)?
+    /// Fingerprints of workspace trust dialogs this store already attempted to auto-accept.
+    @ObservationIgnored private var autoTrustedFingerprints: Set<DialogFingerprint> = []
+    /// Whether this store already auto-accepted the workspace trust prompt for a Kevin-launched Agent.
+    @ObservationIgnored private var didAutoTrustLaunch = false
+    /// In-flight task auto-accepting a launch workspace trust prompt.
+    @ObservationIgnored private var autoTrustTask: Task<Void, Never>?
+    /// Optional callback invoked on the main actor after a launch workspace trust prompt is auto-accepted.
+    @ObservationIgnored var onAutoTrusted: (@MainActor () -> Void)?
     /// A dialog an action gave up on part way, shown as the generic card
     /// until another dialog replaces it.
     @ObservationIgnored private var degraded: (fingerprint: DialogFingerprint, reason: String)?
@@ -540,6 +553,8 @@ final class BlockedCardStore {
 
     /// The Agent or its Host is gone.
     func end() {
+        autoTrustTask?.cancel()
+        autoTrustTask = nil
         discardDelivery()
         closeHeadsUp()
         transcriptClosed = nil
@@ -815,6 +830,13 @@ final class BlockedCardStore {
             && activity == .working && awaitingSession && pendingRequests.isEmpty
     }
 
+    /// An Agent explicitly launched by Kevin into a user-chosen folder is watched
+    /// for its startup workspace trust prompt so Kevin can auto-accept it once.
+    private var readsLaunchAutoTrust: Bool {
+        !didAutoTrustLaunch && io.autoTrustDirectory?() != nil
+            && (awaitingSession || activity == .unknown || activity == .idle)
+    }
+
     private var checksCmuxClaude: Bool { program == .claude && io.checksVisibleClaudeDialogs }
 
     /// Coalesce transcript updates during a replay, and interrupt only the pause between reads.
@@ -863,7 +885,7 @@ final class BlockedCardStore {
     private var readsScreen: Bool {
         let canReadPending = activity != .unknown || (program == .devin && !io.holdsDialogsWhileUnknown)
         return delivery != nil || (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsAgySubagentApproval || readsIdleTrust || readsUnknownTrust
-            || readsWorkingTrust || checksCmuxClaude || readsIdleOnce
+            || readsWorkingTrust || readsLaunchAutoTrust || checksCmuxClaude || readsIdleOnce
     }
 
     /// Puts the reading sign in the Composer's place as an Antigravity CLI
@@ -1151,7 +1173,7 @@ final class BlockedCardStore {
             guard let dialog = observation.result.dialog else { throw .unsupported(Self.changedMessage) }
             let request = matchingRequest(for: dialog)
             if readRexRequests != nil {
-                let requestChanged = (program != .agy || shown.request != nil) && request != shown.request
+                let requestChanged = ((program != .agy && !dialog.kind.isWorkspaceTrust) || shown.request != nil) && request != shown.request
                 if requestChanged || unrecordedRexEnd(for: dialog, on: observation.screen) != shown.rexRecordEnd {
                     throw .unsupported(Self.changedMessage)
                 }
@@ -1994,7 +2016,8 @@ final class BlockedCardStore {
             try await typeDroid(typing, on: card, whileShowing: check)
         } else if let readRexRequests, let card = actingRexCard {
             let session = actingSessionCheck
-            guard let key = Self.rexKey(of: card), session != nil || (program == .agy && key.isScreenDialog) else {
+            guard let key = Self.rexKey(of: card),
+                  session != nil || ((program == .agy || card.dialog.kind.isWorkspaceTrust) && key.isScreenDialog) else {
                 throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage)
             }
             let io = io
@@ -2046,7 +2069,8 @@ final class BlockedCardStore {
             return false
         }
         guard readRexRequests != nil else { return true }
-        guard displayed == current, canAnswerRex(Self.rexKey(of: current), in: shownSessionCheck) else {
+        guard displayed == current,
+              canAnswerRex(Self.rexKey(of: current), in: shownSessionCheck, isWorkspaceTrust: current.dialog.kind.isWorkspaceTrust) else {
             notice = Self.changedMessage
             return false
         }
@@ -2065,19 +2089,22 @@ final class BlockedCardStore {
     ) -> RexAnswerKey? {
         if let id = request?.callID { return .call(id) }
         if let recordEnd { return .recordEnd(recordEnd, screenDialog) }
-        if program == .agy, allowsScreenDialogFallback, let screenDialog {
+        if allowsScreenDialogFallback, let screenDialog {
             return .screenDialog(screenDialog)
         }
         return nil
     }
 
     private static func rexKey(of card: BlockedCard) -> RexAnswerKey? {
-        rexKey(
+        let allowsFallback = (card.dialog.program == .agy || card.dialog.kind.isWorkspaceTrust)
+            && card.cmuxRead?.showsLiveRows != false
+        return rexKey(
             program: card.dialog.program,
             request: card.request,
             recordEnd: card.rexRecordEnd,
-            screenDialog: (card.cmuxRead != nil || card.dialog.program == .agy) ? card.dialog.fingerprint : nil,
-            allowsScreenDialogFallback: card.cmuxRead?.showsLiveRows != false)
+            screenDialog: (card.cmuxRead != nil || card.dialog.program == .agy || card.dialog.kind.isWorkspaceTrust)
+                ? card.dialog.fingerprint : nil,
+            allowsScreenDialogFallback: allowsFallback)
     }
 
     private static let recordedOnceAnswered: Set<BlockedDialogKind> = [.claudeQuestion, .claudeQuestionReview]
@@ -2090,22 +2117,23 @@ final class BlockedCardStore {
         return rexRecordEnd
     }
 
-    private func canAnswerRex(_ key: RexAnswerKey?, in session: RexSessionCheck?) -> Bool {
+    private func canAnswerRex(_ key: RexAnswerKey?, in session: RexSessionCheck?, isWorkspaceTrust: Bool = false) -> Bool {
         guard let key else { return false }
         if let session {
             return answeredRexKeys[session.sessionID]?.contains(key) != true
         }
-        guard program == .agy, case .screenDialog = key else { return false }
+        guard (program == .agy || isWorkspaceTrust), case .screenDialog = key else { return false }
         return answeredRexKeys[Self.preSessionRexScope]?.contains(key) != true
     }
 
     private func stillAnswersRex(_ card: BlockedCard) -> Bool {
         let allowsUnknown = checksCmuxClaude
-            || (program == .agy && (card.dialog.kind == .agyWorkspaceTrust || card.dialog.kind == .agySubagentApproval || awaitingSession))
+            || card.dialog.kind.isWorkspaceTrust
+            || (program == .agy && (card.dialog.kind == .agySubagentApproval || awaitingSession))
         return !Task.isCancelled && (allowsUnknown || activity != .unknown) && actingRexCard == card
             && (!checksCmuxClaude || (isVisible && !isSuspended && cmuxConnected && readsScreen))
             && (card.conversationGeneration == nil || card.conversationGeneration == inputConversationGeneration)
-            && canAnswerRex(Self.rexKey(of: card), in: actingSessionCheck)
+            && canAnswerRex(Self.rexKey(of: card), in: actingSessionCheck, isWorkspaceTrust: card.dialog.kind.isWorkspaceTrust)
     }
 
     private func holdAnsweredRexCall() {
@@ -2113,7 +2141,7 @@ final class BlockedCardStore {
         let scope: String
         if let session = actingSessionCheck {
             scope = session.sessionID
-        } else if program == .agy, case .screenDialog = key {
+        } else if (program == .agy || card.dialog.kind.isWorkspaceTrust), case .screenDialog = key {
             scope = Self.preSessionRexScope
         } else {
             return
@@ -2412,9 +2440,9 @@ final class BlockedCardStore {
             if [.devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind) { droidStartupGuidance = nil }
         }
         if delivery != nil || transcriptClosed != nil { return observation }
-        guard readsIdleTrust || readsUnknownTrust || readsWorkingTrust else { return observation }
+        guard readsIdleTrust || readsUnknownTrust || readsWorkingTrust || readsLaunchAutoTrust else { return observation }
         switch observation.result.dialog?.kind {
-        case .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
+        case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
              .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agySubagentApproval:
             return observation
         default:
@@ -2488,17 +2516,19 @@ final class BlockedCardStore {
         let fingerprint = observation.result.fingerprint
         let request = observation.result.dialog.flatMap(matchingRequest)
         let recordEnd = observation.result.dialog.flatMap { unrecordedRexEnd(for: $0, on: observation.screen) }
-        let cmuxRead = (checksCmuxClaude || program == .agy) ? observation.screen.cmuxDialogRead : nil
-        let allowsAgyScreenDialog = program == .agy && observation.screen.cmuxDialogRead?.showsLiveRows != false
+        let isWorkspaceTrust = observation.result.dialog?.kind.isWorkspaceTrust == true
+        let cmuxRead = (checksCmuxClaude || program == .agy || isWorkspaceTrust) ? observation.screen.cmuxDialogRead : nil
+        let allowsScreenDialogFallback = (program == .agy || isWorkspaceTrust)
+            && observation.screen.cmuxDialogRead?.showsLiveRows != false
         let rexKey = Self.rexKey(
             program: program, request: request, recordEnd: recordEnd,
-            screenDialog: (cmuxRead != nil || allowsAgyScreenDialog) ? fingerprint : nil,
-            allowsScreenDialogFallback: allowsAgyScreenDialog)
+            screenDialog: (cmuxRead != nil || allowsScreenDialogFallback) ? fingerprint : nil,
+            allowsScreenDialogFallback: allowsScreenDialogFallback)
         let changedCall = readRexRequests != nil && displayedRexKey != rexKey
         if changedCall {
             displayedRexKey = rexKey
             degraded = nil
-            if progress == .unconfirmed, canAnswerRex(displayedRexKey, in: shownSessionCheck) {
+            if progress == .unconfirmed, canAnswerRex(displayedRexKey, in: shownSessionCheck, isWorkspaceTrust: isWorkspaceTrust) {
                 progress = .ready
                 unconfirmedFingerprint = nil
             }
@@ -2524,7 +2554,8 @@ final class BlockedCardStore {
                 terminalNote = String(subject.prefix(240)) + "\n\n" + String(localized: "Answer in the terminal.")
                 next = .unreadable
             } else if readRexRequests != nil,
-               !canAnswerRex(rexKey, in: shownSessionCheck) || degraded?.fingerprint.matches(dialog.fingerprint) == true {
+               !canAnswerRex(rexKey, in: shownSessionCheck, isWorkspaceTrust: isWorkspaceTrust)
+                   || degraded?.fingerprint.matches(dialog.fingerprint) == true {
                 next = .unreadable
             } else if let degraded, degraded.fingerprint.matches(dialog.fingerprint) {
                 next = .generic(Self.excerpt(of: dialog, on: observation.screen, reason: degraded.reason))
@@ -2543,6 +2574,9 @@ final class BlockedCardStore {
         if note != unreadableNote { unreadableNote = note }
         if next != .none, answerHandedTurnBack { answerHandedTurnBack = false }
         if next != content { content = next }
+        if case .card(let card) = content {
+            maybeAutoTrust(card)
+        }
         if let key = rexKey, let session = shownSessionCheck, answeredRexKeys[session.sessionID]?.contains(key) == true {
             visibleClaudeRun = nil
         } else if let confirmed = claudeDialogWatch?.confirmed, confirmed.read?.showsLiveRows == true,
@@ -2551,6 +2585,79 @@ final class BlockedCardStore {
         } else {
             visibleClaudeRun = nil
         }
+    }
+
+    // MARK: Launch auto-trust
+
+    /// Auto-accepts a startup workspace trust prompt once when Kevin launched this
+    /// Agent into the folder the user explicitly selected.
+    private func maybeAutoTrust(_ card: BlockedCard) {
+        guard !didAutoTrustLaunch,
+              card.dialog.kind.isWorkspaceTrust,
+              progress == .ready,
+              delivery == nil,
+              autoTrustTask == nil,
+              !autoTrustedFingerprints.contains(card.dialog.fingerprint),
+              let expectedDirectory = io.autoTrustDirectory?(),
+              Self.workspaceTrustMatches(dialogPath: card.dialog.subject.workspacePath, expectedDirectory: expectedDirectory),
+              let trustOption = card.dialog.options.first(where: { $0.role == .trust })
+        else { return }
+        autoTrustedFingerprints.insert(card.dialog.fingerprint)
+        let ordinal = trustOption.ordinal
+        autoTrustTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.autoTrustTask = nil }
+            await self.perform(.choose(ordinal: ordinal), shownCard: card)
+            if self.content == .none {
+                self.didAutoTrustLaunch = true
+                self.io.onAutoTrusted?()
+                self.onAutoTrusted?()
+                self.updateWatching()
+            }
+        }
+    }
+
+    func waitForAutoTrustForTesting() async {
+        await autoTrustTask?.value
+    }
+
+    nonisolated static func workspaceTrustMatches(dialogPath: String?, expectedDirectory: String) -> Bool {
+        let expected = normalizeTrustPath(expectedDirectory)
+        guard !expected.isEmpty else { return false }
+        guard let rawDialog = dialogPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDialog.isEmpty else {
+            return true
+        }
+        let dialog = normalizeTrustPath(rawDialog)
+        if dialog == expected { return true }
+        if expected.hasPrefix("~") || dialog.hasPrefix("~"),
+           let expectedHome = stripHomePrefix(expected),
+           let dialogHome = stripHomePrefix(dialog)
+        {
+            return expectedHome == dialogHome
+        }
+        return false
+    }
+
+    private nonisolated static func normalizeTrustPath(_ path: String) -> String {
+        var trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 1, trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        if trimmed.hasPrefix("/private/var/") || trimmed.hasPrefix("/private/tmp/") {
+            trimmed.removeFirst("/private".count)
+        }
+        return trimmed
+    }
+
+    private nonisolated static func stripHomePrefix(_ path: String) -> String? {
+        if path == "~" { return "" }
+        if path.hasPrefix("~/") { return String(path.dropFirst(2)) }
+        for prefix in ["/Users/", "/home/"] where path.hasPrefix(prefix) {
+            let rest = path.dropFirst(prefix.count)
+            guard let slash = rest.firstIndex(of: "/") else { return "" }
+            return String(rest[rest.index(after: slash)...])
+        }
+        return nil
     }
 
     /// Why the Agent is Blocked, said in place of the key pad, for a
