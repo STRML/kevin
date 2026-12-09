@@ -1994,4 +1994,144 @@ struct StartAgentStoreTests {
         #expect(afterDelete.selectedAgentKind == .antigravity)
         #expect(afterDelete.selectedPresetID == nil)
     }
+
+    // MARK: Recents (Recent Launches & Folder Chips)
+
+    @Test func recentLaunchesDeduplicatePersistAndLaunchInOneTap() async {
+        var hostA = Host.fixture(name: "Mac", address: "mac.local")
+        hostA.serverKind = .cmux
+        var hostB = Host.fixture(name: "Studio", address: "studio.local")
+        hostB.serverKind = .cmux
+        let recents = makeRecents()
+        let recorder = StartRecorder()
+
+        let store = makeStore(
+            hosts: [hostA, hostB],
+            workspaces: { id in
+                id == hostA.id
+                    ? [ConsoleWorkspace(id: "ws-a", label: "Main")]
+                    : [ConsoleWorkspace(id: "ws-b", label: "StudioWS")]
+            },
+            agentKinds: { _ in [.antigravity, .claude] },
+            recents: recents,
+            presets: [Self.work],
+            recorder: recorder)
+
+        // 1. Launch agy in /Users/sam/git/kevin on hostA
+        store.selectedHostID = hostA.id
+        await store.discoverAgents()
+        store.selectedAgent = .kind(.antigravity)
+        store.existingWorkspaceDirectory = "/Users/sam/git/kevin/"
+        await store.submit()
+
+        // 2. Launch claude (Work preset) in /Users/sam/git/oss on hostB
+        let second = makeStore(
+            hosts: [hostA, hostB],
+            workspaces: { id in
+                id == hostA.id
+                    ? [ConsoleWorkspace(id: "ws-a", label: "Main")]
+                    : [ConsoleWorkspace(id: "ws-b", label: "StudioWS")]
+            },
+            agentKinds: { _ in [.antigravity, .claude] },
+            recents: recents,
+            presets: [Self.work],
+            recorder: recorder)
+        second.selectedHostID = hostB.id
+        await second.discoverAgents()
+        second.selectedAgent = .preset(Self.work.id)
+        second.existingWorkspaceDirectory = "/Users/sam/git/oss"
+        await second.submit()
+
+        // Reopen sheet: newest launch first, normalized path, deduplicated
+        let reopened = makeStore(
+            hosts: [hostA, hostB],
+            workspaces: { id in
+                id == hostA.id
+                    ? [ConsoleWorkspace(id: "ws-a", label: "Main")]
+                    : [ConsoleWorkspace(id: "ws-b", label: "StudioWS")]
+            },
+            agentKinds: { _ in [.antigravity, .claude] },
+            recents: recents,
+            presets: [Self.work],
+            recorder: recorder)
+        await reopened.discoverAgents()
+
+        #expect(reopened.recentLaunches.count == 2)
+        #expect(reopened.recentLaunches[0].directory == "/Users/sam/git/oss")
+        #expect(reopened.recentLaunches[0].agentKind == .claude)
+        #expect(reopened.recentLaunches[0].presetID == Self.work.id)
+        #expect(reopened.recentLaunches[1].directory == "/Users/sam/git/kevin")
+        #expect(reopened.recentLaunches[1].agentKind == .antigravity)
+
+        // Tap row (fill form) switches host, folder, and agent after discovery
+        reopened.applyRecentLaunch(reopened.recentLaunches[1])
+        #expect(reopened.selectedHostID == hostA.id)
+        #expect(reopened.existingWorkspaceDirectory == "/Users/sam/git/kevin")
+        await reopened.discoverAgents()
+        #expect(reopened.selectedAgentKind == .antigravity)
+        #expect(reopened.isRecentLaunchSelected(reopened.recentLaunches[1]))
+
+        // 1-tap launch on cross-host entry switches back to hostB, discovers, selects preset, and submits
+        let oneTapRecorder = StartRecorder()
+        let quick = makeStore(
+            hosts: [hostA, hostB],
+            workspaces: { id in
+                id == hostA.id
+                    ? [ConsoleWorkspace(id: "ws-a", label: "Main")]
+                    : [ConsoleWorkspace(id: "ws-b", label: "StudioWS")]
+            },
+            agentKinds: { _ in [.antigravity, .claude] },
+            recents: recents,
+            presets: [Self.work],
+            recorder: oneTapRecorder)
+        quick.selectedHostID = hostA.id
+        await quick.discoverAgents()
+
+        let ossEntry = try! #require(quick.recentLaunches.first(where: { $0.directory == "/Users/sam/git/oss" }))
+        await quick.launchRecent(ossEntry)
+
+        #expect(oneTapRecorder.hostIDs == [hostB.id])
+        #expect(oneTapRecorder.params.count == 1)
+        #expect(oneTapRecorder.params[0].kind == SupportedAgentKind.claude.rawValue)
+        #expect(oneTapRecorder.params[0].cwd == "/Users/sam/git/oss")
+        #expect(quick.state == started(on: hostB))
+
+        // Swipe-to-remove drops entry
+        quick.removeRecentLaunch(ossEntry)
+        #expect(!quick.recentLaunches.contains(where: { $0.id == ossEntry.id }))
+    }
+
+    @Test func recentDirectoriesMergeSavedAndLiveAndDisambiguateBasenames() {
+        var host = Host.fixture(name: "Mac", address: "mac.local")
+        host.serverKind = .cmux
+        let recents = makeRecents()
+        let connection = LaunchHostChoice.grouped([host])[0].id
+        recents.rememberDirectory("/Users/sam/git/forks/mlx-serve", for: connection)
+        recents.rememberDirectory("/Users/sam/git/kevin", for: connection)
+
+        let store = StartAgentStore(
+            hosts: [host],
+            workspaces: { _ in [ConsoleWorkspace(id: "ws-1", label: "Main")] },
+            existingAgentNames: { _ in [] },
+            discoverAgentKinds: { _ in [.antigravity] },
+            remoteHome: { _ in "/Users/sam" },
+            start: { _, _, _ in Agent(.fixture(paneID: "ws-1:pnew", status: .working)) },
+            awaitAgentVisible: { _ in },
+            recents: recents,
+            liveDirectories: { _ in ["/Users/sam/git/oss/mlx-serve", "/Users/sam/git/kevin/"] })
+
+        #expect(store.recentDirectories == [
+            "/Users/sam/git/kevin",
+            "/Users/sam/git/forks/mlx-serve",
+            "/Users/sam/git/oss/mlx-serve",
+        ])
+        #expect(store.displayLabel(forRecentDirectory: "/Users/sam/git/kevin") == "kevin")
+        #expect(store.displayLabel(forRecentDirectory: "/Users/sam/git/forks/mlx-serve") == "forks/mlx-serve")
+        #expect(store.displayLabel(forRecentDirectory: "/Users/sam/git/oss/mlx-serve") == "oss/mlx-serve")
+
+        store.applyRecentDirectory("/Users/sam/git/oss/mlx-serve")
+        #expect(store.existingWorkspaceDirectory == "/Users/sam/git/oss/mlx-serve")
+        #expect(store.newWorkspaceDirectory == "/Users/sam/git/oss/mlx-serve")
+        #expect(store.isRecentDirectoryActive("/Users/sam/git/oss/mlx-serve"))
+    }
 }

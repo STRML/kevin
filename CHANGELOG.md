@@ -22,6 +22,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Added **Share** (`UIActivityViewController` with original filename) and **Save** (`PHPhotoLibrary` add-only lossless save with confirmation checkmark) buttons to the Chat & Terminal image viewer (`ChatImagePreviewController`).
 - Updated the Subscription Usage menu (`AgentHeaderUsageMenuContent`) to display individual reset countdowns for both `5h` and `7d` limit windows instead of only the soonest reset.
 - Accelerated Chat open, scrollback, and live streaming: parallelized verbatim `/v1/blob` hydration (up to 8-way concurrent + overlapping header fetch in `ProjectedTranscriptSource`), added O(1) incremental tail-append projection for `ClaudeTranscriptReducer` (~125× faster streaming polls) and `CodexRolloutReducer` (~115× faster streaming polls), and eliminated the synthetic JSON round-trip double-tax on projected Agy/Claude rows.
+- Added a **Recents** section to the **New Agent** sheet (`StartAgentView`, `StartAgentStore`, `RecentLaunchStore`) remembering recent `(agent, folder, host, preset)` launches — tap a row to prefill the form or tap the play button to launch in one tap (with swipe-to-remove) — plus quick-pick recent folder chips under the Directory field seeded from launch history and live Agent/Workspace folders (with automatic `parent/leaf` disambiguation).
 
 ### Fixed
 

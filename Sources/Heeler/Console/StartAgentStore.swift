@@ -187,6 +187,9 @@ final class StartAgentStore {
     /// builds the form again, without end.
     @ObservationIgnored private var remembersHostPicks = false
     @ObservationIgnored private var isApplyingAutomaticPreset = false
+    @ObservationIgnored private var pendingRecentSelection: RecentLaunchStore.RecentLaunch?
+    private(set) var launchingRecentID: RecentLaunchStore.RecentLaunch.ID?
+    private(set) var recentsRevision: UInt64 = 0
 
     var selectedHostID: Host.ID? {
         didSet {
@@ -459,6 +462,7 @@ final class StartAgentStore {
             }
             if let connection = selectedHostConnection {
                 recents.rememberDirectory(path, for: connection)
+                recentsRevision &+= 1
             }
             return
         }
@@ -469,8 +473,164 @@ final class StartAgentStore {
         }
         if let connection = selectedHostConnection {
             recents.rememberDirectory(path, for: connection)
+            recentsRevision &+= 1
         }
         selectNewWorkspace()
+    }
+
+    // MARK: Recents
+
+    /// Recent agent launches across configured Hosts, newest first.
+    var recentLaunches: [RecentLaunchStore.RecentLaunch] {
+        _ = recentsRevision
+        return Array(recents.recentLaunches(matching: hosts).prefix(6))
+    }
+
+    /// Recent directories for the selected Host, combining saved launch/browse
+    /// history with currently open Agent and Workspace directories on that Host.
+    var recentDirectories: [String] {
+        _ = recentsRevision
+        var seen: Set<String> = []
+        var result: [String] = []
+        func append(_ raw: String) {
+            guard RemoteHostPath.isAbsolute(raw) else { return }
+            let normalized = RecentLaunchStore.normalizedPath(raw)
+            if seen.insert(normalized).inserted {
+                result.append(normalized)
+            }
+        }
+        if let connection = selectedHostConnection {
+            for path in recents.recentDirectories(for: connection) {
+                append(path)
+            }
+        }
+        if let hostID = selectedHostID {
+            for path in liveDirectoriesProvider(hostID) {
+                append(path)
+            }
+        }
+        return Array(result.prefix(RecentLaunchStore.maxRecentDirectories))
+    }
+
+    /// Disambiguated display labels for `recentDirectories` (`parent/leaf` when two share a leaf name).
+    func displayLabel(forRecentDirectory path: String) -> String {
+        let leaf = RemoteHostPath.lastComponent(of: path)
+        let duplicates = recentDirectories.filter { RemoteHostPath.lastComponent(of: $0) == leaf }
+        guard duplicates.count > 1, let parent = RemoteHostPath.parentPath(of: path), parent != "/" else {
+            return leaf
+        }
+        let parentLeaf = RemoteHostPath.lastComponent(of: parent)
+        return parentLeaf.isEmpty ? leaf : "\(parentLeaf)/\(leaf)"
+    }
+
+    func isRecentDirectoryActive(_ path: String) -> Bool {
+        let current = launchTarget == .newWorkspace ? newWorkspaceDirectory : existingWorkspaceDirectory
+        guard !current.isEmpty else { return false }
+        return RecentLaunchStore.normalizedPath(current) == RecentLaunchStore.normalizedPath(path)
+    }
+
+    func applyRecentDirectory(_ path: String) {
+        guard RemoteHostPath.isAbsolute(path) else { return }
+        let normalized = RecentLaunchStore.normalizedPath(path)
+        existingWorkspaceDirectory = normalized
+        newWorkspaceDirectory = normalized
+    }
+
+    func isRecentLaunchSelected(_ entry: RecentLaunchStore.RecentLaunch) -> Bool {
+        guard selectedHostID == entry.hostID, selectedAgentKind == entry.agentKind else { return false }
+        let activeDir = launchTarget == .newWorkspace ? newWorkspaceDirectory : existingWorkspaceDirectory
+        guard !activeDir.isEmpty else { return false }
+        return RecentLaunchStore.normalizedPath(activeDir) == RecentLaunchStore.normalizedPath(entry.directory)
+    }
+
+    func hostName(for hostID: Host.ID) -> String? {
+        hosts.first(where: { $0.id == hostID })?.displayName
+    }
+
+    func presetName(for presetID: LaunchPreset.ID?) -> String? {
+        guard let presetID else { return nil }
+        return presetsProvider().first(where: { $0.id == presetID })?.name
+    }
+
+    /// Populates the form with `entry`'s Host, workspace, directory, agent kind, and preset.
+    func applyRecentLaunch(_ entry: RecentLaunchStore.RecentLaunch) {
+        guard state != .starting, hosts.contains(where: { $0.id == entry.hostID }) else { return }
+        pendingRecentSelection = entry
+        if selectedHostID != entry.hostID {
+            selectedHostID = entry.hostID
+        }
+        let target: LaunchTarget
+        if entry.targetKind == .newWorkspace, offersNewWorkspace {
+            target = .newWorkspace
+        } else if !workspaces.isEmpty {
+            target = .existingWorkspace
+        } else if offersNewWorkspace {
+            target = .newWorkspace
+        } else {
+            target = .existingWorkspace
+        }
+        launchTarget = target
+        existingWorkspaceDirectory = entry.directory
+        newWorkspaceDirectory = entry.directory
+        newWorkspaceLabel = ""
+        startsInNewWorktree = false
+        if target == .existingWorkspace,
+           let wsID = entry.workspaceID,
+           workspaces.contains(where: { $0.id == wsID })
+        {
+            pickedWorkspaceID = wsID
+        }
+        if agentDiscoveryState == .loaded {
+            applyPendingRecentAgentSelection(for: entry.hostID)
+        }
+    }
+
+    /// Applies `entry` and immediately starts the Agent (awaiting Host discovery first if needed).
+    func launchRecent(_ entry: RecentLaunchStore.RecentLaunch) async {
+        guard !isStarting, state != .starting, hosts.contains(where: { $0.id == entry.hostID }) else { return }
+        launchingRecentID = entry.id
+        defer { launchingRecentID = nil }
+        applyRecentLaunch(entry)
+        if agentDiscoveryState != .loaded {
+            await discoverAgents()
+        }
+        guard selectedHostID == entry.hostID, agentDiscoveryState == .loaded else { return }
+        if !availableAgentKinds.contains(entry.agentKind) {
+            state = .failed(String(localized: "\(entry.agentKind.displayName) is not installed on this Host."))
+            return
+        }
+        if selectedAgentKind != entry.agentKind {
+            selectedAgentKind = entry.agentKind
+        }
+        if let presetID = entry.presetID,
+           selectedAgentPresets.contains(where: { $0.id == presetID })
+        {
+            selectedPresetID = presetID
+        } else {
+            selectedPresetID = nil
+        }
+        await submit()
+    }
+
+    func removeRecentLaunch(_ entry: RecentLaunchStore.RecentLaunch) {
+        recents.removeLaunch(id: entry.id)
+        recentsRevision &+= 1
+    }
+
+    private func applyPendingRecentAgentSelection(for hostID: Host.ID) {
+        guard let pending = pendingRecentSelection, pending.hostID == hostID else { return }
+        pendingRecentSelection = nil
+        guard availableAgentKinds.contains(pending.agentKind) else { return }
+        withAutomaticPreset {
+            selectedAgentKind = pending.agentKind
+            if let presetID = pending.presetID,
+               availablePresets.contains(where: { $0.id == presetID && $0.kind == pending.agentKind })
+            {
+                selectedPresetID = presetID
+            } else {
+                selectedPresetID = nil
+            }
+        }
     }
 
     /// Switches the draft destination to a New Workspace launch. Allowed
@@ -568,6 +728,8 @@ final class StartAgentStore {
     private let isAgentListed: (ConsoleAgent.ID) -> Bool
     private let programExit: (ConsoleAgent.ID) -> ProgramExit?
     @ObservationIgnored private let recents: RecentLaunchStore
+    /// Live directories from active Agents and Workspaces on a Host, used to seed Recent Folders.
+    private let liveDirectoriesProvider: (Host.ID) -> [String]
     /// The device's Launch Presets, read when the form shows them.
     private let presetsProvider: () -> [LaunchPreset]
     /// The variable a harness's Accounts set on a Host (its Accounts'
@@ -604,13 +766,15 @@ final class StartAgentStore {
         accountVariable: @escaping (Host.ID, SupportedAgentKind) async throws -> String? = { _, kind in
             kind.configDirectoryVariable
         },
-        generateWorktreeBranch: @escaping () -> String = { GitBranchName.generatedWorktreeBranch() }
+        generateWorktreeBranch: @escaping () -> String = { GitBranchName.generatedWorktreeBranch() },
+        liveDirectories: @escaping (Host.ID) -> [String] = { _ in [] }
     ) {
         self.offersDesktopAppNames = offersDesktopAppNames
         self.offersConnectedWorktrees = offersConnectedWorktrees
         self.presetsProvider = presets
         self.accountVariable = accountVariable
         self.generateWorktreeBranch = generateWorktreeBranch
+        self.liveDirectoriesProvider = liveDirectories
         let hostChoices = LaunchHostChoice.grouped(hosts)
         self.hosts = hosts
         self.capabilities = capabilities
@@ -970,9 +1134,13 @@ final class StartAgentStore {
             let kinds = try await discoverAgentKinds(hostID)
             guard !Task.isCancelled, discoveryHostID == hostID else { return }
             availableAgentKinds = kinds
-            if let remembered = recents.agentKind, kinds.contains(remembered) {
+            if let pending = pendingRecentSelection, pending.hostID == hostID, kinds.contains(pending.agentKind) {
+                applyPendingRecentAgentSelection(for: hostID)
+            } else if let remembered = recents.agentKind, kinds.contains(remembered) {
+                pendingRecentSelection = nil
                 selectedAgentKind = remembered
             } else {
+                pendingRecentSelection = nil
                 selectedAgentKind = kinds.first
             }
             if kinds.isEmpty { selectedTemplate = templates.first }
@@ -1173,20 +1341,42 @@ final class StartAgentStore {
                         cwd: launchCWD, newWorkspace: newWorkspace, worktree: worktree),
                     hostID)
             }
+            let resolvedWorkspaceID = workspaceID ?? agent.workspaceID
             if origin == nil {
                 recents.rememberHost(hostID)
-                if let connection = selectedHostConnection {
-                    let chosenDir: String? = switch destination {
-                    case .newWorkspace(let spec): spec.directory
-                    case .existingWorkspace: resolvedExistingDirectory
-                    case .newWorktree(let spec): spec.sourceDirectory
-                    }
-                    if let chosenDir, RemoteHostPath.isAbsolute(chosenDir) {
+                let chosenDir: String? = switch destination {
+                case .newWorkspace(let spec): spec.directory
+                case .existingWorkspace:
+                    resolvedExistingDirectory
+                        ?? workspaces.first(where: { $0.id == resolvedWorkspaceID })?.launchDirectory
+                        ?? (agent.cwd.isEmpty ? nil : agent.cwd)
+                case .newWorktree(let spec):
+                    spec.sourceDirectory
+                        ?? workspaces.first(where: { $0.id == resolvedWorkspaceID })?.launchDirectory
+                        ?? (agent.cwd.isEmpty ? nil : agent.cwd)
+                }
+                if let chosenDir, RemoteHostPath.isAbsolute(chosenDir) {
+                    if let connection = selectedHostConnection {
                         recents.rememberDirectory(chosenDir, for: connection)
                     }
+                    if case .kind(let kind, _, _) = launch {
+                        let targetKind: RecentLaunchStore.RecentLaunch.TargetKind =
+                            if case .newWorkspace = destination { .newWorkspace } else { .existingWorkspace }
+                        let wsLabel = workspaces.first(where: { $0.id == resolvedWorkspaceID })?.label
+                        recents.rememberLaunch(
+                            RecentLaunchStore.RecentLaunch(
+                                hostID: hostID,
+                                agentKind: kind,
+                                directory: chosenDir,
+                                workspaceID: targetKind == .existingWorkspace ? resolvedWorkspaceID : nil,
+                                workspaceLabel: targetKind == .existingWorkspace ? wsLabel : nil,
+                                targetKind: targetKind,
+                                presetID: preset?.id))
+                    }
                 }
+                recentsRevision &+= 1
             }
-            recents.rememberWorkspace(workspaceID ?? agent.workspaceID, for: hostID)
+            recents.rememberWorkspace(resolvedWorkspaceID, for: hostID)
             if case .kind(let kind, _, _) = launch {
                 recents.rememberAgentKind(kind)
                 if let preset {

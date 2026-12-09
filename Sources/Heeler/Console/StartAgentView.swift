@@ -76,7 +76,24 @@ struct StartAgentView: View {
                 offersConnectedWorktrees: { console.capabilities(for: $0).createsWorktrees },
                 capabilities: { console.capabilities(for: $0) },
                 presets: { console.launchPresets.presets },
-                accountVariable: { hostID, kind in try await console.accountVariable(for: kind, on: hostID) })
+                accountVariable: { hostID, kind in try await console.accountVariable(for: kind, on: hostID) },
+                liveDirectories: { hostID in
+                    var seen: Set<String> = []
+                    var dirs: [String] = []
+                    for agent in console.agents where agent.hostID == hostID {
+                        if let dir = agent.directory, RemoteHostPath.isAbsolute(dir), seen.insert(dir).inserted {
+                            dirs.append(dir)
+                        }
+                    }
+                    for workspace in console.workspaces(for: hostID) {
+                        if let dir = workspace.launchDirectory, RemoteHostPath.isAbsolute(dir),
+                            seen.insert(dir).inserted
+                        {
+                            dirs.append(dir)
+                        }
+                    }
+                    return dirs
+                })
         }
     }
 
@@ -100,6 +117,23 @@ struct StartAgentView: View {
                             : String(localized: "The Agent starts in this directory."))
                     }
                 } else {
+                    if !store.recentLaunches.isEmpty {
+                        Section {
+                            ForEach(store.recentLaunches) { entry in
+                                recentLaunchRow(entry)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        Button(role: .destructive) {
+                                            store.removeRecentLaunch(entry)
+                                        } label: {
+                                            Label("Remove", systemImage: "trash")
+                                        }
+                                    }
+                            }
+                        } header: {
+                            Text("Recents")
+                        }
+                    }
+
                     Section("Host") {
                         StartHostPickers(
                             hosts: store.hostChoices,
@@ -147,6 +181,7 @@ struct StartAgentView: View {
                                     text: $store.newWorkspaceDirectory,
                                     canBrowse: store.selectedHostID != nil,
                                     onBrowse: { openDirectoryBrowser(for: .newWorkspace) })
+                                recentDirectoryChipsRow
                                 if store.newWorkspaceDirectory.isEmpty {
                                     Label(
                                         store.defaultDirectory.map { String(localized: "Directory: \($0)") }
@@ -162,6 +197,7 @@ struct StartAgentView: View {
                                 text: $store.existingWorkspaceDirectory,
                                 canBrowse: store.selectedHostID != nil,
                                 onBrowse: { openDirectoryBrowser(for: .existingWorkspace) })
+                            recentDirectoryChipsRow
                         }
                         if store.workspacesHaveDirectories, let message = store.directoryErrorMessage {
                             errorRow(message, .directory)
@@ -195,6 +231,7 @@ struct StartAgentView: View {
                                 onBrowse: {
                                     openDirectoryBrowser(for: isNew ? .newWorkspace : .existingWorkspace)
                                 })
+                            recentDirectoryChipsRow
                             if let message = store.directoryErrorMessage {
                                 errorRow(message, .directory)
                             }
@@ -467,7 +504,9 @@ struct StartAgentView: View {
             }
             .onChange(of: hosts) { store.updateHosts(hosts) }
             .task(id: store.discoveryHostID) {
-                await store.discoverAgents()
+                if store.agentDiscoveryState == .idle {
+                    await store.discoverAgents()
+                }
             }
             // The presented item also supplies the content, so the first
             // presentation cannot capture an empty browser from an older view.
@@ -521,6 +560,133 @@ struct StartAgentView: View {
             }
         }
         .accessibilityIdentifier("startAgent.agent")
+    }
+
+    private func recentLaunchRow(_ entry: RecentLaunchStore.RecentLaunch) -> some View {
+        let home = console.knownHomeDirectory(on: entry.hostID)
+        let folderName = RemoteHostPath.lastComponent(of: entry.directory)
+        let shortPath = RemoteHostPath.abbreviatingHome(entry.directory, home: home)
+        let isSelected = store.isRecentLaunchSelected(entry)
+        let isLaunching = store.launchingRecentID == entry.id
+        let presetName = store.presetName(for: entry.presetID)
+        let hostSuffix: String? = store.hostChoices.count > 1 ? store.hostName(for: entry.hostID) : nil
+
+        return HStack(spacing: 10) {
+            Button {
+                store.applyRecentLaunch(entry)
+            } label: {
+                HStack(spacing: 10) {
+                    AgentKindBadge(kind: entry.agentKind, size: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(folderName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("· \(entry.agentKind.displayName)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if let presetName {
+                                Text("· \(presetName)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        HStack(spacing: 4) {
+                            Text(verbatim: shortPath)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let hostSuffix {
+                                Text("· \(hostSuffix)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(store.state == .starting)
+            .accessibilityIdentifier("startAgent.recent.fill.\(entry.id.uuidString)")
+
+            Button {
+                Task { await store.launchRecent(entry) }
+            } label: {
+                Group {
+                    if isLaunching {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .background(Color.accentColor.opacity(0.14), in: Circle())
+                .foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.borderless)
+            .disabled(store.state == .starting)
+            .accessibilityLabel(String(localized: "Start \(entry.agentKind.displayName) in \(folderName)"))
+            .accessibilityIdentifier("startAgent.recent.launch.\(entry.id.uuidString)")
+        }
+        .padding(.vertical, 1)
+    }
+
+    @ViewBuilder
+    private var recentDirectoryChipsRow: some View {
+        let directories = store.recentDirectories
+        if !directories.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(directories, id: \.self) { path in
+                        let isActive = store.isRecentDirectoryActive(path)
+                        Button {
+                            store.applyRecentDirectory(path)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "folder")
+                                    .font(.caption2)
+                                Text(store.displayLabel(forRecentDirectory: path))
+                                    .font(.caption.weight(isActive ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                isActive
+                                    ? Color.accentColor.opacity(0.18)
+                                    : Color(uiColor: .tertiarySystemFill),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        isActive ? Color.accentColor.opacity(0.5) : .clear,
+                                        lineWidth: 1)
+                            )
+                            .foregroundStyle(isActive ? Color.accentColor : .primary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(String(localized: "Use folder \(path)"))
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+        }
     }
 
     private func directoryFieldRow(

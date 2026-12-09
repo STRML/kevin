@@ -18,15 +18,67 @@ struct RecentLaunchStore {
         case preset(LaunchPreset.ID)
     }
 
+    struct RecentLaunch: Codable, Equatable, Hashable, Identifiable, Sendable {
+        enum TargetKind: String, Codable, Equatable, Hashable, Sendable {
+            case existingWorkspace
+            case newWorkspace
+        }
+
+        var id: UUID
+        var hostID: Host.ID
+        var agentKind: SupportedAgentKind
+        var directory: String
+        var workspaceID: String?
+        var workspaceLabel: String?
+        var targetKind: TargetKind
+        var presetID: LaunchPreset.ID?
+        var launchedAt: Date
+
+        init(
+            id: UUID = UUID(),
+            hostID: Host.ID,
+            agentKind: SupportedAgentKind,
+            directory: String,
+            workspaceID: String? = nil,
+            workspaceLabel: String? = nil,
+            targetKind: TargetKind = .existingWorkspace,
+            presetID: LaunchPreset.ID? = nil,
+            launchedAt: Date = Date()
+        ) {
+            self.id = id
+            self.hostID = hostID
+            self.agentKind = agentKind
+            self.directory = RecentLaunchStore.normalizedPath(directory)
+            self.workspaceID = workspaceID
+            self.workspaceLabel = workspaceLabel
+            self.targetKind = targetKind
+            self.presetID = presetID
+            self.launchedAt = launchedAt
+        }
+
+        var dedupKey: String {
+            "\(hostID.uuidString)|\(agentKind.rawValue)|\(RecentLaunchStore.normalizedPath(directory))"
+        }
+    }
+
     private struct RememberedDirectory: Codable, Equatable, Sendable {
         var connection: HostMachine.Connection
         var path: String
     }
 
+    private struct RememberedDirectories: Codable, Equatable, Sendable {
+        var connection: HostMachine.Connection
+        var paths: [String]
+    }
+
     static let defaultDirectoryKey = "agent-default-directory"
+    static let maxRecentDirectories = 8
+    static let maxRecentLaunches = 8
     private static let hostIDsKey = "recent-host-ids"
     private static let workspaceKey = "recent-workspace-by-host"
     private static let directoryKey = "recent-directory-by-host"
+    private static let directoriesKey = "recent-directories-by-host"
+    private static let launchesKey = "recent-agent-launches"
     private static let agentKindKey = "recent-agent-kind"
     private static let presetKey = "recent-preset-by-agent-kind"
     private static let nonePresetValue = "none"
@@ -54,12 +106,18 @@ struct RecentLaunchStore {
     func forgetHost(_ hostID: Host.ID) {
         let key = hostID.uuidString
         let current = rawHostIDs
-        guard current.contains(key) else { return }
-        let updated = current.filter { $0 != key }
-        if updated.isEmpty {
-            defaults.removeObject(forKey: Self.hostIDsKey)
-        } else {
-            defaults.set(updated, forKey: Self.hostIDsKey)
+        if current.contains(key) {
+            let updated = current.filter { $0 != key }
+            if updated.isEmpty {
+                defaults.removeObject(forKey: Self.hostIDsKey)
+            } else {
+                defaults.set(updated, forKey: Self.hostIDsKey)
+            }
+        }
+        let launches = storedLaunches
+        let remaining = launches.filter { $0.hostID != hostID }
+        if remaining.count != launches.count {
+            saveLaunches(remaining)
         }
     }
 
@@ -96,23 +154,78 @@ struct RecentLaunchStore {
         return path
     }
 
+    /// Most recently used directories for `connection`, newest first.
+    func recentDirectories(for connection: HostMachine.Connection) -> [String] {
+        let stored = recentDirectoriesByHost.first(where: { $0.connection == connection })?.paths ?? []
+        let valid = stored.filter { RemoteHostPath.isAbsolute($0) }
+        if !valid.isEmpty { return valid }
+        return directory(for: connection).map { [$0] } ?? []
+    }
+
     func rememberDirectory(_ path: String, for connection: HostMachine.Connection) {
         guard RemoteHostPath.isAbsolute(path) else { return }
+        let normalized = Self.normalizedPath(path)
         var updated = directoriesByHost
         if let index = updated.firstIndex(where: { $0.connection == connection }) {
-            updated[index].path = path
+            updated[index].path = normalized
         } else {
-            updated.append(RememberedDirectory(connection: connection, path: path))
+            updated.append(RememberedDirectory(connection: connection, path: normalized))
         }
         saveDirectories(updated)
+
+        var lists = recentDirectoriesByHost
+        if let index = lists.firstIndex(where: { $0.connection == connection }) {
+            var paths = lists[index].paths.filter { Self.normalizedPath($0) != normalized }
+            paths.insert(normalized, at: 0)
+            lists[index].paths = Array(paths.prefix(Self.maxRecentDirectories))
+        } else {
+            lists.append(RememberedDirectories(connection: connection, paths: [normalized]))
+        }
+        saveRecentDirectories(lists)
     }
 
     func forgetDirectory(for connection: HostMachine.Connection) {
         var updated = directoriesByHost
         let before = updated.count
         updated.removeAll { $0.connection == connection }
-        guard updated.count != before else { return }
-        saveDirectories(updated)
+        if updated.count != before {
+            saveDirectories(updated)
+        }
+
+        var lists = recentDirectoriesByHost
+        let beforeLists = lists.count
+        lists.removeAll { $0.connection == connection }
+        if lists.count != beforeLists {
+            saveRecentDirectories(lists)
+        }
+    }
+
+    /// Recent agent launches in MRU order, optionally filtered to still-configured Hosts.
+    func recentLaunches(matching hosts: [Host]? = nil) -> [RecentLaunch] {
+        let all = storedLaunches
+        guard let hosts else { return all }
+        let available = Set(hosts.map(\.id))
+        return all.filter { available.contains($0.hostID) }
+    }
+
+    func rememberLaunch(_ entry: RecentLaunch) {
+        guard RemoteHostPath.isAbsolute(entry.directory) else { return }
+        var updated = storedLaunches.filter { $0.dedupKey != entry.dedupKey }
+        updated.insert(entry, at: 0)
+        saveLaunches(Array(updated.prefix(Self.maxRecentLaunches)))
+    }
+
+    func removeLaunch(id: RecentLaunch.ID) {
+        let updated = storedLaunches.filter { $0.id != id }
+        saveLaunches(updated)
+    }
+
+    static func normalizedPath(_ path: String) -> String {
+        var trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 1, trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
     }
 
     /// Nil until the first successful launch, or when a later version drops
@@ -171,6 +284,32 @@ struct RecentLaunchStore {
             defaults.removeObject(forKey: Self.directoryKey)
         } else if let data = try? JSONEncoder().encode(directories) {
             defaults.set(data, forKey: Self.directoryKey)
+        }
+    }
+
+    private var recentDirectoriesByHost: [RememberedDirectories] {
+        guard let data = defaults.data(forKey: Self.directoriesKey) else { return [] }
+        return (try? JSONDecoder().decode([RememberedDirectories].self, from: data)) ?? []
+    }
+
+    private func saveRecentDirectories(_ lists: [RememberedDirectories]) {
+        if lists.isEmpty {
+            defaults.removeObject(forKey: Self.directoriesKey)
+        } else if let data = try? JSONEncoder().encode(lists) {
+            defaults.set(data, forKey: Self.directoriesKey)
+        }
+    }
+
+    private var storedLaunches: [RecentLaunch] {
+        guard let data = defaults.data(forKey: Self.launchesKey) else { return [] }
+        return (try? JSONDecoder().decode([RecentLaunch].self, from: data)) ?? []
+    }
+
+    private func saveLaunches(_ launches: [RecentLaunch]) {
+        if launches.isEmpty {
+            defaults.removeObject(forKey: Self.launchesKey)
+        } else if let data = try? JSONEncoder().encode(launches) {
+            defaults.set(data, forKey: Self.launchesKey)
         }
     }
 
