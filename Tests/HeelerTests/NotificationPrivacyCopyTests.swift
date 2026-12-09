@@ -53,6 +53,6 @@ struct NotificationPrivacyCopyTests {
     }
 
     @Test func linksToThePrivacyPolicy() throws {
-        #expect(NotificationPrivacyCopy.privacyPolicyURL == nil)
+        #expect(NotificationPrivacyCopy.privacyPolicyURL?.absoluteString == "https://github.com/STRML/kevin/blob/main/PRIVACY.md")
     }
 }

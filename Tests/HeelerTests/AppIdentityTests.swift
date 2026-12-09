@@ -65,8 +65,12 @@ struct AppIdentityTests {
     }
 
     @Test func guideLinksOpenTheRepositoryNotAHostedDocsSite() throws {
-        #expect(AppIdentity.guideURL(file: "updates.md", fragment: "when-an-update-fails") == nil)
-        #expect(AppIdentity.documentationURL == nil)
-        #expect(AppIdentity.guideURL(file: "chat-troubleshooting.md", fragment: "cant-tell-the-conversation") == nil)
+        #expect(
+            AppIdentity.guideURL(file: "updates.md", fragment: "when-an-update-fails")?.absoluteString
+                == "https://github.com/STRML/kevin/blob/main/docs/guides/updates.md#when-an-update-fails")
+        #expect(AppIdentity.documentationURL == "https://github.com/STRML/kevin/tree/main/docs/guides")
+        #expect(
+            AppIdentity.guideURL(file: "chat-troubleshooting.md", fragment: "cant-tell-the-conversation")?.absoluteString
+                == "https://github.com/STRML/kevin/blob/main/docs/guides/chat-troubleshooting.md#cant-tell-the-conversation")
     }
 }

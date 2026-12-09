@@ -105,6 +105,7 @@ enum BackgroundKeepAliveDuration: Int, CaseIterable, Identifiable, Sendable {
 final class BackgroundKeepAliveSettings {
     static let modeKey = "connections.backgroundKeepAlive.mode"
     static let durationKey = "connections.backgroundKeepAlive.durationSeconds"
+    static let post89IntroShownKey = "connections.backgroundKeepAlive.post89IntroShown"
 
     var mode: BackgroundKeepAliveMode {
         didSet {
@@ -123,6 +124,16 @@ final class BackgroundKeepAliveSettings {
         }
     }
 
+    private(set) var hasSeenPost89Intro: Bool
+
+    var shouldShowPost89Intro: Bool { !hasSeenPost89Intro }
+
+    func markPost89IntroShown() {
+        guard !hasSeenPost89Intro else { return }
+        hasSeenPost89Intro = true
+        defaults.set(true, forKey: Self.post89IntroShownKey)
+    }
+
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
 
     init(
@@ -130,6 +141,7 @@ final class BackgroundKeepAliveSettings {
         supportsLiveActivity: Bool = BackgroundKeepAliveMode.isLiveActivitySupported
     ) {
         self.defaults = defaults
+        self.hasSeenPost89Intro = defaults.bool(forKey: Self.post89IntroShownKey)
         let rawMode = defaults.string(forKey: Self.modeKey)
         let parsedMode = rawMode.flatMap(BackgroundKeepAliveMode.init(rawValue:))
             ?? (supportsLiveActivity ? .liveActivity : .off)
@@ -236,6 +248,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     @ObservationIgnored private var activeTotalSeconds: TimeInterval?
     @ObservationIgnored private let locationManager: CLLocationManager
     @ObservationIgnored private var isLocationUpdating = false
+    @ObservationIgnored private var isInBackground = false
 
     init(
         settings: BackgroundKeepAliveSettings = BackgroundKeepAliveSettings(),
@@ -299,6 +312,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     }
 
     func beginInBackground(onDisconnectRequested: @escaping @MainActor () -> Void) -> Bool {
+        isInBackground = true
         disconnectCallback = onDisconnectRequested
         let status = statusProvider()
         guard status.hasActiveConnections else {
@@ -323,6 +337,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     }
 
     func endForForeground() {
+        isInBackground = false
         timeoutTask?.cancel()
         timeoutTask = nil
         activeDeadline = nil
@@ -363,8 +378,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
         let identifier = "\(Self.continuedTaskIdentifierPrefix)\(suffix)"
 
-        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { [weak self] task in
-            let boxed = SendableBGTask(task: task)
+        let registered = ContinuedProcessingScheduler.register(identifier: identifier) { [weak self] boxed in
             Task { @MainActor [weak self] in
                 self?.handleContinuedTaskLaunched(identifier: identifier, boxedTask: boxed, totalSeconds: totalSeconds)
             }
@@ -379,7 +393,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
             identifier: identifier,
             title: copy.title,
             subtitle: copy.subtitle)
-        request.strategy = .fail
+        request.strategy = .queue
 
         pendingContinuedTaskID = identifier
         activeMode = .liveActivity
@@ -387,20 +401,17 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         activeDeadline = ContinuousClock.now + .seconds(totalSeconds)
         lastStatusNote = nil
 
-        if #available(iOS 27.0, *) {
-            BGTaskScheduler.shared.submitTaskRequest(request) { [weak self] error in
-                let message = error?.localizedDescription
-                Task { @MainActor [weak self] in
-                    self?.handleContinuedSubmissionFailure(identifier: identifier, message: message)
-                }
+        let submitted = ContinuedProcessingScheduler.submit(request) { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.handleContinuedSubmissionFailure(identifier: identifier, message: message)
             }
-        } else {
-            do {
-                try BGTaskScheduler.shared.submit(request)
-            } catch {
-                handleContinuedSubmissionFailure(identifier: identifier, message: error.localizedDescription)
-                return false
-            }
+        }
+        if !submitted {
+            pendingContinuedTaskID = nil
+            activeMode = nil
+            activeDeadline = nil
+            activeTotalSeconds = nil
+            return false
         }
         return true
     }
@@ -414,7 +425,9 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
             activeDeadline = nil
             activeTotalSeconds = nil
             lastStatusNote = message
-            triggerDisconnect()
+            if isInBackground {
+                triggerDisconnect()
+            }
         }
     }
 
@@ -437,12 +450,12 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
 
         let totalUnits = max(1, Int64(totalSeconds.rounded()))
         continued.progress.totalUnitCount = totalUnits
-        continued.progress.completedUnitCount = 0
+        continued.progress.completedUnitCount = 1
 
         let holder = ContinuedTaskHolder(task: continued)
         continuedTaskBox = holder
 
-        continued.expirationHandler = { [weak self] in
+        ContinuedProcessingScheduler.installExpirationHandler(on: continued) { [weak self] in
             Task { @MainActor [weak self] in
                 self?.handleContinuedTaskExpired(holder: holder)
             }
@@ -589,8 +602,56 @@ extension BackgroundConnectionKeepAliveController: CLLocationManagerDelegate {
     }
 }
 
-private struct SendableBGTask: @unchecked Sendable {
+struct SendableBGTask: @unchecked Sendable {
     let task: BGTask
+}
+
+/// Nonisolated bridge for `BGTaskScheduler` / `BGTask` Objective-C callbacks.
+/// Defining these closures outside `@MainActor` prevents Swift 6 from inserting
+/// a MainActor executor assertion (`_swift_task_reportUnexpectedExecutor`) that
+/// traps when iOS invokes `launchHandler`, `submitTaskRequest` completion, or
+/// `expirationHandler` on a background queue.
+enum ContinuedProcessingScheduler {
+    nonisolated static func register(
+        identifier: String,
+        onLaunch: @escaping @Sendable (SendableBGTask) -> Void
+    ) -> Bool {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            onLaunch(SendableBGTask(task: task))
+        }
+    }
+
+    @available(iOS 26.0, *)
+    nonisolated static func submit(
+        _ request: BGContinuedProcessingTaskRequest,
+        onError: @escaping @Sendable (String) -> Void
+    ) -> Bool {
+        if #available(iOS 27.0, *) {
+            BGTaskScheduler.shared.submitTaskRequest(request) { error in
+                if let message = error?.localizedDescription {
+                    onError(message)
+                }
+            }
+            return true
+        }
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            return true
+        } catch {
+            onError(error.localizedDescription)
+            return false
+        }
+    }
+
+    @available(iOS 26.0, *)
+    nonisolated static func installExpirationHandler(
+        on task: BGContinuedProcessingTask,
+        onExpire: @escaping @Sendable () -> Void
+    ) {
+        task.expirationHandler = {
+            onExpire()
+        }
+    }
 }
 
 /// MainActor-owned wrapper around `BGContinuedProcessingTask` so `setTaskCompleted`

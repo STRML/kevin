@@ -406,7 +406,11 @@ struct SettingsView: View {
             }
         case .starOnGitHub:
             if let repositoryURL = Self.repositoryURL {
-                ExternalLinkRow("Star on GitHub", systemImage: "star", destination: repositoryURL)
+                ExternalLinkRow(
+                    "GitHub",
+                    systemImage: "star",
+                    destination: repositoryURL,
+                    value: AppIdentity.repositorySlug)
             }
         case .acknowledgements:
             // Destination comes only from `aboutDestination(for:)` so the
@@ -680,6 +684,174 @@ struct BackgroundConnectionSettingsView: View {
         case .off:
             String(
                 localized: "Connections stay open for about 25 seconds after leaving Kevin, then disconnect cleanly to save battery.")
+        }
+    }
+}
+
+/// One-time prompt shown on the first launch after Build 89 explaining why iOS
+/// drops background SSH connections and why Kevin offers Live Activity and
+/// coarse 3 km Location as clean alternatives to silent-audio hacks.
+struct BackgroundKeepAliveOnboardingSheet: View {
+    let controller: BackgroundConnectionKeepAliveController
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedMode: BackgroundKeepAliveMode
+
+    init(controller: BackgroundConnectionKeepAliveController) {
+        self.controller = controller
+        _selectedMode = State(initialValue: controller.settings.mode)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bolt.horizontal.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(.tint)
+                            Text("Keep Connections Alive")
+                                .font(.title3.weight(.bold))
+                        }
+                        Text("iOS suspends apps ~25 seconds after you switch away, which tears down live SSH sessions. Silent-audio keepalive hacks drain battery and interfere with media playback, so Kevin uses two cleaner iOS mechanisms instead:")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    VStack(spacing: 10) {
+                        ForEach(BackgroundKeepAliveMode.availableCases) { mode in
+                            optionCard(for: mode)
+                        }
+                    }
+
+                    Text("You can switch modes or adjust the auto-disconnect timer anytime in Settings › Connections › Background Connection.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(20)
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    Button(action: applySelection) {
+                        Text(confirmButtonTitle)
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("keepAliveIntro.confirm")
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .background(.bar)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Skip") {
+                        controller.settings.markPost89IntroShown()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var confirmButtonTitle: String {
+        switch selectedMode {
+        case .liveActivity:
+            String(localized: "Use Live Activity")
+        case .location:
+            controller.hasUsableLocationPermission
+                ? String(localized: "Use Coarse Location")
+                : String(localized: "Allow Location & Enable")
+        case .off:
+            String(localized: "Keep Off")
+        }
+    }
+
+    private func applySelection() {
+        controller.settings.mode = selectedMode
+        controller.settings.markPost89IntroShown()
+        if selectedMode == .location, !controller.hasUsableLocationPermission {
+            controller.requestLocationPermission()
+        }
+        dismiss()
+    }
+
+    @ViewBuilder
+    private func optionCard(for mode: BackgroundKeepAliveMode) -> some View {
+        let isSelected = selectedMode == mode
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        Button {
+            selectedMode = mode
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: iconName(for: mode))
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(width: 28, alignment: .center)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(mode.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        if mode == .liveActivity {
+                            Text("Recommended")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    Text(optionDescription(for: mode))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color(uiColor: .tertiaryLabel))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.08) : Color(uiColor: .secondarySystemGroupedBackground),
+                in: shape)
+            .overlay(
+                shape.strokeBorder(
+                    isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                    lineWidth: isSelected ? 1.5 : 0.5))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("keepAliveIntro.option.\(mode.rawValue)")
+    }
+
+    private func iconName(for mode: BackgroundKeepAliveMode) -> String {
+        switch mode {
+        case .liveActivity: "platter.filled.top.and.arrow.up.iphone"
+        case .location: "location.circle"
+        case .off: "moon.zzz"
+        }
+    }
+
+    private func optionDescription(for mode: BackgroundKeepAliveMode) -> String {
+        switch mode {
+        case .liveActivity:
+            String(localized: "Uses iOS 26 continued background processing to show live Agent status and a countdown on your Lock Screen and Dynamic Island. Tapping Stop or dismissing it closes sockets immediately to save battery.")
+        case .location:
+            String(localized: "Uses coarse 3 km cell-tower and Wi-Fi region updates instead of GPS, with minimal battery impact and no Live Activity on your Lock Screen. Location coordinates are discarded immediately.")
+        case .off:
+            String(localized: "Standard iOS behavior: sockets close cleanly ~25 seconds after switching apps and reconnect when you return.")
         }
     }
 }

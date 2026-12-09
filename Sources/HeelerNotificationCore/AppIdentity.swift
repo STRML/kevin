@@ -18,10 +18,9 @@ enum AppIdentity {
         "\(bundleID).\(suffix)"
     }
 
-    /// Kevin's own GitHub repository, nil until it has one. Every link that would
-    /// present a repository as Kevin's own (Documentation, Star on GitHub, the
-    /// Privacy Policy, the update guide) is hidden while this is nil.
-    static let repositorySlug: String? = nil
+    /// Kevin's own GitHub repository. Links for GitHub, Documentation, the
+    /// Privacy Policy, and in-app guides resolve against this repository.
+    static let repositorySlug: String? = "STRML/kevin"
 
     static var repositoryURL: String? {
         repositorySlug.map { "https://github.com/\($0)" }

@@ -26,15 +26,15 @@ struct SettingsViewTests {
         #expect(SettingsView.languageName == "English")
     }
 
-    @Test func noLinkPresentsAnotherRepositoryAsKevins() {
-        #expect(AppIdentity.repositorySlug == nil)
-        #expect(SettingsView.repositoryURL == nil)
-        #expect(SettingsView.documentationURL == nil)
-        #expect(NotificationPrivacyCopy.privacyPolicyURL == nil)
+    @Test func settingsLinksPointToKevinsOwnRepository() {
+        #expect(AppIdentity.repositorySlug == "STRML/kevin")
+        #expect(SettingsView.repositoryURL?.absoluteString == "https://github.com/STRML/kevin")
+        #expect(SettingsView.documentationURL?.absoluteString == "https://github.com/STRML/kevin/tree/main/docs/guides")
+        #expect(NotificationPrivacyCopy.privacyPolicyURL?.absoluteString == "https://github.com/STRML/kevin/blob/main/PRIVACY.md")
         let rows = SettingsView.aboutRows
-        #expect(!rows.contains(.documentation))
-        #expect(!rows.contains(.starOnGitHub))
-        #expect(!rows.contains(.privacyPolicy))
+        #expect(rows.contains(.documentation))
+        #expect(rows.contains(.starOnGitHub))
+        #expect(rows.contains(.privacyPolicy))
     }
 
     @Test func acknowledgementsRouteIsOfferedUnderAboutByIdentity() throws {

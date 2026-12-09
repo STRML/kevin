@@ -17,6 +17,8 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Upgraded the in-app Agent notification banner (`AgentNotificationBannerView`) into a rich interactive card showing the Agent's avatar, session name, workspace, live prompt/question text, and inline Allow/Deny choices directly from the popup.
 - Added **Settings › Connections › Background Connection** (`BackgroundConnectionKeepAliveController`) to keep Host SSH/overlay connections open while switching apps via an iOS 26 **Live Activity** (`BGContinuedProcessingTask`, where stopping/dismissing the Live Activity disconnects immediately to save battery) or optional **Location (3 km)** coarse cell/Wi-Fi keepalive, with configurable auto-disconnect timeout and an **Off** toggle.
 - Updated `make kevin-upload` / `make kevin-testflight` to populate TestFlight "What to Test" notes automatically from `CHANGELOG.md` and recent commits with a link to the full GitHub changelog.
+- Linked **Settings › About › GitHub** (`STRML/kevin`), Documentation, and Privacy Policy directly to Kevin's GitHub repository (`AppIdentity.repositorySlug`).
+- Added a one-time first-launch prompt post-Build 89 (`BackgroundKeepAliveOnboardingSheet`) explaining why iOS drops background SSH sockets and how to choose between Live Activity (`BGContinuedProcessingTask`), coarse 3 km Location, or Off.
 
 ### Fixed
 
@@ -32,6 +34,8 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Fixed Chat occasionally stalling on "Waiting for the Agent to report its conversation." over a cached transcript on process-bound Hosts (`AgentChatStore`): opening a cached session no longer defers the process evidence refresh while `isAwaitingSession` is true, and a visible Chat still awaiting a session now rechecks on the session recheck cadence.
 - Tapping **Agents** on the bottom tab bar while already on the Agents tab now opens the Agents sidebar (`ConsoleTabBarBridge.TabReselectObserver` and `ConsoleView.reselectAgentsTab`).
 - Collapsed multi-line background command, scheduled task, and hook notices (`ChatNoticeRow`) to a compact single-line tappable row, coalesced consecutive silent background-command bursts and tool runs between assistant replies into a single expandable summary pill (`ChatTimelineProjection`), and removed full-row red background/border tinting on tool groups and tool rows (`ChatToolGroupRow`, `ChatToolRow`) so failure counts stay calm inline badges.
+- Fixed a Swift 6 MainActor executor crash (`_swift_task_reportUnexpectedExecutor`) when switching out of the app with **Background Connection › Live Activity** enabled (`BackgroundConnectionKeepAliveController`): moved `BGTaskScheduler` registration, submission, and expiration closures into a `nonisolated` bridge, switched submission strategy to `.queue`, and preserved normal background grace fallback on failure.
+- Dismiss the in-app Agent prompt banner (`AgentNotificationBannerView`) immediately on tapping an inline Allow/Deny choice instead of keeping it transparent while the answer submits (the Agents deck and Queue tab still show the dimmed spinner state until the server clears).
 
 ## [Kevin 0.1.18 (Build 62)]
 

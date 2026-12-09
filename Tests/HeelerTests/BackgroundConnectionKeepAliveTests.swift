@@ -325,6 +325,26 @@ struct BackgroundConnectionKeepAliveTests {
                 title: ConsoleTab.agents.title,
                 itemCount: 5))
     }
+
+    @Test func continuedProcessingRegistrationAcceptsDynamicWildcardIdentifierAfterLaunch() {
+        let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
+        let identifier = "\(BackgroundConnectionKeepAliveController.continuedTaskIdentifierPrefix)\(suffix)"
+        let registered = ContinuedProcessingScheduler.register(identifier: identifier) { _ in }
+        #expect(registered)
+    }
+
+    @Test func post89IntroShowsOnceAndPersistsDismissal() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let first = BackgroundKeepAliveSettings(defaults: defaults, supportsLiveActivity: true)
+        #expect(first.shouldShowPost89Intro)
+        first.markPost89IntroShown()
+        #expect(!first.shouldShowPost89Intro)
+
+        let reloaded = BackgroundKeepAliveSettings(defaults: defaults, supportsLiveActivity: true)
+        #expect(!reloaded.shouldShowPost89Intro)
+    }
 }
 
 @MainActor

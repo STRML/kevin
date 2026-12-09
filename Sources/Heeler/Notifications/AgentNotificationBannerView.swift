@@ -205,7 +205,6 @@ struct AgentNotificationBannerView: View {
                 .strokeBorder(accentWash.opacity(0.26), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-        .opacity(isProcessing ? 0.68 : 1)
         .frame(maxWidth: 520)
         .padding(.horizontal)
         .offset(y: min(0, dragOffset))
@@ -233,6 +232,11 @@ struct AgentNotificationBannerView: View {
             if !isEmpty, !didExtendForChoices, !isProcessing {
                 didExtendForChoices = true
                 onResumeAutoDismiss(.seconds(10))
+            }
+        }
+        .onChange(of: isProcessing) { _, processing in
+            if processing {
+                onDismiss()
             }
         }
         .onChange(of: queueItem?.isBlocked) { wasBlocked, isBlocked in
@@ -292,14 +296,9 @@ struct AgentNotificationBannerView: View {
 
     private func performInlineChoice(_ choice: ActionQueueChoice, for agentID: ConsoleAgent.ID) {
         guard let actionQueue else { return }
-        onPauseAutoDismiss()
+        onDismiss()
         Task { @MainActor in
-            let succeeded = await actionQueue.performChoice(choice, for: agentID)
-            if succeeded {
-                onResumeAutoDismiss(.seconds(2))
-            } else {
-                onResumeAutoDismiss(.seconds(6))
-            }
+            _ = await actionQueue.performChoice(choice, for: agentID)
         }
     }
 
