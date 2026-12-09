@@ -367,6 +367,7 @@
 		3BCCCDA491F3DB50F7C4C584 /* HostAuthenticationSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84BC7901176C05D7FB374FA4 /* HostAuthenticationSection.swift */; };
 		3BD1EADE4599D89CB1B8382F /* HerdrCoreLocatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F35E1A9ED2D6A1B5C8EA1B /* HerdrCoreLocatorTests.swift */; };
 		3BF21E53FFA012D9810A675E /* VolcengineSpeechTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E4FD084B43C6ADF51CF5FA9 /* VolcengineSpeechTests.swift */; };
+		3C283F0175D2274D23BB3D22 /* Ambition100xPerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A10B9EDBADA422A19C9925 /* Ambition100xPerfTests.swift */; };
 		3C4DE9EC8CA4CAE3F1927B22 /* HerdrCoreTurnState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 375EF75971DB69998BC3701F /* HerdrCoreTurnState.swift */; };
 		3C5AFE8D3844A13198DDBEEA /* AttachLinkIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5870640477FDEB252DEE80B7 /* AttachLinkIndex.swift */; };
 		3C887B853B2B6DFAADEAD38E /* SnippetStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962BDE6D5BFCD443EC3B5FF4 /* SnippetStoreTests.swift */; };
@@ -3117,6 +3118,7 @@
 		F4616CECA2722086A6B8B490 /* ComposerAttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerAttachmentTests.swift; sourceTree = "<group>"; };
 		F48A426E3BD78BFF2A38528B /* LongChatAmbitionPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LongChatAmbitionPerfTests.swift; sourceTree = "<group>"; };
 		F4926339DC2CC7D0D6B58069 /* Notices */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Notices; path = Sources/Heeler/Resources/Notices; sourceTree = SOURCE_ROOT; };
+		F4A10B9EDBADA422A19C9925 /* Ambition100xPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Ambition100xPerfTests.swift; sourceTree = "<group>"; };
 		F4A38EA0E0EA6F0382E91E5E /* ChatHostFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatHostFiles.swift; sourceTree = "<group>"; };
 		F4ABB6F8C8FE6655D524EAE2 /* HostConnectionTone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostConnectionTone.swift; sourceTree = "<group>"; };
 		F51526E3C1896151021264BB /* CodexLegacyReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexLegacyReplayTests.swift; sourceTree = "<group>"; };
@@ -3336,6 +3338,7 @@
 				B6C7BBA388B4E7E7A63C194F /* AgyTranscriptLocatorTests.swift */,
 				734BF77E90D0078DABABF2CB /* AgyTranscriptReducerTests.swift */,
 				1C0B08A00E22F8B2A2B342D4 /* AgyWindowTrimTests.swift */,
+				F4A10B9EDBADA422A19C9925 /* Ambition100xPerfTests.swift */,
 				0A8B652D3C598761A02E9535 /* AmpChatTests.swift */,
 				8312DDAA1D7F4763CA3DDA6D /* ANSIScreenDecoderTests.swift */,
 				CFB39D40748D247CC747A83D /* AppActivityCoordinatorTests.swift */,
@@ -6673,6 +6676,7 @@
 				27DF3A52227496B94FF1C783 /* AgyTranscriptLocatorTests.swift in Sources */,
 				DE29F47E606C1C05DA95DFE3 /* AgyTranscriptReducerTests.swift in Sources */,
 				EA1BA5FFEDEBA2021A17AE9B /* AgyWindowTrimTests.swift in Sources */,
+				3C283F0175D2274D23BB3D22 /* Ambition100xPerfTests.swift in Sources */,
 				0EF7A06881F44E4733573AE8 /* AmpChatTests.swift in Sources */,
 				2148C7A8E3AD93AD1943AD77 /* AppActivityCoordinatorTests.swift in Sources */,
 				F2EDACBD031E425D1B629920 /* AppAppearanceSettingsTests.swift in Sources */,
@@ -7414,6 +7418,7 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -7604,6 +7609,7 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

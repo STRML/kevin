@@ -757,17 +757,40 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         )
         let lines: [ChatLine]
         if usesVerbatimRawHydration {
-            guard let rawLines = try await hydrateRawWindowRows(orderedRows, in: state, client: client) else {
-                throw ProjectedTranscriptClientError.unavailable
-            }
-            guard let headBytes = try await fetchProjectedHead(
-                at: canonicalPath,
-                fileSize: tail.fileSize,
-                orderedRows: orderedRows,
-                rawBySeq: rawLines,
-                client: client
-            ) else {
-                throw ProjectedTranscriptClientError.unavailable
+            let headLikelyInTail = orderedRows.first.map {
+                $0.seq == 0 && $0.byteOff == 0 && $0.byteLen <= Self.maxHydratedRawRowBytes
+            } ?? false
+            let rawLines: [Int: HydratedRawLine]
+            let headBytes: Data
+            if !headLikelyInTail {
+                async let hydratedWindow = hydrateRawWindowRows(orderedRows, in: state, client: client)
+                async let prefetchedHead = fetchProjectedHeadBlob(
+                    at: canonicalPath,
+                    fileSize: tail.fileSize,
+                    client: client
+                )
+                guard let resolvedRaw = try await hydratedWindow,
+                      let resolvedHead = try await prefetchedHead
+                else {
+                    throw ProjectedTranscriptClientError.unavailable
+                }
+                rawLines = resolvedRaw
+                headBytes = resolvedHead
+            } else {
+                guard let resolvedRaw = try await hydrateRawWindowRows(orderedRows, in: state, client: client) else {
+                    throw ProjectedTranscriptClientError.unavailable
+                }
+                guard let resolvedHead = try await fetchProjectedHead(
+                    at: canonicalPath,
+                    fileSize: tail.fileSize,
+                    orderedRows: orderedRows,
+                    rawBySeq: resolvedRaw,
+                    client: client
+                ) else {
+                    throw ProjectedTranscriptClientError.unavailable
+                }
+                rawLines = resolvedRaw
+                headBytes = resolvedHead
             }
             try await verifyProjectedHeader(
                 headBytes,
@@ -930,6 +953,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     private static let maxHydratedRawRowBytes: UInt64 = 512 * 1_024
     private static let maxBatchBlobBytes: UInt64 = 2 * 1_024 * 1_024
     private static let maxBatchGapBytes: UInt64 = 64 * 1_024
+    private static let maxConcurrentBlobFetches = 8
 
     /// Codex rollouts and Pi/OMP tree sessions require native payload fields
     /// and `id`/`parentId` pointers that the generic helper compactor omits.
@@ -960,7 +984,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         let normalRows = nonEmpty.filter { $0.byteLen <= Self.maxHydratedRawRowBytes }
         let oversizedRows = nonEmpty.filter { $0.byteLen > Self.maxHydratedRawRowBytes }
 
-        struct Span {
+        struct Span: Sendable {
             var start: UInt64
             var end: UInt64
             var rows: [ProjectedTranscriptRow]
@@ -983,53 +1007,100 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
         }
 
-        var hydrated: [Int: HydratedRawLine] = [:]
-        hydrated.reserveCapacity(nonEmpty.count)
+        enum BlobTask: Sendable {
+            case span(Span, length: UInt64)
+            case oversized(ProjectedTranscriptRow, prefixLen: UInt64)
+        }
+
+        var tasks: [BlobTask] = []
+        tasks.reserveCapacity(spans.count + oversizedRows.count)
         for span in spans {
             let length = span.end - span.start
             guard length > 0, length <= Self.maxBatchBlobBytes else { return nil }
-            let data: Data
-            do {
-                data = try await client.blob(path: state.path, offset: span.start, length: length)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                try Task.checkCancellation()
-                return nil
-            }
-            for row in span.rows {
-                guard row.byteOff >= span.start, row.byteOff <= span.end else { return nil }
-                let relStart = Int(row.byteOff - span.start)
-                let relEnd = relStart + Int(row.byteLen)
-                guard relStart >= 0, relEnd <= data.count else { return nil }
-                let startIdx = data.index(data.startIndex, offsetBy: relStart)
-                let endIdx = data.index(data.startIndex, offsetBy: relEnd)
-                let trimmed = Self.trimTrailingNewlines(Data(data[startIdx..<endIdx]))
-                guard !trimmed.isEmpty else { return nil }
-                hydrated[row.seq] = HydratedRawLine(data: trimmed, fullLength: trimmed.count)
-            }
+            tasks.append(.span(span, length: length))
         }
-
         let prefixCap = UInt64(max(fallbackLimits.prefixCap, 4096))
         for row in oversizedRows {
             let prefixLen = min(row.byteLen, prefixCap)
             guard Self.checkedAdd(row.byteOff, prefixLen) != nil else { return nil }
-            let prefixData: Data
-            do {
-                prefixData = try await client.blob(path: state.path, offset: row.byteOff, length: prefixLen)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                try Task.checkCancellation()
-                return nil
-            }
-            let trimmed = Self.trimTrailingNewlines(prefixData)
-            guard !trimmed.isEmpty else { return nil }
-            let fullLength = Int(min(row.byteLen, UInt64(Int.max)))
-            hydrated[row.seq] = HydratedRawLine(data: trimmed, fullLength: max(fullLength, trimmed.count))
+            tasks.append(.oversized(row, prefixLen: prefixLen))
         }
 
-        guard hydrated.count == nonEmpty.count else { return nil }
+        let path = state.path
+        var hydrated: [Int: HydratedRawLine] = [:]
+        hydrated.reserveCapacity(nonEmpty.count)
+
+        let succeeded = try await withThrowingTaskGroup(of: [(Int, HydratedRawLine)]?.self) { group in
+            var nextIndex = 0
+            let initialBatch = min(tasks.count, Self.maxConcurrentBlobFetches)
+
+            func enqueue(_ job: BlobTask, into group: inout ThrowingTaskGroup<[(Int, HydratedRawLine)]?, any Error>) {
+                group.addTask {
+                    switch job {
+                    case .span(let span, let length):
+                        let data: Data
+                        do {
+                            data = try await client.blob(path: path, offset: span.start, length: length)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            try Task.checkCancellation()
+                            return nil
+                        }
+                        var parsed: [(Int, HydratedRawLine)] = []
+                        parsed.reserveCapacity(span.rows.count)
+                        for row in span.rows {
+                            guard row.byteOff >= span.start, row.byteOff <= span.end else { return nil }
+                            let relStart = Int(row.byteOff - span.start)
+                            let relEnd = relStart + Int(row.byteLen)
+                            guard relStart >= 0, relEnd <= data.count else { return nil }
+                            let startIdx = data.index(data.startIndex, offsetBy: relStart)
+                            let endIdx = data.index(data.startIndex, offsetBy: relEnd)
+                            let trimmed = Self.trimTrailingNewlines(Data(data[startIdx..<endIdx]))
+                            guard !trimmed.isEmpty else { return nil }
+                            parsed.append((row.seq, HydratedRawLine(data: trimmed, fullLength: trimmed.count)))
+                        }
+                        return parsed
+                    case .oversized(let row, let prefixLen):
+                        let prefixData: Data
+                        do {
+                            prefixData = try await client.blob(path: path, offset: row.byteOff, length: prefixLen)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            try Task.checkCancellation()
+                            return nil
+                        }
+                        let trimmed = Self.trimTrailingNewlines(prefixData)
+                        guard !trimmed.isEmpty else { return nil }
+                        let fullLength = Int(min(row.byteLen, UInt64(Int.max)))
+                        return [(row.seq, HydratedRawLine(data: trimmed, fullLength: max(fullLength, trimmed.count)))]
+                    }
+                }
+            }
+
+            while nextIndex < initialBatch {
+                enqueue(tasks[nextIndex], into: &group)
+                nextIndex += 1
+            }
+
+            while let batch = try await group.next() {
+                guard let batch else {
+                    group.cancelAll()
+                    return false
+                }
+                for (seq, line) in batch {
+                    hydrated[seq] = line
+                }
+                if nextIndex < tasks.count {
+                    enqueue(tasks[nextIndex], into: &group)
+                    nextIndex += 1
+                }
+            }
+            return true
+        }
+
+        guard succeeded, hydrated.count == nonEmpty.count else { return nil }
         return hydrated
     }
 
@@ -1086,6 +1157,14 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 return head
             }
         }
+        return try await fetchProjectedHeadBlob(at: filePath, fileSize: fileSize, client: client)
+    }
+
+    private func fetchProjectedHeadBlob(
+        at filePath: String,
+        fileSize: UInt64,
+        client: ProjectedTranscriptClient
+    ) async throws -> Data? {
         guard fileSize > 0 else { return nil }
         let readLen = min(fileSize, UInt64(64 << 10))
         let headBytes: Data
@@ -1246,20 +1325,42 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
         }
         guard !candidates.isEmpty else { return [:] }
-        var hydrated: [Int: Data] = [:]
-        for row in candidates.prefix(2) {
+        let path = state.path
+        let targets = Array(candidates.prefix(2))
+        if targets.count == 1, let row = targets.first {
             let blob: Data
             do {
-                blob = try await client.blob(path: state.path, offset: row.byteOff, length: row.byteLen)
+                blob = try await client.blob(path: path, offset: row.byteOff, length: row.byteLen)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
-                continue
+                return [:]
             }
             let trimmed = Self.trimTrailingNewlines(blob)
-            if !trimmed.isEmpty {
-                hydrated[row.seq] = trimmed
+            return trimmed.isEmpty ? [:] : [row.seq: trimmed]
+        }
+        var hydrated: [Int: Data] = [:]
+        try await withThrowingTaskGroup(of: (Int, Data)?.self) { group in
+            for row in targets {
+                group.addTask {
+                    let blob: Data
+                    do {
+                        blob = try await client.blob(path: path, offset: row.byteOff, length: row.byteLen)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        try Task.checkCancellation()
+                        return nil
+                    }
+                    let trimmed = Self.trimTrailingNewlines(blob)
+                    return trimmed.isEmpty ? nil : (row.seq, trimmed)
+                }
+            }
+            for try await pair in group {
+                if let (seq, data) = pair {
+                    hydrated[seq] = data
+                }
             }
         }
         return hydrated
@@ -1333,7 +1434,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 }
             }
         }
-        return try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+        return try? JSONSerialization.data(withJSONObject: obj)
     }
 
     /// Keeps a hydrated raw Antigravity step aligned with the 0-indexed `row.seq`
@@ -1346,7 +1447,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             return nil
         }
         obj["step_index"] = seq
-        return try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+        return try? JSONSerialization.data(withJSONObject: obj)
     }
 
     private func synthesizeClaudeLine(
@@ -1354,6 +1455,113 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         state: inout ProjectedState,
         pendingToolUseIDs: inout [String]
     ) -> ChatLine? {
+        let uuid = "proj-\(row.seq)"
+        let parentUUID: String? = row.seq > 0 ? "proj-\(row.seq - 1)" : nil
+        let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
+        let rawType = (row.type ?? normalizedRole).lowercased()
+        let timestamp = (row.ts?.isEmpty == false) ? row.ts : nil
+        let byteLength = max(1, Int(min(row.byteLen, UInt64(Int.max))))
+
+        var record: ClaudeRecord
+        var resolvedToolResultIDs: [String] = []
+        var assignedToolUseIDs: [String] = []
+
+        if rawType == "user" || normalizedRole == "user" {
+            var blocks: [ClaudeContentBlock] = []
+            if let text = row.text, !text.isEmpty {
+                blocks.append(.text(text))
+            }
+            let tools = row.tools ?? []
+            for (idx, tool) in tools.enumerated() {
+                if tool.name == "tool_result" {
+                    let callID: String
+                    if !pendingToolUseIDs.isEmpty {
+                        callID = pendingToolUseIDs.removeFirst()
+                    } else {
+                        callID = "proj-call-\(row.seq)-\(idx)"
+                    }
+                    resolvedToolResultIDs.append(callID)
+                    blocks.append(
+                        .toolResult(
+                            ClaudeToolResult(
+                                toolUseID: callID,
+                                isError: false,
+                                content: ChatToolPreview(capping: tool.summary ?? "")
+                            )
+                        )
+                    )
+                } else if let summary = tool.summary, !summary.isEmpty {
+                    blocks.append(.text(summary))
+                }
+            }
+            if !resolvedToolResultIDs.isEmpty {
+                state.synthesizedToolUseIDsByOffset[row.byteOff] = resolvedToolResultIDs
+            }
+            if blocks.isEmpty, let images = row.images, !images.isEmpty {
+                let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
+                blocks.append(.text("[image \(totalBytes) bytes]"))
+            }
+            record = ClaudeRecord(
+                uuid: uuid, parentUUID: parentUUID, kind: .user,
+                byteOffset: row.byteOff, byteLength: byteLength,
+                timestamp: timestamp, blocks: blocks)
+        } else if rawType == "assistant" || normalizedRole == "assistant" {
+            var blocks: [ClaudeContentBlock] = []
+            if let text = row.text, !text.isEmpty {
+                blocks.append(.text(text))
+            }
+            for (idx, tool) in (row.tools ?? []).enumerated() {
+                let callID = "proj-call-\(row.seq + 1)-\(idx)"
+                pendingToolUseIDs.append(callID)
+                assignedToolUseIDs.append(callID)
+                blocks.append(
+                    .toolUse(
+                        ClaudeToolUse(
+                            id: callID,
+                            name: tool.name,
+                            input: Self.claudeTypedToolInput(for: tool)
+                        )
+                    )
+                )
+            }
+            if blocks.isEmpty, let images = row.images, !images.isEmpty {
+                let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
+                blocks.append(.text("[image \(totalBytes) bytes]"))
+            }
+            record = ClaudeRecord(
+                uuid: uuid, parentUUID: parentUUID, kind: .assistant,
+                byteOffset: row.byteOff, byteLength: byteLength,
+                timestamp: timestamp, blocks: blocks, messageID: "proj-msg-\(row.seq)")
+        } else {
+            // Keep non-user/assistant records as lightweight chain nodes so parentUuid walks stay unbroken.
+            record = ClaudeRecord(
+                uuid: uuid, parentUUID: parentUUID, kind: .system(""),
+                byteOffset: row.byteOff, byteLength: byteLength,
+                timestamp: timestamp)
+        }
+
+        let capturedRow = row
+        let capturedResultIDs = resolvedToolResultIDs
+        let capturedUseIDs = assignedToolUseIDs
+        return ChatLine(
+            offset: row.byteOff,
+            length: byteLength,
+            predecoded: .claude(record),
+            lazyData: {
+                Self.serializeSynthesizedClaudeJSON(
+                    for: capturedRow,
+                    resolvedToolResultIDs: capturedResultIDs,
+                    assignedToolUseIDs: capturedUseIDs
+                )
+            }
+        )
+    }
+
+    private static func serializeSynthesizedClaudeJSON(
+        for row: ProjectedTranscriptRow,
+        resolvedToolResultIDs: [String],
+        assignedToolUseIDs: [String]
+    ) -> Data {
         let uuid = "proj-\(row.seq)"
         let parentUUID: Any = row.seq > 0 ? "proj-\(row.seq - 1)" : NSNull()
         let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
@@ -1373,17 +1581,14 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             if let text = row.text, !text.isEmpty {
                 blocks.append(["type": "text", "text": text])
             }
-            let tools = row.tools ?? []
-            var recordedIDs: [String] = []
-            for (idx, tool) in tools.enumerated() {
+            var resultIdx = 0
+            for (idx, tool) in (row.tools ?? []).enumerated() {
                 if tool.name == "tool_result" {
-                    let callID: String
-                    if !pendingToolUseIDs.isEmpty {
-                        callID = pendingToolUseIDs.removeFirst()
-                    } else {
-                        callID = "proj-call-\(row.seq)-\(idx)"
-                    }
-                    recordedIDs.append(callID)
+                    let callID =
+                        resultIdx < resolvedToolResultIDs.count
+                        ? resolvedToolResultIDs[resultIdx]
+                        : "proj-call-\(row.seq)-\(idx)"
+                    resultIdx += 1
                     blocks.append([
                         "type": "tool_result",
                         "tool_use_id": callID,
@@ -1393,17 +1598,11 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     blocks.append(["type": "text", "text": summary])
                 }
             }
-            if !recordedIDs.isEmpty {
-                state.synthesizedToolUseIDsByOffset[row.byteOff] = recordedIDs
-            }
             if blocks.isEmpty, let images = row.images, !images.isEmpty {
                 let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
                 blocks.append(["type": "text", "text": "[image \(totalBytes) bytes]"])
             }
-            payload["message"] = [
-                "role": "user",
-                "content": blocks,
-            ]
+            payload["message"] = ["role": "user", "content": blocks]
         } else if rawType == "assistant" || normalizedRole == "assistant" {
             payload["type"] = "assistant"
             var blocks: [[String: Any]] = []
@@ -1411,8 +1610,10 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 blocks.append(["type": "text", "text": text])
             }
             for (idx, tool) in (row.tools ?? []).enumerated() {
-                let callID = "proj-call-\(row.seq + 1)-\(idx)"
-                pendingToolUseIDs.append(callID)
+                let callID =
+                    idx < assignedToolUseIDs.count
+                    ? assignedToolUseIDs[idx]
+                    : "proj-call-\(row.seq + 1)-\(idx)"
                 blocks.append([
                     "type": "tool_use",
                     "id": callID,
@@ -1424,20 +1625,11 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
                 blocks.append(["type": "text", "text": "[image \(totalBytes) bytes]"])
             }
-            payload["message"] = [
-                "id": "proj-msg-\(row.seq)",
-                "role": "assistant",
-                "content": blocks,
-            ]
+            payload["message"] = ["id": "proj-msg-\(row.seq)", "role": "assistant", "content": blocks]
         } else {
-            // Keep non-user/assistant records as lightweight chain nodes so parentUuid walks stay unbroken.
             payload["type"] = "system"
         }
-
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
-            return nil
-        }
-        return ChatLine(offset: row.byteOff, data: data)
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
     }
 
     private func synthesizeAgyLine(for row: ProjectedTranscriptRow) -> ChatLine? {
@@ -1453,6 +1645,57 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
         }
 
+        let createdAtText = (row.ts?.isEmpty == false) ? row.ts : nil
+        var contentText = row.text ?? ""
+        if resolvedType == "GENERIC", contentText.isEmpty, let firstSummary = row.tools?.first?.summary {
+            contentText = firstSummary
+        }
+        let stepContent: String? = (resolvedType == "ERROR_MESSAGE" || contentText.isEmpty) ? nil : contentText
+        let stepError: String? = resolvedType == "ERROR_MESSAGE" ? contentText : nil
+
+        var calls: [AgyStep.Call] = []
+        if resolvedType == "PLANNER_RESPONSE", let tools = row.tools, !tools.isEmpty {
+            calls.reserveCapacity(tools.count)
+            for tool in tools {
+                calls.append(AgyStep.Call(name: tool.name, args: Self.agyTypedToolArgs(for: tool)))
+            }
+        }
+
+        var media: [AgyStep.Media] = []
+        if let images = row.images, !images.isEmpty {
+            media.reserveCapacity(images.count)
+            for _ in images {
+                media.append(AgyStep.Media(mimeType: "image/png", uri: "projected://blob"))
+            }
+        }
+
+        let byteLength = max(1, Int(min(row.byteLen, UInt64(Int.max))))
+        let step = AgyStep.fromProjected(
+            offset: row.byteOff,
+            length: byteLength,
+            stepIndex: row.seq,
+            resolvedType: resolvedType,
+            createdAtText: createdAtText,
+            contentText: stepContent,
+            errorText: stepError,
+            calls: calls,
+            media: media
+        )
+        let capturedRow = row
+        return ChatLine(
+            offset: row.byteOff,
+            length: byteLength,
+            predecoded: .agy(step),
+            lazyData: {
+                Self.serializeSynthesizedAgyJSON(for: capturedRow, resolvedType: resolvedType)
+            }
+        )
+    }
+
+    private static func serializeSynthesizedAgyJSON(
+        for row: ProjectedTranscriptRow,
+        resolvedType: String
+    ) -> Data {
         var payload: [String: Any] = [
             "step_index": row.seq,
             "source": resolvedType == "USER_INPUT" ? "USER" : "MODEL",
@@ -1462,7 +1705,6 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         if let ts = row.ts, !ts.isEmpty {
             payload["created_at"] = ts
         }
-
         var contentText = row.text ?? ""
         if resolvedType == "GENERIC", contentText.isEmpty, let firstSummary = row.tools?.first?.summary {
             contentText = firstSummary
@@ -1472,26 +1714,60 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         } else if !contentText.isEmpty {
             payload["content"] = contentText
         }
-
         if resolvedType == "PLANNER_RESPONSE", let tools = row.tools, !tools.isEmpty {
             payload["tool_calls"] = tools.map { tool -> [String: Any] in
-                [
-                    "name": tool.name,
-                    "args": Self.agyToolArgs(for: tool),
-                ]
+                ["name": tool.name, "args": Self.agyToolArgs(for: tool)]
             }
         }
-
         if let images = row.images, !images.isEmpty {
-            payload["media"] = images.map { _ in
-                ["mime_type": "image/png", "uri": "projected://blob"]
-            }
+            payload["media"] = images.map { _ in ["mime_type": "image/png", "uri": "projected://blob"] }
         }
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+    }
 
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
-            return nil
+    private static func agyTypedToolArgs(for tool: ProjectedToolCall) -> JSONValue {
+        guard let summary = tool.summary, !summary.isEmpty else { return .object([:]) }
+        var args: [String: JSONValue] = ["summary": .string(summary)]
+        switch tool.name {
+        case "run_command":
+            args["CommandLine"] = .string(summary)
+        case "read_file", "view_file", "edit_file", "write_file", "write_to_file",
+             "replace_file_content", "multi_replace_file_content":
+            args["Path"] = .string(summary)
+        case "grep_search", "find_by_name", "codebase_search":
+            args["Query"] = .string(summary)
+        case "search_web":
+            args["query"] = .string(summary)
+        case "read_url_content", "read_url":
+            args["Url"] = .string(summary)
+        case "list_dir":
+            args["DirectoryPath"] = .string(summary)
+        default:
+            break
         }
-        return ChatLine(offset: row.byteOff, data: data)
+        return .object(args)
+    }
+
+    private static func claudeTypedToolInput(for tool: ProjectedToolCall) -> ClaudeToolInput {
+        guard let summary = tool.summary, !summary.isEmpty else { return ClaudeToolInput() }
+        var input = ClaudeToolInput(description: summary)
+        switch tool.name {
+        case "Bash":
+            input.command = summary
+        case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit":
+            input.filePath = summary
+        case "Grep", "Glob":
+            input.pattern = summary
+        case "WebFetch":
+            input.url = summary
+        case "WebSearch":
+            input.query = summary
+        case "Skill":
+            input.skill = summary
+        default:
+            break
+        }
+        return input
     }
 
     private static func agyToolArgs(for tool: ProjectedToolCall) -> [String: Any] {

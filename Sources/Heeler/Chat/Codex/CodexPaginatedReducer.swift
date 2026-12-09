@@ -47,9 +47,9 @@ struct CodexOrdinalDiagnostics: Equatable, Sendable {
 /// records only as the `exec` call and its "aborted by user" output. That
 /// row yields to a `FileChange` item for the same files, which earlier
 /// versions also write.
-struct CodexPaginatedBuilder {
+struct CodexPaginatedBuilder: Sendable {
     /// Orders lines across segments: older segments first, then file order.
-    private struct Position: Comparable {
+    private struct Position: Comparable, Sendable {
         var segment: Int
         var offset: UInt64
 
@@ -58,7 +58,7 @@ struct CodexPaginatedBuilder {
         }
     }
 
-    private struct Item {
+    private struct Item: Sendable {
         var position: Position
         var entry: CodexTimelineEntry
         /// Set for a sync question row, whose content is built at the end
@@ -71,7 +71,7 @@ struct CodexPaginatedBuilder {
     }
 
     /// A code-mode patch call waiting for its output.
-    private struct PendingPatch {
+    private struct PendingPatch: Sendable {
         var turnID: String
         var position: Position
         var line: CodexStoredLine
@@ -79,7 +79,7 @@ struct CodexPaginatedBuilder {
         var snapshot: CodexToolSnapshot
     }
 
-    private struct Turn {
+    private struct Turn: Sendable {
         var id: String
         var position: Position
         var status: CodexTurnStatus?
@@ -113,12 +113,37 @@ struct CodexPaginatedBuilder {
     private var model: String?
     private var effort: String?
     private var ordinals = CodexOrdinalDiagnostics()
+    /// Incremental live-segment tail state so streaming appends fold in O(k)
+    /// and rematerialize only the touched turns.
+    private var liveSegmentIndex = 0
+    private var nextLiveOrdinal: UInt64?
+    private var turnOrder: [String] = []
+    private var turnIndexByID: [String: Int] = [:]
+    private var materializedTurns: [CodexTimelineTurn] = []
+    private var touchedTurns: Set<String> = []
 
     /// The timeline of `segments`, oldest first, each already cut to the
     /// range it contributes.
     static func build(_ segments: [CodexSegment]) -> (timeline: CodexTimeline, ordinals: CodexOrdinalDiagnostics) {
+        let result = buildIncremental(segments)
+        return (result.timeline, result.ordinals)
+    }
+
+    static func buildIncremental(
+        _ segments: [CodexSegment]
+    ) -> (builder: CodexPaginatedBuilder, timeline: CodexTimeline, ordinals: CodexOrdinalDiagnostics) {
         var builder = CodexPaginatedBuilder()
-        let accepted = segments.map { builder.accepted($0) }
+        var accepted: [[(record: CodexRecord, line: CodexStoredLine)]] = []
+        accepted.reserveCapacity(segments.count)
+        for (index, segment) in segments.enumerated() {
+            var next: UInt64?
+            let records = builder.accepted(segment.lines[...], segment: segment, next: &next)
+            accepted.append(records)
+            if index == segments.count - 1 {
+                builder.liveSegmentIndex = index
+                builder.nextLiveOrdinal = next
+            }
+        }
         builder.namedTurns = Set(accepted.joined().compactMap { Self.turnID(named: $0.record) })
         for (record, _) in accepted.joined() {
             if case .turnStarted(let started, let root?, _) = record, builder.namedTurns.contains(root) {
@@ -130,7 +155,82 @@ struct CodexPaginatedBuilder {
                 builder.apply(record, line: line, segment: segment, at: Position(segment: index, offset: line.offset))
             }
         }
-        return (builder.timeline(), builder.ordinals)
+        builder.touchedTurns.removeAll(keepingCapacity: true)
+        let timeline = builder.buildFullTimeline()
+        return (builder, timeline, builder.ordinals)
+    }
+
+    /// Incrementally folds newly appended live-segment lines in O(k) and
+    /// rematerializes only the touched turns. Returns `nil` if any line
+    /// requires a full rebuild (e.g. a forwarded review turn or out-of-order
+    /// turn position).
+    mutating func appendLiveLines(
+        _ newLines: ArraySlice<CodexStoredLine>,
+        liveSegment: CodexSegment
+    ) -> (timeline: CodexTimeline, ordinals: CodexOrdinalDiagnostics, firstDirtyTurnIndex: Int)? {
+        guard !newLines.isEmpty else {
+            return (
+                CodexTimeline(turns: materializedTurns, model: model, effort: effort),
+                ordinals,
+                materializedTurns.count
+            )
+        }
+        let previousApprovalTurn = approvalTurn
+        let previousGaps = ordinals.gaps
+        var next = nextLiveOrdinal
+        let acceptedRecords = accepted(newLines, segment: liveSegment, next: &next)
+        nextLiveOrdinal = next
+        for (record, _) in acceptedRecords {
+            if case .turnStarted(_, .some, _) = record {
+                return nil
+            }
+            if let turnID = Self.turnID(named: record) {
+                namedTurns.insert(turnID)
+            }
+        }
+        touchedTurns.removeAll(keepingCapacity: true)
+        for (record, line) in acceptedRecords {
+            apply(record, line: line, segment: liveSegment, at: Position(segment: liveSegmentIndex, offset: line.offset))
+        }
+        if approvalTurn != previousApprovalTurn || ordinals.gaps != previousGaps {
+            if let previousApprovalTurn { touchedTurns.insert(previousApprovalTurn) }
+            if let approvalTurn { touchedTurns.insert(approvalTurn) }
+        }
+
+        var firstDirty = materializedTurns.count
+        var newTurnIDs: [String] = []
+        for turnID in touchedTurns {
+            guard let turn = turns[turnID] else { continue }
+            if let index = turnIndexByID[turnID] {
+                materializedTurns[index] = materialize(turn)
+                if index < firstDirty { firstDirty = index }
+            } else {
+                newTurnIDs.append(turnID)
+            }
+        }
+        if !newTurnIDs.isEmpty {
+            newTurnIDs.sort {
+                (turns[$0]?.position ?? Position(segment: 0, offset: 0))
+                    < (turns[$1]?.position ?? Position(segment: 0, offset: 0))
+            }
+            let lastExistingPosition = turnOrder.last.flatMap { turns[$0]?.position }
+            for turnID in newTurnIDs {
+                guard let turn = turns[turnID] else { continue }
+                if let lastExistingPosition, turn.position < lastExistingPosition {
+                    return nil
+                }
+                let index = materializedTurns.count
+                turnIndexByID[turnID] = index
+                turnOrder.append(turnID)
+                materializedTurns.append(materialize(turn))
+                if index < firstDirty { firstDirty = index }
+            }
+        }
+        return (
+            CodexTimeline(turns: materializedTurns, model: model, effort: effort),
+            ordinals,
+            firstDirty
+        )
     }
 
     private static func turnID(named record: CodexRecord) -> String? {
@@ -143,24 +243,23 @@ struct CodexPaginatedBuilder {
         }
     }
 
-    /// The records `segment` contributes, in file order, counting ordinal
+    /// The records `lines` contribute, in file order, counting ordinal
     /// problems on the way.
-    private mutating func accepted(_ segment: CodexSegment) -> [(record: CodexRecord, line: CodexStoredLine)] {
+    private mutating func accepted(
+        _ lines: ArraySlice<CodexStoredLine>, segment: CodexSegment, next: inout UInt64?
+    ) -> [(record: CodexRecord, line: CodexStoredLine)] {
         var records: [(record: CodexRecord, line: CodexStoredLine)] = []
-        // A window that does not start at the head has no expected ordinal
-        // until its first accepted line sets one.
-        var next: UInt64?
-        for line in segment.lines {
+        for line in lines {
             guard line.outcome.isAccepted else { continue }
             guard let ordinal = line.ordinal else {
                 ordinals.missing += 1
                 continue
             }
-            if let next, ordinal < next {
+            if let currentNext = next, ordinal < currentNext {
                 ordinals.duplicates += 1
                 continue
             }
-            if let next, ordinal > next {
+            if let currentNext = next, ordinal > currentNext {
                 ordinals.gaps += 1
             }
             next = ordinal < .max ? ordinal + 1 : ordinal
@@ -179,9 +278,11 @@ struct CodexPaginatedBuilder {
     }
 
     private mutating func apply(_ record: CodexRecord, line: CodexStoredLine, segment: CodexSegment, at position: Position) {
-        if case .callOutput(let output) = record, approvalTurn != nil {
+        if case .callOutput(let output) = record, let approvalTurn {
             finishedExecCalls.insert(output.callID)
-            execApprovals.removeValue(forKey: output.callID)
+            if execApprovals.removeValue(forKey: output.callID) != nil {
+                touchedTurns.insert(approvalTurn)
+            }
         }
         switch record {
         case .turnStarted(let started, let root, let times):
@@ -222,10 +323,13 @@ struct CodexPaginatedBuilder {
             execApprovals[callID] = ChatPendingRequest(
                 entryID: ChatEntryID("codex/\(segment.rolloutID)/\(turnID)/\(callID)"),
                 callID: callID, kind: .command, toolName: "exec_command", summary: command)
+            touchedTurns.insert(turnID)
         case .item(let named, let item):
             if approvalTurn == named, case .tool(let tool) = item.content, tool.kind == .command, let id = tool.callID {
                 finishedExecCalls.insert(id)
-                execApprovals.removeValue(forKey: id)
+                if execApprovals.removeValue(forKey: id) != nil {
+                    touchedTurns.insert(named)
+                }
             }
             let turnID = forwardedTurns[named] ?? named
             if turnID != named, case .user = item.content { return }
@@ -243,6 +347,7 @@ struct CodexPaginatedBuilder {
                     isLate: isTool && turn.status == .completed)
             }
             turns[turnID] = turn
+            touchedTurns.insert(turnID)
         case .questionCall(let call):
             guard let turnID = call.turnID ?? currentTurnID else { return }
             touch(turnID, at: position)
@@ -275,6 +380,7 @@ struct CodexPaginatedBuilder {
                     patch.segment),
                 isCodeModePatch: true)
             turns[patch.turnID] = turn
+            touchedTurns.insert(patch.turnID)
         case .callOutput(let output):
             // Outputs of other calls are not rows in a paginated rollout.
             guard let turnID = questionTurns[output.callID] else { return }
@@ -301,6 +407,7 @@ struct CodexPaginatedBuilder {
     private mutating func touch(_ turnID: String, at position: Position) {
         if turns[turnID] == nil {
             turns[turnID] = Turn(id: turnID, position: position)
+            touchedTurns.insert(turnID)
         }
     }
 
@@ -310,6 +417,7 @@ struct CodexPaginatedBuilder {
         if turn.startedAt == nil { turn.startedAt = times.startedAt }
         if let completedAt = times.completedAt { turn.endedAt = completedAt }
         turns[turnID] = turn
+        touchedTurns.insert(turnID)
     }
 
     /// Records a lifecycle status unless the turn already ended in this
@@ -329,6 +437,7 @@ struct CodexPaginatedBuilder {
             return entry(suffix, itemID: nil, in: turnID, content: content, line, segment)
         }
         turns[turnID] = turn
+        touchedTurns.insert(turnID)
     }
 
     /// Updates a question row, creating it at this line's position when no
@@ -348,6 +457,7 @@ struct CodexPaginatedBuilder {
         item.question = question
         turn.items[callID] = item
         turns[turnID] = turn
+        touchedTurns.insert(turnID)
     }
 
     /// An entry first placed by `line`. Its id and offset never change, so
@@ -392,30 +502,37 @@ struct CodexPaginatedBuilder {
             })
     }
 
-    private func timeline() -> CodexTimeline {
-        let ordered = turns.values.sorted { $0.position < $1.position }
-        return CodexTimeline(
-            turns: ordered.map { turn in
-                let recorded = Self.recordedPatchFiles(in: turn)
-                let items = Self.placingLateItems(
-                    turn.items.filter { _, item in
-                        !item.isCodeModePatch || Self.patchFiles(of: item).map { !recorded.contains($0) } ?? true
-                    }
-                    .sorted { $0.value.position < $1.value.position })
-                return CodexTimelineTurn(
-                    id: turn.id, status: turn.status,
-                    entries: items.map { key, item in
-                        var entry = item.entry
-                        if let question = item.question {
-                            entry.content = .question(question.state(callID: key))
-                        }
-                        return entry
-                    },
-                    ending: turn.ending, startedAt: turn.startedAt, endedAt: turn.endedAt, opensInWindow: turn.sawStart,
-                    execApprovals: turn.id == approvalTurn && ordinals.gaps == 0
-                        ? execApprovals.sorted { $0.key < $1.key }.map(\.value) : [])
+    private func materialize(_ turn: Turn) -> CodexTimelineTurn {
+        let recorded = Self.recordedPatchFiles(in: turn)
+        let items = Self.placingLateItems(
+            turn.items.filter { _, item in
+                !item.isCodeModePatch || Self.patchFiles(of: item).map { !recorded.contains($0) } ?? true
+            }
+            .sorted { $0.value.position < $1.value.position })
+        return CodexTimelineTurn(
+            id: turn.id, status: turn.status,
+            entries: items.map { key, item in
+                var entry = item.entry
+                if let question = item.question {
+                    entry.content = .question(question.state(callID: key))
+                }
+                return entry
             },
-            model: model,
-            effort: effort)
+            ending: turn.ending, startedAt: turn.startedAt, endedAt: turn.endedAt, opensInWindow: turn.sawStart,
+            execApprovals: turn.id == approvalTurn && ordinals.gaps == 0
+                ? execApprovals.sorted { $0.key < $1.key }.map(\.value) : [])
+    }
+
+    private mutating func buildFullTimeline() -> CodexTimeline {
+        let ordered = turns.values.sorted { $0.position < $1.position }
+        turnOrder = ordered.map(\.id)
+        turnIndexByID.removeAll(keepingCapacity: true)
+        materializedTurns.removeAll(keepingCapacity: true)
+        materializedTurns.reserveCapacity(ordered.count)
+        for (index, turn) in ordered.enumerated() {
+            turnIndexByID[turn.id] = index
+            materializedTurns.append(materialize(turn))
+        }
+        return CodexTimeline(turns: materializedTurns, model: model, effort: effort)
     }
 }

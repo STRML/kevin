@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The Claude Code adapter: folds transcript lines into an index and projects
 /// the conversation's current branch on demand.
@@ -8,7 +9,8 @@ import Foundation
 /// either way, so `append` and `prepend` differ only in what the follower
 /// promises. Everything else happens in `transcript(_:)`, which is pure: the
 /// branch is chosen again on every projection because a later line can
-/// change it (a rewind, a second writer, a compaction).
+/// change it (a rewind, a second writer, a compaction), while linear tail
+/// appends reuse an incremental projection checkpoint in O(k).
 struct ClaudeTranscriptReducer: ChatTranscriptReducer {
     enum Role: Sendable, Equatable {
         /// A session's own transcript, where sidechain and team records are
@@ -23,26 +25,60 @@ struct ClaudeTranscriptReducer: ChatTranscriptReducer {
     /// mixed with new entries.
     static let revision = 19
 
+    private final class ProjectionCache: Sendable {
+        let storage = OSAllocatedUnfairLock<ClaudeTranscriptProjection.IncrementalState?>(initialState: nil)
+
+        func copy() -> ProjectionCache {
+            let clone = ProjectionCache()
+            let current = storage.withLock { $0 }
+            clone.storage.withLock { $0 = current }
+            return clone
+        }
+
+        func clear() {
+            storage.withLock { $0 = nil }
+        }
+    }
+
     let role: Role
     /// The file being read, whose sidecar directory holds the outputs
     /// Claude Code spills; nil reads none of them.
     let transcriptPath: String?
     private(set) var index = ClaudeTranscriptIndex()
+    private var projectionCache = ProjectionCache()
 
     init(role: Role = .main, transcriptPath: String? = nil) {
         self.role = role
         self.transcriptPath = transcriptPath
     }
 
+    private mutating func ownCache() {
+        if !isKnownUniquelyReferenced(&projectionCache) {
+            projectionCache = projectionCache.copy()
+        }
+    }
+
     mutating func append(_ lines: [ChatLine]) {
+        guard !lines.isEmpty else { return }
+        ownCache()
+        let beforeLineage = index.lineage
         for line in lines {
             index.apply(line)
+        }
+        if index.lineage != beforeLineage {
+            projectionCache.clear()
         }
     }
 
     mutating func prepend(_ lines: [ChatLine]) {
+        guard !lines.isEmpty else { return }
+        ownCache()
+        let beforeLineage = index.lineage
         for line in lines {
             index.apply(line)
+        }
+        if index.lineage != beforeLineage {
+            projectionCache.clear()
         }
     }
 
@@ -51,6 +87,8 @@ struct ClaudeTranscriptReducer: ChatTranscriptReducer {
     }
 
     mutating func drop(before offset: UInt64) {
+        ownCache()
+        projectionCache.clear()
         index.drop(before: offset)
     }
 
@@ -59,6 +97,8 @@ struct ClaudeTranscriptReducer: ChatTranscriptReducer {
     }
 
     mutating func drop(from offset: UInt64) {
+        ownCache()
+        projectionCache.clear()
         index.drop(from: offset)
     }
 
@@ -66,12 +106,59 @@ struct ClaudeTranscriptReducer: ChatTranscriptReducer {
     /// a line that could not be read, and the walk bridges it; in a tail
     /// window it is where an older page continues.
     func chain(_ context: ChatProjectionContext) -> ClaudeChain {
-        ClaudeChainResolver.resolve(index, role: role, bridgesMissingParents: context.windowStart == 0)
+        if let cached = projectionCache.storage.withLock({ state -> ClaudeChain? in
+            guard let state,
+                state.lineage == index.lineage,
+                state.recordCount == index.recordsByPosition.count,
+                (state.windowStart == 0) == (context.windowStart == 0)
+            else { return nil }
+            return state.chain
+        }) {
+            return cached
+        }
+        return ClaudeChainResolver.resolve(index, role: role, bridgesMissingParents: context.windowStart == 0)
     }
 
     func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
-        ClaudeTranscriptProjection.transcript(
-            index: index, chain: chain(context), role: role, context: context, transcriptPath: transcriptPath)
+        // Move any matching state out of the lock so refcount stays 1 during
+        // in-place O(k) mutations (avoiding O(N) Swift COW copies on every poll).
+        let taken: ClaudeTranscriptProjection.IncrementalState? = projectionCache.storage.withLock { slot in
+            guard let state = slot,
+                state.lineage == index.lineage,
+                state.windowStart == context.windowStart,
+                state.activity == context.activity
+            else { return nil }
+            if state.version == index.version {
+                return state
+            }
+            slot = nil
+            return state
+        }
+        if var state = taken {
+            if state.version == index.version {
+                return state.cachedTranscript
+            }
+            if state.recordCount == index.recordsByPosition.count {
+                state.refreshMetadata(from: index, role: role)
+                let updated = state
+                projectionCache.storage.withLock { $0 = updated }
+                return updated.cachedTranscript
+            }
+            // Drop cachedTranscript's duplicate references to entries/turns/prompts
+            // before mutating so Swift arrays stay uniquely referenced.
+            state.cachedTranscript = ChatTranscript()
+            if ClaudeTranscriptProjection.tryExtend(&state, index: index, role: role) {
+                let updated = state
+                projectionCache.storage.withLock { $0 = updated }
+                return updated.cachedTranscript
+            }
+        }
+        let resolvedChain = ClaudeChainResolver.resolve(
+            index, role: role, bridgesMissingParents: context.windowStart == 0)
+        let built = ClaudeTranscriptProjection.buildIncrementalState(
+            index: index, chain: resolvedChain, role: role, context: context, transcriptPath: transcriptPath)
+        projectionCache.storage.withLock { $0 = built }
+        return built.cachedTranscript
     }
 
     /// The result record's output for the call, built as its row's preview

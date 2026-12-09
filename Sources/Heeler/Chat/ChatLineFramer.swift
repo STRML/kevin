@@ -3,29 +3,74 @@ import Foundation
 /// One complete line of a JSON Lines transcript and where it sits in the
 /// file. The newline is not included.
 struct ChatLine: Equatable, Sendable {
+    /// Pre-decoded payload produced directly by `ProjectedTranscriptSource`
+    /// without serializing a synthetic JSON round-trip only to re-decode it.
+    enum Predecoded: Equatable, Sendable {
+        case claude(ClaudeRecord)
+        case agy(AgyStep)
+    }
+
     /// The offset of the line's first byte.
     let offset: UInt64
     /// The line's full length in bytes.
     let length: Int
-    /// The line's bytes, or only their first `prefixCap` bytes when the line
-    /// was longer than the framer keeps whole.
-    let data: Data
+    /// Optional pre-decoded reducer record for projected rows.
+    let predecoded: Predecoded?
+    /// The line's raw bytes, or nil when constructed directly from a
+    /// `Predecoded` payload (materialized lazily if `data` is ever read).
+    private let rawData: Data?
+    /// Lazy JSON materializer used only when a caller reads `.data` on a
+    /// predecoded line (e.g. legacy inspection tests).
+    private let lazyData: (@Sendable () -> Data)?
 
     init(offset: UInt64, length: Int, data: Data) {
         self.offset = offset
         self.length = length
-        self.data = data
+        self.predecoded = nil
+        self.rawData = data
+        self.lazyData = nil
     }
 
     init(offset: UInt64, data: Data) {
         self.init(offset: offset, length: data.count, data: data)
     }
 
+    init(
+        offset: UInt64,
+        length: Int,
+        predecoded: Predecoded,
+        lazyData: (@Sendable () -> Data)? = nil
+    ) {
+        self.offset = offset
+        self.length = length
+        self.predecoded = predecoded
+        self.rawData = nil
+        self.lazyData = lazyData
+    }
+
+    /// The line's bytes, or only their first `prefixCap` bytes when the line
+    /// was longer than the framer keeps whole.
+    var data: Data {
+        if let rawData { return rawData }
+        return lazyData?() ?? Data()
+    }
+
     /// True when `data` holds only a prefix of the line.
-    var isTruncated: Bool { data.count < length }
+    var isTruncated: Bool {
+        guard let rawData else { return false }
+        return rawData.count < length
+    }
 
     /// The offset just past the line's newline.
     var end: UInt64 { offset + UInt64(length) + 1 }
+
+    static func == (lhs: ChatLine, rhs: ChatLine) -> Bool {
+        guard lhs.offset == rhs.offset, lhs.length == rhs.length else { return false }
+        if let lp = lhs.predecoded, let rp = rhs.predecoded {
+            return lp == rp
+        }
+        return lhs.data == rhs.data
+    }
 }
 
 /// Splits a transcript's bytes into complete lines.

@@ -19,6 +19,9 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 - Updated `make kevin-upload` / `make kevin-testflight` to populate TestFlight "What to Test" notes automatically from `CHANGELOG.md` and recent commits with a link to the full GitHub changelog.
 - Linked **Settings › About › GitHub** (`STRML/kevin`), Documentation, and Privacy Policy directly to Kevin's GitHub repository (`AppIdentity.repositorySlug`).
 - Added a one-time first-launch prompt post-Build 89 (`BackgroundKeepAliveOnboardingSheet`) explaining why iOS drops background SSH sockets and how to choose between Live Activity (`BGContinuedProcessingTask`), coarse 3 km Location, or Off.
+- Added **Share** (`UIActivityViewController` with original filename) and **Save** (`PHPhotoLibrary` add-only lossless save with confirmation checkmark) buttons to the Chat & Terminal image viewer (`ChatImagePreviewController`).
+- Updated the Subscription Usage menu (`AgentHeaderUsageMenuContent`) to display individual reset countdowns for both `5h` and `7d` limit windows instead of only the soonest reset.
+- Accelerated Chat open, scrollback, and live streaming: parallelized verbatim `/v1/blob` hydration (up to 8-way concurrent + overlapping header fetch in `ProjectedTranscriptSource`), added O(1) incremental tail-append projection for `ClaudeTranscriptReducer` (~125× faster streaming polls) and `CodexRolloutReducer` (~115× faster streaming polls), and eliminated the synthetic JSON round-trip double-tax on projected Agy/Claude rows.
 
 ### Fixed
 

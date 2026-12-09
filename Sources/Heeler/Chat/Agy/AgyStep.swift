@@ -7,7 +7,7 @@ import Foundation
 /// in that order, so a line cut short still says what it was. The full file
 /// records tool arguments as JSON values; the compact `transcript.jsonl`
 /// beside it encodes them as strings and cuts long fields.
-struct AgyStep: Sendable {
+struct AgyStep: Sendable, Equatable {
     enum Kind: Equatable, Sendable {
         /// `USER_INPUT`: a prompt, wrapped in `<USER_REQUEST>`.
         case userInput
@@ -39,12 +39,12 @@ struct AgyStep: Sendable {
 
     /// One `tool_calls` element. agy records no call id: results follow
     /// their planner response in call order.
-    struct Call: Sendable {
+    struct Call: Sendable, Equatable {
         let name: String
         let args: JSONValue?
     }
 
-    struct Media: Sendable {
+    struct Media: Sendable, Equatable {
         let mimeType: String?
         let uri: String?
     }
@@ -103,7 +103,10 @@ struct AgyStep: Sendable {
         maxToolResultBytes: Int,
         using decoder: JSONDecoder = JSONDecoder()
     ) -> AgyStep? {
-        autoreleasepool {
+        if case .agy(let predecoded) = line.predecoded {
+            return predecoded
+        }
+        return autoreleasepool {
             // A cut line still parses up to its last complete value, which keeps
             // the step's index, type and status ahead of any long field.
             let data = line.isTruncated ? CodexJSONPrefix.repaired(line.data) : line.data
@@ -531,6 +534,48 @@ struct AgyStep: Sendable {
         }
     }
 
+    /// Direct typed construction from a `ProjectedTranscriptRow`, skipping the
+    /// synthetic `[String: Any]` -> `JSONSerialization` -> `JSONDecoder`
+    /// round-trip while preserving identical capping and field semantics.
+    static func fromProjected(
+        offset: UInt64,
+        length: Int,
+        stepIndex: Int,
+        resolvedType: String,
+        createdAtText: String?,
+        contentText: String?,
+        errorText: String?,
+        calls: [Call],
+        media: [Media]
+    ) -> AgyStep {
+        let kind = Self.kind(resolvedType)
+        let compactedCalls: [Call] = calls.map { call in
+            Call(name: call.name, args: compactArgs(call.args, forToolNamed: call.name))
+        }
+        let content: String? =
+            switch kind {
+            case .toolResult:
+                contentText.map { capUTF8($0, bytes: toolResultContentCap) }
+            case .systemMessage:
+                contentText.map {
+                    capUTF8WithTail($0, headBytes: systemMessageHeadCap, tailBytes: systemMessageTailCap)
+                }
+            case .checkpoint, .errorMessage:
+                contentText.map { capUTF8($0, bytes: noticeContentCap) }
+            case .ephemeral, .unknown:
+                nil
+            case .userInput, .plannerResponse:
+                contentText
+            }
+        let error = errorText.map { capUTF8($0, bytes: noticeContentCap) }
+        return AgyStep(
+            offset: offset, length: length, isTruncated: false,
+            stepIndex: stepIndex, kind: kind, status: .done,
+            createdAt: createdAtText.flatMap(Self.date), model: nil,
+            contextTokens: nil, content: content, thinking: nil,
+            calls: compactedCalls, error: error, media: media)
+    }
+
     private static func kind(_ type: String) -> Kind {
         switch type {
         case "USER_INPUT": .userInput
@@ -553,9 +598,65 @@ struct AgyStep: Sendable {
         }
     }
 
-    /// `2026-11-07T15:52:19Z`, UTC to the second.
+    /// `2026-11-07T15:52:19Z` (with optional fractional seconds), UTC.
+    /// Fast ASCII parser handles whole-second ISO-8601 UTC timestamps without
+    /// allocating Foundation's format strategy and matches Foundation
+    /// bit-for-bit; falls back for fractional seconds or timezone offsets.
     static func date(_ text: String) -> Date? {
-        try? Date(text, strategy: .iso8601)
+        if let fast = parseFastWholeSecondUTCISO8601(text) {
+            return fast
+        }
+        return try? Date(text, strategy: .iso8601)
+    }
+
+    static func parseFastWholeSecondUTCISO8601(_ text: String) -> Date? {
+        let bytes = Array(text.utf8)
+        // Exact whole-second UTC form: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes).
+        guard bytes.count == 20,
+            bytes[4] == 0x2D, bytes[7] == 0x2D,
+            (bytes[10] == 0x54 || bytes[10] == 0x74),
+            bytes[13] == 0x3A, bytes[16] == 0x3A,
+            (bytes[19] == 0x5A || bytes[19] == 0x7A)
+        else { return nil }
+
+        func digits(_ start: Int, _ len: Int) -> Int? {
+            var value = 0
+            for i in start..<(start + len) {
+                let d = Int(bytes[i]) - 48
+                guard d >= 0 && d <= 9 else { return nil }
+                value = value * 10 + d
+            }
+            return value
+        }
+
+        guard let year = digits(0, 4),
+            let month = digits(5, 2), (1...12).contains(month),
+            let day = digits(8, 2), day >= 1,
+            let hour = digits(11, 2), (0...23).contains(hour),
+            let minute = digits(14, 2), (0...59).contains(minute),
+            let second = digits(17, 2), (0...59).contains(second)
+        else { return nil }
+
+        let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+        let maxDay: Int
+        switch month {
+        case 2: maxDay = isLeap ? 29 : 28
+        case 4, 6, 9, 11: maxDay = 30
+        default: maxDay = 31
+        }
+        guard day <= maxDay else { return nil }
+
+        // Howard Hinnant's civil-from-days inverse: days since 2001-01-01
+        // (11,323 days after 1970-01-01) so integer seconds match Foundation's
+        // Date(timeIntervalSinceReferenceDate:) bit-for-bit.
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let daysSince2001 = era * 146_097 + doe - 719_468 - 11_323
+        let secondsSinceRef = Int64(daysSince2001) * 86_400 + Int64(hour * 3_600 + minute * 60 + second)
+        return Date(timeIntervalSinceReferenceDate: Double(secondsSinceRef))
     }
 
     // MARK: Content

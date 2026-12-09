@@ -19,42 +19,509 @@ enum ClaudeTranscriptProjection {
     /// typed while a turn was running.
     static let typedPromptSources: Set<String> = ["typed", "queued"]
 
+    /// Checkpoint enabling O(1) incremental streaming appends and O(1) exact
+    /// cache hits on `ClaudeTranscriptReducer.transcript(_:)` while falling
+    /// back cleanly to full projection on any structural/exotic change.
+    struct IncrementalState: Sendable {
+        struct OpenToolCall: Sendable {
+            var entryIndex: Int
+            var use: ClaudeToolUse
+            var record: ClaudeRecord
+        }
+
+        struct TurnDraftState: Sendable {
+            var firstEntryID: ChatEntryID?
+            var startedAt: Date?
+            var endedAt: Date?
+            var ending: ChatTurn.Ending?
+            var failed = false
+            /// Index into `builtTurns` once `firstEntryID != nil`.
+            var turnIndex: Int?
+        }
+
+        var lineage: UUID
+        var version: UInt64
+        var recordCount: Int
+        var windowStart: UInt64
+        var activity: ChatAgentActivity
+        var chain: ClaudeChain
+        var entries: [ChatEntry]
+        var entryIDs: Set<ChatEntryID>
+        var entryByRecord: [String: ChatEntryID]
+        var pendingRequests: [ChatPendingRequest]
+        var recordedPrompts: [ChatRecordedPrompt]
+        var backgroundWork: [ChatBackgroundWorkItem]
+        var latestPromptOffset: UInt64?
+        var backgroundWorkEnds: [String: ChatBackgroundWorkEnd]
+        var backgroundWorkStop: ChatBackgroundWorkEnd?
+        var backgroundWorkTurnCaps: [ChatTurnPendingAllowance]
+        var turnDrafts: [TurnDraftState]
+        var builtTurns: [ChatTurn]
+        var turnOpen: Bool
+        var turnBoundaries: [UInt64]
+        var precedingTurnEnd: ChatTurnEnd?
+        var unrecordedEntryIDs: Set<ChatEntryID>
+        var teammateEvents: [ChatTeammateEvent]
+        var openCalls: [String: OpenToolCall]
+        var notificationCallIDs: Set<String>
+        var unwalkedMessageIDs: Set<String>
+        var unwalkedToolResultIDs: Set<String>
+        var hasBackgroundWork: Bool
+        var hasWaitingEnqueues: Bool
+        var cachedTranscript: ChatTranscript
+
+        mutating func refreshMetadata(from index: ClaudeTranscriptIndex, role: ClaudeTranscriptReducer.Role) {
+            cachedTranscript.title = index.title
+            cachedTranscript.links = index.links
+            cachedTranscript.diagnostics = index.diagnostics
+            if role == .main {
+                cachedTranscript.model = index.model
+                cachedTranscript.effort = index.effort
+                cachedTranscript.permissionMode = index.permissionMode
+                cachedTranscript.contextTokens = index.contextTokens
+            }
+            version = index.version
+        }
+    }
+
     /// `transcriptPath` is the file the lines came from, which a Workflow's
     /// journal sits beside; nil lists no journal.
     static func transcript(
         index: ClaudeTranscriptIndex, chain: ClaudeChain, role: ClaudeTranscriptReducer.Role,
         context: ChatProjectionContext, transcriptPath: String? = nil
     ) -> ChatTranscript {
+        buildIncrementalState(
+            index: index, chain: chain, role: role, context: context, transcriptPath: transcriptPath
+        ).cachedTranscript
+    }
+
+    static func buildIncrementalState(
+        index: ClaudeTranscriptIndex, chain: ClaudeChain, role: ClaudeTranscriptReducer.Role,
+        context: ChatProjectionContext, transcriptPath: String? = nil
+    ) -> IncrementalState {
         let sources = imageSources(index.recordsByPosition, indexed: index.records)
         var builder = Builder(
             chain: chain, index: index, role: role, activity: context.activity, windowStart: context.windowStart,
             transcriptPath: transcriptPath, imageSources: sources)
         builder.build()
-        let waiting = role == .main ? builder.addWaitingPrompts(waitingEnqueues(index)) : [:]
+        let waitingList = role == .main ? waitingEnqueues(index) : []
+        let waiting = role == .main ? builder.addWaitingPrompts(waitingList) : [:]
+        let prompts = role == .main
+            ? recordedPrompts(
+                index, entryByRecord: builder.entryByRecord, waiting: waiting, imageSources: sources) : []
+        let backgroundWork = role == .main ? builder.backgroundWork : []
+        let backgroundWorkEnds = role == .main ? builder.backgroundWorkEnds : [:]
+        let backgroundWorkStop = role == .main ? builder.end(stoppingAfter: context.windowStart) : nil
+        let backgroundWorkTurnCaps = role == .main ? builder.backgroundWorkTurnCaps : []
+        let (draftStates, builtTurns) = builder.incrementalTurnStates()
+        let precedingTurnEnd = role == .main ? builder.precedingTurnEnd : nil
+        let unrecordedEntryIDs = Set(waiting.values)
+        let teammateEvents = role == .main ? builder.teammateEvents : []
+
         var transcript = ChatTranscript(
             entries: builder.entries, title: index.title,
             needsOlderHistory: context.windowStart > 0,
             pendingRequests: builder.pendingRequests,
-            recordedPrompts: role == .main
-                ? recordedPrompts(
-                    index, entryByRecord: builder.entryByRecord, waiting: waiting, imageSources: sources) : [],
+            recordedPrompts: prompts,
             links: index.links, diagnostics: index.diagnostics,
-            backgroundWork: role == .main ? builder.backgroundWork : [],
+            backgroundWork: backgroundWork,
             latestPromptOffset: builder.latestPromptOffset,
-            backgroundWorkEnds: role == .main ? builder.backgroundWorkEnds : [:],
-            backgroundWorkStop: role == .main ? builder.end(stoppingAfter: context.windowStart) : nil,
-            backgroundWorkTurnCaps: role == .main ? builder.backgroundWorkTurnCaps : [],
-            turns: role == .main ? builder.turns : [],
-            precedingTurnEnd: role == .main ? builder.precedingTurnEnd : nil,
-            unrecordedEntryIDs: Set(waiting.values))
+            backgroundWorkEnds: backgroundWorkEnds,
+            backgroundWorkStop: backgroundWorkStop,
+            backgroundWorkTurnCaps: backgroundWorkTurnCaps,
+            turns: role == .main ? builtTurns : [],
+            precedingTurnEnd: precedingTurnEnd,
+            unrecordedEntryIDs: unrecordedEntryIDs)
         if role == .main {
             transcript.model = index.model
             transcript.effort = index.effort
             transcript.permissionMode = index.permissionMode
             transcript.contextTokens = index.contextTokens
-            transcript.teammateEvents = builder.teammateEvents
+            transcript.teammateEvents = teammateEvents
         }
-        return transcript
+
+        let selectedUUIDs = Set(chain.records.map(\.uuid))
+        var unwalkedMessageIDs: Set<String> = []
+        var unwalkedToolResultIDs: Set<String> = []
+        for record in index.recordsByPosition where !selectedUUIDs.contains(record.uuid) {
+            if record.kind == .assistant, let messageID = record.messageID {
+                unwalkedMessageIDs.insert(messageID)
+            }
+            for result in record.toolResults where !result.toolUseID.isEmpty {
+                unwalkedToolResultIDs.insert(result.toolUseID)
+            }
+        }
+
+        return IncrementalState(
+            lineage: index.lineage,
+            version: index.version,
+            recordCount: index.recordsByPosition.count,
+            windowStart: context.windowStart,
+            activity: context.activity,
+            chain: chain,
+            entries: builder.entries,
+            entryIDs: builder.entryIDs,
+            entryByRecord: builder.entryByRecord,
+            pendingRequests: builder.pendingRequests,
+            recordedPrompts: prompts,
+            backgroundWork: backgroundWork,
+            latestPromptOffset: builder.latestPromptOffset,
+            backgroundWorkEnds: backgroundWorkEnds,
+            backgroundWorkStop: backgroundWorkStop,
+            backgroundWorkTurnCaps: backgroundWorkTurnCaps,
+            turnDrafts: draftStates,
+            builtTurns: builtTurns,
+            turnOpen: builder.turnOpen,
+            turnBoundaries: builder.turnBoundaries,
+            precedingTurnEnd: precedingTurnEnd,
+            unrecordedEntryIDs: unrecordedEntryIDs,
+            teammateEvents: teammateEvents,
+            openCalls: builder.openToolCalls,
+            notificationCallIDs: builder.notificationCallIDs,
+            unwalkedMessageIDs: unwalkedMessageIDs,
+            unwalkedToolResultIDs: unwalkedToolResultIDs,
+            hasBackgroundWork: !backgroundWork.isEmpty || !backgroundWorkEnds.isEmpty || !builder.hasNoPendingBackgroundCounts,
+            hasWaitingEnqueues: !waitingList.isEmpty,
+            cachedTranscript: transcript)
+    }
+
+    /// Attempts to extend `state` in O(k) for `k` linearly appended tail
+    /// records. Returns `true` iff every record matches the exact incremental
+    /// invariants; returns `false` on any exotic/structural event so the caller
+    /// rebuilds from scratch with zero correctness risk.
+    static func tryExtend(
+        _ state: inout IncrementalState,
+        index: ClaudeTranscriptIndex,
+        role: ClaudeTranscriptReducer.Role
+    ) -> Bool {
+        let ordered = index.recordsByPosition
+        guard state.lineage == index.lineage,
+            ordered.count > state.recordCount,
+            !state.hasWaitingEnqueues,
+            index.queueOperations.isEmpty,
+            state.chain.leafUUID != nil,
+            state.chain.terminalUUID != nil
+        else { return false }
+
+        let newRecords = ordered[state.recordCount...]
+        for record in newRecords {
+            guard applyIncremental(record, to: &state, role: role) else {
+                return false
+            }
+        }
+
+        state.recordCount = ordered.count
+        state.version = index.version
+        var transcript = ChatTranscript(
+            entries: state.entries, title: index.title,
+            needsOlderHistory: state.windowStart > 0,
+            pendingRequests: state.pendingRequests,
+            recordedPrompts: role == .main ? state.recordedPrompts : [],
+            links: index.links, diagnostics: index.diagnostics,
+            backgroundWork: role == .main ? state.backgroundWork : [],
+            latestPromptOffset: state.latestPromptOffset,
+            backgroundWorkEnds: role == .main ? state.backgroundWorkEnds : [:],
+            backgroundWorkStop: role == .main ? state.backgroundWorkStop : nil,
+            backgroundWorkTurnCaps: role == .main ? state.backgroundWorkTurnCaps : [],
+            turns: role == .main ? state.builtTurns : [],
+            precedingTurnEnd: role == .main ? state.precedingTurnEnd : nil,
+            unrecordedEntryIDs: state.unrecordedEntryIDs)
+        if role == .main {
+            transcript.model = index.model
+            transcript.effort = index.effort
+            transcript.permissionMode = index.permissionMode
+            transcript.contextTokens = index.contextTokens
+            transcript.teammateEvents = state.teammateEvents
+        }
+        state.cachedTranscript = transcript
+        return true
+    }
+
+    private static func isSimpleIncrementalTool(_ use: ClaudeToolUse) -> Bool {
+        guard !use.id.isEmpty else { return false }
+        switch use.name {
+        case "ExitPlanMode", "EnterPlanMode", "Poll", "TaskStop", "KillShell",
+            "SendMessage", "Agent", "Task", "Workflow", "Monitor":
+            return false
+        case "Write":
+            return use.input.planContent == nil
+        default:
+            return true
+        }
+    }
+
+    private static func applyIncremental(
+        _ record: ClaudeRecord,
+        to state: inout IncrementalState,
+        role: ClaudeTranscriptReducer.Role
+    ) -> Bool {
+        guard let currentTerminal = state.chain.terminalUUID,
+            record.parentUUID == currentTerminal,
+            record.uuid != state.chain.missingParent,
+            record.apiBlockIndex == nil,
+            record.interruptedMessageID == nil,
+            !record.isCompactBoundary,
+            !record.isCompactSummary,
+            !record.isMeta,
+            record.system?.retractedMessageUUIDs.isEmpty ?? true
+        else { return false }
+
+        if role == .main, record.isSidechain || record.teamName != nil {
+            return false
+        }
+
+        func addEntry(_ rawID: String, at rec: ClaudeRecord, _ content: ChatEntry.Content) -> Int? {
+            let id = ChatEntryID(rawID)
+            guard state.entryIDs.insert(id).inserted else { return nil }
+            let idx = state.entries.count
+            state.entries.append(ChatEntry(id: id, sourceOffset: rec.byteOffset, content: content))
+            if state.turnOpen, let last = state.turnDrafts.indices.last, state.turnDrafts[last].firstEntryID == nil {
+                state.turnDrafts[last].firstEntryID = id
+                let draft = state.turnDrafts[last]
+                let ending = draft.ending == .completed && draft.failed ? .failed : draft.ending
+                state.turnDrafts[last].turnIndex = state.builtTurns.count
+                state.builtTurns.append(
+                    ChatTurn(firstEntryID: id, startedAt: draft.startedAt, endedAt: draft.endedAt, ending: ending))
+            }
+            if case .user = content {
+                state.latestPromptOffset = max(state.latestPromptOffset ?? 0, rec.byteOffset)
+            }
+            if state.entryByRecord[rec.uuid] == nil {
+                state.entryByRecord[rec.uuid] = id
+            }
+            return idx
+        }
+
+        func closeOpenCallsForTurnBoundary() {
+            guard !state.openCalls.isEmpty else { return }
+            for (_, open) in state.openCalls {
+                if case .tool(var activity) = state.entries[open.entryIndex].content {
+                    activity.status = .noResult
+                    state.entries[open.entryIndex].content = .tool(activity)
+                }
+            }
+            state.openCalls.removeAll(keepingCapacity: true)
+            state.pendingRequests.removeAll(keepingCapacity: true)
+        }
+
+        switch record.kind {
+        case .assistant:
+            if let messageID = record.messageID, state.unwalkedMessageIDs.contains(messageID) {
+                return false
+            }
+            for block in record.blocks {
+                switch block {
+                case .text, .thinking, .redactedThinking, .fallback, .other:
+                    break
+                case .toolUse(let use):
+                    guard isSimpleIncrementalTool(use),
+                        !state.notificationCallIDs.contains(use.id),
+                        !state.unwalkedToolResultIDs.contains(use.id)
+                    else { return false }
+                case .toolResult, .image:
+                    return false
+                }
+            }
+            state.chain.records.append(record)
+            state.chain.parents[record.uuid] = currentTerminal
+            state.chain.terminalUUID = record.uuid
+            state.chain.leafUUID = record.uuid
+
+            if role == .main, state.turnOpen, !record.blocks.isEmpty, let last = state.turnDrafts.indices.last {
+                state.turnDrafts[last].failed = record.isAPIError
+                if let turnIdx = state.turnDrafts[last].turnIndex {
+                    let draft = state.turnDrafts[last]
+                    state.builtTurns[turnIdx].ending = draft.ending == .completed && draft.failed ? .failed : draft.ending
+                }
+            }
+
+            for (position, block) in record.blocks.enumerated() {
+                let suffix = position == 0 ? "" : "#\(position)"
+                switch block {
+                case .text(let text):
+                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    if record.isAPIError {
+                        let parts = ClaudeText.noticeParts(text)
+                        _ = addEntry(
+                            "notice:\(record.uuid)\(suffix)", at: record,
+                            .notice(ChatNotice(kind: .error, title: parts.title, detail: parts.detail)))
+                    } else {
+                        _ = addEntry(
+                            "text:\(record.uuid)\(suffix)", at: record,
+                            .assistant(ChatAssistantMessage(text: text)))
+                    }
+                case .thinking(let text):
+                    if Builder.isNarration(text, durationMilliseconds: record.thinkingDurationMilliseconds) {
+                        _ = addEntry(
+                            "text:\(record.uuid)\(suffix)", at: record,
+                            .assistant(ChatAssistantMessage(text: text)))
+                    } else {
+                        _ = addEntry(
+                            "think:\(record.uuid)\(suffix)", at: record,
+                            .reasoning(
+                                ChatReasoning(text: text, durationMilliseconds: record.thinkingDurationMilliseconds)))
+                    }
+                case .redactedThinking:
+                    _ = addEntry(
+                        "think:\(record.uuid)\(suffix)", at: record,
+                        .reasoning(ChatReasoning(text: "", durationMilliseconds: record.thinkingDurationMilliseconds)))
+                case .toolUse(let use):
+                    let status: ChatToolActivity.Status =
+                        switch state.activity {
+                        case .blocked: .awaitingApproval
+                        case .idle: use.name == "AskUserQuestion" ? .awaitingApproval : .noResult
+                        case .working, .unknown: .running
+                        }
+                    let row = Builder.makeSimpleToolRow(for: use, in: record, status: status, answer: nil)
+                    let rawEntryID = "tool:\(use.id)"
+                    if let entryIdx = addEntry(rawEntryID, at: record, .tool(row)) {
+                        state.openCalls[use.id] = IncrementalState.OpenToolCall(
+                            entryIndex: entryIdx, use: use, record: record)
+                        let summary = ClaudeToolSummary(use)
+                        state.pendingRequests.append(
+                            ChatPendingRequest(
+                                entryID: ChatEntryID(rawEntryID), callID: use.id, kind: summary.kind,
+                                toolName: use.name, summary: ClaudeToolSummary.pendingSummary(use),
+                                detail: ClaudeToolSummary.pendingDetail(use), questions: use.input.questions,
+                                planFilePath: nil))
+                    }
+                case .fallback(let from, let to):
+                    _ = addEntry(
+                        "notice:\(record.uuid)\(suffix)", at: record,
+                        .notice(ChatNotice(kind: .modelChange, title: modelChangeTitle(from: from, to: to))))
+                case .toolResult, .image, .other:
+                    break
+                }
+            }
+            return true
+
+        case .user:
+            let results = record.toolResults
+            if !results.isEmpty {
+                if let structured = record.toolResult?.result {
+                    if structured.backgroundTaskID != nil
+                        || structured.status == "async_launched"
+                        || structured.status == "remote_launched"
+                        || structured.status == "teammate_spawned"
+                        || structured.taskType == "local_bash"
+                        || structured.taskType == "local_workflow"
+                        || structured.taskID != nil
+                    {
+                        return false
+                    }
+                }
+                for result in results {
+                    guard !result.toolUseID.isEmpty, state.openCalls[result.toolUseID] != nil else {
+                        return false
+                    }
+                }
+                state.chain.records.append(record)
+                state.chain.parents[record.uuid] = currentTerminal
+                state.chain.terminalUUID = record.uuid
+                state.chain.leafUUID = record.uuid
+
+                let answers = Builder.answers(in: record)
+                for answer in answers {
+                    let callID = answer.result.toolUseID
+                    guard let open = state.openCalls.removeValue(forKey: callID) else { continue }
+                    let outcome = answer.outcome
+                    let updated = Builder.makeSimpleToolRow(
+                        for: open.use, in: open.record, status: outcome.status, answer: answer)
+                    state.entries[open.entryIndex].content = .tool(updated)
+                    let targetID = ChatEntryID("tool:\(callID)")
+                    state.pendingRequests.removeAll { $0.entryID == targetID }
+                }
+                return true
+            }
+
+            // Plain human prompt record
+            guard record.sourceToolUseID == nil,
+                record.imageCount == 0,
+                !Builder.isInterruptMarker(record),
+                isHuman(record.originKind),
+                record.promptSource != "system",
+                record.promptSource.map(typedPromptSources.contains) ?? true
+            else { return false }
+
+            let rawText = record.texts.joined(separator: "\n")
+            guard !ChatRecordedPrompt.containsImagePlaceholder(rawText),
+                ClaudeTeammateMessage.messages(in: rawText).isEmpty
+            else { return false }
+
+            let isTypedByHuman = isTyped(record)
+            guard case .prompt(let prompt) = ClaudeUserText.classify(rawText, isTypedByHuman: isTypedByHuman),
+                !prompt.isEmpty
+            else { return false }
+
+            state.chain.records.append(record)
+            state.chain.parents[record.uuid] = currentTerminal
+            state.chain.terminalUUID = record.uuid
+            state.chain.leafUUID = record.uuid
+
+            closeOpenCallsForTurnBoundary()
+            state.turnBoundaries.append(record.byteOffset)
+            if role == .main {
+                state.turnDrafts.append(
+                    IncrementalState.TurnDraftState(startedAt: date(record.timestamp)))
+                state.turnOpen = true
+            }
+            let rawID = "user:\(record.uuid)"
+            _ = addEntry(
+                rawID, at: record,
+                .user(ChatUserMessage(text: prompt, imageCount: 0, imagePaths: [])))
+            if role == .main {
+                state.recordedPrompts.append(
+                    ChatRecordedPrompt(
+                        offset: record.byteOffset, text: prompt, entryID: state.entryByRecord[record.uuid],
+                        pastedImagePaths: nil, hasUnresolvedImagePlaceholders: false))
+            }
+            return true
+
+        case .system("turn_duration"):
+            guard !state.hasBackgroundWork else { return false }
+            let hasCounts =
+                record.system?.hasTurnMessageCount == true
+                || record.system?.pendingWorkflowCount != nil
+                || record.system?.pendingBackgroundAgentCount != nil
+            if state.windowStart > 0 && hasCounts {
+                return false
+            }
+
+            state.chain.records.append(record)
+            state.chain.parents[record.uuid] = currentTerminal
+            state.chain.terminalUUID = record.uuid
+
+            closeOpenCallsForTurnBoundary()
+            state.turnBoundaries.append(record.byteOffset)
+            if role == .main {
+                if state.turnDrafts.isEmpty {
+                    if state.precedingTurnEnd.map({ $0.ending == .interrupted }) ?? true {
+                        let endedAt = date(record.timestamp) ?? state.precedingTurnEnd?.endedAt
+                        state.precedingTurnEnd = ChatTurnEnd(
+                            ending: state.precedingTurnEnd?.ending ?? .completed, endedAt: endedAt)
+                    }
+                } else {
+                    let last = state.turnDrafts.count - 1
+                    if state.turnOpen || state.turnDrafts[last].ending == .interrupted {
+                        state.turnDrafts[last].endedAt = date(record.timestamp) ?? state.turnDrafts[last].endedAt
+                        if state.turnDrafts[last].ending != .interrupted {
+                            state.turnDrafts[last].ending = .completed
+                        }
+                        state.turnOpen = false
+                        if let turnIdx = state.turnDrafts[last].turnIndex {
+                            let draft = state.turnDrafts[last]
+                            state.builtTurns[turnIdx].endedAt = draft.endedAt
+                            state.builtTurns[turnIdx].ending =
+                                draft.ending == .completed && draft.failed ? .failed : draft.ending
+                        }
+                    }
+                }
+            }
+            return true
+
+        default:
+            return false
+        }
     }
 
     /// The output `record` holds for the call `use`, as its row's preview
@@ -84,6 +551,7 @@ enum ClaudeTranscriptProjection {
     ) -> [ChatRecordedPrompt] {
         var prompts: [(prompt: ChatRecordedPrompt, rawKey: String, hasImageSources: Bool)] = []
         var fires: [(offset: UInt64, key: String)] = []
+        let hasEnqueues = index.queueOperations.values.contains { $0.operation == "enqueue" }
         let byPosition = index.recordsByPosition
         for (position, record) in byPosition.enumerated() where !record.isSidechain && record.teamName == nil {
             if let command = unknownCommand(record) {
@@ -93,14 +561,14 @@ enum ClaudeTranscriptProjection {
                 prompts.append(
                     (
                         ChatRecordedPrompt(offset: record.byteOffset, text: text, entryID: entryByRecord[record.uuid]),
-                        ClaudeTranscriptReducer.echoKey(text),
+                        hasEnqueues ? ClaudeTranscriptReducer.echoKey(text) : "",
                         false
                     ))
                 continue
             }
             // A scheduled fire settles its enqueue, but nobody sent it.
             if record.kind == .system("scheduled_task_fire") {
-                if let prompt = record.system?.scheduledPrompt.flatMap { promptText($0) } {
+                if hasEnqueues, let prompt = record.system?.scheduledPrompt.flatMap({ promptText($0) }) {
                     fires.append((record.byteOffset, ClaudeTranscriptReducer.echoKey(prompt)))
                 }
                 continue
@@ -118,9 +586,12 @@ enum ClaudeTranscriptProjection {
                         offset: record.byteOffset, text: text, entryID: entryByRecord[record.uuid],
                         pastedImagePaths: ChatRecordedPrompt.isImagePlaceholder(raw) ? sources : nil,
                         hasUnresolvedImagePlaceholders: unresolvedPlaceholders),
-                    ClaudeTranscriptReducer.echoKey(raw),
+                    hasEnqueues ? ClaudeTranscriptReducer.echoKey(raw) : "",
                     !sources.isEmpty
                 ))
+        }
+        guard hasEnqueues else {
+            return prompts.map(\.prompt)
         }
         // A queued prompt is recorded first as an enqueue and later as the
         // record that delivers it; the enqueue points at that record's entry,
@@ -353,7 +824,8 @@ enum ClaudeTranscriptProjection {
             }
         }
         let parsed =
-            (try? Date(timestamp, strategy: isoFractionalStyle))
+            AgyStep.parseFastWholeSecondUTCISO8601(timestamp)
+            ?? (try? Date(timestamp, strategy: isoFractionalStyle))
             ?? (try? Date(timestamp, strategy: isoPlainStyle))
         let entry: CachedDate = parsed.map(CachedDate.valid) ?? .invalid
         dateCache.withLock { cache in
@@ -504,16 +976,21 @@ private struct Builder {
     /// The assistant `message.id` each tool call was sent in.
     private var callMessages: [String: String] = [:]
     /// Offsets of records that start a new turn or end one, ascending.
-    private var turnBoundaries: [UInt64] = []
+    private(set) var turnBoundaries: [UInt64] = []
     /// The turns opened so far, in chain order. A turn whose opener placed
     /// nothing takes the first entry placed after it.
     private var turnDrafts: [TurnDraft] = []
-    private var turnOpen = false
+    private(set) var turnOpen = false
     /// How the turn opened above the loaded lines ended, when they say.
     private(set) var precedingTurnEnd: ChatTurnEnd?
+    /// Open (unanswered) simple tool calls in the active tail turn, tracked for
+    /// O(1) incremental completion when their `tool_result` arrives.
+    private(set) var openToolCalls: [String: ClaudeTranscriptProjection.IncrementalState.OpenToolCall] = [:]
+    private(set) var hasNoPendingBackgroundCounts = true
     /// The latest notification for each background call, a Monitor's events
     /// aside.
     private var notifications: [String: Delivery] = [:]
+    var notificationCallIDs: Set<String> { Set(notifications.keys) }
     /// Terminal ends resolved per background call, including `TaskStop`,
     /// `agents_killed`, and `turn_duration` pending-count caps.
     private var resolvedBackgroundEnds: [String: ChatBackgroundWorkEnd] = [:]
@@ -540,7 +1017,7 @@ private struct Builder {
     private var planExitPaths: [String: String] = [:]
     /// The latest content written to each plan file, by path.
     private var planWrites: [String: String] = [:]
-    private var entryIDs: Set<ChatEntryID> = []
+    private(set) var entryIDs: Set<ChatEntryID> = []
     /// Records whose content an earlier entry already shows.
     private var consumed: Set<String> = []
     private var compactionEntry: Int?
@@ -727,6 +1204,9 @@ private struct Builder {
         }
         let hasAnyPendingBackgroundAgentCount = mainRecords.contains {
             $0.kind == .system("turn_duration") && $0.system?.pendingBackgroundAgentCount != nil
+        }
+        if hasAnyPendingWorkflowCount || hasAnyPendingBackgroundAgentCount {
+            hasNoPendingBackgroundCounts = false
         }
 
         for record in chain.records
@@ -1094,7 +1574,51 @@ private struct Builder {
             backgroundWork.append(item)
         }
         guard placed, answer == nil, !turnEnded(after: record.byteOffset) else { return }
+        if !use.id.isEmpty,
+            use.name != "ExitPlanMode", use.name != "EnterPlanMode", use.name != "Poll",
+            use.name != "TaskStop", use.name != "KillShell", use.name != "SendMessage",
+            use.name != "Agent", use.name != "Task", use.name != "Workflow", use.name != "Monitor",
+            !(use.name == "Write" && use.input.planContent != nil),
+            notifications[use.id] == nil, commandTasks[use.id] == nil
+        {
+            openToolCalls[use.id] = ClaudeTranscriptProjection.IncrementalState.OpenToolCall(
+                entryIndex: entries.count - 1, use: use, record: record)
+        }
         appendPendingRequest(for: use, entryID: entryID, callID: callID)
+    }
+
+    static func makeSimpleToolRow(
+        for use: ClaudeToolUse, in record: ClaudeRecord, status: ChatToolActivity.Status, answer: Answer?
+    ) -> ChatToolActivity {
+        let summary = ClaudeToolSummary(use, directory: record.cwd)
+        var row = ChatToolActivity(
+            kind: summary.kind, name: use.name, title: summary.title, subtitle: summary.subtitle, status: status,
+            callID: use.id.isEmpty ? nil : use.id)
+        let structured = answer?.record.toolResult?.result
+        if let answer {
+            let outcome = answer.outcome
+            row.note = outcome.note
+            row.preview = ClaudeToolSummary.preview(
+                for: use, result: answer.result, details: answer.record.toolResult, outcome: outcome)
+            row.output = ChatOutputReference(offset: answer.record.byteOffset, length: answer.record.byteLength)
+            row.exitCode = ClaudeToolSummary.exitCode(for: use, result: answer.result)
+            if case .succeeded = outcome {
+                row.diff = structured?.diff
+            }
+            row.fileChanges = ClaudeToolSummary.fileChanges(
+                for: use, details: answer.record.toolResult, outcome: outcome)
+            row.imagePath = ClaudeToolSummary.imagePath(for: use, details: answer.record.toolResult)
+        }
+        row.todoList = Self.todoList(of: use)
+        if use.name == "AskUserQuestion" {
+            let given = structured?.answers ?? [:]
+            row.questions = use.input.questions.map { question in
+                var question = question
+                question.answer = given[question.text]
+                return question
+            }
+        }
+        return row
     }
 
     private mutating func appendPendingRequest(for use: ClaudeToolUse, entryID: String, callID: String?) {
@@ -1319,6 +1843,29 @@ private struct Builder {
         case "blocked": .running
         default: .completed
         }
+    }
+
+    func incrementalTurnStates() -> (
+        drafts: [ClaudeTranscriptProjection.IncrementalState.TurnDraftState], turns: [ChatTurn]
+    ) {
+        var states: [ClaudeTranscriptProjection.IncrementalState.TurnDraftState] = []
+        states.reserveCapacity(turnDrafts.count)
+        var built: [ChatTurn] = []
+        built.reserveCapacity(turnDrafts.count)
+        for draft in turnDrafts {
+            var turnIdx: Int?
+            if let first = draft.firstEntryID {
+                let ending = draft.ending == .completed && draft.failed ? .failed : draft.ending
+                turnIdx = built.count
+                built.append(
+                    ChatTurn(firstEntryID: first, startedAt: draft.startedAt, endedAt: draft.endedAt, ending: ending))
+            }
+            states.append(
+                ClaudeTranscriptProjection.IncrementalState.TurnDraftState(
+                    firstEntryID: draft.firstEntryID, startedAt: draft.startedAt, endedAt: draft.endedAt,
+                    ending: draft.ending, failed: draft.failed, turnIndex: turnIdx))
+        }
+        return (states, built)
     }
 
     /// Turns that placed an entry, oldest first. A turn whose last reply
@@ -1810,7 +2357,7 @@ private struct Builder {
     }
 
     /// SDK `MI`: every block is text that starts with a marker.
-    private static func isInterruptMarker(_ record: ClaudeRecord) -> Bool {
+    static func isInterruptMarker(_ record: ClaudeRecord) -> Bool {
         !record.blocks.isEmpty
             && record.blocks.allSatisfy {
                 guard case .text(let text) = $0 else { return false }

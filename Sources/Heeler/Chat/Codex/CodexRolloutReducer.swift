@@ -82,19 +82,40 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
     private var unavailableBaseOf: String?
     private var liveDiagnostics = ChatTranscriptDiagnostics()
     private var baseDiagnostics = ChatTranscriptDiagnostics()
-    /// Lazily populated on demand in `projection(_:)` and replaced with a fresh
-    /// instance on every mutation so multi-chunk `append`/`prepend` batches
-    /// coalesce into one `CodexPaginatedBuilder.build` while keeping strict
-    /// value semantics.
+    /// Lazily populated on demand in `projection(_:)` and preserved across
+    /// linear tail appends on paginated rollouts so streaming polls run in
+    /// O(k) instead of rebuilding all lines from offset 0.
     private var rebuildCache = RebuildCache()
+    private var lineage = UUID()
 
     private struct BuiltState: Sendable {
+        var lineage: UUID
+        var liveLineCount: Int
+        var paginatedBuilder: CodexPaginatedBuilder?
         var timeline: CodexTimeline
         var ordinals: CodexOrdinalDiagnostics
+        var projection: CodexTimelineProjector.IncrementalProjection?
     }
 
     private final class RebuildCache: Sendable {
         let storage = OSAllocatedUnfairLock<BuiltState?>(initialState: nil)
+
+        func copy() -> RebuildCache {
+            let clone = RebuildCache()
+            let current = storage.withLock { $0 }
+            clone.storage.withLock { $0 = current }
+            return clone
+        }
+
+        func clear() {
+            storage.withLock { $0 = nil }
+        }
+    }
+
+    private mutating func ownCache() {
+        if !isKnownUniquelyReferenced(&rebuildCache) {
+            rebuildCache = rebuildCache.copy()
+        }
     }
 
     init(rolloutID: String) {
@@ -133,8 +154,10 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
     /// it. The first `session_meta` seen, here or at offset 0, wins.
     mutating func setSessionMeta(_ line: ChatLine) {
         guard support == .pending else { return }
+        ownCache()
         adopt(line)
-        rebuildCache = RebuildCache()
+        lineage = UUID()
+        rebuildCache.clear()
     }
 
     /// Lines already fed are ignored, so a caller may resend an overlap.
@@ -163,7 +186,9 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
         } else {
             unavailableBaseOf = bases.last?.rolloutID ?? rolloutID
         }
-        rebuildCache = RebuildCache()
+        ownCache()
+        lineage = UUID()
+        rebuildCache.clear()
     }
 
     func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
@@ -188,17 +213,53 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
     }
 
     func projection(_ context: ChatProjectionContext) -> CodexProjection {
-        let built = resolvedState()
-        var timeline = built.timeline
-        if context.windowStart > 0 {
-            // Older history sits above lines the window has not loaded yet.
-            timeline = Self.liveOnly(timeline, rolloutID: rolloutID)
-        }
+        var (built, firstDirtyTurnIndex) = resolvedState()
         let combinedDiagnostics = ChatTranscriptDiagnostics(
             invalidLines: liveDiagnostics.invalidLines + baseDiagnostics.invalidLines,
             oversizedLines: liveDiagnostics.oversizedLines + baseDiagnostics.oversizedLines,
             unknownRecordTypes: liveDiagnostics.unknownRecordTypes.union(baseDiagnostics.unknownRecordTypes))
-        let output = CodexTimelineProjector.project(timeline, context: context, liveRolloutID: rolloutID)
+
+        let timeline: CodexTimeline
+        let canUseIncrementalProjection: Bool
+        if context.windowStart > 0 && !bases.isEmpty {
+            // Older history sits above lines the window has not loaded yet.
+            timeline = Self.liveOnly(built.timeline, rolloutID: rolloutID)
+            canUseIncrementalProjection = false
+        } else {
+            timeline = built.timeline
+            canUseIncrementalProjection = true
+        }
+
+        let nextProjection: CodexTimelineProjector.IncrementalProjection
+        if canUseIncrementalProjection,
+            var cachedProjection = built.projection
+        {
+            // Detach before mutating so projection arrays stay uniquely referenced.
+            built.projection = nil
+            if CodexTimelineProjector.tryExtend(
+                &cachedProjection,
+                timeline: timeline,
+                firstDirtyTurnIndex: firstDirtyTurnIndex,
+                context: context,
+                liveRolloutID: rolloutID)
+            {
+                nextProjection = cachedProjection
+            } else {
+                nextProjection = CodexTimelineProjector.projectIncremental(
+                    timeline, context: context, liveRolloutID: rolloutID)
+            }
+        } else {
+            nextProjection = CodexTimelineProjector.projectIncremental(
+                timeline, context: context, liveRolloutID: rolloutID)
+        }
+
+        if canUseIncrementalProjection {
+            built.projection = nextProjection
+        }
+        let stored = built
+        rebuildCache.storage.withLock { $0 = stored }
+
+        let output = nextProjection.output
         var transcript = ChatTranscript(
             entries: output.entries, needsOlderHistory: context.windowStart > 0 || pendingHistoryBase != nil,
             pendingRequests: output.pendingRequests, recordedPrompts: output.recordedPrompts,
@@ -206,7 +267,7 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
         transcript.model = timeline.model
         transcript.effort = timeline.effort
         return CodexProjection(
-            transcript: transcript, turns: output.turns, echoCandidates: output.echoCandidates, ordinals: built.ordinals)
+            transcript: transcript, turns: output.turns, echoCandidates: output.echoCandidates, ordinals: stored.ordinals)
     }
 
     // MARK: Lines
@@ -214,6 +275,8 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
     private mutating func receive(_ newLines: [ChatLine], atEnd: Bool) {
         let newLines = newLines.sorted { $0.offset < $1.offset }
         guard !newLines.isEmpty else { return }
+        ownCache()
+        let hadSupport = support
         if support == .pending, let head = newLines.first(where: { $0.offset == 0 }) {
             adopt(head)
         }
@@ -223,12 +286,20 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
             return
         case .unsupported:
             return
-        case .supported:
+        case .supported(let dialect):
             let decoded = newLines.map(decode)
             Self.foldDiagnostics(decoded, into: &liveDiagnostics)
-            lines = atEnd ? lines + decoded : decoded + lines
+            if atEnd {
+                lines.append(contentsOf: decoded)
+                if hadSupport == .supported(.paginated), dialect == .paginated {
+                    return
+                }
+            } else {
+                lines = decoded + lines
+            }
         }
-        rebuildCache = RebuildCache()
+        lineage = UUID()
+        rebuildCache.clear()
     }
 
     /// Reads the dialect from a `session_meta` line and decodes whatever
@@ -351,29 +422,69 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
         }
     }
 
-    private func resolvedState() -> BuiltState {
-        if let cached = rebuildCache.storage.withLock({ $0 }) {
-            return cached
+    /// Moves any cached state out of `rebuildCache` so incremental updates
+    /// mutate Swift collections in place (refcount == 1) without O(N) COW copies.
+    /// The caller (`projection(_:)`) writes the updated state back into `rebuildCache`.
+    private func resolvedState() -> (state: BuiltState, firstDirtyTurnIndex: Int) {
+        let taken: BuiltState? = rebuildCache.storage.withLock { slot in
+            guard let existing = slot, existing.lineage == lineage else { return nil }
+            slot = nil
+            return existing
         }
-        let computed = computeState()
-        return rebuildCache.storage.withLock { slot in
-            if let existing = slot { return existing }
-            slot = computed
-            return computed
+        if var cached = taken {
+            if cached.liveLineCount == lines.count {
+                return (cached, cached.timeline.turns.count)
+            }
+            if dialect == .paginated,
+                let meta,
+                lines.count > cached.liveLineCount,
+                var builder = cached.paginatedBuilder
+            {
+                cached.paginatedBuilder = nil
+                cached.timeline = CodexTimeline()
+                let liveHeader = CodexSegment(rolloutID: rolloutID, path: nil, meta: meta, lines: [])
+                if let extended = builder.appendLiveLines(lines[cached.liveLineCount...], liveSegment: liveHeader) {
+                    var timeline = extended.timeline
+                    if let unavailableBaseOf {
+                        timeline.leading = [
+                            CodexTimelineEntry(
+                                id: ChatEntryID("codex/\(unavailableBaseOf)/~history-unavailable"), sourceOffset: 0,
+                                rolloutID: unavailableBaseOf, path: bases.last?.path,
+                                content: .divider(ChatDivider(kind: .historyUnavailable)))
+                        ]
+                    }
+                    let updated = BuiltState(
+                        lineage: lineage,
+                        liveLineCount: lines.count,
+                        paginatedBuilder: builder,
+                        timeline: timeline,
+                        ordinals: extended.ordinals,
+                        projection: cached.projection)
+                    return (updated, extended.firstDirtyTurnIndex)
+                }
+            }
         }
+        return (computeState(), 0)
     }
 
     private func computeState() -> BuiltState {
         guard let dialect, let meta else {
-            return BuiltState(timeline: CodexTimeline(), ordinals: CodexOrdinalDiagnostics())
+            return BuiltState(
+                lineage: lineage, liveLineCount: lines.count, paginatedBuilder: nil,
+                timeline: CodexTimeline(), ordinals: CodexOrdinalDiagnostics(), projection: nil)
         }
         let live = CodexSegment(rolloutID: rolloutID, path: nil, meta: meta, lines: lines)
         var timeline: CodexTimeline
         let ordinals: CodexOrdinalDiagnostics
+        let paginatedBuilder: CodexPaginatedBuilder?
         switch dialect {
         case .paginated:
-            (timeline, ordinals) = CodexPaginatedBuilder.build(bases.reversed() + [live])
+            let built = CodexPaginatedBuilder.buildIncremental(bases.reversed() + [live])
+            paginatedBuilder = built.builder
+            timeline = built.timeline
+            ordinals = built.ordinals
         case .legacy:
+            paginatedBuilder = nil
             timeline = CodexLegacyBuilder.build(live)
             ordinals = CodexOrdinalDiagnostics()
         }
@@ -385,6 +496,8 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
                     content: .divider(ChatDivider(kind: .historyUnavailable)))
             ]
         }
-        return BuiltState(timeline: timeline, ordinals: ordinals)
+        return BuiltState(
+            lineage: lineage, liveLineCount: lines.count, paginatedBuilder: paginatedBuilder,
+            timeline: timeline, ordinals: ordinals, projection: nil)
     }
 }

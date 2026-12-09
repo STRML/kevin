@@ -128,40 +128,163 @@ enum CodexTimelineProjector {
         var echoCandidates: [CodexEchoCandidate] = []
     }
 
+    struct IncrementalProjection: Sendable {
+        struct TurnOffsets: Sendable {
+            var entries: Int
+            var pendingRequests: Int
+            var recordedPrompts: Int
+            var turns: Int
+            var chatTurns: Int
+            var echoCandidates: Int
+        }
+
+        var windowStart: UInt64
+        var activity: ChatAgentActivity
+        var skillNames: Set<String>
+        var requiresIndependentInputSession: Bool
+        var hasLeading: Bool
+        var hasAsyncQuestionsOrReplies: Bool
+        var turnOffsets: [TurnOffsets]
+        var output: Output
+    }
+
     static func project(
         _ timeline: CodexTimeline, context: ChatProjectionContext, liveRolloutID: String
     ) -> Output {
+        projectIncremental(timeline, context: context, liveRolloutID: liveRolloutID).output
+    }
+
+    static func projectIncremental(
+        _ timeline: CodexTimeline, context: ChatProjectionContext, liveRolloutID: String
+    ) -> IncrementalProjection {
         let answers = Answers(timeline)
         var output = Output()
+        var hasAsync = false
         for entry in timeline.leading {
             output.entries.append(
                 project(
                     entry, delivery: .direct, open: .noResult, answers: answers, context: context,
-                    liveRolloutID: liveRolloutID, output: &output))
+                    liveRolloutID: liveRolloutID, output: &output, hasAsyncQuestionsOrReplies: &hasAsync))
         }
+        var turnOffsets: [IncrementalProjection.TurnOffsets] = []
+        turnOffsets.reserveCapacity(timeline.turns.count)
+        projectTurns(
+            timeline.turns, from: 0, answers: answers, context: context, liveRolloutID: liveRolloutID,
+            turnOffsets: &turnOffsets, output: &output, hasAsyncQuestionsOrReplies: &hasAsync)
+        return IncrementalProjection(
+            windowStart: context.windowStart,
+            activity: context.activity,
+            skillNames: context.skillNames,
+            requiresIndependentInputSession: context.requiresIndependentInputSession,
+            hasLeading: !timeline.leading.isEmpty,
+            hasAsyncQuestionsOrReplies: hasAsync,
+            turnOffsets: turnOffsets,
+            output: output)
+    }
+
+    /// Re-projects only the dirty tail turns starting at `firstDirtyTurnIndex`
+    /// (and the prior last turn if a new turn was appended so its `isLive`
+    /// status updates). Returns `false` if any cross-turn async question/reply
+    /// or context change requires a full projection.
+    static func tryExtend(
+        _ state: inout IncrementalProjection,
+        timeline: CodexTimeline,
+        firstDirtyTurnIndex: Int,
+        context: ChatProjectionContext,
+        liveRolloutID: String
+    ) -> Bool {
+        guard !state.hasAsyncQuestionsOrReplies,
+            !state.hasLeading,
+            timeline.leading.isEmpty,
+            state.windowStart == context.windowStart,
+            state.activity == context.activity,
+            state.skillNames == context.skillNames,
+            state.requiresIndependentInputSession == context.requiresIndependentInputSession
+        else { return false }
+
+        let oldCount = state.turnOffsets.count
+        let newCount = timeline.turns.count
+        if firstDirtyTurnIndex >= oldCount && oldCount == newCount {
+            return true
+        }
+        // If a new turn arrived (or turns shrank), also re-project the prior
+        // last turn because its `isLive` status may have flipped.
+        var rebuildFrom = min(firstDirtyTurnIndex, oldCount)
+        if newCount != oldCount && oldCount > 0 {
+            rebuildFrom = min(rebuildFrom, oldCount - 1)
+        }
+        guard rebuildFrom >= 0, rebuildFrom <= oldCount else { return false }
+        if rebuildFrom == 0 {
+            return false
+        }
+
+        let cut = state.turnOffsets[rebuildFrom]
+        state.turnOffsets.removeSubrange(rebuildFrom...)
+        state.output.entries.removeSubrange(cut.entries...)
+        state.output.pendingRequests.removeSubrange(cut.pendingRequests...)
+        state.output.recordedPrompts.removeSubrange(cut.recordedPrompts...)
+        state.output.turns.removeSubrange(cut.turns...)
+        state.output.chatTurns.removeSubrange(cut.chatTurns...)
+        state.output.echoCandidates.removeSubrange(cut.echoCandidates...)
+
+        var hasAsync = false
+        let emptyAnswers = Answers()
+        projectTurns(
+            timeline.turns, from: rebuildFrom, answers: emptyAnswers, context: context,
+            liveRolloutID: liveRolloutID, turnOffsets: &state.turnOffsets, output: &state.output,
+            hasAsyncQuestionsOrReplies: &hasAsync)
+        if hasAsync {
+            state.hasAsyncQuestionsOrReplies = true
+            return false
+        }
+        return true
+    }
+
+    private static func projectTurns(
+        _ turns: [CodexTimelineTurn],
+        from startIndex: Int,
+        answers: Answers,
+        context: ChatProjectionContext,
+        liveRolloutID: String,
+        turnOffsets: inout [IncrementalProjection.TurnOffsets],
+        output: inout Output,
+        hasAsyncQuestionsOrReplies: inout Bool
+    ) {
         // Only the newest turn can still be running: Codex runs one turn at
         // a time, so an older turn left open was cut off.
-        let liveTurn = timeline.turns.indices.last.flatMap { index in
-            let status = timeline.turns[index].status
+        let liveTurn = turns.indices.last.flatMap { index in
+            let status = turns[index].status
             return status == nil || status == .inProgress ? index : nil
         }
-        for (index, turn) in timeline.turns.enumerated() {
+        for index in startIndex..<turns.count {
+            turnOffsets.append(
+                IncrementalProjection.TurnOffsets(
+                    entries: output.entries.count,
+                    pendingRequests: output.pendingRequests.count,
+                    recordedPrompts: output.recordedPrompts.count,
+                    turns: output.turns.count,
+                    chatTurns: output.chatTurns.count,
+                    echoCandidates: output.echoCandidates.count))
+            let turn = turns[index]
             let open = openStatus(turn, isLive: index == liveTurn, activity: context.activity)
             if context.requiresIndependentInputSession, index == liveTurn, open == .awaitingApproval {
                 output.pendingRequests.append(contentsOf: turn.execApprovals)
             }
             var entryIDs: [ChatEntryID] = []
+            entryIDs.reserveCapacity(turn.entries.count + (turn.ending == nil ? 0 : 1))
             for (position, entry) in turn.entries.enumerated() {
                 let chatEntry = project(
                     entry, delivery: position > 0 ? .steered : .direct, open: open, answers: answers, context: context,
-                    liveRolloutID: liveRolloutID, output: &output)
+                    liveRolloutID: liveRolloutID, output: &output,
+                    hasAsyncQuestionsOrReplies: &hasAsyncQuestionsOrReplies)
                 output.entries.append(chatEntry)
                 entryIDs.append(chatEntry.id)
             }
             if let ending = turn.ending {
                 let chatEntry = project(
                     ending, delivery: .direct, open: open, answers: answers, context: context,
-                    liveRolloutID: liveRolloutID, output: &output)
+                    liveRolloutID: liveRolloutID, output: &output,
+                    hasAsyncQuestionsOrReplies: &hasAsyncQuestionsOrReplies)
                 output.entries.append(chatEntry)
                 entryIDs.append(chatEntry.id)
             }
@@ -182,7 +305,6 @@ enum CodexTimelineProjector {
                     ChatTurn(firstEntryID: first, startedAt: turn.startedAt, endedAt: turn.endedAt, ending: ending))
             }
         }
-        return output
     }
 
     /// What a call without a recorded outcome shows
@@ -208,7 +330,8 @@ enum CodexTimelineProjector {
 
     private static func project(
         _ entry: CodexTimelineEntry, delivery: ChatUserMessage.Delivery, open: ChatToolActivity.Status, answers: Answers,
-        context: ChatProjectionContext, liveRolloutID: String, output: inout Output
+        context: ChatProjectionContext, liveRolloutID: String, output: inout Output,
+        hasAsyncQuestionsOrReplies: inout Bool
     ) -> ChatEntry {
         let isLive = entry.rolloutID == liveRolloutID
         let content: ChatEntry.Content
@@ -216,6 +339,7 @@ enum CodexTimelineProjector {
         case .item(.user(let user)):
             switch CodexMessageFormatter.display(user, skillNames: context.skillNames, delivery: delivery) {
             case .reply(let replies):
+                hasAsyncQuestionsOrReplies = true
                 content = .notice(
                     ChatNotice(
                         kind: .answered, title: String(localized: "Answered"),
@@ -247,6 +371,7 @@ enum CodexTimelineProjector {
                 content = .assistant(ChatAssistantMessage(text: agent.text))
                 break
             }
+            hasAsyncQuestionsOrReplies = true
             var unanswered: [ChatQuestion] = []
             let questions = agent.questions.enumerated().map { index, question in
                 let id = entry.itemID.map { CodexMessageFormatter.asyncQuestionID(itemID: $0, index: index) }
@@ -349,6 +474,8 @@ enum CodexTimelineProjector {
 
         private var byQuestionID: [String: String] = [:]
         private var byItemID: [String: [CodexMessageFormatter.QuestionReply]] = [:]
+
+        init() {}
 
         init(_ timeline: CodexTimeline) {
             for turn in timeline.turns {

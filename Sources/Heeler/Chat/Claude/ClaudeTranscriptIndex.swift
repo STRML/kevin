@@ -11,6 +11,13 @@ import Foundation
 /// projection instead, because compaction relinking rewrites parents and an
 /// older page can land anywhere in them.
 struct ClaudeTranscriptIndex: Sendable {
+    /// Monotonic lineage token for `orderedRecords` and `queueOperations`.
+    /// Stays constant across pure tail appends of new records and changes on
+    /// any overwrite, out-of-order insert, queue operation, or drop.
+    private(set) var lineage = UUID()
+    /// Incremented on every state-changing mutation (including metadata/diagnostics).
+    private(set) var version: UInt64 = 0
+
     /// Chain records by `uuid`. When a uuid occurs twice, the later line
     /// wins, as in the SDK reader.
     private(set) var records: [String: ClaudeRecord] = [:]
@@ -55,12 +62,16 @@ struct ClaudeTranscriptIndex: Sendable {
 
     mutating func apply(_ line: ChatLine) {
         guard !line.isTruncated else {
-            oversizedOffsets.insert(line.offset)
+            if oversizedOffsets.insert(line.offset).inserted {
+                version &+= 1
+            }
             return
         }
         switch ClaudeLine.decode(line) {
         case .invalid:
-            invalidOffsets.insert(line.offset)
+            if invalidOffsets.insert(line.offset).inserted {
+                version &+= 1
+            }
         case .record(let record):
             insert(record)
         case .metadata(let metadata):
@@ -69,10 +80,19 @@ struct ClaudeTranscriptIndex: Sendable {
     }
 
     private mutating func insert(_ record: ClaudeRecord) {
+        var isPureTailAppend = true
         if let existing = records[record.uuid] {
             if existing.byteOffset > record.byteOffset { return }
             removeOrderedRecord(uuid: existing.uuid, at: existing.byteOffset)
+            isPureTailAppend = false
         }
+        if let last = orderedRecords.last, record.byteOffset <= last.byteOffset {
+            isPureTailAppend = false
+        }
+        if !isPureTailAppend {
+            lineage = UUID()
+        }
+        version &+= 1
         records[record.uuid] = record
         insertOrderedRecord(record)
         if record.kind == .assistant, !record.isSidechain {
@@ -98,6 +118,7 @@ struct ClaudeTranscriptIndex: Sendable {
     }
 
     private mutating func fold(_ metadata: ClaudeMetadata, at offset: UInt64) {
+        version &+= 1
         switch metadata {
         case .customTitle(let title): customTitle.offer(title, at: offset)
         case .aiTitle(let title): aiTitle.offer(title, at: offset)
@@ -106,6 +127,7 @@ struct ClaudeTranscriptIndex: Sendable {
         case .relocated(let cwd): relocatedCwd.offer(cwd, at: offset)
         case .continuedIn(let sessionID): continuedIn.offer(sessionID, at: offset)
         case .queueOperation(let operation, let content, let timestamp):
+            lineage = UUID()
             queueOperations[offset] = QueueOperation(
                 offset: offset, operation: operation, content: content, timestamp: timestamp)
         case .other(let type):
@@ -202,6 +224,8 @@ struct ClaudeTranscriptIndex: Sendable {
 
     /// Lets go of what the lines that start at or after `offset` held.
     mutating func drop(from offset: UInt64) {
+        lineage = UUID()
+        version &+= 1
         let kept = orderedRecords.firstIndex { $0.byteOffset >= offset } ?? orderedRecords.count
         for record in orderedRecords[kept...] where records[record.uuid]?.byteOffset == record.byteOffset {
             records[record.uuid] = nil
@@ -217,6 +241,8 @@ struct ClaudeTranscriptIndex: Sendable {
     /// queued prompt still waiting to be delivered, which the projection
     /// shows until a later record delivers or takes it back.
     mutating func drop(before offset: UInt64) {
+        lineage = UUID()
+        version &+= 1
         var kept: Set<UInt64> = []
         var keptBytes = 0
         for enqueue in ClaudeTranscriptProjection.waitingEnqueues(self).reversed()
