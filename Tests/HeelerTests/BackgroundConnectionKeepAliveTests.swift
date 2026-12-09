@@ -329,8 +329,9 @@ struct BackgroundConnectionKeepAliveTests {
     @Test func continuedProcessingRegistrationAcceptsDynamicWildcardIdentifierAfterLaunch() {
         let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
         let identifier = "\(BackgroundConnectionKeepAliveController.continuedTaskIdentifierPrefix)\(suffix)"
-        let registered = ContinuedProcessingScheduler.register(identifier: identifier) { _ in }
-        #expect(registered)
+        #expect(ContinuedProcessingScheduler.registerOnce(identifier: identifier) { _ in })
+        // Second call for the same identifier updates the handler without re-registering with BGTaskScheduler.
+        #expect(ContinuedProcessingScheduler.registerOnce(identifier: identifier) { _ in })
     }
 
     @Test func post89IntroShowsOnceAndPersistsDismissal() throws {

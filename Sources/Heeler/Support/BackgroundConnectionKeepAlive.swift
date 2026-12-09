@@ -231,6 +231,7 @@ protocol BackgroundKeepAliveDriving: AnyObject {
 final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAliveDriving {
     private static let log = Logger(subsystem: AppIdentity.bundleID, category: "BackgroundKeepAlive")
     static let continuedTaskIdentifierPrefix = "\(AppIdentity.bundleID).keepalive."
+    static let sessionTaskIdentifier = "\(continuedTaskIdentifierPrefix)session"
 
     let settings: BackgroundKeepAliveSettings
     private(set) var activeMode: BackgroundKeepAliveMode?
@@ -350,7 +351,10 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         }
         if let holder = continuedTaskBox {
             continuedTaskBox = nil
-            holder.complete(success: true)
+            // Complete with `false` on foreground return so iOS dismisses the
+            // Live Activity cleanly instead of keeping a completed `✓` row on
+            // the Lock Screen that stacks above the next background session.
+            holder.complete(success: false)
         }
         if isLocationUpdating {
             isLocationUpdating = false
@@ -375,10 +379,9 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
 
         let totalSeconds = settings.duration.effectiveSeconds(for: .liveActivity) ?? 1800
         let copy = status.presentation(remainingSeconds: totalSeconds)
-        let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
-        let identifier = "\(Self.continuedTaskIdentifierPrefix)\(suffix)"
+        let identifier = Self.sessionTaskIdentifier
 
-        let registered = ContinuedProcessingScheduler.register(identifier: identifier) { [weak self] boxed in
+        let registered = ContinuedProcessingScheduler.registerOnce(identifier: identifier) { [weak self] boxed in
             Task { @MainActor [weak self] in
                 self?.handleContinuedTaskLaunched(identifier: identifier, boxedTask: boxed, totalSeconds: totalSeconds)
             }
@@ -441,9 +444,9 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
             boxedTask.task.setTaskCompleted(success: false)
             return
         }
-        // If foreground returned before launch fired, complete immediately.
+        // If foreground returned before launch fired, dismiss immediately.
         guard pendingContinuedTaskID == identifier, activeMode == .liveActivity else {
-            continued.setTaskCompleted(success: true)
+            continued.setTaskCompleted(success: false)
             return
         }
         pendingContinuedTaskID = nil
@@ -612,13 +615,43 @@ struct SendableBGTask: @unchecked Sendable {
 /// traps when iOS invokes `launchHandler`, `submitTaskRequest` completion, or
 /// `expirationHandler` on a background queue.
 enum ContinuedProcessingScheduler {
+    private static let handlers = OSAllocatedUnfairLock<[String: @Sendable (SendableBGTask) -> Void]>(
+        initialState: [:])
+
+    /// Registers `identifier` with `BGTaskScheduler` once per process and
+    /// routes future launches to the latest `onLaunch` handler so reusing one
+    /// stable identifier never triggers duplicate Live Activity rows or a
+    /// duplicate-registration abort.
+    nonisolated static func registerOnce(
+        identifier: String,
+        onLaunch: @escaping @Sendable (SendableBGTask) -> Void
+    ) -> Bool {
+        let needsRegistration = handlers.withLock { state in
+            let isNew = state[identifier] == nil
+            state[identifier] = onLaunch
+            return isNew
+        }
+        guard needsRegistration else { return true }
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            let handler = handlers.withLock { $0[identifier] }
+            let boxed = SendableBGTask(task: task)
+            if let handler {
+                handler(boxed)
+            } else {
+                task.setTaskCompleted(success: false)
+            }
+        }
+        if !registered {
+            handlers.withLock { _ = $0.removeValue(forKey: identifier) }
+        }
+        return registered
+    }
+
     nonisolated static func register(
         identifier: String,
         onLaunch: @escaping @Sendable (SendableBGTask) -> Void
     ) -> Bool {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
-            onLaunch(SendableBGTask(task: task))
-        }
+        registerOnce(identifier: identifier, onLaunch: onLaunch)
     }
 
     @available(iOS 26.0, *)
