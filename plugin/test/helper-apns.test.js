@@ -69,7 +69,7 @@ beforeEach(async () => {
   mkdirSync(directory, { mode: 0o700 });
   writeFileSync(
     join(directory, "notify.json"),
-    JSON.stringify({ debounce_ms: 10, activity_debounce_ms: 10, retry_delay_ms: 1 }),
+    JSON.stringify({ relay_url: "", debounce_ms: 10, activity_debounce_ms: 10, retry_delay_ms: 1 }),
   );
   logs = [];
   fake = undefined;
@@ -89,11 +89,11 @@ const alerts = () => fake.requests.filter((request) => request.headers["apns-pus
 const activities = () => fake.requests.filter((request) => request.headers["apns-push-type"] === "liveactivity");
 
 suite("the Helper without apns.json", () => {
-  test("sends nothing, says so once, and keeps every registration", async () => {
+  test("sends nothing when relay is disabled, says so once, and keeps every registration", async () => {
     fake = await startFakeApns();
     writeFileSync(
       join(directory, "notify.json"),
-      JSON.stringify({ relay_url: fake.origins.sandbox, debounce_ms: 10, activity_debounce_ms: 10 }),
+      JSON.stringify({ relay_url: "", debounce_ms: 10, activity_debounce_ms: 10 }),
     );
     register();
     const before = registrations();
@@ -163,7 +163,10 @@ suite("the Helper without apns.json", () => {
 
   test("polls arm no further decisions while nothing can be sent", async (t) => {
     const debounceMs = 37;
-    writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: debounceMs, activity_debounce_ms: debounceMs }));
+    writeFileSync(
+      join(directory, "notify.json"),
+      JSON.stringify({ relay_url: "", debounce_ms: debounceMs, activity_debounce_ms: debounceMs }),
+    );
     tmuxDevice();
     const listeners = [tmuxNotificationListener({ directory, log }), tmuxLiveActivityListener({ directory, log })];
     for (const listener of listeners) listener.serverStarted(blockedPanes);
@@ -199,29 +202,46 @@ suite("the Helper without apns.json", () => {
 });
 
 suite("the Helper's network use without apns.json", () => {
-  for (const [name, config, waitMs] of [
-    // No notify.json at all: the default 5 s notification debounce applies.
-    ["a fresh Host", null, 5600],
-    ["a Host that stored a relay URL", { relay_url: "https://heeler-apns.bybee.dev", debounce_ms: 10, activity_debounce_ms: 10 }, 120],
-  ]) {
-    test(`opens no connection on ${name}`, async () => {
-      rmSync(join(directory, "notify.json"));
-      if (config !== null) writeFileSync(join(directory, "notify.json"), JSON.stringify(config));
-      register();
-      const connect = mock.method(Socket.prototype, "connect");
-      const fetched = mock.method(globalThis, "fetch", async () => new Response("{}"));
-      try {
-        becomeBlocked(notificationListener({ directory, log }));
-        becomeBlocked(liveActivityListener({ directory, log }));
-        await new Promise((done) => setTimeout(done, waitMs));
+  test("opens no connection when relay_url is explicitly disabled", async () => {
+    writeFileSync(
+      join(directory, "notify.json"),
+      JSON.stringify({ relay_url: "", debounce_ms: 10, activity_debounce_ms: 10 }),
+    );
+    register();
+    const connect = mock.method(Socket.prototype, "connect");
+    const fetched = mock.method(globalThis, "fetch", async () => new Response("{}"));
+    try {
+      becomeBlocked(notificationListener({ directory, log }));
+      becomeBlocked(liveActivityListener({ directory, log }));
+      await new Promise((done) => setTimeout(done, 120));
 
-        assert.equal(connect.mock.callCount(), 0);
-        assert.equal(fetched.mock.callCount(), 0);
-      } finally {
-        mock.restoreAll();
-      }
+      assert.equal(connect.mock.callCount(), 0);
+      assert.equal(fetched.mock.callCount(), 0);
+    } finally {
+      mock.restoreAll();
+    }
+  });
+
+  test("falls back to Kevin's hosted Push Relay (never upstream) on a fresh Host or retired relay URL", async () => {
+    writeFileSync(
+      join(directory, "notify.json"),
+      JSON.stringify({ relay_url: "https://heeler-apns.bybee.dev", debounce_ms: 10, activity_debounce_ms: 10 }),
+    );
+    register();
+    const urls = [];
+    const fetched = mock.method(globalThis, "fetch", async (url) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ apnsId: "ok" }), { status: 200 });
     });
-  }
+    try {
+      becomeBlocked(notificationListener({ directory, log }));
+      await waitFor(() => urls.length >= 1, "relay alert post", 2000);
+      assert.equal(urls[0], "https://kevin-push-relay.sreed.workers.dev/push");
+      assert.equal(fetched.mock.callCount() >= 1, true);
+    } finally {
+      mock.restoreAll();
+    }
+  });
 
   test("the same listeners do connect once apns.json is there", async () => {
     await apns();

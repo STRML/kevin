@@ -62,9 +62,9 @@ const answering = (status, reason, headers) => () => ({ status, body: reason ? {
 const failsWith = (code) => (error) => error.name === "ApnsError" && error.code === code;
 
 suite("apns.json", () => {
-  test("absent: sends nothing, says so once, and never reaches a relay", async () => {
+  test("absent with relay disabled: sends nothing and says so once", async () => {
     fake = await startFakeApns();
-    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: fake.origins.sandbox }));
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: "" }));
     const apns = sender();
 
     assert.equal(apns.ready(), false);
@@ -162,6 +162,7 @@ suite("apns.json", () => {
   }
 
   test("one sender serves a folder however it is spelled, and takes a real log when given one", () => {
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: "" }));
     const quiet = apnsSender({ directory });
     const heard = [];
 

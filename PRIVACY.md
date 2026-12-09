@@ -1,18 +1,22 @@
 # Privacy Policy
 
-_Last updated: December 1, 2026._
+_Last updated: December 9, 2026._
 
-Kevin is a native iOS console for [herdr](https://herdr.dev). It connects to
+Kevin is a native iOS console for coding agents running on your own machines
+in cmux, [herdr](https://herdr.dev), tmux, and Rex. It connects to
 machines you control ("Hosts") over SSH. Kevin has no user accounts,
 advertising, analytics, or tracking. Your SSH credentials, terminal output,
-prompts, files, and live agent sessions do not pass through a service operated
-by Kevin's developer.
+prompts, files, and live agent sessions travel directly between your device
+and your Hosts over SSH.
 
-Agent Notifications go from your own Host to Apple's push service, as described below.
-Optional Overlay Networks use the Tailscale, ZeroTier, EasyTier, or tailcat
-services you choose, and optional Voice Input either turns speech into text
-on your device or sends recordings to the speech service you choose, as
-described below.
+Agent Notifications and Live Activity updates are encrypted end to end on your
+Host and forwarded to Apple Push Notification service (APNs) through Kevin's
+stateless Push Relay (`https://kevin-push-relay.sreed.workers.dev`), or sent
+directly from your Host to APNs if you supply your own APNs key in `apns.json`,
+as described below. Optional Overlay Networks use the Tailscale, ZeroTier,
+EasyTier, or tailcat services you choose, and optional Voice Input either turns
+speech into text on your device or sends recordings to the speech service you
+choose, as described below.
 
 ## Data stored on your device and Hosts
 
@@ -189,11 +193,18 @@ is kept so you can retry. It is never saved or backed up.
 ## Agent Notifications
 
 Agent Notifications and Live Activities can tell you when an agent is blocked,
-failed or done while Kevin is in the background or closed. Kevin has no push
-server. The Host Helper on your own Mac sends each push straight to Apple Push
-Notification service (APNs), signed with an APNs key that you create in your
-own Apple Developer account and keep on that Mac in a file only you can read.
-With no key configured, the Host sends nothing.
+failed or done while Kevin is in the background or closed. By default, the Host
+Helper on your Host seals each notification with your per-Host Notification Key
+(AES-256-GCM) and posts the ciphertext to Kevin's stateless Push Relay
+(`https://kevin-push-relay.sreed.workers.dev`, hosted on Cloudflare Workers with
+request logging disabled). The relay signs the APNs provider JWT and forwards
+the ciphertext verbatim to Apple Push Notification service (APNs). It has no
+database, queue, or message log, never receives Notification Keys, and cannot
+decrypt notification content.
+
+Self-hosted builds that hold an Apple Developer APNs key for their own bundle ID
+can instead place `apns.json` beside the Host Helper to send directly to APNs,
+or set `"relay_url": ""` in `notify.json` to disable the relay entirely.
 
 ### What a notification says
 
@@ -263,10 +274,15 @@ of displaying unverified content.
 
 ### Who processes it
 
-Only your Host and Apple. Apple processes network and delivery metadata under
-its published privacy terms. The developer of Kevin receives none of this data.
+Your Host, Kevin's stateless Push Relay on Cloudflare Workers (when the default
+relay is used; request logging is turned off and the relay sees only the device
+token, APNs environment, ciphertext, optional collapse key, Live Activity
+aggregate counts, and request IP/timing), and Apple. Apple processes network and
+delivery metadata under its published privacy terms. Neither Cloudflare nor
+Kevin's developer receives Notification Keys or decrypted notification content.
 
 - [Apple Privacy Policy](https://www.apple.com/legal/privacy/)
+- [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/)
 
 ## Your choices and deletion
 

@@ -1,14 +1,18 @@
 {
-  "name": "herdr-push-relay",
+  "name": "kevin-push-relay",
   "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Stateless Push Relay forwarding encrypted Agent Notifications to APNs (ADR 0008)",
+  "description": "Stateless Push Relay forwarding encrypted Kevin Agent Notifications to APNs",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.122.0"
   }
 }

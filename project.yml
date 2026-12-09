@@ -1,4 +1,8 @@
 name: Heeler
+configs:
+  Debug: debug
+  Release: release
+  AppStore: release
 options:
   bundleIdPrefix: com.samuelreed
   deploymentTarget:
@@ -24,6 +28,10 @@ settings:
       DEAD_CODE_STRIPPING: YES
       # Strip local/debug symbols from archived Mach-O executables after
       # dsymutil extracts `.dSYM` (`COPY_PHASE_STRIP` stays NO).
+      STRIP_INSTALLED_PRODUCT: YES
+      STRIP_SWIFT_SYMBOLS: YES
+    AppStore:
+      DEAD_CODE_STRIPPING: YES
       STRIP_INSTALLED_PRODUCT: YES
       STRIP_SWIFT_SYMBOLS: YES
 
@@ -174,8 +182,6 @@ targets:
         # In-app overlay nodes (ADR 0021) find peers on the same LAN for direct
         # paths; iOS asks before the first local-network packet.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH."
-        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted."
-        INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save."
         HEELER_SOURCE_REVISION: ""
         # Beside the vector icons and Agent marks, the catalogs hold the app
@@ -184,11 +190,24 @@ targets:
         # at icon render time.
         ASSETCATALOG_COMPILER_OPTIMIZATION: space
       configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) KEVIN_LOCATION_KEEPALIVE"
+          INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted."
+          INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted."
         Release:
           # Nothing loads symbols from the app executable, so its 1.52 MB
           # export trie, mostly CEasyTier's Rust symbols, is dead weight.
           # Release only; Debug's test host and debug dylib need it.
           LD_EXPORT_SYMBOLS: NO
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) KEVIN_LOCATION_KEEPALIVE"
+          INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted."
+          INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted."
+        AppStore:
+          # Production App Store build: strips CoreLocation and `location`
+          # UIBackgroundMode completely (Guideline 2.5.4).
+          LD_EXPORT_SYMBOLS: NO
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) KEVIN_APP_STORE"
+          INFOPLIST_FILE: Sources/Heeler/Info-AppStore.plist
     dependencies:
       - package: HeelerSSH
       - package: HeelerOverlay

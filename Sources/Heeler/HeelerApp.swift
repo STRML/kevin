@@ -8,6 +8,7 @@ struct HeelerApp: App {
     /// only, so push bootstrap (#71) needs this adaptor.
     @UIApplicationDelegateAdaptor(PushRegistrationDelegate.self)
     private var pushDelegate
+    @State private var demoSession = InteractiveDemoSession()
     /// The aggregate phase across every window: active while any one is.
     @Environment(\.scenePhase) private var scenePhase
 
@@ -28,11 +29,21 @@ struct HeelerApp: App {
             #if DEBUG && targetEnvironment(simulator)
                 if DemoScreenshotMode.isEnabled {
                     DemoScreenshotRootView()
+                } else if demoSession.isActive {
+                    DemoScreenshotRootView(isInteractive: true) {
+                        demoSession.exit()
+                    }
                 } else {
                     productionContent(route: $route)
                 }
             #else
-                productionContent(route: $route)
+                if demoSession.isActive {
+                    DemoScreenshotRootView(isInteractive: true) {
+                        demoSession.exit()
+                    }
+                } else {
+                    productionContent(route: $route)
+                }
             #endif
         }
         .commands { ConsoleCommands() }
@@ -50,11 +61,13 @@ struct HeelerApp: App {
             #if DEBUG && targetEnvironment(simulator)
                 guard !DemoScreenshotMode.isEnabled else { return }
             #endif
+            guard !demoSession.isActive else { return }
             pushDelegate.appModel.scenePhaseDidChange(scenePhase)
         }
     }
 
     private func productionContent(route: Binding<AgentRoute?>) -> some View {
         ContentView(app: pushDelegate.appModel, windowRoute: route)
+            .environment(demoSession)
     }
 }

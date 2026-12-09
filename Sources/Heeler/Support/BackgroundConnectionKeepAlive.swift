@@ -1,5 +1,7 @@
 import BackgroundTasks
+#if KEVIN_LOCATION_KEEPALIVE
 import CoreLocation
+#endif
 import Foundation
 import OSLog
 import Observation
@@ -10,9 +12,11 @@ enum BackgroundKeepAliveMode: String, CaseIterable, Identifiable, Sendable {
     /// iOS 26+ `BGContinuedProcessingTask`: presents a system Live Activity showing
     /// live agent status and remaining time; stopping or dismissing it disconnects immediately.
     case liveActivity
+    #if KEVIN_LOCATION_KEEPALIVE
     /// Coarse 3 km cell/Wi-Fi location (`CLLocationManager`, zero GPS): keeps sockets
-    /// alive without a Live Activity.
+    /// alive without a Live Activity. Internal builds only; stripped from App Store builds.
     case location
+    #endif
 
     var id: String { rawValue }
 
@@ -22,8 +26,10 @@ enum BackgroundKeepAliveMode: String, CaseIterable, Identifiable, Sendable {
             String(localized: "Off")
         case .liveActivity:
             String(localized: "Live Activity")
+        #if KEVIN_LOCATION_KEEPALIVE
         case .location:
             String(localized: "Location (3 km)")
+        #endif
         }
     }
 
@@ -34,15 +40,38 @@ enum BackgroundKeepAliveMode: String, CaseIterable, Identifiable, Sendable {
         return false
     }
 
+    static var isLocationSupported: Bool {
+        #if KEVIN_LOCATION_KEEPALIVE
+        return true
+        #else
+        return false
+        #endif
+    }
+
     static var availableCases: [BackgroundKeepAliveMode] {
+        #if KEVIN_LOCATION_KEEPALIVE
         if isLiveActivitySupported {
             return [.location, .liveActivity, .off]
         }
         return [.location, .off]
+        #else
+        if isLiveActivitySupported {
+            return [.liveActivity, .off]
+        }
+        return [.off]
+        #endif
+    }
+
+    static func defaultMode(supportsLiveActivity: Bool = isLiveActivitySupported) -> BackgroundKeepAliveMode {
+        #if KEVIN_LOCATION_KEEPALIVE
+        return .location
+        #else
+        return supportsLiveActivity ? .liveActivity : .off
+        #endif
     }
 
     static var defaultMode: BackgroundKeepAliveMode {
-        .location
+        defaultMode()
     }
 }
 
@@ -80,8 +109,10 @@ enum BackgroundKeepAliveDuration: Int, CaseIterable, Identifiable, Sendable {
         case .liveActivity:
             // `BGContinuedProcessingTask` reports finite NSProgress toward completion.
             [.fifteenMinutes, .thirtyMinutes, .oneHour, .twoHours]
+        #if KEVIN_LOCATION_KEEPALIVE
         case .location:
             [.fifteenMinutes, .thirtyMinutes, .oneHour, .twoHours, .unlimited]
+        #endif
         case .off:
             []
         }
@@ -93,8 +124,10 @@ enum BackgroundKeepAliveDuration: Int, CaseIterable, Identifiable, Sendable {
             nil
         case .liveActivity:
             seconds ?? TimeInterval(Self.twoHours.rawValue)
+        #if KEVIN_LOCATION_KEEPALIVE
         case .location:
             seconds
+        #endif
         }
     }
 }
@@ -126,7 +159,13 @@ final class BackgroundKeepAliveSettings {
 
     private(set) var hasSeenPost89Intro: Bool
 
-    var shouldShowPost89Intro: Bool { !hasSeenPost89Intro }
+    var shouldShowPost89Intro: Bool {
+        #if KEVIN_LOCATION_KEEPALIVE
+        !hasSeenPost89Intro
+        #else
+        false
+        #endif
+    }
 
     func markPost89IntroShown() {
         guard !hasSeenPost89Intro else { return }
@@ -144,7 +183,7 @@ final class BackgroundKeepAliveSettings {
         self.hasSeenPost89Intro = defaults.bool(forKey: Self.post89IntroShownKey)
         let rawMode = defaults.string(forKey: Self.modeKey)
         let parsedMode = rawMode.flatMap(BackgroundKeepAliveMode.init(rawValue:))
-            ?? .location
+            ?? BackgroundKeepAliveMode.defaultMode(supportsLiveActivity: supportsLiveActivity)
         if parsedMode == .liveActivity && !supportsLiveActivity {
             self.mode = .off
         } else {
@@ -235,7 +274,9 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
 
     let settings: BackgroundKeepAliveSettings
     private(set) var activeMode: BackgroundKeepAliveMode?
+    #if KEVIN_LOCATION_KEEPALIVE
     private(set) var locationAuthorization: CLAuthorizationStatus
+    #endif
     private(set) var lastStatusNote: String?
 
     var isActive: Bool { activeMode != nil }
@@ -247,8 +288,10 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     @ObservationIgnored private var pendingContinuedTaskID: String?
     @ObservationIgnored private var activeDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var activeTotalSeconds: TimeInterval?
+    #if KEVIN_LOCATION_KEEPALIVE
     @ObservationIgnored private let locationManager: CLLocationManager
     @ObservationIgnored private var isLocationUpdating = false
+    #endif
     @ObservationIgnored private var isInBackground = false
 
     init(
@@ -261,6 +304,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     ) {
         self.settings = settings
         self.statusProvider = statusProvider
+        #if KEVIN_LOCATION_KEEPALIVE
         let manager = CLLocationManager()
         manager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
         manager.distanceFilter = 1000
@@ -269,6 +313,9 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         self.locationAuthorization = manager.authorizationStatus
         super.init()
         manager.delegate = self
+        #else
+        super.init()
+        #endif
     }
 
     func setStatusProvider(_ provider: @escaping @MainActor () -> BackgroundKeepAliveStatus) {
@@ -286,6 +333,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         updateContinuedTaskPresentation()
     }
 
+    #if KEVIN_LOCATION_KEEPALIVE
     /// Called from Settings when the user taps "Allow Background Location".
     func requestLocationPermission() {
         let status = locationManager.authorizationStatus
@@ -301,6 +349,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     var hasUsableLocationPermission: Bool {
         locationAuthorization == .authorizedAlways || locationAuthorization == .authorizedWhenInUse
     }
+    #endif
 
     // MARK: - BackgroundKeepAliveDriving
 
@@ -332,8 +381,10 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
             }
             return startContinuedProcessingIfAvailable(status: status)
 
+        #if KEVIN_LOCATION_KEEPALIVE
         case .location:
             return startCoarseLocationKeepAlive()
+        #endif
         }
     }
 
@@ -356,10 +407,12 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
             // the Lock Screen that stacks above the next background session.
             holder.complete(success: false)
         }
+        #if KEVIN_LOCATION_KEEPALIVE
         if isLocationUpdating {
             isLocationUpdating = false
             locationManager.stopUpdatingLocation()
         }
+        #endif
         if activeMode != nil {
             activeMode = nil
         }
@@ -524,6 +577,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         holder.complete(success: success)
     }
 
+    #if KEVIN_LOCATION_KEEPALIVE
     // MARK: - Coarse 3 km Location mode
 
     private func startCoarseLocationKeepAlive() -> Bool {
@@ -577,6 +631,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         }
         triggerDisconnect()
     }
+    #endif
 
     private func triggerDisconnect() {
         let callback = disconnectCallback
@@ -585,6 +640,7 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     }
 }
 
+#if KEVIN_LOCATION_KEEPALIVE
 extension BackgroundConnectionKeepAliveController: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
@@ -606,6 +662,7 @@ extension BackgroundConnectionKeepAliveController: CLLocationManagerDelegate {
         // Ignore transient location errors while waiting for cell/Wi-Fi fix.
     }
 }
+#endif
 
 struct SendableBGTask: @unchecked Sendable {
     let task: BGTask

@@ -1,11 +1,27 @@
-#if DEBUG && targetEnvironment(simulator)
-    import Foundation
-    import SwiftUI
-    import UserNotifications
+import Foundation
+import Observation
+import SwiftUI
+import UserNotifications
 
-    /// The only entry point for deterministic product screenshots. The
-    /// entire implementation is excluded from device and Release builds.
-    enum DemoScreenshotMode {
+/// App-wide toggle for interactive Demo Mode, so new users and App Store reviewers
+/// can explore Kevin's Console, Chat, Action Queue, Changes, Files, Swarms, and
+/// Terminal using local sample fixtures without configuring an SSH host first.
+@MainActor
+@Observable
+final class InteractiveDemoSession {
+    private(set) var isActive = false
+
+    func enter() {
+        isActive = true
+    }
+
+    func exit() {
+        isActive = false
+    }
+}
+
+/// Entry point for deterministic product screenshots and interactive Demo Mode.
+enum DemoScreenshotMode {
         static let launchArgument = "--demo-screenshots"
         /// Adds Hosts that reconnect, cannot connect, or cannot sync, so the
         /// Host problem surfaces can be seen without a failing server.
@@ -83,9 +99,11 @@
         @State private var voiceInput = VoiceInputSession(
             settings: VoiceInputSettings(
                 defaults: DemoScreenshotFixture.makeDefaults(), secrets: VolatileSecretStore()))
+        private let onExitDemo: (@MainActor () -> Void)?
 
-        init() {
-            let composition = DemoScreenshotComposition.make()
+        init(isInteractive: Bool = false, onExitDemo: (@MainActor () -> Void)? = nil) {
+            self.onExitDemo = onExitDemo
+            let composition = DemoScreenshotComposition.make(opensChatByDefault: isInteractive)
             _hosts = State(initialValue: composition.hosts)
             _console = State(initialValue: composition.console)
             _terminalThemes = State(initialValue: composition.terminalThemes)
@@ -136,7 +154,35 @@
                 liveActivities: liveActivities,
                 activity: activity
             )
-            .defaultAppStorage(DemoScreenshotMode.layoutRun == nil ? .standard : layoutDefaults)
+            .defaultAppStorage(DemoScreenshotMode.layoutRun == nil && onExitDemo == nil ? .standard : layoutDefaults)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let onExitDemo {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tint)
+                        Text("Demo Mode · Sample hosts & agents")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("Exit Demo") {
+                            onExitDemo()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .accessibilityIdentifier("demo.exit")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) {
+                        Divider()
+                    }
+                }
+            }
+            #if DEBUG && targetEnvironment(simulator)
             .task {
                 if let run = DemoScreenshotMode.layoutRun {
                     await DemoLayoutProbe.serve(run) { wait in
@@ -171,6 +217,7 @@
                 }
                 if chat.isVisible { chat.blocked.showDemoNotice(offer) }
             }
+            #endif
             .appAppearance(appearance, themes: terminalThemes)
             .environment(\.diffLayoutSettings, diffLayout)
             .environment(\.hostOnboardingDependencies, DemoScreenshotFixture.onboardingDependencies)
@@ -218,9 +265,9 @@
         /// launch starts from fresh settings and would raise it.
         let hostUpdates: HostUpdatesStore
 
-        static func make() -> DemoScreenshotComposition {
+        static func make(opensChatByDefault: Bool = false) -> DemoScreenshotComposition {
             let defaults = DemoScreenshotFixture.makeDefaults()
-            let console = DemoScreenshotFixture.makeConsoleStore()
+            let console = DemoScreenshotFixture.makeConsoleStore(includesSwarm: opensChatByDefault)
             let showsPluginStates = DemoScreenshotMode.showsPluginStates
             let pushRegistration = PushRegistrationStore(
                 client: DemoPushRegistrationClient(isAuthorized: showsPluginStates))
@@ -254,7 +301,7 @@
                 isAwaitingSnapshot: { _ in false },
                 connectionStatus: { _ in .connected })
             let detailSurface = AgentDetailSurfaceSettings(defaults: defaults)
-            if DemoScreenshotMode.opensChat { detailSurface.select(.chat) }
+            if DemoScreenshotMode.opensChat || opensChatByDefault { detailSurface.select(.chat) }
             return DemoScreenshotComposition(
                 hosts: hosts,
                 console: console,
@@ -402,13 +449,14 @@
                 rsaKeys: RSAKeyStore(secrets: VolatileSecretStore()),
                 secrets: VolatileSecretStore()))
 
-        static func transport(for host: Host) throws -> any Transport {
+        static func transport(for host: Host, includesSwarm: Bool = false) throws -> any Transport {
             if let failure = connectFailures[host.id] { throw failure }
             guard let profile = profiles[host.id] else {
                 throw TransportError.sshUnreachable(detail: "No demo profile for Host.")
             }
             return DemoScreenshotTransport(
-                profile: profile, hostID: host.id, routeID: host.routes.last?.id)
+                profile: profile, hostID: host.id, routeID: host.routes.last?.id,
+                includesSwarm: includesSwarm)
         }
 
         /// Only with `DemoScreenshotMode.hostProblemsArgument`.
@@ -588,7 +636,7 @@
             #"{"v":1,"agent_panel_sort":"priority","sidebar":{"agents":{"rows":[[{"token":"terminal_title_stripped"}],[{"token":"workspace"}]]}}}"#.utf8)
 
         @MainActor
-        static func makeConsoleStore() -> ConsoleStore {
+        static func makeConsoleStore(includesSwarm: Bool = false) -> ConsoleStore {
             let defaults = makeDefaults()
             // The demo's Hosts have no SSH for gh to run over, so the GitHub
             // tab starts off and the tab bar keeps its screenshot layout.
@@ -603,7 +651,7 @@
                 makeSession: { host, subscriptions in
                     EventsSession(
                         subscriptions: subscriptions,
-                        connect: { try transport(for: host) },
+                        connect: { try transport(for: host, includesSwarm: includesSwarm) },
                         reconnectPolicy: ReconnectPolicy(
                             initialDelay: .seconds(30), multiplier: 1, maxDelay: .seconds(30)),
                         keepalive: nil)
@@ -1689,14 +1737,18 @@
             TerminalAttachTarget: AsyncThrowingStream<Data, any Error>.Continuation
         ] = [:]
 
-        init(profile: DemoHostProfile, hostID: Host.ID, routeID: UUID?) {
+        private let includesSwarm: Bool
+
+        init(profile: DemoHostProfile, hostID: Host.ID, routeID: UUID?, includesSwarm: Bool = false) {
             self.profile = profile
             self.hostID = hostID
             self.routeID = routeID
+            self.includesSwarm = includesSwarm
         }
 
         nonisolated func swarmRoomsClient() -> SwarmRoomsClient? {
-            guard DemoScreenshotMode.layoutRun != nil, hostID == DemoScreenshotFixture.studioHostID else { return nil }
+            guard (DemoScreenshotMode.layoutRun != nil || includesSwarm),
+                  hostID == DemoScreenshotFixture.studioHostID else { return nil }
             return SwarmRoomsClient(execute: { command, _, _ in
                 if let reply = DemoSwarmFixture.execute(command: command) { return reply }
                 guard command == SwarmRoomsCommand.installed() else { throw SwarmRoomsError.commandFailed }
@@ -1971,4 +2023,3 @@
         func requestAuthorization() async throws -> Bool { isAuthorized }
         @MainActor func registerForRemoteNotifications() {}
     }
-#endif

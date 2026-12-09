@@ -614,6 +614,7 @@ struct BackgroundConnectionSettingsView: View {
                 Text(modeFooter(for: settings.mode))
             }
 
+            #if KEVIN_LOCATION_KEEPALIVE
             if settings.mode == .location {
                 Section("Location Access") {
                     switch controller.locationAuthorization {
@@ -659,6 +660,7 @@ struct BackgroundConnectionSettingsView: View {
                     }
                 }
             }
+            #endif
 
             if let note = controller.lastStatusNote, !note.isEmpty {
                 Section("Last Status") {
@@ -678,9 +680,11 @@ struct BackgroundConnectionSettingsView: View {
         case .liveActivity:
             String(
                 localized: "Shows a Live Activity with active agents and remaining time while keeping Host connections open in the background. Stopping or dismissing the Live Activity disconnects immediately to save battery.")
+        #if KEVIN_LOCATION_KEEPALIVE
         case .location:
             String(
                 localized: "Uses coarse 3 km cell/Wi-Fi location (no GPS) to keep Host connections open silently in the background with no Live Activity or blue status pill (with Always access). Coordinates are never stored or sent.")
+        #endif
         case .off:
             String(
                 localized: "Connections stay open for about 25 seconds after leaving Kevin, then disconnect cleanly to save battery.")
@@ -688,6 +692,7 @@ struct BackgroundConnectionSettingsView: View {
     }
 }
 
+#if KEVIN_LOCATION_KEEPALIVE
 /// One-time prompt shown on the first launch after Build 89 explaining why iOS
 /// drops background SSH connections and why Kevin offers Live Activity and
 /// coarse 3 km Location as clean alternatives to silent-audio hacks.
@@ -855,3 +860,4 @@ struct BackgroundKeepAliveOnboardingSheet: View {
         }
     }
 }
+#endif

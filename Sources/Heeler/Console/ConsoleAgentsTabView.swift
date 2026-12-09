@@ -132,6 +132,12 @@ extension ConsoleView {
             Button("Add Host") { presentHosts() }
                 .buttonStyle(.borderedProminent)
                 .hoverEffect(.highlight)
+            if let demoSession, !demoSession.isActive {
+                Button("Try Demo") { demoSession.enter() }
+                    .buttonStyle(.bordered)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("empty.tryDemo")
+            }
         }
     }
 

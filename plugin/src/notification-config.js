@@ -9,6 +9,11 @@ export const RETIRED_RELAY_HOSTS = new Set([
   "herdr-apns.bybee.dev",
   "herdr-push-relay.69709991236.workers.dev",
 ]);
+// Deployed Kevin Cloudflare Worker Push Relay: gives public App Store users
+// out-of-the-box end-to-end encrypted push notifications without an APNs .p8 key.
+// Users with a local `apns.json` send directly to APNs instead, and setting
+// `"relay_url": ""` in `notify.json` disables the relay completely.
+export const DEFAULT_KEVIN_RELAY_URL = "https://kevin-push-relay.sreed.workers.dev";
 const DEFAULT_DEBOUNCE_MS = 5000;
 const DEFAULT_ACTIVITY_DEBOUNCE_MS = 1500;
 const DEFAULT_RETRY_DELAY_MS = 1000;
@@ -43,4 +48,26 @@ export function readNotificationConfig(configDir) {
     activityDebounceMs: positiveInt(parsed.activity_debounce_ms, DEFAULT_ACTIVITY_DEBOUNCE_MS),
     retryDelayMs: positiveInt(parsed.retry_delay_ms, DEFAULT_RETRY_DELAY_MS),
   };
+}
+
+/**
+ * Effective Push Relay URL for the Host Helper fallback when `apns.json` is
+ * absent:
+ * - explicit `notify.json` `relay_url: ""` or `null` disables the relay (direct APNs only);
+ * - explicit valid `notify.json` `relay_url` wins;
+ * - otherwise Kevin's hosted default relay (`DEFAULT_KEVIN_RELAY_URL`) is used.
+ */
+export function effectiveRelayUrl(configDir, defaultUrl = DEFAULT_KEVIN_RELAY_URL) {
+  let parsed = {};
+  try {
+    parsed = JSON.parse(readFileSync(join(configDir, "notify.json"), "utf8"));
+  } catch {
+    parsed = {};
+  }
+  if (Object.hasOwn(parsed, "relay_url")) {
+    if (parsed.relay_url === "" || parsed.relay_url === null) return null;
+    const configured = normalizeRelayURL(parsed.relay_url);
+    if (configured !== null) return configured;
+  }
+  return normalizeRelayURL(defaultUrl);
 }

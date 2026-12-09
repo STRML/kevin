@@ -5,14 +5,17 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { effectiveRelayUrl } from "../notification-config.js";
 import { readApnsConfig } from "./apns-config.js";
 
 const STATUS_FILE = "apns-status.json";
 const EVERY_MS = 30_000;
 
-/** "ready", "missing" (no apns.json or key file yet) or "unreadable" (there, but not usable). */
-export function apnsStateOf({ problem, state }) {
-  return problem === undefined ? "ready" : state;
+/** "ready" (direct apns.json or active Push Relay fallback), "missing", or "unreadable". */
+export function apnsStateOf({ problem, state }, relayUrl = null) {
+  if (problem === undefined) return "ready";
+  if (state === "missing" && typeof relayUrl === "string" && relayUrl.length > 0) return "ready";
+  return state;
 }
 
 function writeStatus(directory, apns) {
@@ -31,7 +34,7 @@ export function keepApnsStatus({ directory, log = () => {}, everyMs = EVERY_MS }
   let last = null;
   let lastWriteFailure = null;
   const look = () => {
-    const apns = apnsStateOf(readApnsConfig(directory));
+    const apns = apnsStateOf(readApnsConfig(directory), effectiveRelayUrl(directory));
     if (apns !== last) log(`APNs key: ${apns}`);
     last = apns;
     try {

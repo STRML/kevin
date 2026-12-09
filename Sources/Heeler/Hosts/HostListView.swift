@@ -306,6 +306,7 @@ struct HostListView: View {
     @Environment(\.hostRemovalDependencies) private var removalDependencies
     /// Which Hosts hold an older Plugin or Helper; nil in previews and tests.
     @Environment(HostUpdatesStore.self) private var updates: HostUpdatesStore?
+    @Environment(InteractiveDemoSession.self) private var demoSession: InteractiveDemoSession?
     @State private var updatesRequest: HostUpdatesRequest?
     @State private var isAddingHost = false
     @State private var editingHost: Host?
@@ -389,6 +390,14 @@ struct HostListView: View {
                     } actions: {
                         Button("Add Host") { isAddingHost = true }
                             .buttonStyle(.borderedProminent)
+                        if let demoSession, !demoSession.isActive {
+                            Button("Try Demo") {
+                                onDone?()
+                                demoSession.enter()
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("hosts.empty.tryDemo")
+                        }
                     }
                 } else {
                     List {

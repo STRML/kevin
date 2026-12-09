@@ -1,5 +1,4 @@
-#if DEBUG && targetEnvironment(simulator)
-    import Foundation
+import Foundation
 
     /// Invented Chat conversations for screenshot mode (ADR 0024), one for
     /// each demo Agent whose program Chat reads. Each is written in its
@@ -859,4 +858,3 @@
     private func sampleTimestamp(_ time: TimeInterval) -> String {
         Date(timeIntervalSince1970: time).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
-#endif

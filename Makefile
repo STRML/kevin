@@ -228,7 +228,17 @@ archive: generate ## Archive Release (VERSION=X.Y.Z BUILD=N; ASC_KEY_ID, ASC_ISS
 		$(if $(VERSION),MARKETING_VERSION=$(VERSION)) $(if $(BUILD),CURRENT_PROJECT_VERSION=$(BUILD)) \
 		HEELER_SOURCE_REVISION=$$(scripts/source-revision.sh) archive
 
-.PHONY: kevin-export kevin-upload kevin-testflight
+.PHONY: kevin-export kevin-upload kevin-testflight archive-appstore kevin-appstore-verify kevin-appstore
+archive-appstore: generate ## Archive App Store build (strips background location; VERSION=X.Y.Z BUILD=N)
+	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration AppStore \
+		-destination 'generic/platform=iOS' -archivePath $(ARCHIVE) \
+		-allowProvisioningUpdates $(ASC_XCODE_AUTH) \
+		$(if $(VERSION),MARKETING_VERSION=$(VERSION)) $(if $(BUILD),CURRENT_PROJECT_VERSION=$(BUILD)) \
+		HEELER_SOURCE_REVISION=$$(scripts/source-revision.sh) archive
+
+kevin-appstore-verify: ## Verify the exported App Store IPA has zero CoreLocation or location background mode
+	bash scripts/verify-appstore-ipa.sh '$(IPA)'
+
 kevin-export: ## Export the archive to build/export/Kevin.ipa for App Store Connect
 	rm -rf '$(EXPORT_DIR)'
 	PATH="/usr/bin:$$PATH" xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath '$(EXPORT_DIR)' \
@@ -243,6 +253,13 @@ kevin-testflight: ## Archive, export, upload to internal testers, in that order 
 	$(MAKE) archive
 	$(MAKE) kevin-export
 	$(MAKE) kevin-upload
+
+kevin-appstore: ## Archive AppStore config, export, verify purity, and upload build (VERSION=X.Y.Z BUILD=N ASC_APP_ID=<id>)
+	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
+	$(MAKE) archive-appstore
+	$(MAKE) kevin-export
+	$(MAKE) kevin-appstore-verify
+	asc builds upload --app '$(ASC_APP_ID)' --ipa '$(IPA)' --wait
 
 # Options are make variables, not flags: make eats `--dry-run` as its own -n and
 # rejects unknown long options, so a flag would never reach the recipe.

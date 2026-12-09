@@ -1,5 +1,4 @@
-#if DEBUG && targetEnvironment(simulator)
-    import Foundation
+import Foundation
     import HeelerSSH
 
     /// What the demo Host's swarm CLI answers to the Swarms tab: a picker with live and archived
@@ -93,4 +92,3 @@
             return SSHExecResult(stdout: data, stderr: Data(), exitStatus: 0, reachedEOF: true)
         }
     }
-#endif

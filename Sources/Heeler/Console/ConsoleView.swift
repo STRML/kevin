@@ -100,6 +100,7 @@ struct ConsoleView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.sceneWindow) var sceneWindow
+    @Environment(InteractiveDemoSession.self) var demoSession: InteractiveDemoSession?
     @State var detailCrossfade = DetailCrossfade()
     @State var agentSwitcherScroll = TerminalAgentSwitcherScroll()
     @State var tabBarRequest = ConsoleTabBarBridge.Request()

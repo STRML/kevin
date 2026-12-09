@@ -19,6 +19,8 @@ let directory;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "apns-status-"));
   chmodSync(directory, 0o700);
+  // Exercise direct-APNs-only status transitions without falling back to the hosted relay.
+  writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: "" }), { mode: 0o600 });
 });
 
 afterEach(() => {

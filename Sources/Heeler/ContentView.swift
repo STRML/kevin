@@ -155,12 +155,14 @@ struct ContentView: View {
         // still gets the new window it was dropped to create.
         .handlesExternalEvents(
             preferring: [Self.linkEventPrefix], allowing: ["*"])
+        #if KEVIN_LOCATION_KEEPALIVE
         .sheet(
             isPresented: $isShowingKeepAliveIntro,
             onDismiss: { app.backgroundKeepAlive.settings.markPost89IntroShown() }
         ) {
             BackgroundKeepAliveOnboardingSheet(controller: app.backgroundKeepAlive)
         }
+        #endif
     }
 
     private static let linkEventPrefix = "\(AgentActivityLink.scheme)://"
@@ -168,12 +170,14 @@ struct ContentView: View {
     /// Counts only a newly opened window's first activation as the user
     /// working in it.
     private func sceneDidBecomeActive() {
+        #if KEVIN_LOCATION_KEEPALIVE
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
             app.backgroundKeepAlive.settings.shouldShowPost89Intro,
             !isShowingKeepAliveIntro
         {
             isShowingKeepAliveIntro = true
         }
+        #endif
         guard activation.sceneDidBecomeActive() else { return }
         app.sceneDirectory.sceneDidBecomeActive(sceneID: sceneID)
     }

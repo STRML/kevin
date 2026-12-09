@@ -1,5 +1,5 @@
 {
-  "version": "0.5.28",
+  "version": "0.5.29",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -195,7 +195,7 @@
     },
     {
       "path": "shared/delivery/apns-status.js",
-      "sha256": "e0f8543be6101f02fe118aa241f531f9417b5d7a02b30c4e888fa8c7a3433fcd"
+      "sha256": "06fd435205d0ecdb73012dc721f246e9bdc666954532667bf2e2a2539eda26f5"
     },
     {
       "path": "shared/delivery/apns-token.js",
@@ -203,7 +203,7 @@
     },
     {
       "path": "shared/delivery/apns.js",
-      "sha256": "44d7f8d765f5a340f0bdb9b9eb1479169efbfb66daf1e5dee99bd2bb2a95b96e"
+      "sha256": "3132c60bbd56485bdecc570f1dc3f273be126615cfe4b43ea9c79c1160f9ff74"
     },
     {
       "path": "shared/delivery/collapse-key.js",
@@ -223,7 +223,7 @@
     },
     {
       "path": "shared/notification-config.js",
-      "sha256": "c980655ea025a202e05b13dbffa22d01a3a623f83b608985a9c20b8c1f2f4db6"
+      "sha256": "cd8e549b53af6455d6d8ecb620071832bf3b3755ec9e338669584420f138f76e"
     },
     {
       "path": "shared/notification-detail.js",
@@ -435,7 +435,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "0a98dd3746cd31bd64dc8f70a620fc3836a97aec32e08c53cba7949eb3623b38"
+      "sha256": "370d193acb80790fae4c2a61810b339c88f2cb3c215137c00dc721921f9842ee"
     }
   ]
 }

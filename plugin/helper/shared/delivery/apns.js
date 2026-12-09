@@ -8,7 +8,7 @@
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { readNotificationConfig } from "../notification-config.js";
+import { effectiveRelayUrl, readNotificationConfig } from "../notification-config.js";
 import { deriveKeyId } from "../seal-envelope.js";
 import { sendFittingActivity } from "./activity-fit.js";
 import { readApnsConfig } from "./apns-config.js";
@@ -99,6 +99,8 @@ export function createApnsSender({
   now = Date.now,
   sleep = delay,
   requestTimeoutMs = REQUEST_TIMEOUT_MS,
+  defaultRelayUrl,
+  fetchImpl = globalThis.fetch,
 }) {
   const connections = apnsConnections();
   const tokens = providerTokens(now);
@@ -108,23 +110,34 @@ export function createApnsSender({
   let fingerprint = null;
   let pauseCount = 0;
 
-  function currentConfig() {
-    const { config, problem } = readApnsConfig(directory);
-    if (problem !== undefined) {
-      if (problem !== lastProblem) log(`APNs: ${problem}; sending no pushes`);
-      lastProblem = problem;
-      return null;
+  function currentDelivery() {
+    const result = readApnsConfig(directory);
+    if (result.problem === undefined) {
+      lastProblem = null;
+      const key = `direct:${result.config.fingerprint}`;
+      if (key !== fingerprint) pauses.clear();
+      fingerprint = key;
+      return { kind: "direct", config: result.config };
     }
-    lastProblem = null;
-    if (config.fingerprint !== fingerprint) pauses.clear();
-    fingerprint = config.fingerprint;
-    return config;
+    if (result.state === "missing") {
+      const relayUrl = effectiveRelayUrl(directory, defaultRelayUrl);
+      if (relayUrl !== null) {
+        lastProblem = null;
+        const key = `relay:${relayUrl}`;
+        if (key !== fingerprint) pauses.clear();
+        fingerprint = key;
+        return { kind: "relay", relayUrl };
+      }
+    }
+    if (result.problem !== lastProblem) log(`APNs: ${result.problem}; sending no pushes`);
+    lastProblem = result.problem;
+    return null;
   }
 
-  function requiredConfig() {
-    const config = currentConfig();
-    if (config === null) throw new ApnsError("unconfigured", `APNs: ${lastProblem}; nothing was sent`);
-    return config;
+  function requiredDelivery() {
+    const delivery = currentDelivery();
+    if (delivery === null) throw new ApnsError("unconfigured", `APNs: ${lastProblem}; nothing was sent`);
+    return delivery;
   }
 
   function pause(scope, delayMs, atLeastMs) {
@@ -143,8 +156,54 @@ export function createApnsSender({
     }
   }
 
-  async function transmit({ env, token, key }, { headers, body }) {
-    const config = requiredConfig();
+  async function transmitViaRelay({ env, token, key }, { relayBody }, relayUrl) {
+    const scopes = { origin: `relay ${relayUrl}`, device: deviceScope({ env, token }) };
+    const who = `push for device ${deriveKeyId(key)}`;
+    const delayMs = readNotificationConfig(directory).retryDelayMs;
+    const payload = JSON.stringify({ ...relayBody, token, env });
+
+    for (let attempt = 1; ; attempt += 1) {
+      const heldMs = Math.max(...Object.values(scopes).map((scope) => (pauses.get(scope)?.until ?? 0) - now()));
+      if (heldMs > 0) throw new ApnsError("backing_off", `${who} held back after a failure`, heldMs);
+      const sentAfter = pauseCount;
+      let verdict;
+      let askedWaitMs = null;
+      try {
+        const response = await fetchImpl(`${relayUrl}/push`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: payload,
+          signal: AbortSignal.timeout(requestTimeoutMs),
+        });
+        const body = await response.text().catch(() => "");
+        verdict = verdictOn({ status: response.status, body });
+        askedWaitMs = retryAfterMs(response.headers?.get?.("retry-after") ?? undefined, now());
+      } catch (error) {
+        const detail = `Push Relay unreachable: ${error.code ?? error.message}`;
+        verdict = { failure: { code: "unreachable", detail, scope: "origin", canRetry: true } };
+      }
+      const { outcome, failure } = verdict;
+      if (outcome !== undefined) {
+        if (outcome === "ok") endPauses(Object.values(scopes), sentAfter);
+        return outcome;
+      }
+      if (failure.canRetry && askedWaitMs === null && attempt < SEND_ATTEMPTS) {
+        await sleep(delayMs * 2 ** (attempt - 1));
+        continue;
+      }
+      const scopeKey = scopes[failure.scope] ?? scopes.origin;
+      const waitMs = pause(scopeKey, delayMs, askedWaitMs ?? 0);
+      throw new ApnsError(failure.code, `${who} failed: ${failure.detail}`, waitMs);
+    }
+  }
+
+  async function transmit({ env, token, key }, payloadSpec) {
+    const delivery = requiredDelivery();
+    if (delivery.kind === "relay") {
+      return transmitViaRelay({ env, token, key }, payloadSpec, delivery.relayUrl);
+    }
+    const { config } = delivery;
+    const { headers, body } = payloadSpec.direct(config);
     const origin = config.origins[env];
     // A key may be issued for one environment, so its refusal is that origin's.
     const scopes = { provider: `provider ${origin}`, origin, device: deviceScope({ env, token }) };
@@ -263,19 +322,20 @@ export function createApnsSender({
   }
 
   return {
-    /** Whether `apns.json` allows sending. Logs why not, once for each reason. */
-    ready: () => currentConfig() !== null,
+    /** Whether direct `apns.json` or a Push Relay allows sending. Logs why not, once for each reason. */
+    ready: () => currentDelivery() !== null,
 
     /** One Agent Notification. Resolves "ok", or "pruned" for a dead token. */
     sendAlert: async (device, envelope, collapse) => {
-      requiredConfig();
+      requiredDelivery();
       const body = JSON.stringify({
         aps: { alert: FALLBACK_ALERT, sound: "default", "mutable-content": 1 },
         envelope,
       });
       if (Buffer.byteLength(body) > PAYLOAD_LIMIT_BYTES) return delivered("too_large", device);
       const headers = { "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": collapse };
-      return delivered(await inTurn(device, { headers, body }), device);
+      const relayBody = collapse === undefined ? { envelope } : { envelope, collapse };
+      return delivered(await inTurn(device, { direct: () => ({ headers, body }), relayBody }), device);
     },
 
     /**
@@ -283,15 +343,32 @@ export function createApnsSender({
      * it fits. `request` holds its `event`, `priority`, `timestamp` and `counts`.
      */
     sendActivity: async (device, plaintextObject, request) => {
-      const { topic } = requiredConfig();
-      const headers = {
-        "apns-topic": `${topic}.push-type.liveactivity`,
-        "apns-push-type": "liveactivity",
-        "apns-priority": String(request.priority),
-      };
+      requiredDelivery();
       const outcome = await sendFittingActivity(plaintextObject, device.key, {
         fits: (envelope) => Buffer.byteLength(activityPayload(envelope, request)) <= PAYLOAD_LIMIT_BYTES,
-        send: (envelope) => inTurn(device, { headers, body: activityPayload(envelope, request) }),
+        send: (envelope) => {
+          const relayBody = {
+            kind: "liveactivity",
+            event: request.event,
+            priority: request.priority,
+            timestamp: request.timestamp,
+            counts: request.counts,
+            envelope,
+          };
+          if (request.event === "end") relayBody.dismissal_date = request.timestamp;
+          else relayBody.stale_date = request.timestamp + STALE_AFTER_SECONDS;
+          return inTurn(device, {
+            direct: (config) => ({
+              headers: {
+                "apns-topic": `${config.topic}.push-type.liveactivity`,
+                "apns-push-type": "liveactivity",
+                "apns-priority": String(request.priority),
+              },
+              body: activityPayload(envelope, request),
+            }),
+            relayBody,
+          });
+        },
       });
       return delivered(outcome, device);
     },

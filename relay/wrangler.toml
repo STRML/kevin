@@ -1,4 +1,4 @@
-# Cloudflare Workers deployment for the herdr Push Relay (ADR 0008).
+# Cloudflare Workers deployment for the Kevin Push Relay (ADR 0008).
 #
 # Non-secret config goes in [vars]; the APNs signing key is a deploy-time
 # secret and must NEVER be committed:
@@ -7,28 +7,20 @@
 #
 # See README.md for the full deploy walkthrough.
 
-name = "herdr-push-relay"
+name = "kevin-push-relay"
 main = "src/worker.js"
 compatibility_date = "2026-07-01"
-workers_dev = false
+workers_dev = true
+preview_urls = false
 
-[[routes]]
-pattern = "heeler-apns.bybee.dev"
-custom_domain = true
-
-# Transitional. A herdr server whose plugin predates the rename still posts to
-# the old hostname, and the app wrote that hostname into its notify.json, so
-# dropping it here would silence notifications until every deployment is
-# updated. The updated plugin rewrites the URL on its next read; remove this
-# route once no deployment is left on the old name.
-[[routes]]
-pattern = "herdr-apns.bybee.dev"
-custom_domain = true
+# Privacy: no request logs or traces on the relay.
+[observability]
+enabled = false
 
 [vars]
-APNS_TEAM_ID = "9VM4RM39R3"
-APNS_KEY_ID = "RQQ8PA9A6G"
-APNS_TOPIC = "dev.bybee.heeler"
+APNS_TEAM_ID = "HYBSCYDCMB"
+APNS_KEY_ID = "FNT9CWYJ63"
+APNS_TOPIC = "com.samuelreed.kevin"
 # Live Activity pushes use `${APNS_TOPIC}.push-type.liveactivity`
 # (suffix-derived; no extra var).
 # RATE_LIMIT_IP_PER_MIN = "120"                  # optional override
