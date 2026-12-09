@@ -1554,4 +1554,32 @@ extension CmuxPaneAttachTests {
         attach2.receive(CmuxGrid(surfaceID: host2.pane, columns: 80, rows: 42), sequence: 2)
         await session2.end()
     }
+
+    @Test(.timeLimit(.minutes(1))) func mismatchedServerGridRetriesPastThreeAttemptsAndResetsOnServerProgress() async throws {
+        let host = Recorder()
+        let attach = host.view(settle: .milliseconds(5))
+        let session = attach.open(columns: 110, rows: 56, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+
+        // Initial 80x56 grid from Mac while omp is waiting on cmux's governor: retry 4 times at 80x56.
+        for seq in 1...4 {
+            attach.receive(CmuxGrid(surfaceID: host.pane, columns: 80, rows: 56), sequence: seq)
+            try await settles { host.writes.filter { $0 == .viewport(110, 56) }.count == seq }
+        }
+
+        // Server makes intermediate progress (96x56), which resets the retry budget so further retries continue.
+        for step in 1...5 {
+            let seq = 4 + step
+            attach.receive(CmuxGrid(surfaceID: host.pane, columns: 96, rows: 56), sequence: seq)
+            try await settles { host.writes.filter { $0 == .viewport(110, 56) }.count == seq }
+        }
+
+        // Server finally converges to 110x56: retries stop cleanly.
+        let countBeforeConverge = host.writes.filter { $0 == .viewport(110, 56) }.count
+        attach.receive(CmuxGrid(surfaceID: host.pane, columns: 110, rows: 56), sequence: 10)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(host.writes.filter { $0 == .viewport(110, 56) }.count == countBeforeConverge)
+        await session.end()
+    }
 }

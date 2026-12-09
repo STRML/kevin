@@ -60,7 +60,7 @@ enum CmuxHostLoop {
     /// A line that is not an event, such as a shell startup message, is skipped.
     struct Reader: Sendable {
         /// A grid of a large terminal is under 1 MB. A line past this is not one.
-        static let lineLimit = 8 << 20
+        static let lineLimit = 16 << 20
 
         typealias GridDecoder = @Sendable (_ line: Data, _ previous: (any Sendable)?) -> (any Sendable)?
 

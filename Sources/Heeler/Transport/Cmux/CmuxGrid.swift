@@ -413,6 +413,8 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         let themeUnchanged: Bool
         let modesUnchanged: Bool
         let scrollbackUnchanged: Bool
+        let scrollbackSpansDelta: Bool
+        let scrollbackPushed: Int
         let rowSpansDelta: Bool
         let dirtyRows: [Int]
 
@@ -460,6 +462,8 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
             self.themeUnchanged = try container.decodeIfPresent(Bool.self, forKey: .themeUnchanged) ?? false
             self.modesUnchanged = try container.decodeIfPresent(Bool.self, forKey: .modesUnchanged) ?? false
             self.scrollbackUnchanged = try container.decodeIfPresent(Bool.self, forKey: .scrollbackUnchanged) ?? false
+            self.scrollbackSpansDelta = try container.decodeIfPresent(Bool.self, forKey: .scrollbackSpansDelta) ?? false
+            self.scrollbackPushed = try container.decodeIfPresent(Int.self, forKey: .scrollbackPushed) ?? 0
             self.rowSpansDelta = try container.decodeIfPresent(Bool.self, forKey: .rowSpansDelta) ?? false
             self.dirtyRows = try container.decodeIfPresent([Int].self, forKey: .dirtyRows) ?? []
         }
@@ -467,7 +471,32 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         func resolve(previous: CmuxGrid?) throws -> CmuxGrid {
             let resolvedModes = modesUnchanged ? (previous?.modes ?? modes) : modes
             let resolvedTheme = themeUnchanged ? previous?.theme : theme
-            let resolvedScrollback = scrollbackUnchanged ? (previous?.scrollbackSpans ?? scrollbackSpans) : scrollbackSpans
+            let resolvedScrollback: [Span]
+            if scrollbackUnchanged {
+                resolvedScrollback = previous?.scrollbackSpans ?? scrollbackSpans
+            } else if scrollbackSpansDelta {
+                guard let previous else {
+                    throw DecodingError.dataCorrupted(
+                        .init(codingPath: [], debugDescription: "Received scrollback_spans_delta without previous grid"))
+                }
+                let kept = scrollbackRows - scrollbackPushed
+                guard scrollbackPushed >= 0, kept >= 0, kept <= previous.scrollbackRows else {
+                    throw DecodingError.dataCorrupted(
+                        .init(codingPath: [], debugDescription: "Invalid scrollback_spans_delta window"))
+                }
+                let offset = previous.scrollbackRows - kept
+                var merged: [Span] = []
+                merged.reserveCapacity(previous.scrollbackSpans.count + scrollbackSpans.count)
+                for span in previous.scrollbackSpans where span.row >= offset && span.row < previous.scrollbackRows {
+                    var shifted = span
+                    shifted.row -= offset
+                    merged.append(shifted)
+                }
+                merged.append(contentsOf: scrollbackSpans)
+                resolvedScrollback = merged
+            } else {
+                resolvedScrollback = scrollbackSpans
+            }
             let resolvedRowSpans: [Span]
             if rowSpansDelta {
                 guard let previous else {
@@ -533,6 +562,8 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         case modesUnchanged = "modes_unchanged"
         case maxScrollbackRows = "max_scrollback_rows"
         case scrollbackUnchanged = "scrollback_unchanged"
+        case scrollbackSpansDelta = "scrollback_spans_delta"
+        case scrollbackPushed = "scrollback_pushed"
         case rowSpansDelta = "row_spans_delta"
         case dirtyRows = "dirty_rows"
     }

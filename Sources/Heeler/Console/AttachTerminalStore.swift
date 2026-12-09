@@ -750,7 +750,7 @@ final class AttachTerminalStore {
     /// whenever it comes.
     private func fitEnded(_ outcome: TerminalSizeTake, _ fit: Fit) {
         if fit.number == fitNumber { isFitting = false }
-        let cutShort = stopRequested && outcome != .refused
+        let cutShort = (stopRequested || status == .reconnecting || status == .restarting) && outcome != .refused
         if outcome != .taken, fit.showing == showingNumber, !cutShort { sizeShowing.fitsOnItsOwn = false }
         updateSizeNotice()
     }

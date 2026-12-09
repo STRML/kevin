@@ -68,7 +68,7 @@ DEFAULT_SOCKET = "~/.local/state/cmux/cmux.sock"
 DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
 # Past this much unread output no further command is taken, so replies are never dropped.
-OUTPUT_LIMIT = 64 * 1024
+OUTPUT_LIMIT = 512 * 1024
 # The most one command scrolls. A unit moves a pane's own view three rows, the Mac's view with
 # it, or sends a program that reads the mouse three wheel events.
 SCROLL_LIMIT = 10
@@ -80,7 +80,7 @@ MOUSE_MODES = (1000, 1002, 1003)
 # Every replay reads the rows a program is writing to, wherever the Mac has scrolled to, with as
 # much history above them as a plain replay gives.
 LIVE_SCREEN = {"anchor": "screen", "max_scrollback_rows": 240}
-INITIAL_SCROLLBACK_ROWS = 2000
+INITIAL_SCROLLBACK_ROWS = 600
 # What the Helper writes about each pane for the app to show beside its name.
 SUMMARY_LIMIT = 256 * 1024
 SUMMARY_KINDS = ("ask", "said", "prompt", "error")
@@ -1611,7 +1611,7 @@ class Loop:
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
         # Keep polling briskly and re-asserting briefly so the resized grid lands
         # as soon as the governor flushes rather than waiting for the 1 s renew tick.
-        if now - attachment.size_changed_at < 3.0:
+        if now - attachment.size_changed_at < 6.0:
             attachment.boost_until = max(attachment.boost_until, now + 0.3)
             attachment.poll_at = min(attachment.poll_at, now + 0.05)
             attachment.renew_at = min(attachment.renew_at, now + 0.25)
@@ -1630,10 +1630,24 @@ class Loop:
                 mobile_counts = participant.get("counts") is not False
                 break
         if not priority_key:
+            # Mobile participant not yet registered in size_state (e.g. a plain replay
+            # ran before renew_at or right after a viewport_transition); re-assert promptly.
+            attachment.renew_at = min(attachment.renew_at, now + 0.15)
             return
         policy = size_state.get("policy") or {}
         has_priority = policy.get("mode") == "priority" and (policy.get("priority") or [None])[0] == priority_key
+        key = (attachment.surface, attachment.participant)
         if has_priority and mobile_counts:
+            was_policy_set = attachment.policy_set
+            attachment.policy_set = True
+            if key not in self.policy_held:
+                self.policy_held.add(key)
+                self.tell_guard({"hold_policy": list(key)})
+            if not was_policy_set:
+                attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
+                attachment.forced = True
+                attachment.poll_at = min(attachment.poll_at, now + 0.04)
+                attachment.renew_at = min(attachment.renew_at, now + 0.04)
             return
         if self.superseded() or self.leaving():
             self.stopping = True
@@ -1658,7 +1672,6 @@ class Loop:
                 })
             except Failure:
                 return
-        key = (attachment.surface, attachment.participant)
         attachment.policy_set = True
         self.policy_held.add(key)
         self.tell_guard({"hold_policy": list(key)})
@@ -1734,18 +1747,50 @@ class Loop:
             attachment.wire_modes = modes_sig
 
         sb_raw = out.get("scrollback_spans") or []
-        sb_meta = (out.get("scrollback_rows"), out.get("history_rows"), out.get("row_space_revision"),
-                   out.get("columns"), out.get("render_epoch"), out.get("active_screen"))
+        sb_rows = out.get("scrollback_rows") or 0
+        cur_hist = out.get("history_rows")
+        sb_base_meta = (out.get("row_space_revision"), out.get("columns"),
+                        out.get("render_epoch"), out.get("active_screen"))
+        cur_sb_by_row = {}
+        cur_sb_norm = {}
+        for sp in sb_raw:
+            if not isinstance(sp, dict):
+                continue
+            r = sp.get("row")
+            if isinstance(r, int):
+                cur_sb_by_row.setdefault(r, []).append(sp)
+                cur_sb_norm.setdefault(r, []).append(
+                    (sp.get("column"), sp.get("text"), sp.get("cell_width"),
+                     style_by_id.get(sp.get("style_id", 0)))
+                )
         previous = attachment.wire_scrollback
-        # At the history limit the row count can stay constant while the oldest line falls off.
-        # Compare native span lists and the styles they use; style IDs belong to this replay only.
-        if (previous is not None and sb_meta == previous[0] and sb_raw == previous[1]
-                and all(style_by_id.get(i) == style for i, style in previous[2].items())):
+        sb_delta_spans = None
+        if (previous is not None
+                and sb_base_meta == previous[0]
+                and sb_rows == previous[1]
+                and cur_hist == previous[2]
+                and cur_sb_norm == previous[3]):
             out.pop("scrollback_spans", None)
             out["scrollback_unchanged"] = True
-        else:
-            sb_styles = {sp.get("style_id", 0) for sp in sb_raw if isinstance(sp, dict)}
-            attachment.wire_scrollback = (sb_meta, sb_raw, {i: style_by_id.get(i) for i in sb_styles})
+        elif (previous is not None
+                and sb_base_meta == previous[0]
+                and isinstance(sb_rows, int) and sb_rows > 0
+                and isinstance(previous[1], int) and previous[1] > 0
+                and cur_hist is not None and previous[2] is not None
+                and cur_hist >= previous[2]):
+            pushed = cur_hist - previous[2]
+            kept = sb_rows - pushed
+            if 0 < kept <= previous[1] and (pushed == 0 or pushed * 2 < sb_rows):
+                offset = previous[1] - kept
+                prev_norm = previous[3]
+                if all(cur_sb_norm.get(r) == prev_norm.get(r + offset) for r in range(kept)):
+                    sb_delta_spans = [
+                        sp for r in range(kept, sb_rows) for sp in cur_sb_by_row.get(r, ())
+                    ]
+                    out["scrollback_spans"] = sb_delta_spans
+                    out["scrollback_spans_delta"] = True
+                    out["scrollback_pushed"] = pushed
+        attachment.wire_scrollback = (sb_base_meta, sb_rows, cur_hist, cur_sb_norm)
 
         row_spans_raw = out.get("row_spans") or []
         cur_rows_raw = {}
@@ -1778,10 +1823,14 @@ class Loop:
                 out["row_spans_delta"] = True
                 out["dirty_rows"] = dirty
                 used_style_ids = {sp.get("style_id", 0) for sp in dirty_spans}
-                if not out.get("scrollback_unchanged"):
+                if sb_delta_spans is not None:
+                    used_style_ids.update(sp.get("style_id", 0) for sp in sb_delta_spans)
+                elif not out.get("scrollback_unchanged"):
                     used_style_ids.update(sp.get("style_id", 0) for sp in sb_raw if isinstance(sp, dict))
-        elif out.get("scrollback_unchanged"):
+        elif out.get("scrollback_unchanged") or sb_delta_spans is not None:
             used_style_ids = {sp.get("style_id", 0) for sp in row_spans_raw if isinstance(sp, dict)}
+            if sb_delta_spans is not None:
+                used_style_ids.update(sp.get("style_id", 0) for sp in sb_delta_spans)
 
         if used_style_ids is not None:
             out["styles"] = [
@@ -2091,6 +2140,11 @@ class Loop:
         self.authorize(attachment)
         self.still_wanted()
         attachment.painted = None
+        attachment.wire_theme = None
+        attachment.wire_modes = None
+        attachment.wire_scrollback = None
+        attachment.wire_meta = None
+        attachment.wire_rows = None
         attachment.forced = True
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
@@ -2373,6 +2427,9 @@ class Loop:
         if self.cmux is None and time.monotonic() >= self.retry_at:
             self.connect()
         if self.output.buffer:
+            if not self.backlogged() and time.monotonic() >= self.alive_at:
+                self.alive_at = time.monotonic() + self.timing["heartbeat"]
+                self.emit("alive", now=host_now())
             return None
         if self.cmux is not None and time.monotonic() >= self.list_at:
             self.refresh()

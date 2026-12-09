@@ -109,7 +109,7 @@ final class CmuxPaneAttach {
     private var asked: TerminalSizeReport.Grid?
     private var settling: Task<Void, Never>?
     private var convergenceRetries = 0
-    private static let maxConvergenceRetries = 3
+    private static let maxConvergenceRetries = 8
     private var openingOutcome: TerminalSizeTake?
     /// Whether the Host may hold a size of this view's: from the moment one is
     /// asked for until a clear is answered or another viewer takes it.
@@ -636,7 +636,8 @@ final class CmuxPaneAttach {
     func receive(_ grid: CmuxGrid?, sequence: Int = 0) {
         guard !closed, let grid, grid.surfaceID.caseInsensitiveCompare(surfaceID) == .orderedSame else { return }
         let dimensions = TerminalSizeReport.Grid(columns: grid.columns, rows: grid.rows)
-        if dimensions != report.server {
+        let serverChanged = dimensions != report.server
+        if serverChanged {
             report.server = dimensions
             reports.continuation.yield(report)
         }
@@ -649,11 +650,14 @@ final class CmuxPaneAttach {
                     settling?.cancel()
                     settling = nil
                 }
-            } else if (isNewer || before == nil), asked == size, settling == nil,
-                      convergenceRetries < Self.maxConvergenceRetries
-            {
-                convergenceRetries += 1
-                settle(after: sizeSettle * (3 * convergenceRetries))
+            } else {
+                if serverChanged { convergenceRetries = 0 }
+                if (isNewer || before == nil), asked == size, settling == nil,
+                   convergenceRetries < Self.maxConvergenceRetries
+                {
+                    convergenceRetries += 1
+                    settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)))
+                }
             }
         }
         lastGrid = grid

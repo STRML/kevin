@@ -416,6 +416,7 @@ actor CmuxHostLoopSession {
             var failure: (any Error)?
             do {
                 while let bytes = try await channel.read(maximumBytes: 64 * 1024, timeout: silenceLimit) {
+                    if !bytes.isEmpty { await self?.noteBytesReceived(of: id) }
                     let events = reader.read(bytes)
                     if let time = reader.takeHostTime() { await self?.observe(hostTime: time, of: id) }
                     for event in events {
@@ -447,6 +448,13 @@ actor CmuxHostLoopSession {
         })
     }
 
+    private func noteBytesReceived(of session: UUID) {
+        guard let current = live, current.id == session, !current.probeWaiters.isEmpty else { return }
+        let waiters = current.probeWaiters
+        current.probeWaiters.removeAll()
+        for waiter in waiters.values { waiter.resume(returning: true) }
+    }
+
     private func observe(hostTime: Double, of session: UUID) {
         guard let current = live, current.id == session else { return }
         let time = elapsed
@@ -457,11 +465,6 @@ actor CmuxHostLoopSession {
     /// Notes what an event changes, and gives what the caller is told of it.
     private func receive(_ event: CmuxEvent, of session: UUID) -> CmuxEvent? {
         guard let current = live, current.id == session else { return nil }
-        if !current.probeWaiters.isEmpty {
-            let waiters = current.probeWaiters
-            current.probeWaiters.removeAll()
-            for waiter in waiters.values { waiter.resume(returning: true) }
-        }
         // Until the loop speaks, the shell may still be reading its input.
         if current.pinging == nil { current.pinging = pings(session) }
         switch event {

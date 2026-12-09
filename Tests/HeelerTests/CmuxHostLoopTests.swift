@@ -198,6 +198,53 @@ import Testing
         #expect(CmuxHostLoop.program.contains(#"is_login = os.path.basename(command.strip()) == "login""#))
         #expect(CmuxHostLoop.program.contains("candidate = (is_login, pid != group, int(pid), command,"))
     }
+
+    @Test func promoteMobileSizePolicyReassertsOnCarriedPriorityAndMissingParticipant() {
+        let program = CmuxHostLoop.program
+        #expect(program.contains("if now - attachment.size_changed_at < 6.0:"))
+        #expect(program.contains("attachment.renew_at = min(attachment.renew_at, now + 0.15)"))
+        #expect(program.contains("was_policy_set = attachment.policy_set"))
+        #expect(program.contains("if not was_policy_set:"))
+    }
+
+    @Test func readerReassemblesScrollbackAppendDeltaAndWindowShrink() throws {
+        var reader = CmuxHostLoop.Reader(gridDecoder: { line, previous in
+            try? CmuxGrid.decodeWireEnvelope(from: line, previous: previous as? CmuxGrid)
+        })
+        let fullLine = Data(
+            ##"{"t":"grid","gen":1,"surface_id":"11111111-1111-4111-8111-111111111111","attachment":"att1","seq":1,"grid":{"format":"cmux.render-grid.v1","surface_id":"11111111-1111-4111-8111-111111111111","columns":80,"rows":2,"full":true,"active_screen":"primary","render_epoch":"e1","row_space_revision":1,"history_rows":4,"scrollback_rows":4,"styles":[{"id":1,"bold":true}],"row_spans":[{"row":0,"column":0,"text":"screen-0","style_id":1}],"scrollback_spans":[{"row":0,"column":0,"text":"sb-0","style_id":1},{"row":1,"column":0,"text":"sb-1","style_id":1},{"row":2,"column":0,"text":"sb-2","style_id":1},{"row":3,"column":0,"text":"sb-3","style_id":1}]}}"##
+                .utf8
+        ) + Data([10])
+        // Streaming primary screen appends 1 new row onto a 4-row rolling window (drops sb-0, appends sb-4).
+        let appendDeltaLine = Data(
+            #"{"t":"grid","gen":1,"surface_id":"11111111-1111-4111-8111-111111111111","attachment":"att1","seq":2,"grid":{"format":"cmux.render-grid.v1","surface_id":"11111111-1111-4111-8111-111111111111","columns":80,"rows":2,"full":true,"active_screen":"primary","render_epoch":"e1","row_space_revision":1,"history_rows":5,"scrollback_rows":4,"styles":[{"id":2,"italic":true}],"row_spans":[{"row":0,"column":0,"text":"screen-1","style_id":2}],"row_spans_delta":true,"dirty_rows":[0],"scrollback_spans":[{"row":3,"column":0,"text":"sb-4","style_id":2}],"scrollback_spans_delta":true,"scrollback_pushed":1,"theme_unchanged":true,"modes_unchanged":true}}"#
+                .utf8
+        ) + Data([10])
+        // Backfill-to-live shrink (4 -> 2 rows, 0 pushed): keeps last 2 rows without re-sending them.
+        let shrinkDeltaLine = Data(
+            #"{"t":"grid","gen":1,"surface_id":"11111111-1111-4111-8111-111111111111","attachment":"att1","seq":3,"grid":{"format":"cmux.render-grid.v1","surface_id":"11111111-1111-4111-8111-111111111111","columns":80,"rows":2,"full":true,"active_screen":"primary","render_epoch":"e1","row_space_revision":1,"history_rows":5,"scrollback_rows":2,"styles":[],"row_spans":[],"row_spans_delta":true,"dirty_rows":[],"scrollback_spans":[],"scrollback_spans_delta":true,"scrollback_pushed":0,"theme_unchanged":true,"modes_unchanged":true}}"#
+                .utf8
+        ) + Data([10])
+
+        _ = reader.read(fullLine)
+        let secondEvents = reader.read(appendDeltaLine)
+        guard case .grid(let secondFrame) = secondEvents.first else {
+            Issue.record("Expected append delta grid event")
+            return
+        }
+        let appended = try secondFrame.decodeGrid(CmuxGrid.self)
+        #expect(appended.scrollbackSpans.map { "\($0.row):\($0.text)" } == ["0:sb-1", "1:sb-2", "2:sb-3", "3:sb-4"])
+        #expect(appended.scrollbackSpans[0].style.flags.contains(.bold))
+        #expect(appended.scrollbackSpans[3].style.flags.contains(.italic))
+
+        let thirdEvents = reader.read(shrinkDeltaLine)
+        guard case .grid(let thirdFrame) = thirdEvents.first else {
+            Issue.record("Expected shrink delta grid event")
+            return
+        }
+        let shrunk = try thirdFrame.decodeGrid(CmuxGrid.self)
+        #expect(shrunk.scrollbackSpans.map { "\($0.row):\($0.text)" } == ["0:sb-3", "1:sb-4"])
+    }
 }
 
 /// The reader can decode all these frames before a consumer takes a single one.

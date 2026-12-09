@@ -96,7 +96,10 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
     }
 
     func emit(_ line: String) {
-        let data = Data((line + "\n").utf8)
+        emitRaw(Data((line + "\n").utf8))
+    }
+
+    func emitRaw(_ data: Data) {
         if reader == nil {
             pending.append(data)
         } else {
@@ -1322,5 +1325,18 @@ final class SteppedClock: Sendable {
         // Closed link: probe returns false immediately.
         await session.stop()
         #expect(await session.probe(timeout: .seconds(2)) == false)
+    }
+
+    @Test func probeResolvesImmediatelyWhenInboundBytesStreamMidFrame() async throws {
+        let started = try await start(pingInterval: .seconds(60))
+        try await connect(started)
+
+        let session = started.session
+        let probing = Task { await session.probe(timeout: .seconds(2)) }
+        try await eventually("probe writes a ping") { await started.channel.pings() >= 1 }
+        // Deliver a partial JSON chunk (no trailing newline yet), as happens mid-download of a large grid frame.
+        await started.channel.emitRaw(Data(#"{"t":"grid","partial":"#.utf8))
+        #expect(await probing.value == true)
+        await session.stop()
     }
 }

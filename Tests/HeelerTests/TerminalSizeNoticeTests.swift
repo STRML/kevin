@@ -768,4 +768,54 @@ struct TerminalSizeNoticeTests {
         try await waitUntil("the take in the foreground") { remote.fits == 1 }
         await store.stop()
     }
+
+    /// An in-flight automatic fit cut short by a connection drop does not disable
+    /// automatic sizing for the reconnecting session in the same showing.
+    @Test func anInFlightFitCutShortByReconnectStillFitsTheReconnectedSession() async throws {
+        let first = Remote(fitsAtOnce: false)
+        first.answerFit(.unknown)
+        let second = Remote()
+        second.openedTaking(.taken)
+        let secondOpen = Gate(open: false)
+        let heard = Mutex<[Bool]>([])
+        let attempt = Mutex(0)
+        let settle = Gate(open: true)
+        let store = AttachTerminalStore(
+            target: .terminal("session:studio/block:left"), isViewed: true,
+            settleSizeNotice: { await settle.wait() },
+            runTerminal: { _, handler in
+                let index = attempt.withLock { n -> Int in
+                    defer { n += 1 }
+                    return n
+                }
+                if index == 0 {
+                    await handler.transportDidBecomeReady(1)
+                    let fits = await handler.takesSizeOnOpen()
+                    heard.withLock { $0.append(fits) }
+                    try await handler.runEndingSession(first.session(sizes: true))
+                } else {
+                    await secondOpen.wait()
+                    await handler.transportDidBecomeReady(2)
+                    let fits = await handler.takesSizeOnOpen()
+                    heard.withLock { $0.append(fits) }
+                    try await handler.runEndingSession(second.session(sizes: true))
+                }
+            })
+
+        store.viewDidResize(cols: 110, rows: 56)
+        first.outputSink.yield(Data("prompt$ ".utf8))
+        try await waitUntil("live and fitting") { store.status == .live && first.fits == 1 }
+
+        // Drop the connection while the first session's fit is still in flight.
+        first.outputSink.finish(throwing: TransportError.timedOut)
+        try await waitUntil("reconnecting") { store.status == .reconnecting }
+        first.fitGate.open()
+        try await settleDown()
+
+        secondOpen.open()
+        second.outputSink.yield(Data("prompt$ ".utf8))
+        try await waitUntil("reconnected live") { store.status == .live }
+        #expect(heard.withLock { $0 } == [true, true])
+        await store.stop()
+    }
 }
