@@ -7,9 +7,25 @@ import pathlib
 import re
 import subprocess
 import sys
+import unicodedata
 
 CHANGELOG_URL = "https://github.com/STRML/kevin/blob/main/CHANGELOG.md"
 MAX_CHARS = 3900
+
+
+def sanitize_for_asc(text: str) -> str:
+    """Strip emoji, dingbats/symbols (e.g. U+2713), variation selectors, and
+    private-use characters rejected by App Store Connect's whatsNew validator."""
+    cleaned: list[str] = []
+    for ch in text:
+        cp = ord(ch)
+        cat = unicodedata.category(ch)
+        if cat in ("So", "Co", "Cs"):
+            continue
+        if 0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF or cp == 0x200D:
+            continue
+        cleaned.append(ch)
+    return re.sub(r" {2,}", " ", "".join(cleaned))
 
 
 def read_unreleased_bullets(changelog_path: pathlib.Path) -> list[str]:
@@ -85,7 +101,7 @@ def build_notes(repo_root: pathlib.Path) -> str:
             trimmed_lines.append(line)
             used += needed
         body = "\n".join(trimmed_lines).rstrip() + "\n..."
-    return body + footer
+    return sanitize_for_asc(body + footer)
 
 
 def main() -> int:
