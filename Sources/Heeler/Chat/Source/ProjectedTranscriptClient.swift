@@ -526,7 +526,7 @@ actor ProjectedTranscriptClient {
 
     // MARK: - Endpoints
 
-    func tail(path: String, limit: Int = 50) async throws -> ProjectedTailResponse {
+    func tail(path: String, limit: Int = 250) async throws -> ProjectedTailResponse {
         try await performJSON(
             path: "/v1/tail",
             queryItems: [
@@ -538,7 +538,7 @@ actor ProjectedTranscriptClient {
         )
     }
 
-    func page(path: String, before: Int, limit: Int = 50) async throws -> ProjectedPageResponse {
+    func page(path: String, before: Int, limit: Int = 300) async throws -> ProjectedPageResponse {
         try await performJSON(
             path: "/v1/page",
             queryItems: [
@@ -551,7 +551,7 @@ actor ProjectedTranscriptClient {
         )
     }
 
-    func since(path: String, after: Int, limit: Int = 200) async throws -> ProjectedSinceResponse {
+    func since(path: String, after: Int, limit: Int = 400) async throws -> ProjectedSinceResponse {
         try await performJSON(
             path: "/v1/since",
             queryItems: [
@@ -621,7 +621,7 @@ actor ProjectedTranscriptClient {
 
     // MARK: - Graceful Fallback Helpers
 
-    func tailIfAvailable(path: String, limit: Int = 50) async -> ProjectedTailResponse? {
+    func tailIfAvailable(path: String, limit: Int = 250) async -> ProjectedTailResponse? {
         guard await isAvailable() else { return nil }
         do {
             return try await tail(path: path, limit: limit)
@@ -631,7 +631,7 @@ actor ProjectedTranscriptClient {
         }
     }
 
-    func pageIfAvailable(path: String, before: Int, limit: Int = 50) async -> ProjectedPageResponse? {
+    func pageIfAvailable(path: String, before: Int, limit: Int = 300) async -> ProjectedPageResponse? {
         guard await isAvailable() else { return nil }
         do {
             return try await page(path: path, before: before, limit: limit)
@@ -641,7 +641,7 @@ actor ProjectedTranscriptClient {
         }
     }
 
-    func sinceIfAvailable(path: String, after: Int, limit: Int = 200) async -> ProjectedSinceResponse? {
+    func sinceIfAvailable(path: String, after: Int, limit: Int = 400) async -> ProjectedSinceResponse? {
         guard await isAvailable() else { return nil }
         do {
             return try await since(path: path, after: after, limit: limit)

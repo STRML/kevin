@@ -26,7 +26,7 @@ struct TranscriptFollower: Sendable {
         /// finds more unread opens at the tail instead.
         var pollBudget = 2 << 20
         /// The first backward page; it doubles while a line does not fit.
-        var olderPage = 512 << 10
+        var olderPage = 1 << 20
         /// The largest backward page held in memory. Beyond it the start of a
         /// longer line is searched for without keeping its bytes.
         var maximumOlderPage = 8 << 20

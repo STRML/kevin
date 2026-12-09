@@ -59,9 +59,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         client: ProjectedTranscriptClient,
         fallbackLimits: TranscriptFollower.Limits = TranscriptFollower.Limits(),
         fallbackIdentity: TranscriptFollower.Identity? = nil,
-        tailLimit: Int = 50,
-        pageLimit: Int = 50,
-        sinceLimit: Int = 200
+        tailLimit: Int = 250,
+        pageLimit: Int = 300,
+        sinceLimit: Int = 400
     ) {
         self.init(
             program: program,
@@ -93,9 +93,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         resolveClient: @escaping @Sendable () async -> ProjectedTranscriptClient?,
         fallbackLimits: TranscriptFollower.Limits = TranscriptFollower.Limits(),
         fallbackIdentity: TranscriptFollower.Identity? = nil,
-        tailLimit: Int = 50,
-        pageLimit: Int = 50,
-        sinceLimit: Int = 200
+        tailLimit: Int = 250,
+        pageLimit: Int = 300,
+        sinceLimit: Int = 400
     ) {
         self.program = program
         self.sessionID = sessionID

@@ -414,6 +414,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private var requestedOlderAtRowCount: Int?
     /// From a drag's start until the finger lifts.
     private var isPulling = false
+    /// Previous `contentOffset.y` observed during user drag/deceleration so
+    /// top-proximity prefetch only fires while scrolling upward.
+    private var lastScrollOffsetY: CGFloat?
     /// Whether the active drag was backed by a live UIKit gesture (as opposed
     /// to a synthetic delegate call in unit tests).
     private var userScrollObservedGesture = false
@@ -2514,6 +2517,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             olderPull.phase = .idle
         }
         latch.userScrollBegan()
+        lastScrollOffsetY = scrollView.contentOffset.y
         noteFollowing()
     }
 
@@ -2524,10 +2528,15 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         }
         let span = PerfTrace.begin("chat.scroll.did-scroll")
         defer { PerfTrace.end(span) }
+        let currentY = scrollView.contentOffset.y
+        let isMovingUp = lastScrollOffsetY.map { currentY < $0 - 0.5 } ?? false
+        if isPulling || scrollView.isDecelerating {
+            lastScrollOffsetY = currentY
+        }
         if disclosureAnchor == nil { latch.scrolled(isAtEnd: isAtEnd) }
         noteFollowing()
         releaseHoldIfBack()
-        notePull()
+        notePull(isMovingUp: isMovingUp)
         requestOlderIfShort()
         noteCollapseAvailability()
         notePreviousMessageAvailability()
@@ -2543,6 +2552,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             actions.loadOlder()
         }
         guard !decelerate else { return }
+        lastScrollOffsetY = nil
         latch.userScrollEnded(isAtEnd: disclosureAnchor == nil && isAtEnd)
         noteFollowing()
         releaseHoldIfBack()
@@ -2550,6 +2560,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         userScrollObservedGesture = false
+        lastScrollOffsetY = nil
         // A finger that catches the momentum or the bounce stops it here,
         // past the end as often as not; the list rests where it was caught,
         // and following there would pin it to the end under the finger.
@@ -2596,15 +2607,18 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         notePreviousMessageAvailability()
     }
 
-    /// Bouncing off the top edge (`contentOffset.y < minOffsetY`) during a drag
-    /// or momentum glide immediately loads earlier history without requiring an
-    /// explicit "Load Earlier Messages" button or an 80 pt pull-and-release.
-    private func notePull() {
-        let pulled = collectionView.minOffsetY - collectionView.contentOffset.y
+    /// Preemptively loads earlier history while scrolling upward within ~1.5
+    /// viewport heights of the top edge (or immediately on overscroll), so
+    /// scrolling back through long chats stays seamless without hitting a wall.
+    private func notePull(isMovingUp: Bool) {
         guard case .olderHistory(.available)? = rowsByID[.olderHistory]?.content else { return }
         guard olderPull.phase != .requested, actions.canLoadOlder() else { return }
         guard !latch.isFollowing, isPulling || collectionView.isDecelerating else { return }
-        guard pulled > 0.5 else { return }
+        let distanceFromTop = collectionView.contentOffset.y - collectionView.minOffsetY
+        let isOverscrolled = distanceFromTop < -0.5
+        let prefetchThreshold = max(600, layout.geometry.visibleHeight * 1.5)
+        let isNearTopWhileScrollingUp = isMovingUp && distanceFromTop <= prefetchThreshold
+        guard isOverscrolled || isNearTopWhileScrollingUp else { return }
         isPullArmed = false
         olderPull.phase = .requested
         olderRequestHasShown = false
