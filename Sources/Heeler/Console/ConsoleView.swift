@@ -74,6 +74,7 @@ struct ConsoleView: View {
     @State var connectionDetailRequest: ConsoleConnectionDetailRequest? = nil
     @State var isShowingHostIssues = false
     @State var isShowingActionQueueTriage = false
+    @State private var queueSceneID = UUID()
     @State var hostIssuesLastFailures: [Host.ID: TransportError] = [:]
     @State var manualReconnectInFlightHostIDs: Set<Host.ID> = []
     @State var filterPopoverTab: ConsoleTab? = nil
@@ -247,6 +248,12 @@ struct ConsoleView: View {
             }
             .onChange(of: currentTab, initial: true) { _, tab in
                 HangContext.set(.tab, tab.title)
+            }
+            .onChange(of: currentTab == .queue || isShowingActionQueueTriage, initial: true) { _, viewing in
+                bannerStore.setViewingQueue(viewing, sceneID: queueSceneID)
+            }
+            .onDisappear {
+                bannerStore.setViewingQueue(false, sceneID: queueSceneID)
             }
             .onChange(of: notificationRouter.path) { old, path in
                 if agentShellRoute?.agentID != path.last { agentShellRoute = nil }

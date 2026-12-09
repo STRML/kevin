@@ -254,6 +254,48 @@ struct BackgroundConnectionKeepAliveTests {
         #expect(store.banner == nil, "Resumed banner should dismiss after the requested delay")
     }
 
+    @Test func bannerStoreSuppressesAndDismissesWhileViewingQueue() async throws {
+        let hostID = UUID()
+        var soundCount = 0
+        let store = AgentNotificationBannerStore(
+            holdDuration: .milliseconds(10),
+            dismissDelay: .seconds(5),
+            presentedAgent: { nil },
+            triggers: { _ in NotificationTriggerPreferences() },
+            playSound: { soundCount += 1 })
+
+        let working = ConsoleAgent(
+            hostID: hostID, hostName: "mac",
+            agent: Agent(.fixture(paneID: "w1:p1", status: .working, kind: "agy")),
+            workspaceLabel: "Rush", repositoryCheckout: nil)
+        let blocked = ConsoleAgent(
+            hostID: hostID, hostName: "mac",
+            agent: Agent(.fixture(paneID: "w1:p1", status: .blocked, kind: "agy")),
+            workspaceLabel: "Rush", repositoryCheckout: nil)
+
+        // While viewing the Queue page, incoming blocked alerts must neither show nor play sound.
+        store.setViewingQueue(true)
+        store.agentsDidChange([working])
+        store.agentsDidChange([blocked])
+        try await Task.sleep(for: .milliseconds(45))
+        #expect(store.banner == nil)
+        #expect(soundCount == 0)
+
+        // Leaving Queue allows future alerts; entering Queue dismisses an active banner immediately.
+        store.setViewingQueue(false)
+        store.agentsDidChange([working])
+        store.agentsDidChange([blocked])
+        let deadline = ContinuousClock.now + .seconds(1)
+        while store.banner == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.banner != nil)
+        #expect(soundCount == 1)
+
+        store.setViewingQueue(true)
+        #expect(store.banner == nil)
+    }
+
     // MARK: - Collapsible background command notices
 
     @Test func taskNotificationNoticeIsCollapsibleAndNormalizesPreview() {

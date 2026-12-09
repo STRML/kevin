@@ -2134,4 +2134,40 @@ struct AgentCardViewCompactLayoutTests {
         }
         #expect(project.status == .connected)
     }
+
+    @Test(.timeLimit(.minutes(1))) func sessionEventRevisionIsScopedPerPaneAndIgnoresWorkspaceActivityTicks() async throws {
+        let transport = RecordingCmuxTransport()
+        let host = Host(name: "MacBook", address: "MacBook", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { transport }, onChange: {})
+        defer { project.end() }
+
+        let wsID = "11111111-1111-1111-1111-111111111111"
+        let paneA = "22222222-2222-2222-2222-222222222222"
+        let paneB = "33333333-3333-3333-3333-333333333333"
+        project.start(isActive: true)
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(#"{"t":"connected","gen":1,"socket":"test.sock"}"#.utf8))))
+
+        let initial = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(wsID)","title":"dev","last_activity_at":1000.0,"terminals":[{"id":"\#(paneA)","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"working","foreground_pid":101,"foreground_executable":"claude","tty":"/dev/ttys001","cwd":"/work"},{"id":"\#(paneB)","title":"omp","is_ready":true,"agent_source":"omp","agent_state":"working","foreground_pid":202,"foreground_executable":"omp","tty":"/dev/ttys002","cwd":"/work"}]}]}"#
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(initial.utf8))))
+        while project.status != .connected { try await Task.sleep(for: .milliseconds(5)) }
+
+        let initialSidebar = project.sidebarRevision
+        let initialRevA = project.sessionEventRevision(of: paneA)
+        let initialRevB = project.sessionEventRevision(of: paneB)
+
+        // 1. Workspace last_activity_at + output_at_ms tick stays on the fast path (sidebarRevision & sessionEventRevision unchanged).
+        let activityTick = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(wsID)","title":"dev","last_activity_at":1001.0,"terminals":[{"id":"\#(paneA)","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"working","foreground_pid":101,"foreground_executable":"claude","tty":"/dev/ttys001","cwd":"/work","output_at_ms":1001000},{"id":"\#(paneB)","title":"omp","is_ready":true,"agent_source":"omp","agent_state":"working","foreground_pid":202,"foreground_executable":"omp","tty":"/dev/ttys002","cwd":"/work","output_at_ms":1001000}]}]}"#
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(activityTick.utf8))))
+        while project.summaryCells[paneA]?.outputAt != 1_001_000 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(project.sidebarRevision == initialSidebar)
+        #expect(project.sessionEventRevision(of: paneA) == initialRevA)
+        #expect(project.sessionEventRevision(of: paneB) == initialRevB)
+
+        // 2. Pane B changes foreground_pid (new agent session): sidebarRevision & paneB advance, paneA does NOT wake.
+        let paneBRestart = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(wsID)","title":"dev","last_activity_at":1002.0,"terminals":[{"id":"\#(paneA)","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"working","foreground_pid":101,"foreground_executable":"claude","tty":"/dev/ttys001","cwd":"/work"},{"id":"\#(paneB)","title":"omp","is_ready":true,"agent_source":"omp","agent_state":"idle","foreground_pid":303,"foreground_executable":"omp","tty":"/dev/ttys002","cwd":"/work"}]}]}"#
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(paneBRestart.utf8))))
+        while project.sidebarRevision == initialSidebar { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(project.sessionEventRevision(of: paneA) == initialRevA)
+        #expect(project.sessionEventRevision(of: paneB) > initialRevB)
+    }
 }

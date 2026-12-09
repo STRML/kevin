@@ -1050,10 +1050,21 @@ final class AttachTerminalStore {
     /// to the remote attach ending or refusing: the Host's next Transport
     /// can carry a reattach.
     private static func isConnectionLoss(_ error: any Error) -> Bool {
-        switch error as? TransportError {
-        case .sshUnreachable, .timedOut, .cancelled, .herdrCoreInventoryStale: true
-        default: false
+        if let transportError = error as? TransportError {
+            switch transportError {
+            case .sshUnreachable, .timedOut, .cancelled, .herdrCoreInventoryStale: return true
+            default: return false
+            }
         }
+        if let cmuxError = error as? CmuxFailure {
+            switch cmuxError {
+            case .notConnected, .deliveryUnknown, .unavailable: return true
+            case .command(let cmd):
+                return cmd.code == .disconnected || cmd.code == .stale || cmd.code == .superseded || cmd.code == .expired
+            case .malformedResponse: return false
+            }
+        }
+        return false
     }
 
     private func consume(
@@ -1198,6 +1209,15 @@ final class AttachTerminalStore {
             // Includes `attachExited`, which quotes herdr's own last line
             // (#431), and `herdrBinaryNotFound`.
             error.presentation.message
+        case let error as CmuxFailure:
+            switch error {
+            case .notConnected, .unavailable:
+                String(localized: "The Host is not connected.")
+            case .deliveryUnknown:
+                String(localized: "The Host did not answer in time.")
+            case .malformedResponse, .command:
+                error.localizedDescription
+            }
         default:
             // A non-Transport error has no user-facing words of its own;
             // interpolating it would show a debug description.

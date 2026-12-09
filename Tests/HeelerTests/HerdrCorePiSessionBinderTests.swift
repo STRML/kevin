@@ -844,4 +844,30 @@ struct HerdrCorePiSessionBinderTests {
         #expect(await rig.files.statuses.isEmpty)
         #expect(await rig.files.listings.isEmpty)
     }
+
+    @Test func matchesPiFamilyProcessNameAcceptsOhMyPiAliases() {
+        #expect(HerdrCoreSessionBinder.matchesPiFamilyProcessName("omp", program: .omp))
+        #expect(HerdrCoreSessionBinder.matchesPiFamilyProcessName("oh-my-pi", program: .omp))
+        #expect(HerdrCoreSessionBinder.matchesPiFamilyProcessName("oh_my_pi", program: .omp))
+        #expect(!HerdrCoreSessionBinder.matchesPiFamilyProcessName("oh-my-pi", program: .pi))
+        #expect(HerdrCoreSessionBinder.matchesPiFamilyProcessName("pi", program: .pi))
+    }
+
+    @Test @MainActor func agentListMessageCellCoarsensDisplayOutputAtWhileKeepingExactOutputAt() {
+        let cell = AgentListMessageCell(nil, outputAt: 1_000_000)
+        #expect(cell.outputAt == 1_000_000)
+        #expect(cell.displayOutputAt == 1_000_000)
+
+        cell.setOutputAt(1_005_000)
+        #expect(cell.outputAt == 1_005_000)
+        #expect(cell.displayOutputAt == 1_000_000)
+
+        cell.setOutputAt(1_016_000)
+        #expect(cell.outputAt == 1_016_000)
+        #expect(cell.displayOutputAt == 1_016_000)
+
+        cell.setOutputAt(nil)
+        #expect(cell.outputAt == nil)
+        #expect(cell.displayOutputAt == nil)
+    }
 }

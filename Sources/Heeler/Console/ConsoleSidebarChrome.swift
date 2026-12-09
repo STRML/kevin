@@ -535,6 +535,7 @@ struct ConsoleAgentListScrollFreeze: ViewModifier {
     let presentation: ConsoleListPresentationStore
     let rowChanges: AgentRowChanges
     let mode: ConsoleListPresentationMode
+    var onScrollActiveChange: @MainActor (Bool) -> Void = { _ in }
 
     private nonisolated static func scrollPosition(for geometry: ScrollGeometry) -> ConsoleListScrollPosition {
         let offsetFromTop = geometry.contentOffset.y + geometry.contentInsets.top
@@ -552,6 +553,7 @@ struct ConsoleAgentListScrollFreeze: ViewModifier {
             .onScrollPhaseChange { _, newPhase, context in
                 let active = newPhase == .tracking || newPhase.isScrolling
                 rowChanges.setScrollActive(active)
+                onScrollActiveChange(active)
                 let position = Self.scrollPosition(for: context.geometry)
                 if active {
                     presentation.setScrollActive(true, userInitiated: newPhase == .interacting)
@@ -568,10 +570,12 @@ struct ConsoleAgentListScrollFreeze: ViewModifier {
             }
             .onDisappear {
                 rowChanges.setScrollActive(false)
+                onScrollActiveChange(false)
                 presentation.resetScrollTracking()
             }
             .onChange(of: mode) { _, _ in
                 rowChanges.setScrollActive(false)
+                onScrollActiveChange(false)
                 presentation.resetScrollTracking()
             }
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The "solving" thought-orb: a dotted sphere whose bands twist in eased
 /// quarter turns — rapid moves scramble, then replay in reverse so every
@@ -132,6 +133,24 @@ struct SolvingOrbRenderer: Sendable {
         return h - h.rounded(.down)
     }
 
+    /// Zero-allocation version of `solveCycle(at:)` for per-frame rendering:
+    /// `dots(at:)` only needs the currently turning move index and its eased amount.
+    static func solveStep(at time: Double) -> (active: Int, amount: Double) {
+        let count = moveCount
+        let cycle = 2 * Double(count) * slotDuration + restDuration
+        let raw = time.truncatingRemainder(dividingBy: cycle)
+        let tc = raw < 0 ? raw + cycle : raw
+        guard tc < 2 * Double(count) * slotDuration else { return (-1, 0) }
+        let slot = Int(tc / slotDuration)
+        let p = (tc - Double(slot) * slotDuration) / slotDuration
+        let clamped = min(1, p / 0.7)
+        let eased = 1 - pow(1 - clamped, 3)
+        if slot < count {
+            return (slot, eased)
+        }
+        return (2 * count - 1 - slot, 1 - eased)
+    }
+
     /// The solver heartbeat: eased moves scramble for `count` slots, then
     /// replay in reverse (palindrome), rest, repeat. Returns how far each
     /// move has turned (0...1) and which one is mid-turn.
@@ -192,12 +211,12 @@ struct SolvingOrbRenderer: Sendable {
         // Dot radii were tuned for a 300pt frame; sub-linear scaling keeps
         // small orbs legible.
         let radiusScale = pow(size / 300, 0.6)
-        let (amounts, active) = Self.solveCycle(at: t)
+        let (active, activeAmount) = Self.solveStep(at: t)
         // Moves before the active one have fully turned; later ones have not
         // started. At rest (`active == -1`) the sphere is solved.
         let settled = lattice.states[max(0, active)]
-        let turning = active >= 0 && amounts[active] > 0
-            ? (move: Self.moves[active], amount: amounts[active]) : nil
+        let turning = active >= 0 && activeAmount > 0
+            ? (move: Self.moves[active], amount: activeAmount) : nil
 
         var dots: [Dot] = []
         dots.reserveCapacity(settled.count)
@@ -225,59 +244,268 @@ struct SolvingOrbRenderer: Sendable {
         dots.sort { $0.z < $1.z }
         return dots
     }
+
+    /// Rasterizes one frame into a transparent bitmap for direct `CALayer.contents`
+    /// presentation so every mounted orb of the same `(size, dark, scale)` shares a
+    /// single CoreGraphics pass and single GPU texture per tick.
+    func renderCGImage(at t: Double, dark: Bool, scale: CGFloat) -> CGImage? {
+        let safeScale = max(1, scale)
+        let pixelSide = max(1, Int((CGFloat(size) * safeScale).rounded(.up)))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil,
+            width: pixelSide,
+            height: pixelSide,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.setAllowsAntialiasing(true)
+        context.setShouldAntialias(true)
+        context.translateBy(x: 0, y: CGFloat(pixelSide))
+        context.scaleBy(x: safeScale, y: -safeScale)
+        for dot in dots(at: t) {
+            let ink = min(1, max(0, dot.white))
+            let gray = CGFloat(dark ? 1 - ink : ink)
+            let radius = max(0.3, dot.radius)
+            context.setFillColor(red: gray, green: gray, blue: gray, alpha: 1)
+            context.fillEllipse(in: CGRect(
+                x: dot.x - radius, y: dot.y - radius,
+                width: radius * 2, height: radius * 2))
+        }
+        return context.makeImage()
+    }
 }
 
-/// The animated orb view. All mounted orbs share the wall clock, so they
-/// stay in phase; reduced-motion users get a static representative frame.
+/// The animated orb view. All mounted orbs share one CoreGraphics frame per
+/// tick via `SolvingOrbClock` and `CALayer.contents`, so 10+ working rows stay
+/// in phase with zero SwiftUI `TimelineView` / `Canvas` invalidations during
+/// list scrolling; reduced-motion users get a cached static frame.
 struct SolvingOrbView: View {
     var size: CGFloat = 16
 
     /// The orb is a 10–12 pt glyph: 12 Hz reads smoothly at badge scale while
-    /// keeping main-thread Canvas work low when several agents are working.
+    /// keeping shared CoreGraphics rasterization under 0.05 ms per tick.
     static let frameInterval: TimeInterval = 1.0 / 12
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isSidebarListShown) private var isSidebarListShown
-    @State private var isOnScreen = false
 
     var body: some View {
-        let renderer = SolvingOrbRenderer(size: Double(size))
-        Group {
-            if reduceMotion {
-                frame(renderer, at: 0.6)
-            } else {
-                // Holds its last frame while off screen or not in the
-                // foreground, so a hidden orb costs nothing.
-                TimelineView(.animation(
-                    minimumInterval: Self.frameInterval,
-                    paused: !isOnScreen || scenePhase != .active || !isSidebarListShown
-                )) { timeline in
-                    frame(
-                        renderer,
-                        at: timeline.date.timeIntervalSinceReferenceDate * renderer.preset.speed)
-                }
-            }
-        }
+        SolvingOrbLayerView(
+            size: size,
+            dark: colorScheme == .dark,
+            isAnimating: !reduceMotion && scenePhase == .active && isSidebarListShown,
+            reduceMotion: reduceMotion
+        )
         .frame(width: size, height: size)
-        .onAppear { isOnScreen = true }
-        .onDisappear { isOnScreen = false }
+    }
+}
+
+private struct SolvingOrbLayerView: UIViewRepresentable {
+    let size: CGFloat
+    let dark: Bool
+    let isAnimating: Bool
+    let reduceMotion: Bool
+
+    func makeUIView(context: Context) -> OrbView {
+        OrbView(size: size, dark: dark, isAnimating: isAnimating, reduceMotion: reduceMotion)
     }
 
-    private func frame(_ renderer: SolvingOrbRenderer, at t: Double) -> some View {
-        let dark = colorScheme == .dark
-        return Canvas { context, _ in
-            for dot in renderer.dots(at: t) {
-                let ink = min(1, max(0, dot.white))
-                let radius = max(0.3, dot.radius)
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: dot.x - radius, y: dot.y - radius,
-                        width: radius * 2, height: radius * 2)),
-                    with: .color(Color(white: dark ? 1 - ink : ink)))
+    func updateUIView(_ view: OrbView, context: Context) {
+        view.configure(size: size, dark: dark, isAnimating: isAnimating, reduceMotion: reduceMotion)
+    }
+
+    final class OrbView: UIView {
+        var orbSize: CGFloat
+        var isDark: Bool
+        var isAnimating: Bool
+        var reduceMotion: Bool
+
+        init(size: CGFloat, dark: Bool, isAnimating: Bool, reduceMotion: Bool) {
+            self.orbSize = size
+            self.isDark = dark
+            self.isAnimating = isAnimating
+            self.reduceMotion = reduceMotion
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            layer.contentsGravity = .resizeAspect
+            registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in
+                self.refreshFrame()
             }
         }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        var frameKey: SolvingOrbClock.FrameKey {
+            let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
+            return SolvingOrbClock.FrameKey(
+                sizeTenths: Int((orbSize * 10).rounded()),
+                dark: isDark,
+                scaleTenths: Int((scale * 10).rounded()))
+        }
+
+        func configure(size: CGFloat, dark: Bool, isAnimating: Bool, reduceMotion: Bool) {
+            let appearanceChanged = orbSize != size || isDark != dark || self.reduceMotion != reduceMotion
+            let animationChanged = self.isAnimating != isAnimating || self.reduceMotion != reduceMotion
+            orbSize = size
+            isDark = dark
+            self.isAnimating = isAnimating
+            self.reduceMotion = reduceMotion
+            if animationChanged {
+                syncClock()
+            }
+            if appearanceChanged {
+                refreshFrame()
+            }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            syncClock()
+            if window != nil {
+                refreshFrame()
+            }
+        }
+
+        func apply(image: CGImage, scale: CGFloat) {
+            layer.contentsScale = scale
+            layer.contents = image
+        }
+
+        private func syncClock() {
+            if window != nil && isAnimating && !reduceMotion {
+                SolvingOrbClock.shared.register(self)
+            } else {
+                SolvingOrbClock.shared.unregister(self)
+            }
+        }
+
+        private func refreshFrame() {
+            let key = frameKey
+            let image: CGImage?
+            if reduceMotion {
+                image = SolvingOrbClock.shared.staticFrame(for: key)
+            } else {
+                image = SolvingOrbClock.shared.currentFrame(for: key)
+            }
+            guard let image else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            apply(image: image, scale: key.scale)
+            CATransaction.commit()
+        }
+    }
+}
+
+@MainActor
+private final class SolvingOrbClock: NSObject {
+    struct FrameKey: Hashable {
+        let sizeTenths: Int
+        let dark: Bool
+        let scaleTenths: Int
+
+        var size: Double { Double(sizeTenths) / 10.0 }
+        var scale: CGFloat { CGFloat(scaleTenths) / 10.0 }
+    }
+
+    private struct WeakView {
+        weak var value: SolvingOrbLayerView.OrbView?
+    }
+
+    static let shared = SolvingOrbClock()
+
+    private var views: [ObjectIdentifier: WeakView] = [:]
+    private var displayLink: CADisplayLink?
+    private var lastTickMediaTime: CFTimeInterval = 0
+    private var latestFrames: [FrameKey: CGImage] = [:]
+    private var staticFrames: [FrameKey: CGImage] = [:]
+
+    func register(_ view: SolvingOrbLayerView.OrbView) {
+        views[ObjectIdentifier(view)] = WeakView(value: view)
+        startIfNeeded()
+    }
+
+    func unregister(_ view: SolvingOrbLayerView.OrbView) {
+        views.removeValue(forKey: ObjectIdentifier(view))
+        stopIfIdle()
+    }
+
+    func staticFrame(for key: FrameKey) -> CGImage? {
+        if let cached = staticFrames[key] { return cached }
+        let renderer = SolvingOrbRenderer(size: key.size)
+        guard let image = renderer.renderCGImage(at: 0.6, dark: key.dark, scale: key.scale) else { return nil }
+        staticFrames[key] = image
+        return image
+    }
+
+    func currentFrame(for key: FrameKey) -> CGImage? {
+        if let cached = latestFrames[key] { return cached }
+        let renderer = SolvingOrbRenderer(size: key.size)
+        let t = Date().timeIntervalSinceReferenceDate * renderer.preset.speed
+        guard let image = renderer.renderCGImage(at: t, dark: key.dark, scale: key.scale) else { return nil }
+        latestFrames[key] = image
+        return image
+    }
+
+    private func startIfNeeded() {
+        guard displayLink == nil, !views.isEmpty else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 12, preferred: 12)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopIfIdle() {
+        views = views.filter { $0.value.value != nil }
+        guard views.isEmpty else { return }
+        displayLink?.invalidate()
+        displayLink = nil
+        latestFrames.removeAll()
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let nowMedia = link.timestamp
+        guard lastTickMediaTime == 0 || (nowMedia - lastTickMediaTime) >= SolvingOrbView.frameInterval * 0.85 else {
+            return
+        }
+        lastTickMediaTime = nowMedia
+
+        var liveByKey: [FrameKey: [SolvingOrbLayerView.OrbView]] = [:]
+        var staleIDs: [ObjectIdentifier] = []
+        for (id, weakView) in views {
+            guard let view = weakView.value, view.window != nil, view.isAnimating, !view.reduceMotion else {
+                staleIDs.append(id)
+                continue
+            }
+            liveByKey[view.frameKey, default: []].append(view)
+        }
+        for id in staleIDs { views.removeValue(forKey: id) }
+        guard !liveByKey.isEmpty else {
+            stopIfIdle()
+            return
+        }
+
+        let referenceTime = Date().timeIntervalSinceReferenceDate
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (key, group) in liveByKey {
+            let renderer = SolvingOrbRenderer(size: key.size)
+            let t = referenceTime * renderer.preset.speed
+            guard let image = renderer.renderCGImage(at: t, dark: key.dark, scale: key.scale) else { continue }
+            latestFrames[key] = image
+            for view in group {
+                view.apply(image: image, scale: key.scale)
+            }
+        }
+        CATransaction.commit()
     }
 }
 

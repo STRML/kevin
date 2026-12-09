@@ -106,8 +106,13 @@ final class DiagnosticsStore {
 
     /// Picks up what is on disk, such as a marker the watchdog wrote while the main thread was stuck.
     func reload() {
+        applyLoaded(folder.load())
+    }
+
+    /// Applies reports loaded on a background queue without doing synchronous disk I/O on `@MainActor`.
+    func applyLoaded(_ loaded: [DiagnosticReport]) {
         let known = Set(reports.map(\.id))
-        reports = folder.load()
+        reports = loaded
         prune()
         if reports.contains(where: { !known.contains($0.id) }) { didGainReports?() }
     }

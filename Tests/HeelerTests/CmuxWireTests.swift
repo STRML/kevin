@@ -356,4 +356,16 @@ enum CmuxWireVectors {
             #expect(CmuxEvent(line: Data(line.utf8)) == nil, "\(line)")
         }
     }
+
+    @Test func hasSameRowsIgnoresWorkspaceLastActivityAndPreviewUpdates() throws {
+        let firstLine = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"11111111-1111-1111-1111-111111111111","title":"dev","has_unread":false,"unread_count":0,"preview":"old","preview_at":100.0,"last_activity_at":1000.0,"terminals":[{"id":"22222222-2222-2222-2222-222222222222","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"working","output_at_ms":1000000}]}]}"#
+        let secondLine = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"11111111-1111-1111-1111-111111111111","title":"dev","has_unread":true,"unread_count":3,"preview":"new","preview_at":200.0,"last_activity_at":1001.5,"terminals":[{"id":"22222222-2222-2222-2222-222222222222","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"working","output_at_ms":1001500}]}]}"#
+        guard case .inventory(_, let first) = CmuxEvent(line: Data(firstLine.utf8)),
+              case .inventory(_, let second) = CmuxEvent(line: Data(secondLine.utf8))
+        else {
+            Issue.record("expected inventory events")
+            return
+        }
+        #expect(second.hasSameRows(as: first))
+    }
 }

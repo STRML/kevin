@@ -167,6 +167,8 @@ final class ConsoleStore {
         ConsoleAgent.ID: AgentStatusUpdate
     ] = [:]
     @ObservationIgnored private var gitExecGates: [Host.ID: GitExecGate] = [:]
+    @ObservationIgnored private var isAgentsListScrollActive = false
+    @ObservationIgnored private var deferredActivityRebuildWhileScrolling = false
     /// The Agents list's Changes totals, one store per Agent, shared by
     /// every window's rows and by nothing else.
     @ObservationIgnored private(set) lazy var rowChanges = AgentRowChanges(
@@ -682,7 +684,7 @@ final class ConsoleStore {
     private func syncActionQueue(displayedLive: [ConsoleAgent]) {
         var activityDates: [ConsoleAgent.ID: Date] = [:]
         var summaries: [ConsoleAgent.ID: String] = [:]
-        for row in displayedLive {
+        for row in displayedLive where row.agent.status != .working {
             if let member = listMessageMember(for: row) {
                 if let at = member.activityAt {
                     activityDates[row.id] = Date(timeIntervalSince1970: Double(at) / 1000)
@@ -3725,6 +3727,10 @@ final class ConsoleStore {
                             try await connectCmux(host, viewports)
                         }, onActivityChange: { [weak self] in
                             guard let self, self.switcherOrder == .recentActivity else { return }
+                            if self.isAgentsListScrollActive {
+                                self.deferredActivityRebuildWhileScrolling = true
+                                return
+                            }
                             self.rebuildChatDisplayAgents()
                         }, onChange: onChange)
                 case .rex:
@@ -4913,6 +4919,15 @@ final class ConsoleStore {
         lastSwitcherSignature = signature
         cachedSwitcherAgents = ordered
         return ordered
+    }
+
+    func setAgentsListScrollActive(_ active: Bool) {
+        guard isAgentsListScrollActive != active else { return }
+        isAgentsListScrollActive = active
+        if !active, deferredActivityRebuildWhileScrolling {
+            deferredActivityRebuildWhileScrolling = false
+            rebuildChatDisplayAgents()
+        }
     }
 
     func setSwitcherOrder(_ order: AgentSwitcherOrder) {
@@ -6474,7 +6489,13 @@ extension ConsoleStore: GitHubHostAccess {
         case .said, .ask, .error: hasAssistantSummary = true
         case .prompt, .none: hasAssistantSummary = false
         }
-        let activityAt = member.activityAt.map(Int64.init)
+        // Ignore sub-second terminal `outputAt` ticks while an agent is actively working so
+        // `UnreadAgentsStore.revision` does not churn every second across all views.
+        let activityAt: Int64? = if row.agent.status == .working {
+            summary.map { Int64($0.at) }
+        } else {
+            member.activityAt.map(Int64.init)
+        }
         return UnreadAgentsStore.AgentObservation(
             status: row.agent.status,
             activityAt: activityAt,

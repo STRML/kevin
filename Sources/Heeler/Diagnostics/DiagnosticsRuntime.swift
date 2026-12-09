@@ -74,7 +74,10 @@ enum DiagnosticsRuntime {
     /// launch finds it, so neither takes a version that is about to change.
     private static func startWatchdogs(store: DiagnosticsStore) {
         let folder = store.folder
-        let reload: @Sendable () -> Void = { Task { @MainActor in store.reload() } }
+        let reload: @Sendable () -> Void = {
+            let loaded = folder.load()
+            Task { @MainActor in store.applyLoaded(loaded) }
+        }
         let sampler = StallStackSampler()
         let watchdog = HangWatchdog(
             context: { HangContext.get() },

@@ -594,10 +594,16 @@ def summarized(inventory):
         if "summary" in terminal}
 
 
+WORKSPACE_SUMMARY_KEYS = ("last_activity_at", "preview", "preview_at", "has_unread", "unread_count")
+
+
 def without_summaries(inventory):
     return dict(inventory, workspaces=[
-        dict(workspace, terminals=[{k: v for k, v in terminal.items() if k not in ("summary", "output_at_ms")}
-                                   for terminal in workspace["terminals"]])
+        dict(
+            {k: v for k, v in workspace.items() if k not in WORKSPACE_SUMMARY_KEYS},
+            terminals=[{k: v for k, v in terminal.items() if k not in ("summary", "output_at_ms")}
+                       for terminal in workspace["terminals"]],
+        )
         for workspace in inventory["workspaces"]])
 
 

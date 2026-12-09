@@ -1582,4 +1582,48 @@ extension CmuxPaneAttachTests {
         #expect(host.writes.filter { $0 == .viewport(110, 56) }.count == countBeforeConverge)
         await session.end()
     }
+
+    @Test(.timeLimit(.minutes(1))) func backgroundViewportConvergenceErrorDoesNotKillLiveSession() async throws {
+        let host = Recorder()
+        var retryCalls = 0
+        host.answer = { input in
+            if input == .viewport(80, 42) {
+                retryCalls += 1
+                throw TransportError.timedOut
+            }
+        }
+        let attach = host.view(settle: .milliseconds(10))
+        let session = attach.open(columns: 80, rows: 42, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+
+        // Mismatched grid triggers a background convergence retry which throws TransportError.timedOut.
+        // That background retry must NOT terminate the live session.
+        attach.receive(CmuxGrid(surfaceID: host.pane, columns: 80, rows: 20), sequence: 1)
+        try await settles { retryCalls >= 1 }
+        try await Task.sleep(for: .milliseconds(60))
+
+        // Session is still alive and accepts typed input cleanly.
+        try await session.sendAcknowledged(Data("a".utf8))
+        try await settles { host.writes.contains(.text("a")) }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func invalidateScreenInputDropsPendingWheelScroll() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open()
+        // Queue 2 scroll notches (below the 3-notch send threshold) so wheel state is pending.
+        try await session.sendAcknowledged(reports(64, 2))
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
+
+        // Composer input invalidates screen input, which must cancel/clear pending wheel state.
+        try #require(wheel.attach).invalidateScreenInput()
+
+        // One more notch alone must NOT flush the cleared earlier 2 notches.
+        try await session.sendAcknowledged(reports(64, 1))
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
+        await session.end()
+    }
 }

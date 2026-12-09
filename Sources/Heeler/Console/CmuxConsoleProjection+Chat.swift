@@ -2,7 +2,9 @@ import Foundation
 
 extension CmuxConsoleProjection {
     var chatCacheScope: String? { status == .connected ? "cmux/\(host.id.uuidString)" : nil }
-    func sessionEventRevision(of paneID: String) -> UInt64 { sidebarRevision }
+    func sessionEventRevision(of paneID: String) -> UInt64 {
+        paneSessionRevisions[paneID] ?? paneSessionEpoch
+    }
 
     private func chatRecord(_ id: String, program: ChatProgram) throws -> HerdrCoreTerminalRecord {
         guard let agent = agentsByPane[id]?.agent, agent.kind == program.rawValue,

@@ -103,9 +103,7 @@ struct AgentCardView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         titleLine(presentation, trailing: lines.title)
                         detailLineViews(lines.details)
-                        if messageMember?.message != nil {
-                            lastMessage
-                        }
+                        lastMessage
                     }
                 }
             }
@@ -742,7 +740,7 @@ private struct AgentListMemberTime: View {
     let member: AgentListMessageMember
 
     var body: some View {
-        if let at = member.activityAt { AgentListMessageTime(date: Date(timeIntervalSince1970: Double(at) / 1000)) }
+        if let at = member.displayActivityAt { AgentListMessageTime(date: Date(timeIntervalSince1970: Double(at) / 1000)) }
     }
 }
 

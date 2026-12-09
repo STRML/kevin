@@ -1,5 +1,5 @@
 {
-  "version": "0.5.29",
+  "version": "0.5.30",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -95,7 +95,7 @@
     },
     {
       "path": "extensions/kevin-session.js",
-      "sha256": "beb4c36859cb49acd21dab929453031864f738812b24bca88ba848e51d457f67"
+      "sha256": "acf72ea5de95c6a5fab699cb9ae49ab48f5d8a5e334fa07799202f02fe58be9c"
     },
     {
       "path": "extensions/opencode/index.js",
@@ -435,7 +435,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "370d193acb80790fae4c2a61810b339c88f2cb3c215137c00dc721921f9842ee"
+      "sha256": "36d4c495726f4a2d7272e3e935029d5e8a8191905ac79e086aec06d4ff048eaa"
     }
   ]
 }

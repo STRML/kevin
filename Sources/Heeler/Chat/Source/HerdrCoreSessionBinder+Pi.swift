@@ -89,22 +89,29 @@ extension HerdrCoreSessionBinder {
         let baseDirectory = isOnWindows ? RemoteFilePath.windowsForSFTP(agentDirectory) : agentDirectory
         let path = RemoteFilePath.join(
             baseDirectory, HostHelperScript.extensionFolderName, HostHelperScript.extensionFileName)
-        guard case .rex = processScope else {
+        let requiredMark: String
+        switch processScope {
+        case .rex: requiredMark = HostHelperScript.rexExtensionMark
+        case .cmux: requiredMark = "CMUX_SURFACE_ID"
+        default:
             return (try? await files.read(RemoteFileRange(path: path, offset: 0, maxBytes: 1)))?.length != nil
         }
         guard let slice = try? await files.read(RemoteFileRange(path: path, offset: 0, maxBytes: Self.extensionLimit)),
             slice.length != nil
         else { return false }
-        return slice.data.range(of: Data(HostHelperScript.rexExtensionMark.utf8)) != nil
+        return slice.data.range(of: Data(requiredMark.utf8)) != nil
     }
 
-    /// What Heeler's extension wrote for this process in a Rex terminal:
+    /// What Heeler's extension wrote for this process in a Rex or cmux terminal:
     /// `<agent directory>/kevin-session/<pid>.json`, holding what a label holds on
     /// herdr-core. It names a session only for the process it was written by, by
     /// pid and start, so a file a reused pid left names nothing. The extension
     /// renames it into place, so a read never sees half of one.
     private func rexSession(agentDirectory: String, pid: String, start: String) async throws -> String? {
-        guard case .rex = processScope else { return nil }
+        switch processScope {
+        case .rex, .cmux: break
+        default: return nil
+        }
         let baseDirectory = isOnWindows ? RemoteFilePath.windowsForSFTP(agentDirectory) : agentDirectory
         let path = RemoteFilePath.join(baseDirectory, HostHelperScript.rexSessionFolderName, "\(pid).json")
         let slice = try await files.read(RemoteFileRange(path: path, offset: 0, maxBytes: Self.rexSessionLimit))
@@ -148,8 +155,19 @@ extension HerdrCoreSessionBinder {
     /// both take their name as their title (herdr compatibility). Nil when two are
     /// equally near. Oh My Pi's own broker and worker sit further from the foreground
     /// than it, and a worker takes the same name.
+    static func matchesPiFamilyProcessName(_ name: String?, program: ChatProgram) -> Bool {
+        guard let name else { return false }
+        if name == program.rawValue { return true }
+        if program == .omp {
+            return name == "oh-my-pi" || name == "oh_my_pi"
+        }
+        return false
+    }
+
     func piFamilyAgent(in tree: HerdrCoreTerminalProcesses) -> String? {
-        let isNamedForIt: (HostProcessReader.Facts?) -> Bool = { $0?.name == program.rawValue }
+        let isNamedForIt: (HostProcessReader.Facts?) -> Bool = {
+            Self.matchesPiFamilyProcessName($0?.name, program: self.program)
+        }
         return isOnWindows
             ? tree.agentOnWindows(isAgent: isNamedForIt, runtimes: Self.windowsRuntimes)
             : tree.nearestAgent(isAgent: isNamedForIt)
@@ -164,7 +182,8 @@ extension HerdrCoreSessionBinder {
     private func confirmedBreadcrumbFile(
         of process: HostProcessReader.Facts, agentDirectory: String
     ) async throws -> String? {
-        guard case .value(let openFiles) = process.openFiles, let terminal = terminalName(in: openFiles)
+        guard case .value(let openFiles) = process.openFiles,
+              let terminal = terminalName(in: openFiles) ?? scopedCmuxTerminalName()
         else { return nil }
         let path = RemoteFilePath.join(agentDirectory, "terminal-sessions", terminal)
         let slice = try await files.read(RemoteFileRange(path: path, offset: 0, maxBytes: Self.breadcrumbLimit))
@@ -172,8 +191,25 @@ extension HerdrCoreSessionBinder {
         let lines = String(decoding: slice.data, as: UTF8.self).components(separatedBy: "\n")
         guard lines.count >= 2, !lines.dropFirst(2).contains("fresh") else { return nil }
         let file = lines[1]
-        guard RemoteFilePath.isAcceptable(file), file.hasSuffix(".jsonl"), openFiles.contains(file) else { return nil }
+        guard RemoteFilePath.isAcceptable(file), file.hasSuffix(".jsonl"),
+              openFilesContain(openFiles, path: file) else { return nil }
         return file
+    }
+
+    private func scopedCmuxTerminalName() -> String? {
+        guard case .cmux(_, let tty) = processScope, !tty.isEmpty else { return nil }
+        let stripped = tty.hasPrefix("/dev/") ? String(tty.dropFirst("/dev/".count)) : tty
+        return stripped.replacingOccurrences(of: "/", with: "-")
+    }
+
+    private func openFilesContain(_ openFiles: [String], path: String) -> Bool {
+        if openFiles.contains(path) { return true }
+        let normalizedTarget = Self.strippingPrivatePrefix(path)
+        return openFiles.contains { Self.strippingPrivatePrefix($0) == normalizedTarget }
+    }
+
+    private static func strippingPrivatePrefix(_ path: String) -> String {
+        path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
     }
 
     /// The name Oh My Pi files a breadcrumb under: `/dev/pts/3` is `pts-3`, and on macOS

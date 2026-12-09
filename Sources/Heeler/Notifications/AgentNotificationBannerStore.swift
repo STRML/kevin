@@ -54,6 +54,7 @@ final class AgentNotificationBannerStore {
     @ObservationIgnored private let typingQuietDuration: Duration
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private var lastUserTypingAt: ContinuousClock.Instant?
+    @ObservationIgnored private var queueViewingScenes: Set<UUID> = []
     @ObservationIgnored private let presentedAgent: @MainActor () -> ConsoleAgent.ID?
     @ObservationIgnored private let triggers:
         @MainActor (Host.ID) -> NotificationTriggerPreferences?
@@ -90,6 +91,23 @@ final class AgentNotificationBannerStore {
         self.playSound = playSound
         self.rexRecipient = rexRecipient
         self.verifyRexRecipient = verifyRexRecipient
+    }
+
+    private static let defaultQueueSceneID = UUID(
+        uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
+
+    var isViewingQueue: Bool { !queueViewingScenes.isEmpty }
+
+    /// Tracks whether any window is currently displaying the Queue tab or
+    /// Action Queue Triage sheet so incoming banners are suppressed (and any
+    /// active banner is dismissed immediately) while the user is already there.
+    func setViewingQueue(_ viewing: Bool, sceneID: UUID = defaultQueueSceneID) {
+        if viewing {
+            queueViewingScenes.insert(sceneID)
+            if banner != nil { dismiss() }
+        } else {
+            queueViewingScenes.remove(sceneID)
+        }
     }
 
     /// Records active user typing so incoming prompt banners wait until
@@ -222,6 +240,7 @@ final class AgentNotificationBannerStore {
             guard isRexForeground, let recipient, rexRecipient(agent.id) == recipient else { return }
         }
         let target = AgentNotificationTarget(hostID: agent.hostID, paneID: agent.agent.paneID)
+        guard !isViewingQueue else { return }
         guard
             !AgentNotificationRouting.shouldSuppressBanner(
                 target: target, presentedAgent: presentedAgent())

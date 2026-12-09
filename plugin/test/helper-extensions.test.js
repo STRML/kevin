@@ -147,6 +147,7 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
     delete process.env.TMUX_PANE;
     delete process.env.REX_SESSION;
     delete process.env.REX_BLOCK;
+    delete process.env.CMUX_SURFACE_ID;
     reports = [];
     process.stdout.write = function (chunk, ...rest) {
       if (String(chunk).includes(OSC_7501)) {

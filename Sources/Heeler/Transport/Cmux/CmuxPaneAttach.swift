@@ -249,6 +249,7 @@ final class CmuxPaneAttach {
     func invalidateScreenInput() {
         inputEpoch &+= 1
         replacement = nil
+        dropWheel()
     }
 
     /// A local, unmarked suffix edit. Adjacent rewrites share a FIFO slot;
@@ -495,26 +496,35 @@ final class CmuxPaneAttach {
         report.local = grid
         reports.continuation.yield(report)
         if (changed || (serverMismatch && settling == nil)), holdsSize {
-            settle(after: sizeSettle)
+            settle(after: sizeSettle, fatalOnError: changed)
         }
     }
 
-    private func settle(after delay: Duration) {
+    private func settle(after delay: Duration, fatalOnError: Bool) {
         settling?.cancel()
         settling = Task { [weak self] in
             guard (try? await Task.sleep(for: delay)) != nil, let self else { return }
             self.settling = nil
-            input.perform { await self.askSettled(after: delay) }
+            input.perform { await self.askSettled(after: delay, fatalOnError: fatalOnError) }
         }
     }
 
-    private func askSettled(after delay: Duration) async {
+    private func askSettled(after delay: Duration, fatalOnError: Bool) async {
         let serverMatches = report.server == nil || report.server == size
         guard !closed, holdsSize, let size, size != asked || !serverMatches else { return }
         do {
-            if try await !ask(size, take: false), holdsSize { settle(after: min(delay * 2, .seconds(5))) }
+            if try await !ask(size, take: false), holdsSize {
+                settle(after: min(delay * 2, .seconds(5)), fatalOnError: fatalOnError)
+            }
         } catch {
-            finish(throwing: error)
+            if fatalOnError {
+                finish(throwing: error)
+            } else {
+                // A background convergence retry failure must never kill an otherwise live session;
+                // if the link itself dropped, the surface's own disconnect path ends and reattaches it.
+                settling?.cancel()
+                settling = nil
+            }
         }
     }
 
@@ -579,7 +589,7 @@ final class CmuxPaneAttach {
            convergenceRetries < Self.maxConvergenceRetries
         {
             convergenceRetries += 1
-            settle(after: sizeSettle * (3 * convergenceRetries))
+            settle(after: sizeSettle * (3 * convergenceRetries), fatalOnError: false)
         }
     }
 
@@ -656,7 +666,7 @@ final class CmuxPaneAttach {
                    convergenceRetries < Self.maxConvergenceRetries
                 {
                     convergenceRetries += 1
-                    settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)))
+                    settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
                 }
             }
         }

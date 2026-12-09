@@ -509,7 +509,19 @@ struct HerdrCoreSessionBinder: Sendable {
             let tree = HerdrCoreTerminalProcesses(facts: facts, root: root, scope: .cmux(surface))
             guard tree.sharesScope(root), let name = facts[root]?.name else { return nil }
             let isClaude = program == .claude && Self.isClaudeCode(facts[root])
-            return name == program.rawValue || isClaude ? tree : nil
+            let isOmp = program == .omp && Self.matchesPiFamilyProcessName(name, program: .omp)
+            if name == program.rawValue || isClaude || isOmp {
+                return tree
+            }
+            // Allow wrapper/swarm launchers inside the same CMUX_SURFACE_ID scope when
+            // a scoped descendant is the matching agent process.
+            let hasScopedDescendant = tree.descendants.contains { pid in
+                guard tree.sharesScope(pid), let fact = facts[pid] else { return false }
+                if program == .claude { return Self.isClaudeCode(fact) }
+                if program == .omp { return Self.matchesPiFamilyProcessName(fact.name, program: .omp) }
+                return fact.name == program.rawValue
+            }
+            return hasScopedDescendant ? tree : nil
         case .rex(let sessionID, let blockID, let foregroundNames):
             return try await readRexTerminalProcesses(
                 of: record, ask: ask, from: root,
@@ -895,9 +907,6 @@ struct HerdrCoreTerminalProcesses: Sendable {
         skips: (HostProcessReader.Facts?) -> Bool = { _ in false }
     ) -> String? {
         let rootInScope = sharesScope(root)
-        if case .cmux = scope {
-            return rootInScope && isAgent(facts[root]) && !skips(facts[root]) ? root : nil
-        }
         let allowsWithheldRoot: Bool =
             switch scope {
             case .tmux, .rex: scopeIsUnavailable(root)

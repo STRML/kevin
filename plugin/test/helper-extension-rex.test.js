@@ -83,7 +83,7 @@ suite("the extension in a Rex terminal", () => {
   let reports;
 
   beforeEach(() => {
-    for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "PI_PROGRAM_STATUS", "TMUX", "TMUX_PANE"]) {
+    for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "PI_PROGRAM_STATUS", "TMUX", "TMUX_PANE", "CMUX_SURFACE_ID"]) {
       delete process.env[name];
     }
     process.env.REX_SESSION = "s-1";
@@ -259,8 +259,25 @@ suite("the extension in a Rex terminal", () => {
     assert.equal(report.start, startOfThisProcess());
   });
 
+  test("a cmux terminal reports the foreground process's own conversation without REX_BLOCK", async () => {
+    delete process.env.REX_SESSION;
+    delete process.env.REX_BLOCK;
+    process.env.CMUX_SURFACE_ID = "surface-42";
+    const { sessions, heelerSession, settled } = await loadExtension();
+    const program = fakeProgram();
+    await heelerSession(program.api);
+    await program.emit("session_start");
+    await settled();
+
+    const report = JSON.parse(readFileSync(join(sessions, String(process.pid) + ".json"), "utf8"));
+    assert.equal(report.session, program.sessionId);
+    assert.equal(report.file, program.sessionFile);
+    assert.equal(report.pid, process.pid);
+    assert.equal(report.start, startOfThisProcess());
+  });
+
   for (const [name, change] of [
-    ["without REX_BLOCK", () => delete process.env.REX_BLOCK],
+    ["without REX_BLOCK or CMUX_SURFACE_ID", () => delete process.env.REX_BLOCK],
     ["in a tmux Pane inside the terminal", () => (process.env.TMUX = "/tmp/tmux-501/other,4242,0")],
   ]) {
     test(`${name} it does nothing at all`, async () => {

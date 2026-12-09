@@ -149,4 +149,23 @@ struct SolvingOrbRendererTests {
             #expect(resting.amounts.allSatisfy { $0 == 0 })
         }
     }
+
+    @Test func solveStepMatchesSolveCycleAcrossScrambleUnwindAndRest() {
+        let cycle = 2 * Double(SolvingOrbRenderer.moveCount) * SolvingOrbRenderer.slotDuration
+            + SolvingOrbRenderer.restDuration
+        for step in 0..<60 {
+            let t = Double(step) * (cycle / 55.0)
+            let expected = SolvingOrbRenderer.solveCycle(at: t)
+            let fast = SolvingOrbRenderer.solveStep(at: t)
+            #expect(fast.active == expected.active)
+            let expectedAmount = expected.active >= 0 ? expected.amounts[expected.active] : 0
+            #expect(abs(fast.amount - expectedAmount) < 1e-12)
+        }
+    }
+
+    @Test func renderCGImageProducesExpectedPixelDimensions() throws {
+        let image = try #require(SolvingOrbRenderer(size: 12).renderCGImage(at: 0.6, dark: true, scale: 3))
+        #expect(image.width == 36)
+        #expect(image.height == 36)
+    }
 }

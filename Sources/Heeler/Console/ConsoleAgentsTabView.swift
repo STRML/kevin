@@ -117,7 +117,10 @@ extension ConsoleView {
                     ConsoleAgentListScrollFreeze(
                         presentation: listPresentation,
                         rowChanges: console.rowChanges,
-                        mode: mode))
+                        mode: mode,
+                        onScrollActiveChange: { [console] active in
+                            console.setAgentsListScrollActive(active)
+                        }))
                 .searchDrawerStartsTucked()
             }
         }
