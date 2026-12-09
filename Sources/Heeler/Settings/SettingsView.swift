@@ -680,7 +680,7 @@ struct BackgroundConnectionSettingsView: View {
                 localized: "Shows a Live Activity with active agents and remaining time while keeping Host connections open in the background. Stopping or dismissing the Live Activity disconnects immediately to save battery.")
         case .location:
             String(
-                localized: "Uses coarse 3 km cell/Wi-Fi location (no GPS) to keep Host connections open in the background without showing a Live Activity. Coordinates are never stored or sent.")
+                localized: "Uses coarse 3 km cell/Wi-Fi location (no GPS) to keep Host connections open silently in the background with no Live Activity or blue status pill (with Always access). Coordinates are never stored or sent.")
         case .off:
             String(
                 localized: "Connections stay open for about 25 seconds after leaving Kevin, then disconnect cleanly to save battery.")
@@ -801,7 +801,7 @@ struct BackgroundKeepAliveOnboardingSheet: View {
                         Text(mode.title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                        if mode == .liveActivity {
+                        if mode == .location {
                             Text("Recommended")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.tint)
@@ -849,7 +849,7 @@ struct BackgroundKeepAliveOnboardingSheet: View {
         case .liveActivity:
             String(localized: "Uses iOS 26 continued background processing to show live Agent status and a countdown on your Lock Screen and Dynamic Island. Tapping Stop or dismissing it closes sockets immediately to save battery.")
         case .location:
-            String(localized: "Uses coarse 3 km cell-tower and Wi-Fi region updates instead of GPS, with minimal battery impact and no Live Activity on your Lock Screen. Location coordinates are discarded immediately.")
+            String(localized: "Silent background keepalive using coarse 3 km cell-tower and Wi-Fi region updates (no GPS, no Live Activity, and no blue status indicator once Always access is granted). Coordinates are discarded immediately.")
         case .off:
             String(localized: "Standard iOS behavior: sockets close cleanly ~25 seconds after switching apps and reconnect when you return.")
         }

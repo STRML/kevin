@@ -36,13 +36,13 @@ enum BackgroundKeepAliveMode: String, CaseIterable, Identifiable, Sendable {
 
     static var availableCases: [BackgroundKeepAliveMode] {
         if isLiveActivitySupported {
-            return [.liveActivity, .location, .off]
+            return [.location, .liveActivity, .off]
         }
         return [.location, .off]
     }
 
     static var defaultMode: BackgroundKeepAliveMode {
-        isLiveActivitySupported ? .liveActivity : .off
+        .location
     }
 }
 
@@ -144,7 +144,7 @@ final class BackgroundKeepAliveSettings {
         self.hasSeenPost89Intro = defaults.bool(forKey: Self.post89IntroShownKey)
         let rawMode = defaults.string(forKey: Self.modeKey)
         let parsedMode = rawMode.flatMap(BackgroundKeepAliveMode.init(rawValue:))
-            ?? (supportsLiveActivity ? .liveActivity : .off)
+            ?? .location
         if parsedMode == .liveActivity && !supportsLiveActivity {
             self.mode = .off
         } else {
@@ -537,7 +537,9 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
             locationManager.distanceFilter = 1000
             locationManager.pausesLocationUpdatesAutomatically = false
             locationManager.allowsBackgroundLocationUpdates = true
-            locationManager.showsBackgroundLocationIndicator = true
+            // With Always Location access, keep background persistence silent
+            // (no Live Activity banner and no blue status-bar indicator).
+            locationManager.showsBackgroundLocationIndicator = false
             locationManager.startUpdatingLocation()
             isLocationUpdating = true
         }

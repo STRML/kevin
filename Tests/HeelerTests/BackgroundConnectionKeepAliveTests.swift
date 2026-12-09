@@ -21,15 +21,14 @@ struct BackgroundConnectionKeepAliveTests {
         defer { cleanup() }
 
         let supported = BackgroundKeepAliveSettings(defaults: defaults, supportsLiveActivity: true)
-        #expect(supported.mode == .liveActivity)
+        #expect(supported.mode == .location)
         #expect(supported.duration == .thirtyMinutes)
 
-        supported.mode = .location
         supported.duration = .unlimited
         #expect(supported.mode == .location)
         #expect(supported.duration == .unlimited)
 
-        // Switching back to Live Activity clamps `.unlimited` to a finite progress window.
+        // Switching to Live Activity clamps `.unlimited` to a finite progress window.
         supported.mode = .liveActivity
         #expect(supported.duration == .thirtyMinutes)
 
