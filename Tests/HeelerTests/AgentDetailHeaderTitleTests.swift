@@ -1255,4 +1255,36 @@ struct AgentDetailHeaderUsageTests {
         ])
         #expect(recognized.filter { $0.contains("kevin/Sources/Heeler") }.count == 2)
     }
+
+    @Test func sessionSwitcherOrdersActiveModelFirstAndSelected() {
+        let choices = [
+            (id: "gemini-4-carbon", title: "Gemini 4 Carbon"),
+            (id: "gemini-4-argon", title: "Gemini 4 Argon"),
+            (id: "gemini-4-hydrogen", title: "Gemini 4 Hydrogen"),
+        ]
+
+        // Active model in catalog moves to index 0 and is selected.
+        let matched = AgentSessionSwitcherSheet.orderedModelChoices(
+            from: choices,
+            activeModel: "Gemini 4 Hydrogen",
+            matches: { active, id in
+                choices.first(where: { $0.id == id })?.title == active
+            })
+        #expect(matched.selectedID == "gemini-4-hydrogen")
+        #expect(matched.choices.map(\.id) == ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"])
+
+        // Active model absent from fallback catalog is prepended first and selected.
+        let custom = AgentSessionSwitcherSheet.orderedModelChoices(
+            from: choices,
+            activeModel: "Gemini 4 Neon",
+            matches: { _, _ in false })
+        #expect(custom.selectedID == "Gemini 4 Neon")
+        #expect(custom.choices.map(\.title) == [
+            "Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Argon", "Gemini 4 Hydrogen",
+        ])
+
+        // Parenthetical effort suffix still matches multi-effort AgyModelCatalog choices.
+        let carbon = AgyModelCatalog.defaultChoices.first { $0.id == "gemini-4-carbon" }
+        #expect(carbon?.matches(model: "Gemini 4 Carbon (High)") == true)
+    }
 }

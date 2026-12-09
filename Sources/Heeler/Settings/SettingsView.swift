@@ -91,6 +91,8 @@ struct SettingsView: View {
     @Environment(OverlayNetworkStore.self) private var overlayNetworks: OverlayNetworkStore?
     /// Injected app-wide by `ContentView`; absent in previews.
     @Environment(VoiceInputSession.self) private var voiceInput: VoiceInputSession?
+    /// Injected app-wide by `ContentView`; absent in previews.
+    @Environment(BackgroundConnectionKeepAliveController.self) private var backgroundKeepAlive: BackgroundConnectionKeepAliveController?
     /// Counts Clear Chat Cache taps, which empty Downloaded Files too.
     @State private var chatCacheClears = 0
     @AppStorage(AgentListMessagePreference.key) private var showsLastMessage = AgentListMessagePreference.defaultValue
@@ -321,15 +323,29 @@ struct SettingsView: View {
                 Text(Self.gitHubFooter)
             }
 
-            if let overlayNetworks {
+            if overlayNetworks != nil || backgroundKeepAlive != nil {
                 Section {
-                    NavigationLink {
-                        Self.overlayNetworksDestination.destinationView(
-                            store: overlayNetworks, onHostAdded: onHostAdded)
-                    } label: {
-                        Label("Overlay Networks", systemImage: "point.3.connected.trianglepath.dotted")
+                    if let overlayNetworks {
+                        NavigationLink {
+                            Self.overlayNetworksDestination.destinationView(
+                                store: overlayNetworks, onHostAdded: onHostAdded)
+                        } label: {
+                            Label("Overlay Networks", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
+                        .accessibilityIdentifier(Self.overlayNetworksDestination.rawValue)
                     }
-                    .accessibilityIdentifier(Self.overlayNetworksDestination.rawValue)
+                    if let backgroundKeepAlive {
+                        NavigationLink {
+                            BackgroundConnectionSettingsView(controller: backgroundKeepAlive)
+                        } label: {
+                            LabeledContent {
+                                Text(backgroundKeepAlive.settings.mode.title)
+                            } label: {
+                                Label("Background Connection", systemImage: "bolt.horizontal.circle")
+                            }
+                        }
+                        .accessibilityIdentifier("settings.backgroundConnection")
+                    }
                 } header: {
                     Text("Connections")
                 }
@@ -552,6 +568,118 @@ struct TerminalKeysSettingsView: View {
     private func keyLabel(_ item: InputShortcutStripItem) -> some View {
         Label { Text(verbatim: item.name) } icon: {
             item.legend.font(.body.weight(.medium)).accessibilityHidden(true)
+        }
+    }
+}
+
+struct BackgroundConnectionSettingsView: View {
+    let controller: BackgroundConnectionKeepAliveController
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let settings = controller.settings
+        Form {
+            Section {
+                Picker(
+                    "Keep Connected",
+                    selection: Binding(
+                        get: { settings.mode },
+                        set: { settings.mode = $0 })
+                ) {
+                    ForEach(BackgroundKeepAliveMode.availableCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .accessibilityIdentifier("settings.backgroundConnection.mode")
+
+                let durations = BackgroundKeepAliveDuration.availableCases(for: settings.mode)
+                if !durations.isEmpty {
+                    Picker(
+                        "Auto-Disconnect",
+                        selection: Binding(
+                            get: { settings.duration },
+                            set: { settings.duration = $0 })
+                    ) {
+                        ForEach(durations) { duration in
+                            Text(duration.title).tag(duration)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.backgroundConnection.duration")
+                }
+            } footer: {
+                Text(modeFooter(for: settings.mode))
+            }
+
+            if settings.mode == .location {
+                Section("Location Access") {
+                    switch controller.locationAuthorization {
+                    case .authorizedAlways:
+                        HStack {
+                            Text("Always allowed (3 km coarse)")
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                                .accessibilityHidden(true)
+                        }
+                    case .authorizedWhenInUse:
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Currently “While Using”. Choose “Always” in iOS Settings so Kevin can hold connections in the background.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                Button("Request Always Access") {
+                                    controller.requestLocationPermission()
+                                }
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    Button("Open Settings") { openURL(url) }
+                                }
+                            }
+                        }
+                    case .notDetermined:
+                        Button("Allow Background Location") {
+                            controller.requestLocationPermission()
+                        }
+                    case .denied, .restricted:
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Location access is turned off for Kevin.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                Button("Open Kevin Settings") { openURL(url) }
+                            }
+                        }
+                    @unknown default:
+                        Button("Allow Background Location") {
+                            controller.requestLocationPermission()
+                        }
+                    }
+                }
+            }
+
+            if let note = controller.lastStatusNote, !note.isEmpty {
+                Section("Last Status") {
+                    Text(verbatim: note)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .readableColumnPage()
+        .navigationTitle("Background Connection")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func modeFooter(for mode: BackgroundKeepAliveMode) -> String {
+        switch mode {
+        case .liveActivity:
+            String(
+                localized: "Shows a Live Activity with active agents and remaining time while keeping Host connections open in the background. Stopping or dismissing the Live Activity disconnects immediately to save battery.")
+        case .location:
+            String(
+                localized: "Uses coarse 3 km cell/Wi-Fi location (no GPS) to keep Host connections open in the background without showing a Live Activity. Coordinates are never stored or sent.")
+        case .off:
+            String(
+                localized: "Connections stay open for about 25 seconds after leaving Kevin, then disconnect cleanly to save battery.")
         }
     }
 }

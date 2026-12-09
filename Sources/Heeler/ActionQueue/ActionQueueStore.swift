@@ -70,6 +70,7 @@ final class ActionQueueStore {
     @ObservationIgnored private var inFlightReads: [ConsoleAgent.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var isDismissingBatch = false
     @ObservationIgnored private var inFlightExecutions: Set<ConsoleAgent.ID> = []
+    @ObservationIgnored private var sentFingerprints: [ConsoleAgent.ID: DialogFingerprint] = [:]
 
     init(
         unread: UnreadAgentsStore? = nil,
@@ -206,6 +207,7 @@ final class ActionQueueStore {
                     if kind == .blocked {
                         prompts[agent.id] = nil
                         executions[agent.id] = nil
+                        sentFingerprints[agent.id] = nil
                         lastReadMonotonic[agent.id] = nil
                     }
                 }
@@ -229,6 +231,7 @@ final class ActionQueueStore {
         }
         for id in Array(executions.keys) where nextKinds[id] != .blocked {
             executions[id] = nil
+            sentFingerprints[id] = nil
         }
         for id in inFlightReads.keys where nextKinds[id] != .blocked {
             inFlightReads.removeValue(forKey: id)?.cancel()
@@ -299,12 +302,21 @@ final class ActionQueueStore {
         }
     }
 
+    /// Marks an agent as answered from another surface (such as Chat's BlockedCardStore)
+    /// so every Action Queue surface grays it out with a spinner until the server clears `.blocked`.
+    func markExternallyAnswered(_ id: ConsoleAgent.ID, label: String = String(localized: "Answered")) {
+        guard trackedKind[id] == .blocked, executions[id]?.isProcessing != true else { return }
+        executions[id] = .sent(label: label)
+        rebuildItems()
+    }
+
     /// Reads and parses the live screen for one blocked agent on demand.
     func enrich(agentID: ConsoleAgent.ID, force: Bool = false) async {
         guard let agent = attentionAgents.first(where: { $0.id == agentID }),
             agent.agent.status == .blocked
         else { return }
         guard !inFlightExecutions.contains(agentID) else { return }
+        if !force, executions[agentID]?.isProcessing == true { return }
 
         guard io.isHostReadyForInput(agent.hostID) else {
             inFlightReads.removeValue(forKey: agentID)?.cancel()
@@ -367,6 +379,15 @@ final class ActionQueueStore {
             guard !Task.isCancelled else { return }
             let parsed = BlockedDialogParser.parse(screen, program: program)
             let canWrite = io.canWriteInline(agent)
+            if case .sent = executions[agentID],
+                let previousFingerprint = sentFingerprints[agentID],
+                let nextFingerprint = parsed.fingerprint,
+                !nextFingerprint.matches(previousFingerprint)
+            {
+                // A brand-new prompt appeared while we were waiting on the previous answer.
+                executions[agentID] = nil
+                sentFingerprints[agentID] = nil
+            }
             prompts[agentID] = ActionQueuePromptExtractor.snapshot(
                 from: parsed,
                 screen: screen,
@@ -390,7 +411,7 @@ final class ActionQueueStore {
     /// refuses if the prompt changed, and never sends blind keystrokes.
     @discardableResult
     func performChoice(_ choice: ActionQueueChoice, for agentID: ConsoleAgent.ID) async -> Bool {
-        guard !inFlightExecutions.contains(agentID) else { return false }
+        guard !inFlightExecutions.contains(agentID), executions[agentID]?.isProcessing != true else { return false }
         defer { rebuildItems() }
         guard let agent = attentionAgents.first(where: { $0.id == agentID }),
             agent.agent.status == .blocked,
@@ -528,6 +549,7 @@ final class ActionQueueStore {
 
         await io.recordAnswer(answerKind, agent)
         io.playSuccessHaptic()
+        sentFingerprints[agentID] = freshFingerprint
         executions[agentID] = .sent(label: choice.label)
         return true
     }
@@ -541,7 +563,7 @@ final class ActionQueueStore {
         for agent: ConsoleAgent
     ) async -> Bool {
         let agentID = agent.id
-        guard !inFlightExecutions.contains(agentID) else { return false }
+        guard !inFlightExecutions.contains(agentID), executions[agentID]?.isProcessing != true else { return false }
         defer { rebuildItems() }
         guard io.isHostReadyForInput(agent.hostID),
             io.canWriteInline(agent),
@@ -551,39 +573,54 @@ final class ActionQueueStore {
 
         inFlightExecutions.insert(agentID)
         defer { inFlightExecutions.remove(agentID) }
+        executions[agentID] = .sending(choiceID: action == .approve ? "push-approve" : "push-deny")
+        rebuildItems()
 
         let screen: ANSIScreen
         do {
             screen = try await readScreenBounded(for: agent)
         } catch {
+            executions[agentID] = nil
             return false
         }
 
-        guard screen.cmuxDialogRead?.showsLiveRows != false else { return false }
+        guard screen.cmuxDialogRead?.showsLiveRows != false else {
+            executions[agentID] = nil
+            return false
+        }
 
         let parsed = BlockedDialogParser.parse(screen, program: program)
         guard case .dialog(let dialog) = parsed,
             ActionQueuePromptExtractor.permissionDialogKinds.contains(dialog.kind),
             !dialog.answersHeld,
             !dialog.hasTypedText
-        else { return false }
+        else {
+            executions[agentID] = nil
+            return false
+        }
 
         let dialogAction: DialogAction
         let answerKind: BlockedAnswerKind
+        let sentLabel: String
         switch action {
         case .approve:
             // Strictly pick the first single-use `.approve` option, never `.approvePersistent` or `.approveModeSwitch`.
             guard let approveOption = dialog.options.first(where: { $0.role == .approve }) else {
+                executions[agentID] = nil
                 return false
             }
             dialogAction = .choose(ordinal: approveOption.ordinal)
             answerKind = .answer
+            sentLabel = approveOption.label
         case .deny:
             if let declineOption = dialog.options.first(where: { $0.role == .decline }) {
                 dialogAction = .choose(ordinal: declineOption.ordinal)
+                sentLabel = declineOption.label
             } else if dialog.kind == .ompApproval {
                 dialogAction = .dismiss
+                sentLabel = String(localized: "Deny")
             } else {
+                executions[agentID] = nil
                 return false
             }
             answerKind = .decline
@@ -593,12 +630,15 @@ final class ActionQueueStore {
         do {
             plan = try DialogActionPlanner.plan(dialogAction, for: dialog)
         } catch {
+            executions[agentID] = nil
             return false
         }
 
         let sent = await executePlan(plan, fingerprint: dialog.fingerprint, program: program, agent: agent)
         guard sent else { return false }
         await io.recordAnswer(answerKind, agent)
+        sentFingerprints[agentID] = dialog.fingerprint
+        executions[agentID] = .sent(label: sentLabel)
         return true
     }
 

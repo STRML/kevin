@@ -1021,6 +1021,7 @@
 		A65D5B9E1A885A8287AD762C /* SolvingOrbRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F979754410821940D0C4DEC /* SolvingOrbRendererTests.swift */; };
 		A6747734905576A8861C945A /* AgentFocusCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 370A6461E16FB281B88126B4 /* AgentFocusCoordinator.swift */; };
 		A710DC772852F8D909370ADB /* RecentLaunchStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76D94843B584DE447215D8DF /* RecentLaunchStore.swift */; };
+		A71E7DD2665243200C7B86EB /* BackgroundConnectionKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84AC46378EB04FEF9CEC9BEE /* BackgroundConnectionKeepAlive.swift */; };
 		A78B859E6A515AAC10461AA5 /* CmuxGridFixtureWidths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A304385C10168BBF70A6DCC /* CmuxGridFixtureWidths.swift */; };
 		A7A367F921FF3EA4D9EEDF48 /* HostMachineDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610D3C30643561689E21A5FC /* HostMachineDetailView.swift */; };
 		A7C2C6945D44E8693FDFA13C /* GitProbePatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ADBC931C815068BD91E9850 /* GitProbePatchTests.swift */; };
@@ -1165,6 +1166,7 @@
 		C047391810B2F0E459C9D240 /* AgyBackgroundWorkFollower.swift in Sources */ = {isa = PBXBuildFile; fileRef = B43F5BDDBA2ABA4400AA33E5 /* AgyBackgroundWorkFollower.swift */; };
 		C07DBBA6976DCE57F1608DC2 /* GrokPromptHistoryWitness.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96773BDF5177E9327BB22C2 /* GrokPromptHistoryWitness.swift */; };
 		C0CA2928B947520D9FB9CAF9 /* SharedAsyncOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A058322630CB1827F69DBF53 /* SharedAsyncOperation.swift */; };
+		C0D1D823906E3BB3B9E748DE /* BackgroundConnectionKeepAliveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3CE67867404BE134CD89E86 /* BackgroundConnectionKeepAliveTests.swift */; };
 		C0EFC9A2622B21272002DDF6 /* UnixDomainSocketChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1DCC9DD7AB03D8C78B53F35 /* UnixDomainSocketChannel.swift */; };
 		C0F5DC7258848D70F66DC972 /* AgyAnnotationTitle.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD4184E98AD0CB0C686A061C /* AgyAnnotationTitle.swift */; };
 		C106FF6EBA7ACE3A59ADB67B /* GitProbeRecordings+Counts.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1402BDD10553398A4014420 /* GitProbeRecordings+Counts.swift */; };
@@ -2440,6 +2442,7 @@
 		83B421AF1D58CF1B60168BC8 /* CodexRolloutRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexRolloutRecord.swift; sourceTree = "<group>"; };
 		8447BDA9562A3E257F7D166F /* RexHostUpdatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexHostUpdatesTests.swift; sourceTree = "<group>"; };
 		847A1406F4AAEBF2F1EDFA1F /* TerminalScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalScreenView.swift; sourceTree = "<group>"; };
+		84AC46378EB04FEF9CEC9BEE /* BackgroundConnectionKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundConnectionKeepAlive.swift; sourceTree = "<group>"; };
 		84B25AFAD3E646ABF634F732 /* HerdrCoreHostSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreHostSessionTests.swift; sourceTree = "<group>"; };
 		84B301A7BB79196E5CF0DFEC /* HerdrCoreAttach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreAttach.swift; sourceTree = "<group>"; };
 		84BC7901176C05D7FB374FA4 /* HostAuthenticationSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAuthenticationSection.swift; sourceTree = "<group>"; };
@@ -3105,6 +3108,7 @@
 		F39AE350E10D2ED1125CC201 /* ChatTranscriptSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTranscriptSource.swift; sourceTree = "<group>"; };
 		F3A2671C7EA2B3AB18BBA51D /* HerdrCoreStart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreStart.swift; sourceTree = "<group>"; };
 		F3A63EFEB7D00E59949CF331 /* HostDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostDraft.swift; sourceTree = "<group>"; };
+		F3CE67867404BE134CD89E86 /* BackgroundConnectionKeepAliveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundConnectionKeepAliveTests.swift; sourceTree = "<group>"; };
 		F405DAA24014435F4FE4ED13 /* OMPDialogPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OMPDialogPlanner.swift; sourceTree = "<group>"; };
 		F409910487F86138C7D00EE4 /* TmuxConsoleProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxConsoleProjection.swift; sourceTree = "<group>"; };
 		F41B33316AEDFD6F278DC927 /* HostServerScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostServerScannerTests.swift; sourceTree = "<group>"; };
@@ -3343,6 +3347,7 @@
 				D6BD5F61844F525B628AB358 /* AttachRestorationTraceTests.swift */,
 				8C5A562F5A01AE08691B8479 /* AttachTerminalStoreTests.swift */,
 				AE9AF5C6F7066900959E7E10 /* AttachUserMessageIndexTests.swift */,
+				F3CE67867404BE134CD89E86 /* BackgroundConnectionKeepAliveTests.swift */,
 				5F53ECA125F1F72654BA7E53 /* BlockedCardStoreTests.swift */,
 				2B4D400D62E214597C08166D /* BlockedHistoryTests.swift */,
 				A0825D7BB5E854C78C08833F /* BoundedHostScriptTests.swift */,
@@ -4785,6 +4790,7 @@
 			isa = PBXGroup;
 			children = (
 				E0B72AE2059C59D8A59C9B2A /* AppActivityCoordinator.swift */,
+				84AC46378EB04FEF9CEC9BEE /* BackgroundConnectionKeepAlive.swift */,
 				32413805C1AA874DBEE37547 /* Base64URL.swift */,
 				2974026C02D293680F9119D0 /* ChatOpenTrace.swift */,
 				5433C446084E3B43749C61B7 /* ChipWrap.swift */,
@@ -5866,6 +5872,7 @@
 				052916002C06699B9F2F1A4B /* AttachTerminalStore.swift in Sources */,
 				CCEBF66BA9AFE64EDD371A78 /* AttachUserMessageIndex.swift in Sources */,
 				B787DA8CB25A81E3914F8638 /* AttachmentStaging.swift in Sources */,
+				A71E7DD2665243200C7B86EB /* BackgroundConnectionKeepAlive.swift in Sources */,
 				35205050C9CB8E473D8A28C0 /* Base64URL.swift in Sources */,
 				3D099ED9422F4D769AC505D1 /* BlockedCardStore.swift in Sources */,
 				4BDD6193FB565DDA336E76D3 /* BlockedCardView.swift in Sources */,
@@ -6677,6 +6684,7 @@
 				E40D1C6F825ABCD68AA5F196 /* AttachTerminalStoreTests.swift in Sources */,
 				DED05CBB7CDC71B3D92B7B36 /* AttachUserMessageIndexTests.swift in Sources */,
 				5150B659FACE9AFD9ECF9F6D /* AuthorizedKeysTestLock.swift in Sources */,
+				C0D1D823906E3BB3B9E748DE /* BackgroundConnectionKeepAliveTests.swift in Sources */,
 				E342AA28F1D4A22E526BECAD /* BlockedCardStoreTests.swift in Sources */,
 				84F0519C83C047C8CD9CF79A /* BlockedHistoryTests.swift in Sources */,
 				32C7CB70CF950B0C19F6B9AB /* BoundedHostScriptTests.swift in Sources */,
@@ -7403,6 +7411,8 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -7591,6 +7601,8 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

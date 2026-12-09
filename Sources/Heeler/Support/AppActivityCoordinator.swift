@@ -166,6 +166,8 @@ final class AppActivityCoordinator {
     @ObservationIgnored private var lastBackgroundTickAt: ContinuousClock.Instant?
     @ObservationIgnored private var observedSuspensionDuringAbsence = false
     @ObservationIgnored private let backgroundPollInterval: Duration
+    @ObservationIgnored var backgroundKeepAlive: (any BackgroundKeepAliveDriving)?
+    @ObservationIgnored private var isHoldingExtendedBackground = false
 
     init(
         gracePeriod: Duration = AppActivityCoordinator.defaultGracePeriod,
@@ -184,6 +186,8 @@ final class AppActivityCoordinator {
     func didBecomeActive() {
         graceTask?.cancel()
         graceTask = nil
+        isHoldingExtendedBackground = false
+        backgroundKeepAlive?.endForForeground()
         releaseBackgroundExecution()
         phase = .active
         // Reported before `activationCount`, which is what observers key off.
@@ -203,10 +207,24 @@ final class AppActivityCoordinator {
         eventsContinuation.yield(.activated)
     }
 
+    func willResignActive() {
+        guard phase == .active else { return }
+        backgroundKeepAlive?.prepareForBackground { [weak self] in
+            self?.keepAliveDidEnd()
+        }
+    }
+
     func didEnterBackground() {
-        guard phase == .active, graceTask == nil else { return }
+        guard phase == .active, graceTask == nil, !isHoldingExtendedBackground else { return }
         leftForegroundAt = now()
         lastBackgroundTickAt = nil
+        if backgroundKeepAlive?.beginInBackground(onDisconnectRequested: { [weak self] in
+            self?.keepAliveDidEnd()
+        }) == true {
+            isHoldingExtendedBackground = true
+            startExtendedBackgroundHeartbeat()
+            return
+        }
         token = granter.begin { [weak self] in self?.backgroundTimeDidExpire() }
         guard token != nil else {
             // Without background time the process is about to freeze, so a
@@ -267,8 +285,40 @@ final class AppActivityCoordinator {
         releaseBackgroundExecution()
     }
 
+    /// Keeps `lastBackgroundTickAt` fresh while Live Activity or Location
+    /// keepalive holds the process awake, so foreground return distinguishes
+    /// genuine continuous execution from an unexpected OS freeze.
+    private func startExtendedBackgroundHeartbeat() {
+        graceTask?.cancel()
+        let interval = min(backgroundPollInterval, max(.milliseconds(5), gracePeriod / 2))
+        lastBackgroundTickAt = now()
+        graceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isHoldingExtendedBackground else { return }
+                self.lastBackgroundTickAt = self.now()
+                do {
+                    try await Task.sleep(for: interval)
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    private func keepAliveDidEnd() {
+        guard isHoldingExtendedBackground || phase == .active else { return }
+        graceTask?.cancel()
+        graceTask = nil
+        isHoldingExtendedBackground = false
+        if token == nil {
+            token = granter.begin { [weak self] in self?.backgroundTimeDidExpire() }
+        }
+        suspend()
+    }
+
     private func suspend() {
         graceTask = nil
+        isHoldingExtendedBackground = false
         guard phase != .suspended else { return }
         observedSuspensionDuringAbsence = true
         phase = .suspended

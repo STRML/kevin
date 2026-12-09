@@ -359,7 +359,10 @@ extension ConsoleView {
         .ignoresSafeArea(.container, edges: horizontalSizeClass == .regular ? .top : [])
         .background {
             ConsoleTabBarBridge(
-                chromeScheme: tabBarChromeScheme, hidesBar: hidesTabBar, request: tabBarRequest)
+                chromeScheme: tabBarChromeScheme,
+                hidesBar: hidesTabBar,
+                request: tabBarRequest,
+                onReselectAgentsTab: { reselectAgentsTab() })
         }
         .toolbarVisibility(hidesTabBar ? .hidden : .automatic, for: .tabBar)
     }

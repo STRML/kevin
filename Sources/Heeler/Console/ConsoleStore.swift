@@ -1992,6 +1992,16 @@ final class ConsoleStore {
                 self.rebuild()
             }
         }
+        let previousRecordAnswer = source.screen.recordAnswer
+        let answeredAgentID = agent.id
+        source.screen.recordAnswer = { [weak self] kind in
+            if kind != .unknown {
+                await MainActor.run {
+                    self?.actionQueue.markExternallyAnswered(answeredAgentID)
+                }
+            }
+            await previousRecordAnswer?(kind)
+        }
         source.onDidBecomeVisible = { [weak self] in
             guard let self else { return }
             self.prioritizeColdOpen(for: agent.id)

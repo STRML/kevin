@@ -1260,7 +1260,7 @@ private struct BlockedDialogCard: View {
                         Text(verbatim: inference.primary.displayRuleText)
                             .font(chatFonts.caption.monospaced())
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         Label {
                             Text(verbatim: projectAllowFootnote(for: context))
                         } icon: {

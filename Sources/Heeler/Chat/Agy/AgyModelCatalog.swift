@@ -80,9 +80,15 @@ enum AgyModelCatalog {
             if variantSlugs.values.contains(where: { $0.caseInsensitiveCompare(raw) == .orderedSame }) {
                 return true
             }
+            let strippedRaw = AgyModelCatalog.splitDisplayLabel(raw).model
+            if strippedRaw.caseInsensitiveCompare(title) == .orderedSame {
+                return true
+            }
             if efforts.isEmpty {
                 let stripped = AgyModelCatalog.splitDisplayLabel(title).model
-                if stripped.caseInsensitiveCompare(raw) == .orderedSame {
+                if stripped.caseInsensitiveCompare(raw) == .orderedSame
+                    || stripped.caseInsensitiveCompare(strippedRaw) == .orderedSame
+                {
                     return true
                 }
             }

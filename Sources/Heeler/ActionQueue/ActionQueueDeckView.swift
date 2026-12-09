@@ -137,8 +137,12 @@ private struct ActionQueueDeckCard: View {
     let onOpenTerminal: @MainActor () -> Void
     let onDismiss: @MainActor () -> Void
 
-    private var accentInk: Color { Color(uiColor: item.kind.inkUIColor) }
-    private var accentWash: Color { Color(uiColor: item.kind.tintUIColor) }
+    private var accentInk: Color {
+        item.isProcessing ? Color(uiColor: .tertiaryLabel) : Color(uiColor: item.kind.inkUIColor)
+    }
+    private var accentWash: Color {
+        item.isProcessing ? Color(uiColor: .tertiaryLabel) : Color(uiColor: item.kind.tintUIColor)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -184,6 +188,7 @@ private struct ActionQueueDeckCard: View {
                 .padding(.leading, 3)
                 .accessibilityHidden(true)
         }
+        .opacity(item.isProcessing ? 0.62 : 1)
         .accessibilityIdentifier("action-queue.card.\(item.id.paneID)")
     }
 
@@ -249,17 +254,10 @@ private struct ActionQueueDeckCard: View {
     private var blockedActionRow: some View {
         HStack(spacing: 6) {
             switch item.execution {
-            case .sending:
+            case .sending, .sent:
                 ProgressView()
                     .controlSize(.mini)
-                Text("Sending...")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            case .sent(let label):
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(Color(uiColor: AgentStatusPalette.greenInk))
-                Text(String(localized: "Sent: \(label)"))
+                Text(verbatim: item.execution.processingStatusText ?? String(localized: "Sending..."))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

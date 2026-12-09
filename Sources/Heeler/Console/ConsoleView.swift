@@ -219,9 +219,15 @@ struct ConsoleView: View {
             .modifier(ConsoleStatusBarModifier(scheme: terminalStatusBarColorScheme))
             .overlay(alignment: .top) {
                 if let banner = bannerStore.banner {
+                    let liveAgent = console.chatDisplayAgents.first { $0.id == banner.target.agentID }
+                        ?? console.agents.first { $0.id == banner.target.agentID }
                     AgentNotificationBannerView(
                         banner: banner,
-                        onDismiss: { bannerStore.dismiss() }
+                        agent: liveAgent,
+                        actionQueue: console.actionQueue,
+                        onDismiss: { bannerStore.dismiss() },
+                        onPauseAutoDismiss: { bannerStore.pauseAutoDismiss() },
+                        onResumeAutoDismiss: { bannerStore.resumeAutoDismiss(after: $0) }
                     ) {
                         Task { @MainActor in
                             await bannerStore.open(banner) { target in
@@ -392,7 +398,15 @@ struct ConsoleView: View {
             },
             set: { tab in
                 guard !(usesSidebarNavigation && tab.isList) else { return }
+                let wasAlreadyOnAgents = currentTab == .agents
                 selectedTab.wrappedValue = tab
+                if tab == .agents, horizontalSizeClass == .regular,
+                    wasAlreadyOnAgents || notificationRouter.path.isEmpty
+                {
+                    withAnimation(reduceMotion ? nil : .snappy) {
+                        splitVisibilities[.agents, default: ConsoleSplitVisibilityState()].showSidebar()
+                    }
+                }
             })
     }
 
@@ -896,6 +910,20 @@ struct ConsoleView: View {
                 splitVisibilities.wrappedValue[tab, default: ConsoleSplitVisibilityState()]
                     .showSidebar()
             }
+        }
+    }
+
+    /// Tapping the already-selected Agents item on the bottom tab bar reveals
+    /// the Agents sidebar on regular width (or pops back to the Agents list on
+    /// compact width).
+    func reselectAgentsTab() {
+        guard currentTab == .agents else { return }
+        if horizontalSizeClass == .regular {
+            withAnimation(reduceMotion ? nil : .snappy) {
+                splitVisibilities[.agents, default: ConsoleSplitVisibilityState()].showSidebar()
+            }
+        } else if !notificationRouter.path.isEmpty {
+            clearSelection()
         }
     }
 

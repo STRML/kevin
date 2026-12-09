@@ -2726,7 +2726,7 @@ struct AgentBottomControlBar: View {
 /// controls (removed from the bar itself so session + repo own the pill), and
 /// styled agent switcher cards with status avatars, workspace/repo metadata,
 /// and status pills.
-private struct AgentSessionSwitcherSheet: View {
+struct AgentSessionSwitcherSheet: View {
     let model: AgentBottomControlBarModel
     let switcher: TerminalAgentSwitcher
     let controls: AgentSessionControls?
@@ -2824,16 +2824,19 @@ private struct AgentSessionSwitcherSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let controls {
                     let isInteractive = controls.isEnabled && model.connectionStatusTitle == nil
-                    let selectedModelID = controls.modelChoices.first {
-                        controls.modelMatches(model.sessionSettings?.model, $0.id)
-                    }?.id
+                    let ordered = Self.orderedModelChoices(
+                        from: controls.modelChoices,
+                        activeModel: model.sessionSettings?.model,
+                        matches: controls.modelMatches)
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(controls.modelChoices, id: \.id) { choice in
-                                let isSelected = choice.id == selectedModelID
+                            ForEach(ordered.choices, id: \.id) { choice in
+                                let isSelected = choice.id == ordered.selectedID
                                 Button {
-                                    controls.setModel(choice.id)
+                                    if !isSelected {
+                                        controls.setModel(choice.id)
+                                    }
                                     dismiss()
                                 } label: {
                                     HStack(spacing: 5) {
@@ -2853,8 +2856,8 @@ private struct AgentSessionSwitcherSheet: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(!isInteractive)
-                                .opacity(isInteractive ? 1 : 0.55)
+                                .disabled(!isInteractive && !isSelected)
+                                .opacity(isInteractive || isSelected ? 1 : 0.55)
                             }
                         }
                     }
@@ -2999,6 +3002,27 @@ private struct AgentSessionSwitcherSheet: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
+    }
+
+    /// Places the currently active model first in the strip so it is immediately
+    /// visible and highlighted without scrolling. If the active model is not in
+    /// `choices`, inserts a leading selected chip for it.
+    nonisolated static func orderedModelChoices(
+        from choices: [(id: String, title: String)],
+        activeModel: String?,
+        matches: (String?, String) -> Bool
+    ) -> (choices: [(id: String, title: String)], selectedID: String?) {
+        if let index = choices.firstIndex(where: { matches(activeModel, $0.id) }) {
+            let selected = choices[index]
+            var reordered = choices
+            reordered.remove(at: index)
+            reordered.insert(selected, at: 0)
+            return (reordered, selected.id)
+        }
+        if let trimmed = activeModel?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return ([(id: trimmed, title: trimmed)] + choices, trimmed)
+        }
+        return (choices, nil)
     }
 
     private func statusBadge(status: AgentStatus, title: String) -> some View {

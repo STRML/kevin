@@ -1329,4 +1329,81 @@ struct HerdrCoreChatTests {
         next.end()
         rig.store.setHosts([])
     }
+
+    /// Regression test: opening a process-bound Chat that restores a cached
+    /// transcript while `resolution == .noSession` must still run its process
+    /// evidence refresh instead of deferring it and deadlocking on
+    /// "Waiting for the Agent to report its conversation."
+    @Test func cachedProcessBoundChatDoesNotDeadlockAwaitingSession() async throws {
+        let host = Host.fixture(name: "core-cache-host")
+        let files = VirtualHostFiles(home: Self.home)
+        let sessionID = Self.first
+        let path = Self.transcriptPath(session: sessionID)
+        let initial = try Self.transcript(session: sessionID)
+        await files.write(initial, at: path)
+
+        let cache = VolatileChatTranscriptCache()
+        let reference = ConversationReference(program: .claude, sessionID: sessionID)
+        let cachedBinding = AgentSessionInfo(agent: "claude", kind: .id, source: "cache", value: sessionID)
+        let adapter = try #require(ChatTranscriptAdapter.standard(for: .claude))
+
+        // Prime the cache with the earlier turn.
+        let primer = Agent(
+            terminalID: "t1", kind: "claude", title: "", status: .idle, workspaceID: "w1", tabID: "t1",
+            paneID: "t1", cwd: "/work/app", revision: 1, agentSession: nil)
+        let firstStore = AgentChatStore(
+            agentID: ConsoleAgent.ID(hostID: host.id, paneID: "t1"),
+            agent: primer,
+            program: .claude,
+            source: AgentChatSource(
+                hostID: host.id, socketLocation: .defaultSession, files: files.hostFiles(),
+                agentInfo: { primer },
+                cache: cache,
+                adapter: adapter,
+                cachedSession: { _ in nil },
+                sessionEvidence: { .bound(sessionID: sessionID, transcriptRoot: nil, directory: "/work/app") }))
+        firstStore.show()
+        try await Self.eventually("primer to follow and cache") { Self.isFollowing(firstStore) }
+        firstStore.hide()
+        let cacheKey = ChatCacheKey(hostID: host.id, socketLocation: .defaultSession, reference: reference)
+        try await Self.eventually("cached transcript persisted") {
+            if case .hit = await cache.load(cacheKey) { return true }
+            return false
+        }
+        firstStore.end()
+
+        // Append a new reply on disk while Chat is closed.
+        let extraLine = Data(
+            """
+            {"type":"assistant","uuid":"a-fresh-reply","sessionId":"\(sessionID)","timestamp":"2026-04-06T12:05:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"fresh terminal reply"}]}}
+
+            """.utf8)
+        await files.write(initial + extraLine, at: path)
+
+        let evidenceChecks = Rounds()
+        let reopened = AgentChatStore(
+            agentID: ConsoleAgent.ID(hostID: host.id, paneID: "t1"),
+            agent: primer,
+            program: .claude,
+            source: AgentChatSource(
+                hostID: host.id, socketLocation: .defaultSession, files: files.hostFiles(),
+                agentInfo: { primer },
+                cache: cache,
+                adapter: adapter,
+                cachedSession: { _ in cachedBinding },
+                sessionEvidence: {
+                    await evidenceChecks.note()
+                    return .bound(sessionID: sessionID, transcriptRoot: nil, directory: "/work/app")
+                }))
+        reopened.show()
+        try await Self.eventually("cached process-bound chat binds and reads new turn") {
+            Self.isFollowing(reopened)
+                && reopened.conversation.transcript.entries.contains {
+                    if case .assistant(let message) = $0.content { return message.text.contains("fresh terminal reply") }
+                    return false
+                }
+        }
+        #expect(await evidenceChecks.count >= 1)
+        reopened.end()
+    }
 }

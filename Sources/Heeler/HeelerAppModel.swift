@@ -51,6 +51,7 @@ final class HeelerAppModel {
     /// the updates that bring them up (ADR 0048).
     let hostUpdates: HostUpdatesStore
     let activity: AppActivityCoordinator
+    let backgroundKeepAlive: BackgroundConnectionKeepAliveController
 
     private var isStarted = false
     private var observers: [AnyObject] = []
@@ -90,6 +91,48 @@ final class HeelerAppModel {
         self.overlayNetworks = overlayNetworks
         self.activity = activity
         self.liveActivityHosts = liveActivityHosts
+        let backgroundKeepAlive = BackgroundConnectionKeepAliveController()
+        self.backgroundKeepAlive = backgroundKeepAlive
+        activity.backgroundKeepAlive = backgroundKeepAlive
+        backgroundKeepAlive.setStatusProvider { [weak console, weak hostStore] in
+            guard let console else {
+                return BackgroundKeepAliveStatus(
+                    connectedHostCount: 0, primaryHostName: nil, workingCount: 0,
+                    blockedCount: 0, doneCount: 0, urgentSessionTitle: nil)
+            }
+            let connectedIDs = console.hostStatuses.compactMap { id, status in
+                status == .connected ? id : nil
+            }
+            let primaryHostName: String? = connectedIDs.first.flatMap { id in
+                hostStore?.hosts.first(where: { $0.id == id })?.displayName
+            }
+            var working = 0
+            var blocked = 0
+            var done = 0
+            var urgentTitle: String?
+            for agent in console.agents {
+                switch agent.agent.status {
+                case .blocked, .error:
+                    blocked += 1
+                    if urgentTitle == nil {
+                        urgentTitle = AgentTerminalView.displayTitle(for: agent)
+                    }
+                case .working:
+                    working += 1
+                case .done:
+                    done += 1
+                default:
+                    break
+                }
+            }
+            return BackgroundKeepAliveStatus(
+                connectedHostCount: connectedIDs.count,
+                primaryHostName: primaryHostName,
+                workingCount: working,
+                blockedCount: blocked,
+                doneCount: done,
+                urgentSessionTitle: urgentTitle)
+        }
         terminalThemes = TerminalThemeSettings()
         terminalZoom = TerminalZoomSettings()
         terminalFonts = TerminalFontSettings()
@@ -368,6 +411,8 @@ final class HeelerAppModel {
             // period or not: the user may have flipped it in the Settings
             // app while we were backgrounded.
             Task { await pushRegistration.refresh() }
+        case .inactive:
+            activity.willResignActive()
         case .background:
             console.flushCoreHostMemory()
             console.flushDrafts()
@@ -375,7 +420,7 @@ final class HeelerAppModel {
             // Heeler has no audio background mode; what was heard is sent.
             voiceInput.stopRecording()
             Task { await scheduleUsageRefresh() }
-        default:
+        @unknown default:
             break
         }
     }
@@ -484,6 +529,7 @@ final class HeelerAppModel {
         observe({ console.agents }) { [weak self] agents in
             self?.bannerStore.agentsDidChange(agents)
             self?.liveActivities.agentsDidChange(agents)
+            self?.backgroundKeepAlive.liveStatusDidChange()
         }
         observe({ console.rowLayouts.hostLayouts }) { [weak self] _ in
             self?.liveActivities.layoutsDidChange()
@@ -507,6 +553,7 @@ final class HeelerAppModel {
         }
         observe({ console.hostStatuses }) { [weak self] _ in
             self?.liveActivities.connectionsDidChange()
+            self?.backgroundKeepAlive.liveStatusDidChange()
         }
         observe({ console.hostsAwaitingSnapshot }) { [weak self] _ in
             self?.liveActivities.connectionsDidChange()

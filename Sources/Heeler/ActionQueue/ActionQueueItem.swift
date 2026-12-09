@@ -157,7 +157,7 @@ struct ActionQueuePromptSnapshot: Equatable, Sendable {
     static let idle = ActionQueuePromptSnapshot(state: .idle, readAt: nil)
 }
 
-/// Execution state for an inline action tapped from the Deck or Triage sheet.
+/// Execution state for an inline action tapped from the Deck, Queue, Triage sheet, or Banner.
 enum ActionQueueExecutionState: Equatable, Sendable {
     case idle
     case sending(choiceID: String)
@@ -167,6 +167,26 @@ enum ActionQueueExecutionState: Equatable, Sendable {
     var isSending: Bool {
         if case .sending = self { return true }
         return false
+    }
+
+    /// True from the moment an answer is tapped until the server clears the blocked state
+    /// (covering both key delivery `.sending` and post-send `.sent` waiting on the server).
+    var isProcessing: Bool {
+        switch self {
+        case .sending, .sent: true
+        case .idle, .failed: false
+        }
+    }
+
+    var processingStatusText: String? {
+        switch self {
+        case .sending:
+            String(localized: "Sending...")
+        case .sent(let label):
+            String(localized: "Sent “\(label)” · Waiting for server...")
+        case .idle, .failed:
+            nil
+        }
     }
 }
 
@@ -185,6 +205,7 @@ struct ActionQueueItem: Identifiable, Equatable, Sendable {
     var execution: ActionQueueExecutionState = .idle
 
     var isBlocked: Bool { kind == .blocked }
+    var isProcessing: Bool { execution.isProcessing }
 
     var sortTimestamp: Date {
         lastActivityAt ?? waitingSince

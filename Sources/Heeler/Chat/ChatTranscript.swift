@@ -1038,6 +1038,29 @@ struct ChatNotice: Equatable, Codable, Sendable {
         }
     }
 
+    /// Background commands, scheduled tasks, and hooks can carry multi-line
+    /// command bodies or output logs. Collapse them to a single tappable row
+    /// by default so the Agent's prose stays prominent.
+    var isCollapsibleDetail: Bool {
+        guard userCommandText == nil, questions.isEmpty, let detail, !detail.isEmpty else {
+            return false
+        }
+        switch kind {
+        case .taskNotification, .scheduledTask, .hook:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Single-line normalized preview shown inline while a collapsible notice
+    /// is folded.
+    var collapsedDetailSummary: String? {
+        guard let detail, !detail.isEmpty else { return nil }
+        let singleLine = detail.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return singleLine.isEmpty ? nil : singleLine
+    }
+
     init(
         kind: Kind, title: String, detail: String? = nil, rawDetail: String? = nil, questions: [ChatQuestion] = []
     ) {

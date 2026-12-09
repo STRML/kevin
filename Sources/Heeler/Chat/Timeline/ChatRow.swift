@@ -88,6 +88,7 @@ struct ChatRow: Identifiable, Sendable {
                 tool.hasExpandableDetails || tool.title.contains(where: \.isNewline) ? .actionable : .passive
             case .reasoning(let reasoning): reasoning.text.isEmpty ? .passive : .actionable
             case .turnHeader(let header): header.isFoldable ? .actionable : .passive
+            case .notice(let notice) where notice.isCollapsibleDetail: .actionable
             default: nil
             }
         }
@@ -283,6 +284,9 @@ struct ChatRow: Identifiable, Sendable {
                 return ChatRowExtent(
                     textBytes: command.utf8.count, blocks: 1, chrome: topSpacing + 20 + detailChrome, inset: 76)
             }
+            if notice.isCollapsibleDetail {
+                return nil
+            }
             if (notice.detail?.isEmpty == false) || !notice.questions.isEmpty {
                 let detailBytes = min(notice.detail?.utf8.count ?? 0, 360)
                 let questionBytes = notice.questions.reduce(0) { $0 + $1.text.utf8.count }
@@ -372,6 +376,7 @@ struct ChatRow: Identifiable, Sendable {
         case .tool, .toolGroup: true
         case .reasoning(let reasoning): !reasoning.text.isEmpty
         case .turnHeader(let header): header.isFoldable
+        case .notice(let notice): notice.isCollapsibleDetail
         default: false
         }
     }

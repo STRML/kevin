@@ -122,6 +122,7 @@ struct ActionQueueTriageSheet: View {
                     }
                 }
                 .padding(16)
+                .opacity(item.isProcessing ? 0.62 : 1)
             }
             .scrollBounceBehavior(.basedOnSize)
 
@@ -246,22 +247,14 @@ struct ActionQueueTriageSheet: View {
         VStack(spacing: 10) {
             if item.isBlocked {
                 switch item.execution {
-                case .sending:
+                case .sending, .sent:
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Verifying prompt and sending...")
+                        Text(verbatim: item.execution.processingStatusText ?? String(localized: "Verifying prompt and sending..."))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                case .sent(let label):
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color(uiColor: AgentStatusPalette.greenInk))
-                        Text(String(localized: "Sent: \(label)"))
-                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)

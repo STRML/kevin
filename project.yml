@@ -115,11 +115,15 @@ targets:
         # Find on Local Network (LocalNetworkDiscovery) browses this type.
         NSBonjourServices:
           - _ssh._tcp
-        # The Usage widgets' app refresh task (AgentUsageBackgroundRefresh).
+        # Usage refresh (`fetch`), iOS 26 continued-processing Live Activity (`processing`),
+        # and optional 3 km coarse background connection keepalive (`location`).
         UIBackgroundModes:
           - fetch
+          - processing
+          - location
         BGTaskSchedulerPermittedIdentifiers:
           - com.samuelreed.kevin.usage-refresh
+          - com.samuelreed.kevin.keepalive.*
         # `kevin://agent` links (AgentActivityLink). A Live Activity tap
         # opens its own app without this; other apps' links need it.
         CFBundleURLTypes:
@@ -170,6 +174,8 @@ targets:
         # In-app overlay nodes (ADR 0021) find peers on the same LAN for direct
         # paths; iOS asks before the first local-network packet.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH."
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted."
+        INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription: "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted."
         HEELER_SOURCE_REVISION: ""
         # Beside the vector icons and Agent marks, the catalogs hold the app
         # icon's pre-rendered 1024px images; space-optimized encoding stays

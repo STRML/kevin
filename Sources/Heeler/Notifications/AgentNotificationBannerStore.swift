@@ -182,6 +182,18 @@ final class AgentNotificationBannerStore {
         banner = nil
     }
 
+    /// Cancels the auto-dismiss timer while the user is interacting with inline banner actions.
+    func pauseAutoDismiss() {
+        dismissal?.cancel()
+        dismissal = nil
+    }
+
+    /// Re-arms auto-dismissal (e.g. after live prompt choices load or after an inline answer finishes).
+    func resumeAutoDismiss(after delay: Duration? = nil) {
+        guard banner != nil else { return }
+        armDismissal(after: delay)
+    }
+
     private func scheduleHold(for agent: ConsoleAgent, status: AgentStatus, delay: Duration? = nil) {
         let hold = delay ?? holdDuration
         holds[agent.id] = Task { [weak self] in
@@ -226,9 +238,9 @@ final class AgentNotificationBannerStore {
         armDismissal()
     }
 
-    private func armDismissal() {
+    private func armDismissal(after customDelay: Duration? = nil) {
         dismissal?.cancel()
-        let delay = dismissDelay
+        let delay = customDelay ?? dismissDelay
         dismissal = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }

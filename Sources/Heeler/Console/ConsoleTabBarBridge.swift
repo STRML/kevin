@@ -35,12 +35,15 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
     let hidesBar: Bool
     /// Shared by the bridges of every tab of one Console.
     let request: Request
+    /// Called when the user taps the already-selected Agents tab in the bar.
+    var onReselectAgentsTab: (@MainActor () -> Void)? = nil
 
     /// What the Console last asked of its bar.
     @MainActor
     final class Request {
         fileprivate var chromeScheme: ColorScheme?
         fileprivate var hidesBar = false
+        fileprivate var onReselectAgentsTab: (@MainActor () -> Void)?
     }
 
     func makeUIView(context: Context) -> BridgeView {
@@ -50,6 +53,9 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
     func updateUIView(_ view: BridgeView, context: Context) {
         request.hidesBar = hidesBar
         request.chromeScheme = chromeScheme
+        if let onReselectAgentsTab {
+            request.onReselectAgentsTab = onReselectAgentsTab
+        }
         view.applyRequest()
     }
 
@@ -59,6 +65,8 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         /// before the leaving one goes; only the owner resets the style.
         private static let owners =
             NSMapTable<UITabBarController, BridgeView>.weakToWeakObjects()
+        private static let tapObservers =
+            NSMapTable<UITabBarController, TabReselectObserver>.weakToStrongObjects()
 
         private let request: Request
         private var hasSettledSafeArea = false
@@ -85,6 +93,7 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
             // Hidden now, it never adds it.
             applyVisibility()
             applyChromeScheme()
+            attachTabReselectObserver()
             if request.hidesBar {
                 // UIKit's tab bar controller can restore tabBar visibility on
                 // the next run-loop turn after a tab switch or fold transition.
@@ -103,6 +112,7 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         func applyRequest() {
             applyVisibility()
             applyChromeScheme()
+            attachTabReselectObserver()
             if request.hidesBar, window != nil {
                 DispatchQueue.main.async { [weak self] in self?.applyVisibility() }
             }
@@ -176,6 +186,160 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
             }
             Self.owners.removeObject(forKey: controller)
             styledController = nil
+        }
+
+        private func attachTabReselectObserver() {
+            guard window != nil, let controller = tabBarController else { return }
+            if let existing = Self.tapObservers.object(forKey: controller) {
+                existing.request = request
+                return
+            }
+            let observer = TabReselectObserver(controller: controller, request: request)
+            Self.tapObservers.setObject(observer, forKey: controller)
+        }
+    }
+
+    /// Detects taps on the already-selected Agents tab (index 0) across both
+    /// classic `UITabBar` and iOS 26 floating glass tab bars without replacing
+    /// SwiftUI's `UITabBarControllerDelegate`.
+    @MainActor
+    final class TabReselectObserver: NSObject, UIGestureRecognizerDelegate {
+        private weak var controller: UITabBarController?
+        fileprivate var request: Request
+        private var armedOnAgents = false
+        private lazy var tapRecognizer: UITapGestureRecognizer = {
+            let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+            recognizer.cancelsTouchesInView = false
+            recognizer.delaysTouchesBegan = false
+            recognizer.delaysTouchesEnded = false
+            recognizer.delegate = self
+            return recognizer
+        }()
+
+        init(controller: UITabBarController, request: Request) {
+            self.controller = controller
+            self.request = request
+            super.init()
+            controller.view.addGestureRecognizer(tapRecognizer)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            armedOnAgents = false
+            guard let controller,
+                !controller.isTabBarHidden,
+                !controller.tabBar.isHidden,
+                controller.selectedIndex == 0,
+                let touchView = touch.view
+            else { return false }
+            // Ignore touches inside the active tab's content hierarchy; only
+            // touches on the tab bar chrome itself qualify.
+            if let selectedContent = controller.selectedViewController?.view,
+                touchView.isDescendant(of: selectedContent)
+            {
+                return false
+            }
+            guard let chromeRoot = Self.chromeAncestor(of: touchView, in: controller) else {
+                return false
+            }
+            let pointInChrome = touch.location(in: chromeRoot)
+            let itemCount = max(
+                1,
+                controller.tabBar.items?.count ?? controller.viewControllers?.count ?? 1)
+            let hitAgents = Self.isLeadingTabHit(
+                point: pointInChrome,
+                touchView: touchView,
+                in: chromeRoot,
+                title: ConsoleTab.agents.title,
+                itemCount: itemCount)
+            armedOnAgents = hitAgents
+            return hitAgents
+        }
+
+        @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, armedOnAgents else { return }
+            armedOnAgents = false
+            // Defer one run-loop turn so UIKit finishes any tab switch first;
+            // only fire when Agents stayed selected.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let controller = self.controller, controller.selectedIndex == 0 else {
+                    return
+                }
+                self.request.onReselectAgentsTab?()
+            }
+        }
+
+        private static func chromeAncestor(of view: UIView, in controller: UITabBarController) -> UIView? {
+            if view.isDescendant(of: controller.tabBar) {
+                return controller.tabBar
+            }
+            let selectedContent = controller.selectedViewController?.view
+            for subview in controller.view.subviews where subview !== selectedContent {
+                if view.isDescendant(of: subview) {
+                    return subview
+                }
+            }
+            return nil
+        }
+
+        static func isLeadingTabHit(
+            point: CGPoint,
+            touchView: UIView,
+            in chromeRoot: UIView,
+            title: String,
+            itemCount: Int
+        ) -> Bool {
+            // Direct accessibility match on the touched control/ancestor.
+            var cursor: UIView? = touchView
+            while let current = cursor, current !== chromeRoot {
+                if current.accessibilityLabel == title { return true }
+                cursor = current.superview
+            }
+            // Match the rendered title label inside the tab bar chrome.
+            if let labelFrame = findTitleFrame(title, in: chromeRoot) {
+                let hitRect = CGRect(
+                    x: labelFrame.minX - 24,
+                    y: chromeRoot.bounds.minY,
+                    width: labelFrame.width + 48,
+                    height: chromeRoot.bounds.height)
+                return hitRect.contains(point)
+            }
+            // Fallback to the leading 1/N slot of the visible tab bar chrome.
+            let contentRect = visibleContentBounds(in: chromeRoot)
+            guard contentRect.width > 0 else { return false }
+            let slotWidth = contentRect.width / CGFloat(max(1, itemCount))
+            let isRTL = chromeRoot.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let slotMinX = isRTL ? (contentRect.maxX - slotWidth) : contentRect.minX
+            let slotRect = CGRect(
+                x: slotMinX, y: contentRect.minY, width: slotWidth, height: contentRect.height)
+            return slotRect.contains(point)
+        }
+
+        private static func findTitleFrame(_ title: String, in root: UIView) -> CGRect? {
+            for subview in root.subviews where !subview.isHidden && subview.alpha > 0.01 {
+                if let label = subview as? UILabel, label.text == title, !label.bounds.isEmpty {
+                    return label.convert(label.bounds, to: root)
+                }
+                if let found = findTitleFrame(title, in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        private static func visibleContentBounds(in root: UIView) -> CGRect {
+            var union = CGRect.null
+            for subview in root.subviews
+            where !subview.isHidden && subview.alpha > 0.01 && !subview.frame.isEmpty {
+                union = union.union(subview.frame)
+            }
+            return union.isNull ? root.bounds : union
         }
     }
 }

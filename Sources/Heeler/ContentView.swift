@@ -58,6 +58,7 @@ struct ContentView: View {
         .environment(\.hostOnboardingDependencies, app.hostOnboarding)
         // The Hosts tab's badge, card and Updates page.
         .environment(app.hostUpdates)
+        .environment(app.backgroundKeepAlive)
         .environment(\.sceneWindow, window)
         .environment(
             \.agentSceneRouting,

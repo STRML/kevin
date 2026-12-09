@@ -212,6 +212,7 @@ enum ChatTimelineProjection {
                 segments[segments.count - 1].body.append(row)
             }
         }
+        coalesceSilentBackgroundSegments(&segments, startIndices: &segmentStartInputIndices)
         var prefixSnapshotRowCount: Int?
         var prefixSnapshotOwners: [ChatRowID: ChatRowID]?
         var prefixSnapshotTrajectories: [Trajectory]?
@@ -390,6 +391,7 @@ enum ChatTimelineProjection {
                 segments[segments.count - 1].body.append(row)
             }
         }
+        coalesceSilentBackgroundSegments(&segments, startIndices: &segmentStartInputIndices)
         let adjacencyStart = max(0, output.rows.count)
         var newPrefixRowCount: Int?
         var newPrefixOwners: [ChatRowID: ChatRowID]?
@@ -614,11 +616,11 @@ enum ChatTimelineProjection {
         _ segment: Segment, phase: Phase, folds: Bool, signals: ChatTurnSignals, open: Set<ChatRowID>,
         into output: inout Output
     ) {
-        if let head = segment.head { output.rows.append(head) }
         // Reasoning with no text says nothing, wherever it is.
         let body = coalescingSubagents(segment.body, owners: &output.owners).filter { !isBlank($0) }
 
         if phase == .settled, folds, signals.foldsFinishedTurns, let fold = fold(of: body, ending: segment.ending) {
+            if let head = segment.head { output.rows.append(head) }
             let steps = body[..<fold.answerStart]
             for row in steps where isPinned(row) { output.rows.append(row) }
             let folded = steps.filter { !isPinned($0) }
@@ -637,6 +639,18 @@ enum ChatTimelineProjection {
             return
         }
 
+        let headJoinsBody: Bool
+        if let head = segment.head, isCollapsibleTaskNotice(head),
+            let firstNonReasoning = body.first(where: { !isReasoning($0) }),
+            isGroupable(firstNonReasoning) || isCollapsibleTaskNotice(firstNonReasoning)
+        {
+            headJoinsBody = true
+        } else {
+            headJoinsBody = false
+        }
+
+        if let head = segment.head, !headJoinsBody { output.rows.append(head) }
+
         if phase == .running, let start = segment.record?.startedAt {
             let live = liveStatus(of: body)
             let header = ChatTurnHeader(
@@ -645,7 +659,13 @@ enum ChatTimelineProjection {
             output.rows.append(
                 ChatRow(id: .liveTurn, content: .turnHeader(header), revision: revision(header), topSpacing: 0))
         }
-        emitGrouped(body, skipping: { _ in false }, isLive: phase == .running, isMuted: false, open: open, into: &output)
+        let groupedInput: [ChatRow]
+        if headJoinsBody, let head = segment.head {
+            groupedInput = [head] + body
+        } else {
+            groupedInput = body
+        }
+        emitGrouped(groupedInput, skipping: { _ in false }, isLive: phase == .running, isMuted: false, open: open, into: &output)
     }
 
     /// What the running turn does now and how far its to-do list has come:
@@ -760,30 +780,39 @@ enum ChatTimelineProjection {
 
         var index = 0
         while index < rows.count {
-            guard isGroupable(rows[index]) else {
+            let startsRun = isGroupable(rows[index]) || (!skip(rows[index]) && isCollapsibleTaskNotice(rows[index]))
+            guard startsRun else {
                 if !skip(rows[index]) { output.rows.append(plain(rows[index])) }
                 index += 1
                 continue
             }
-            // Reasoning between calls joins their run; reasoning after the
-            // last call stays outside it.
+            // Reasoning and collapsible background-task notices between calls
+            // join their run; reasoning after the last tool/notice stays outside.
             var cursor = index
             var last = index
-            while cursor < rows.count, isGroupable(rows[cursor]) || isReasoning(rows[cursor]) {
-                if isGroupable(rows[cursor]) { last = cursor }
+            while cursor < rows.count,
+                isGroupable(rows[cursor])
+                    || isReasoning(rows[cursor])
+                    || (!skip(rows[cursor]) && isCollapsibleTaskNotice(rows[cursor]))
+            {
+                if isGroupable(rows[cursor]) || (!skip(rows[cursor]) && isCollapsibleTaskNotice(rows[cursor])) {
+                    last = cursor
+                }
                 cursor += 1
             }
             let run = Array(rows[index...last])
             let calls = run.filter(isGroupable).count
+            let taskNotices = run.filter { !skip($0) && isCollapsibleTaskNotice($0) }.count
+            let shouldGroup = calls >= 2 || (calls >= 1 && taskNotices >= 1) || taskNotices >= 2
             // A call waiting on the user is the run's newest while it waits,
             // so the group keeps its identity through the dialog.
             let tail = rows[(last + 1)...]
             let isLiveRun = isLive && tail.allSatisfy { isReasoning($0) || isAwaiting($0) }
-            if calls < 2 {
+            if !shouldGroup {
                 output.rows.append(contentsOf: run.map(plain))
             } else if isLiveRun, tail.contains(where: isAwaiting), case .entry(let first) = run[0].id {
                 emitGroup(run, id: .liveGroup(first), open: open, plain: plain, into: &output)
-            } else if isLiveRun {
+            } else if isLiveRun, isGroupable(run[run.count - 1]) {
                 let members = Array(run.dropLast())
                 if case .entry(let first) = members[0].id {
                     emitGroup(members, id: .liveGroup(first), open: open, plain: plain, into: &output)
@@ -803,14 +832,18 @@ enum ChatTimelineProjection {
         let tools = members.compactMap { row -> ChatToolActivity? in
             if case .tool(let tool) = row.content { tool } else { nil }
         }
+        let backgroundTasks = members.filter(isCollapsibleTaskNotice).count
         let isOpen = open.contains(id)
         let diffs = tools.compactMap(\.diff)
         let group = ChatToolGroup(
-            summary: summary(of: tools), kind: tools.first?.kind ?? .other,
+            summary: summary(of: tools, backgroundTasks: backgroundTasks),
+            kind: tools.first?.kind ?? .command,
             added: diffs.isEmpty ? nil : diffs.reduce(0) { $0 + $1.added },
             removed: diffs.isEmpty ? nil : diffs.reduce(0) { $0 + $1.removed },
             failed: tools.filter { failedStatuses.contains($0.status) }.count,
-            isRunning: tools.contains { $0.status == .running && !$0.isNotUpdating }, calls: tools.count, isOpen: isOpen)
+            isRunning: tools.contains { $0.status == .running && !$0.isNotUpdating },
+            calls: tools.count + backgroundTasks,
+            isOpen: isOpen)
         var hasher = Hasher()
         hasher.combine(group)
         for member in members { hasher.combine(member.revision) }
@@ -823,6 +856,66 @@ enum ChatTimelineProjection {
             }
         } else {
             for member in members { output.owners[member.id] = id }
+        }
+    }
+
+    /// Merges adjacent silent background-task turns (a background command
+    /// finished, followed by tools/reasoning with no assistant prose, followed
+    /// by another background command turn) so `emitGrouped` collapses the whole
+    /// work burst between assistant replies into a single compact pill.
+    private static func coalesceSilentBackgroundSegments(
+        _ segments: inout [Segment], startIndices: inout [Int]
+    ) {
+        guard segments.count >= 2 else { return }
+        var merged: [Segment] = []
+        var mergedStarts: [Int] = []
+        merged.reserveCapacity(segments.count)
+        mergedStarts.reserveCapacity(startIndices.count)
+
+        for (index, segment) in segments.enumerated() {
+            let start = startIndices[index]
+            if var previous = merged.last,
+                isSilentBackgroundWorkSegment(previous),
+                isBackgroundTaskSegmentHead(segment)
+            {
+                var combinedBody: [ChatRow] = []
+                if let prevHead = previous.head { combinedBody.append(prevHead) }
+                combinedBody.append(contentsOf: previous.body)
+                if let nextHead = segment.head { combinedBody.append(nextHead) }
+                combinedBody.append(contentsOf: segment.body)
+
+                previous.head = nil
+                previous.body = combinedBody
+                if let prevRecord = previous.record {
+                    previous.record = ChatTurn(
+                        firstEntryID: prevRecord.firstEntryID,
+                        startedAt: prevRecord.startedAt ?? segment.record?.startedAt,
+                        endedAt: segment.record?.endedAt ?? prevRecord.endedAt,
+                        ending: segment.record?.ending ?? prevRecord.ending)
+                } else {
+                    previous.record = segment.record
+                }
+                merged[merged.count - 1] = previous
+            } else {
+                merged.append(segment)
+                mergedStarts.append(start)
+            }
+        }
+        segments = merged
+        startIndices = mergedStarts
+    }
+
+    private static func isBackgroundTaskSegmentHead(_ segment: Segment) -> Bool {
+        if let head = segment.head {
+            return isCollapsibleTaskNotice(head)
+        }
+        return segment.body.first.map(isCollapsibleTaskNotice) ?? false
+    }
+
+    private static func isSilentBackgroundWorkSegment(_ segment: Segment) -> Bool {
+        guard isBackgroundTaskSegmentHead(segment) else { return false }
+        return segment.body.allSatisfy { row in
+            isGroupable(row) || isReasoning(row) || isCollapsibleTaskNotice(row) || isBlank(row)
         }
     }
 
@@ -883,6 +976,10 @@ enum ChatTimelineProjection {
         if case .reasoning = row.content { true } else { false }
     }
 
+    private static func isCollapsibleTaskNotice(_ row: ChatRow) -> Bool {
+        if case .notice(let notice) = row.content { notice.isCollapsibleDetail } else { false }
+    }
+
     private static func isBlank(_ row: ChatRow) -> Bool {
         guard case .reasoning(let reasoning) = row.content else { return false }
         return reasoning.text.isEmpty && (reasoning.durationMilliseconds ?? 0) < thoughtDurationFloor
@@ -905,6 +1002,10 @@ enum ChatTimelineProjection {
     /// own file list (a Codex patch) names all its files in one title, so
     /// it counts as many as its diff has.
     static func summary(of tools: [ChatToolActivity]) -> String {
+        summary(of: tools, backgroundTasks: 0)
+    }
+
+    static func summary(of tools: [ChatToolActivity], backgroundTasks: Int) -> String {
         func count(_ kind: ChatToolActivity.Kind) -> Int {
             tools.filter { $0.kind == kind }.count
         }
@@ -1024,6 +1125,11 @@ enum ChatTimelineProjection {
             parts.append(parts.isEmpty
                 ? (n == 1 ? String(localized: "Used \(n) tool") : String(localized: "Used \(n) tools"))
                 : (n == 1 ? String(localized: "\(n) other tool") : String(localized: "\(n) other tools")))
+        }
+        if backgroundTasks > 0 {
+            parts.append(backgroundTasks == 1
+                ? String(localized: "1 bg task")
+                : String(localized: "\(backgroundTasks) bg tasks"))
         }
         return parts.joinedAsPhrases()
     }

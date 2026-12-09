@@ -88,7 +88,7 @@ struct ChatRowView: View {
         case .questions(let questions):
             ChatQuestionsView(questions: questions)
         case .notice(let notice):
-            ChatNoticeRow(notice: notice)
+            ChatNoticeRow(notice: notice, isExpanded: isExpanded) { actions.toggle(row.id) }
         case .divider(let divider):
             ChatDividerRow(divider: divider, loadNewer: actions.loadNewer)
         case .pending(let echo):
@@ -649,18 +649,17 @@ private struct ChatToolGroupRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var hasFailure: Bool { !group.isRunning && group.failed > 0 }
-
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         Button(action: toggle) {
             HStack(alignment: .firstTextBaseline, spacing: ChatTimelineMetrics.inlineIconSpacing) {
-                ChatToolKindIcon(kind: group.kind, tint: hasFailure ? .errorInk : nil)
+                ChatToolKindIcon(kind: group.kind, tint: nil)
                 Text(verbatim: group.summary)
                     .font(chatFonts.subheadline)
-                    .foregroundStyle(hasFailure ? .primary : .secondary)
-                    // At accessibility sizes two lines hold a word or two.
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .foregroundStyle(.secondary)
+                    // Keep compact summaries to a single line at standard sizes so prose stays prominent.
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .truncationMode(.tail)
                 Spacer(minLength: 4)
                 if let added = group.added, let removed = group.removed {
                     ChatDiffBadge(diff: ChatDiffStats(added: added, removed: removed))
@@ -683,14 +682,12 @@ private struct ChatToolGroupRow: View {
             .font(chatFonts.subheadline)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: true), alignment: .leading)
-            .background(hasFailure ? Color.errorInk.opacity(0.08) : themeColors.raised, in: shape)
+            .background(themeColors.raised, in: shape)
             .overlay(
                 shape
-                    .strokeBorder(
-                        hasFailure ? Color.errorInk.opacity(0.30) : Color.primary.opacity(0.09),
-                        lineWidth: 0.5)
+                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5)
                     .allowsHitTesting(false))
             .contentShape(.rect)
         }
@@ -897,8 +894,6 @@ private struct ChatToolRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var titleIsTruncated = false
 
-    private var isFailed: Bool { tool.status == .failed }
-
     private var needsTitleTruncationProbe: Bool {
         guard !tool.hasExpandableDetails, !tool.title.contains(where: \.isNewline) else { return false }
         return dynamicTypeSize.isAccessibilitySize || tool.title.count >= 24
@@ -909,16 +904,15 @@ private struct ChatToolRow: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         VStack(alignment: .leading, spacing: 5) {
             Button(action: toggle) {
                 HStack(alignment: .firstTextBaseline, spacing: ChatTimelineMetrics.inlineIconSpacing) {
                     // A read that showed an image reads as one.
                     ChatToolKindIcon(
                         kind: tool.imagePath == nil ? tool.kind : .image,
-                        tint: isFailed ? .errorInk : nil)
+                        tint: nil)
                     titleText
-                        .foregroundStyle(isFailed ? .primary : .secondary)
+                        .foregroundStyle(.secondary)
                     if let diff = tool.diff {
                         ChatDiffBadge(diff: diff)
                     }
@@ -963,19 +957,6 @@ private struct ChatToolRow: View {
                     changes: changes, expandedFiles: expandedFiles, read: tool.outputRead,
                     missingOutputText: fileMissingOutputText, precomputedDiffs: precomputedDiffs, actions: files)
                     .padding(.leading, ChatTimelineMetrics.inlineDetailLeadingIndent)
-            }
-        }
-        .padding(.horizontal, isFailed ? 9 : 0)
-        .padding(.vertical, isFailed ? 5 : 0)
-        .background {
-            if isFailed {
-                themeColors.raised
-                    .overlay(Color.errorInk.opacity(0.08))
-                    .clipShape(shape)
-                    .overlay(
-                        shape
-                            .strokeBorder(Color.errorInk.opacity(0.32), lineWidth: 0.5)
-                            .allowsHitTesting(false))
             }
         }
         .onChange(of: tool.title) { _, _ in
@@ -1412,12 +1393,78 @@ private struct ChatQuestionsView: View {
 }
 
 private struct ChatNoticeRow: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let notice: ChatNotice
+    let isExpanded: Bool
+    let toggle: () -> Void
 
     private var isUserCommand: Bool { notice.userCommandText != nil }
 
     var body: some View {
+        if notice.isCollapsibleDetail {
+            collapsibleBody
+        } else {
+            standardBody
+        }
+    }
+
+    private var collapsibleBody: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button(action: toggle) {
+                HStack(alignment: .firstTextBaseline, spacing: ChatTimelineMetrics.inlineIconSpacing) {
+                    ChatInlineRowIcon(image: Image(systemName: symbol))
+                    Text(verbatim: notice.title)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .layoutPriority(2)
+                    if !isExpanded, let preview = notice.collapsedDetailSummary {
+                        Text(verbatim: "· \(preview)")
+                            .font(chatFonts.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(chatFonts.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isExpanded)
+                    Spacer(minLength: 0)
+                }
+                .font(chatFonts.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: true), alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(notice.title)
+            .accessibilityValue(isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+            .accessibilityHint(
+                isExpanded
+                    ? String(localized: "Hides command details")
+                    : String(localized: "Shows command details"))
+            if isExpanded, let detail = notice.detail, !detail.isEmpty {
+                HStack(alignment: .top, spacing: 10) {
+                    Capsule()
+                        .fill(Color(uiColor: .separator))
+                        .frame(width: 1.5)
+                        .accessibilityHidden(true)
+                    Text(verbatim: detail)
+                        .font(chatFonts.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 8.25)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var standardBody: some View {
         VStack(alignment: .leading, spacing: isUserCommand ? 4 : 6) {
             if let command = notice.userCommandText {
                 ChatBubble {

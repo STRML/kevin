@@ -853,4 +853,48 @@ struct ChatTimelineProjectionTests {
         #expect(openFollowing.isEmpty)
         #expect(Self.ids(folded) == ["u1", "[turn a1]", "a1"])
     }
+
+    @Test func consecutiveBackgroundCommandTurnsCoalesceIntoOneExpandableGroupBetweenProse() throws {
+        func bgNotice(_ id: String) -> ChatRow {
+            Self.row(
+                id,
+                .notice(ChatNotice(
+                    kind: .taskNotification,
+                    title: "Background command finished",
+                    detail: "ssh studio3 'zig build test'\nExit code 0")))
+        }
+
+        let rows = [
+            Self.user("u1"), Self.text("a0"),
+            bgNotice("bg1"), Self.tool("c1"), Self.tool("c2"),
+            bgNotice("bg2"), Self.thought("r1"), Self.tool("c3"),
+            bgNotice("bg3"), Self.tool("c4"), Self.text("a1"),
+        ]
+        let turns = [
+            Self.turn("u1"),
+            Self.turn("bg1"),
+            Self.turn("bg2"),
+            Self.turn("bg3"),
+        ]
+        var signals = Self.idle
+        signals.foldsFinishedTurns = false
+
+        let collapsed = Self.project(rows, turns: turns, signals: signals)
+        #expect(Self.ids(collapsed) == ["u1", "a0", "[group c4]", "a1"])
+        let groupRow = try #require(collapsed.rows.first { $0.id == ChatRowID.group(ChatEntryID("c4")) })
+        guard case .toolGroup(let group) = groupRow.content else {
+            Issue.record("Expected coalesced toolGroup")
+            return
+        }
+        #expect(group.summary.contains("4 commands"))
+        #expect(group.summary.contains("3 bg tasks"))
+        #expect(group.calls == 7)
+
+        // Opening the group reveals the nested background notices, reasoning, and tools.
+        let expanded = Self.project(rows, turns: turns, signals: signals, open: [ChatRowID.group(ChatEntryID("c4"))])
+        #expect(
+            Self.ids(expanded) == [
+                "u1", "a0", "[group c4]", "  bg1", "  c1", "  c2", "  bg2", "  r1", "  c3", "  bg3", "  c4", "a1",
+            ])
+    }
 }

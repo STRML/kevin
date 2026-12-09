@@ -238,8 +238,12 @@ private struct ActionQueueTabCard: View {
 
     @Environment(\.themeColors) private var themeColors
 
-    private var accentInk: Color { Color(uiColor: item.kind.inkUIColor) }
-    private var accentWash: Color { Color(uiColor: item.kind.tintUIColor) }
+    private var accentInk: Color {
+        item.isProcessing ? Color(uiColor: .tertiaryLabel) : Color(uiColor: item.kind.inkUIColor)
+    }
+    private var accentWash: Color {
+        item.isProcessing ? Color(uiColor: .tertiaryLabel) : Color(uiColor: item.kind.tintUIColor)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -295,6 +299,7 @@ private struct ActionQueueTabCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(accentWash.opacity(0.22), lineWidth: 1)
         )
+        .opacity(item.isProcessing ? 0.62 : 1)
         .accessibilityIdentifier("action-queue.tab.card.\(item.id.paneID)")
     }
 
@@ -331,21 +336,13 @@ private struct ActionQueueTabCard: View {
         VStack(alignment: .leading, spacing: 8) {
             if item.isBlocked {
                 switch item.execution {
-                case .sending:
+                case .sending, .sent:
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
-                        Text("Verifying and sending...")
+                        Text(verbatim: item.execution.processingStatusText ?? String(localized: "Sending..."))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
-                    }
-                case .sent(let label):
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(Color(uiColor: AgentStatusPalette.greenInk))
-                        Text(String(localized: "Sent: \(label)"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 case .idle, .failed:
                     if !item.inlineChoices.isEmpty {
