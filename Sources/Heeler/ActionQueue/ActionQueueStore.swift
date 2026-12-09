@@ -43,10 +43,10 @@ final class ActionQueueStore {
         /// Maximum time to wait for a single live screen read.
         var screenReadTimeout: Duration = .seconds(3)
         /// Polling interval and window when checking intermediate `DialogExpectation` steps.
-        var stepPollInterval: Duration = .milliseconds(150)
+        var stepPollInterval: Duration = .milliseconds(50)
         var stepExpectationWindow: Duration = .milliseconds(1_500)
         /// Settlement delay after sending keys before reporting completion.
-        var postSendCheckDelay: Duration = .milliseconds(150)
+        var postSendCheckDelay: Duration = .zero
     }
 
     @ObservationIgnored var io: ActionQueueIO
@@ -294,11 +294,27 @@ final class ActionQueueStore {
         blockedIDs.map { EnrichmentID(agentID: $0, hostReady: io.isHostReadyForInput($0.hostID)) }
     }
 
-    /// Enriches the visible blocked items on demand (cached and throttled, never a tight polling loop).
+    /// Enriches the visible blocked items on demand concurrently (bounded to 4 in flight).
     func enrichVisible(ids: [ConsoleAgent.ID], force: Bool = false) async {
-        for id in ids {
-            guard !Task.isCancelled else { return }
-            await enrich(agentID: id, force: force)
+        guard !ids.isEmpty else { return }
+        if ids.count == 1 {
+            await enrich(agentID: ids[0], force: force)
+            return
+        }
+        let maxConcurrent = 4
+        await withTaskGroup(of: Void.self) { group in
+            var index = 0
+            while index < min(maxConcurrent, ids.count) {
+                let id = ids[index]
+                index += 1
+                group.addTask { await self.enrich(agentID: id, force: force) }
+            }
+            while await group.next() != nil {
+                guard !Task.isCancelled, index < ids.count else { continue }
+                let id = ids[index]
+                index += 1
+                group.addTask { await self.enrich(agentID: id, force: force) }
+            }
         }
     }
 

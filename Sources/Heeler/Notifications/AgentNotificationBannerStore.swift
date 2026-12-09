@@ -50,6 +50,7 @@ final class AgentNotificationBannerStore {
     @ObservationIgnored private var holds: [ConsoleAgent.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var dismissal: Task<Void, Never>?
     @ObservationIgnored private let holdDuration: Duration
+    @ObservationIgnored private let blockedHoldDuration: Duration
     @ObservationIgnored private let dismissDelay: Duration
     @ObservationIgnored private let typingQuietDuration: Duration
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
@@ -61,9 +62,11 @@ final class AgentNotificationBannerStore {
     @ObservationIgnored private let playSound: @MainActor () -> Void
     @ObservationIgnored private let rexRecipient: @MainActor (ConsoleAgent.ID) -> RexBannerRecipient?
     @ObservationIgnored private let verifyRexRecipient: @MainActor (ConsoleAgent.ID, RexBannerRecipient) async -> Bool
+    @ObservationIgnored private let onBlockedPending: @MainActor (ConsoleAgent.ID) -> Void
 
     /// - Parameters:
     ///   - holdDuration: how long a transition must hold before announcing.
+    ///   - blockedHoldDuration: shorter hold for `.blocked` prompts so actionable banners appear rapidly.
     ///   - dismissDelay: how long a shown banner stays before auto-dismissing.
     ///   - presentedAgent: the Agent currently on screen (the router's
     ///     `path.last`), read at fire time.
@@ -73,6 +76,7 @@ final class AgentNotificationBannerStore {
     ///     played through the alert route so the ringer switch is honored.
     init(
         holdDuration: Duration = .seconds(3),
+        blockedHoldDuration: Duration? = nil,
         dismissDelay: Duration = .seconds(5),
         typingQuietDuration: Duration = .seconds(3),
         now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
@@ -80,9 +84,11 @@ final class AgentNotificationBannerStore {
         triggers: @escaping @MainActor (Host.ID) -> NotificationTriggerPreferences?,
         playSound: @escaping @MainActor () -> Void = { AudioServicesPlayAlertSound(1007) },
         rexRecipient: @escaping @MainActor (ConsoleAgent.ID) -> RexBannerRecipient? = { _ in nil },
-        verifyRexRecipient: @escaping @MainActor (ConsoleAgent.ID, RexBannerRecipient) async -> Bool = { _, _ in false }
+        verifyRexRecipient: @escaping @MainActor (ConsoleAgent.ID, RexBannerRecipient) async -> Bool = { _, _ in false },
+        onBlockedPending: @escaping @MainActor (ConsoleAgent.ID) -> Void = { _ in }
     ) {
         self.holdDuration = holdDuration
+        self.blockedHoldDuration = blockedHoldDuration ?? min(holdDuration, .milliseconds(300))
         self.dismissDelay = dismissDelay
         self.typingQuietDuration = typingQuietDuration
         self.now = now
@@ -91,6 +97,7 @@ final class AgentNotificationBannerStore {
         self.playSound = playSound
         self.rexRecipient = rexRecipient
         self.verifyRexRecipient = verifyRexRecipient
+        self.onBlockedPending = onBlockedPending
     }
 
     private static let defaultQueueSceneID = UUID(
@@ -213,7 +220,11 @@ final class AgentNotificationBannerStore {
     }
 
     private func scheduleHold(for agent: ConsoleAgent, status: AgentStatus, delay: Duration? = nil) {
-        let hold = delay ?? holdDuration
+        let defaultHold = status == .blocked ? blockedHoldDuration : holdDuration
+        let hold = delay ?? defaultHold
+        if status == .blocked, delay == nil {
+            onBlockedPending(agent.id)
+        }
         holds[agent.id] = Task { [weak self] in
             try? await Task.sleep(for: hold)
             guard !Task.isCancelled else { return }

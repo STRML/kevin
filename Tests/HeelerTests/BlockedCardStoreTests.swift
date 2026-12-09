@@ -138,6 +138,28 @@ struct BlockedCardStoreTests {
         #expect(store.content == .none)
     }
 
+    @Test func blockedClaudeShowsDialogOnFirstReadAndTransitionsWithoutHysteresis() async throws {
+        let chat = try ScriptChat("claude-02-c1-bash-blocked")
+        let store = chat.store
+        defer { store.end() }
+        store.update(activity: .blocked)
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        #expect(await chat.pane.reads == 1)
+        guard case .card(let first) = store.content else {
+            Issue.record("Expected blocked Claude dialog to surface on the first screen read without waiting for a second read")
+            return
+        }
+        // A back-to-back different dialog while blocked must replace immediately without 3s hysteresis.
+        await chat.pane.show(try ScriptChat.screen("claude-16-c6-exitplan-1", stamp: chat.stamp, sequence: 11))
+        try await chat.tick()
+        guard case .card(let second) = store.content else {
+            Issue.record("Expected back-to-back blocked Claude dialog to replace immediately")
+            return
+        }
+        #expect(second.dialog.fingerprint != first.dialog.fingerprint)
+    }
+
     @Test(arguments: [AgentStatus.idle, .working, .unknown, .blocked, .done])
     func aVisibleScriptQuestionSurvivesStatusChangesAndStillAnswers(initial: AgentStatus) async throws {
         let chat = try ScriptChat("claude-39-c8-phone-question-titled-rule")
@@ -150,10 +172,12 @@ struct BlockedCardStoreTests {
         store.update(activity: ChatAgentActivity(initial))
         store.show()
         try #require(await chat.clock.parks(for: .seconds(1)))
-        #expect(store.content == .none)
-        try await chat.tick()
+        if initial != .blocked {
+            #expect(store.content == .none)
+            try await chat.tick()
+        }
         guard case .card(let question) = store.content else {
-            Issue.record("Expected the live question after two samples")
+            Issue.record("Expected the live question after \(initial == .blocked ? "first" : "two") sample(s)")
             return
         }
         for status in [AgentStatus.idle, .done, .unknown] {
@@ -547,10 +571,8 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.reads == 1)
         try await chat.tick()
         #expect(await chat.pane.reads == 2)
-        #expect(chat.store.content == .none)
-        try await chat.tick()
         guard case .card = chat.store.content else {
-            Issue.record("Expected the question on the second live sample")
+            Issue.record("Expected the blocked question immediately on the first live sample")
             return
         }
     }
@@ -574,12 +596,8 @@ struct BlockedCardStoreTests {
         chat.clock.advance(.milliseconds(1))
         try #require(await chat.clock.parks(for: .seconds(1)))
         #expect(await chat.pane.reads == 2)
-        #expect(chat.store.content == .none)
-
-        try await chat.tick()
-        #expect(await chat.pane.reads == 3)
         guard case .card = chat.store.content else {
-            Issue.record("Expected two live question reads at t=1s and t=2s")
+            Issue.record("Expected the blocked live question on the first eligible read at t=1s")
             return
         }
     }

@@ -647,6 +647,7 @@ suite("cmux event stream drops", () => {
       "agent.hook.ExitPlanMode",
       "agent.hook.Notification",
       "agent.hook.PermissionRequest",
+      "agent.hook.PostToolUse",
       "agent.hook.PreInvocation",
       "agent.hook.PreToolUse",
       "agent.hook.SessionStart",

@@ -370,6 +370,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         /// surviving member, and the command `ps` names it by.
         let foregroundPID: Int?
         let foregroundExecutable: String?
+        let foregroundStart: String?
         let repoName: String?
         let repoRoot: String?
         let checkoutPath: String?
@@ -382,6 +383,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             case outputAt = "output_at_ms"
             case foregroundPID = "foreground_pid"
             case foregroundExecutable = "foreground_executable"
+            case foregroundStart = "foreground_start"
             case currentDirectory = "current_directory"
             case isFocused = "is_focused"
             case isReady = "is_ready"
@@ -405,6 +407,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             tty = try values.decodeIfPresent(String.self, forKey: .tty)
             foregroundPID = try values.decodeIfPresent(Int.self, forKey: .foregroundPID)
             foregroundExecutable = try values.decodeIfPresent(String.self, forKey: .foregroundExecutable)
+            foregroundStart = try values.decodeIfPresent(String.self, forKey: .foregroundStart)
             repoName = try values.decodeIfPresent(String.self, forKey: .repoName)
             repoRoot = try values.decodeIfPresent(String.self, forKey: .repoRoot)
             checkoutPath = try values.decodeIfPresent(String.self, forKey: .checkoutPath)

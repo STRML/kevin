@@ -3154,6 +3154,28 @@ class SummaryTests(unittest.TestCase):
             e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
             for e in loop.seen), what="agy resumes working")
 
+    def test_post_key_fast_inventory_suppresses_stale_helper_blocked_override(self):
+        fake = FakeCmux()
+        fake.workspaces[0]["terminals"][0].update(agent_source="claude", agent_state="blocked")
+        # Stale Helper status written BEFORE the keystroke still claims blocked.
+        write_statuses(fake, {ONE: {"session": "s1", "status": "blocked"}}, wrote=int((time.time() - 1.0) * 1000))
+        # Very slow regular polling (30s) proves fast_list_deadlines wakes inventory on its own.
+        loop = self.start(fake, timing={"list_every": 30.0})
+        first = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+        self.assertEqual(first["agent_state"], "blocked")
+        self.assertTrue(first.get("foreground_start"))
+        loop.attach()
+        # Agent moves to working on cmux as soon as the key is sent, while Helper file lags.
+        with fake.lock:
+            fake.workspaces[0]["terminals"][0]["agent_state"] = "working"
+        started = time.monotonic()
+        loop.send(id=2, gen=1, cmd="key", surface_id=ONE, key="enter")
+        loop.assert_ok(loop.result(2))
+        until(lambda: any(
+            e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "working"
+            for e in loop.seen), timeout=1.5, what="post-key fast inventory clears blocked despite stale Helper")
+        self.assertLess(time.monotonic() - started, 1.0)
+
     def test_agy_stale_running_idle_override_does_not_drop_claude_needs_input(self):
         fake = FakeCmux()
         fake.workspaces[0]["terminals"][0].update(agent_source="claude_code", agent_state="Claude Code needs input")

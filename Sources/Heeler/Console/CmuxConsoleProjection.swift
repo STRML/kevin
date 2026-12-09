@@ -133,11 +133,24 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     struct PaneSessionSignature: Equatable {
         let foregroundPID: Int?
         let foregroundExecutable: String?
+        let foregroundStart: String?
         let agentSource: String?
         let agentKind: String?
         let tty: String?
         let cwd: String?
     }
+
+    struct ChatHolderKey: Hashable {
+        let connectionID: UUID
+        let paneID: String
+        let pid: Int
+        let program: ChatProgram
+        let start: String
+    }
+
+    /// Verified `CmuxChatHolder` cache keyed on immutable `(connectionID, paneID, pid, program, lstart)`
+    /// so repeated `readScreen()` calls on the same live process skip redundant 3-RTT SSH `ps`/`perl` execs.
+    var verifiedChatHolders: [ChatHolderKey: CmuxChatHolder] = [:]
 
     /// A Claude foreground process can leave and return between Chat reads.
     /// Its run follows the process on this connection across status reports.
@@ -212,6 +225,44 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var grid: CmuxGrid?
         /// The loop's number for `grid`.
         var gridSequence = 0
+        private var gridWaiters: [UUID: (minSequence: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
+
+        func waitForGrid(minSequence: Int) async {
+            if Task.isCancelled || (grid != nil && gridSequence >= minSequence) { return }
+            let waiterID = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled || (grid != nil && gridSequence >= minSequence) {
+                        continuation.resume()
+                    } else {
+                        gridWaiters[waiterID] = (minSequence, continuation)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.resumeGridWaiter(id: waiterID)
+                }
+            }
+        }
+
+        private func resumeGridWaiter(id: UUID) {
+            gridWaiters.removeValue(forKey: id)?.continuation.resume()
+        }
+
+        func resumeGridWaiters(upTo sequence: Int) {
+            let ready = gridWaiters.filter { $0.value.minSequence <= sequence }.map(\.key)
+            for id in ready {
+                gridWaiters.removeValue(forKey: id)?.continuation.resume()
+            }
+        }
+
+        func resumeAllGridWaiters() {
+            let pending = Array(gridWaiters.values)
+            gridWaiters.removeAll()
+            for entry in pending {
+                entry.continuation.resume()
+            }
+        }
 
         init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
              input: CmuxPaneInput, reopen: Bool, user: UUID, viewport: CmuxGrid.Size?, after prior: Task<Void, Never>?) {
@@ -549,6 +600,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             let sig = PaneSessionSignature(
                 foregroundPID: terminal.foregroundPID,
                 foregroundExecutable: terminal.foregroundExecutable,
+                foregroundStart: terminal.foregroundStart,
                 agentSource: terminal.agentSource,
                 agentKind: agents[terminal.id]?.agent.kind,
                 tty: terminal.tty,
@@ -582,6 +634,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func show(_ grid: CmuxGrid, _ sequence: Int, on surface: Surface) {
         surface.grid = grid
         surface.gridSequence = sequence
+        surface.resumeGridWaiters(upTo: sequence)
         for viewer in surface.viewers.values { viewer.receive(grid, sequence: sequence) }
     }
 
@@ -648,6 +701,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
         summaryCells.removeAll()
         claudeRuns.removeAll()
+        verifiedChatHolders.removeAll()
         paneSessionEpoch &+= 1
         paneSessionSignatures.removeAll()
         for pane in Array(paneSessionRevisions.keys) {
@@ -685,6 +739,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         guard let surface = surfaces.removeValue(forKey: id) else { return }
         // `opening` is left to finish: cancelling a command mid-line ends the
         // whole exec, and the loop or the new connection has dropped the pane.
+        surface.resumeAllGridWaiters()
         for viewer in surface.viewers.values { viewer.finish(throwing: reason) }
         surface.viewers.removeAll()
         surface.users.removeAll()

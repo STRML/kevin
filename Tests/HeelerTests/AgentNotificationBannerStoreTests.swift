@@ -352,4 +352,27 @@ struct AgentNotificationBannerStoreTests {
         try await waitUntil("the deferred banner should appear after typing stops") { store.banner != nil }
         #expect(world.soundCount == 1)
     }
+
+    /// Ratchet: `.blocked` prompts use a <=300ms hold (10x faster than the 3s done/error hold)
+    /// and trigger `onBlockedPending` immediately so prompt choices pre-enrich before mount.
+    @Test func blockedPromptsUseShortHoldAndPreEnrichImmediately() async throws {
+        world.triggers[hostID] = NotificationTriggerPreferences()
+        var preEnriched: [ConsoleAgent.ID] = []
+        let store = AgentNotificationBannerStore(
+            holdDuration: .seconds(3),
+            typingQuietDuration: .zero,
+            presentedAgent: { [world] in world.presentedAgent },
+            triggers: { [world] in world.triggers[$0] },
+            playSound: { [world] in world.soundCount += 1 },
+            onBlockedPending: { preEnriched.append($0) })
+        let working = agent("p1", .working)
+        let blocked = agent("p1", .blocked)
+        store.agentsDidChange([working])
+        store.agentsDidChange([blocked])
+
+        #expect(preEnriched == [blocked.id])
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(store.banner?.target == AgentNotificationTarget(hostID: hostID, paneID: "p1"))
+        #expect(world.soundCount == 1)
+    }
 }

@@ -602,11 +602,6 @@ struct CmuxChatTypingTests {
         store.show()
         defer { store.end() }
         try #require(await time.parks(for: .seconds(1)))
-        if program == .claude {
-            #expect(store.content == .none)
-            time.advance(.seconds(1))
-            try #require(await time.parks(for: .seconds(1)))
-        }
         guard case .card(let shown) = store.content else {
             Issue.record("Expected the captured \(kind) card")
             return
@@ -1182,5 +1177,17 @@ struct CmuxChatTypingTests {
                 #expect(pane.writes == ["new", "enter"])
             }
         }
+    }
+
+    /// Ratchet: `press(_:)` with no screen check (used by Action Queue after it already
+    /// verified the screen) must NOT perform a redundant thrown-away `attach.read()`.
+    @Test func pressWithoutCheckSkipsRedundantScreenRead() async throws {
+        let pane = Pane()
+        var reads = 0
+        pane.readDelay = { reads += 1 }
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        try await typing.press(["1"])
+        #expect(pane.writes == ["1"])
+        #expect(reads == 0)
     }
 }

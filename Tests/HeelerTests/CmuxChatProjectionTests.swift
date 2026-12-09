@@ -1242,6 +1242,41 @@ extension CmuxChatProjectionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func verifiedChatHolderCachesAcrossReadsAndInvalidatesOnStartChange() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        let start1 = "Wed Apr  8 12:00:00 2026"
+        let start2 = "Wed Apr  8 12:05:00 2026"
+        try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"Build","terminals":[{"id":"\#(f.pane)","agent_source":"claude","agent_state":"blocked","tty":"ttys013","foreground_pid":42,"foreground_start":"\#(start1)","current_directory":"/work"}]}],"groups":[]}"#)
+        try await waitForProjection("inventory with foreground_start") {
+            p.agentsByPane[f.pane]?.agent.kind == "claude"
+                && p.inventory?.workspaces.first?.terminals.first?.foregroundStart == start1
+        }
+        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: start1)
+        await f.answerAttaches()
+        let lease = try await p.openChat(f.pane)
+
+        let first = try await lease.read()
+        let second = try await lease.read()
+        let third = try await lease.read()
+        #expect(first.screen.cmuxDialogRead?.holder.start == start1)
+        #expect(second.screen.cmuxDialogRead?.holder == first.screen.cmuxDialogRead?.holder)
+        #expect(third.screen.cmuxDialogRead?.holder == first.screen.cmuxDialogRead?.holder)
+        #expect(await f.link.files.processReadRequests.count == 1)
+
+        // PID reuse with a new process start time must invalidate the cache and re-verify.
+        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: start2)
+        try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"Build","terminals":[{"id":"\#(f.pane)","agent_source":"claude","agent_state":"blocked","tty":"ttys013","foreground_pid":42,"foreground_start":"\#(start2)","current_directory":"/work"}]}],"groups":[]}"#)
+        try await waitForProjection("updated foreground_start") {
+            p.inventory?.workspaces.first?.terminals.first?.foregroundStart == start2
+        }
+        let fourth = try await lease.read()
+        #expect(fourth.screen.cmuxDialogRead?.holder.start == start2)
+        #expect(await f.link.files.processReadRequests.count == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func checkChatSessionThrowsTransportErrorWhenDisconnectedInsteadOfCannotTell() async throws {
         let f = Fixture()
         let p = try await f.connect()

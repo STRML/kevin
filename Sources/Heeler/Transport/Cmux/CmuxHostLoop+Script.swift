@@ -85,6 +85,19 @@ INITIAL_SCROLLBACK_ROWS = 600
 SUMMARY_LIMIT = 256 * 1024
 SUMMARY_KINDS = ("ask", "said", "prompt", "error")
 HELPER_STATUSES = ("blocked", "error", "working", "idle")
+PROMPT_EVENTS = [
+    "agent.hook.PermissionRequest",
+    "agent.hook.AskUserQuestion",
+    "agent.hook.ExitPlanMode",
+    "agent.hook.Notification",
+    "agent.hook.PostToolUse",
+    "agent.hook.Stop",
+    "agent.hook.UserPromptSubmit",
+    "agent.hook.PreInvocation",
+    "notification.created",
+    "program_status.changed",
+    "sidebar.metadata.updated",
+]
 CMUX_WORKING_WORDS = (
     "running", "waiting", "reading", "editing", "writing", "searching", "search", "grep",
     "fetching", "web", "working", "thinking",
@@ -1046,8 +1059,13 @@ def surfaces_of(inventory):
 class Loop:
     def __init__(
             self, connect, processes, environments, client, timing, output, state, first_generation,
-            helper_dir=None):
+            helper_dir=None, event_connect=None):
         self.connector = connect
+        self.event_connector = event_connect
+        self.event_sock = None
+        self.event_buffer = b""
+        self.key_sent_at = {}
+        self.fast_list_deadlines = []
         self.helper_dir = helper_dir
         self.boot = None
         self.boot_retry_at = -math.inf
@@ -1159,6 +1177,9 @@ class Loop:
             self.summaries_wrote, self.occupants = None, {}
             self.statuses, self.statuses_stamp, self.statuses_checked_at = {}, None, -math.inf
             self.statuses_wrote, self.status_occupants = None, {}
+            self.key_sent_at.clear()
+            self.fast_list_deadlines.clear()
+            self.open_event_stream()
             self.event("connected", socket=path, now=host_now())
             self.publish(listing)
             # What an earlier link left sized.
@@ -1177,9 +1198,82 @@ class Loop:
         self.retry_at = time.monotonic() + delays[min(self.failures, len(delays) - 1)]
         self.failures += 1
 
+    def open_event_stream(self):
+        self.close_event_stream()
+        if self.event_connector is None:
+            return
+        sock = None
+        try:
+            sock, _ = self.event_connector()
+            request = {
+                "id": "k-events",
+                "method": "events.stream",
+                "params": {"names": PROMPT_EVENTS, "include_heartbeats": False},
+            }
+            sock.settimeout(self.timing["call"])
+            sock.sendall((json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8"))
+            sock.setblocking(False)
+        except (OSError, Unavailable):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            return
+        self.event_sock = sock
+        self.event_buffer = b""
+
+    def close_event_stream(self):
+        if self.event_sock is not None:
+            try:
+                self.event_sock.close()
+            except OSError:
+                pass
+            self.event_sock = None
+        self.event_buffer = b""
+
+    def read_events(self):
+        if self.event_sock is None:
+            return
+        try:
+            chunk = self.event_sock.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            self.close_event_stream()
+            return
+        if not chunk:
+            self.close_event_stream()
+            return
+        self.event_buffer += chunk
+        if len(self.event_buffer) > COMMAND_LIMIT:
+            self.close_event_stream()
+            return
+        woke = False
+        while b"\n" in self.event_buffer:
+            line, self.event_buffer = self.event_buffer.split(b"\n", 1)
+            if line.startswith(b"ERROR:"):
+                self.close_event_stream()
+                return
+            try:
+                frame = json.loads(line)
+            except ValueError:
+                continue
+            if frame.get("ok") is False:
+                self.close_event_stream()
+                return
+            if frame.get("type") == "event":
+                woke = True
+        if woke:
+            # Micro-coalesce bursts (~20ms) while replacing the 1.0s list poll on prompt/status transitions.
+            self.list_at = min(self.list_at, time.monotonic() + 0.02)
+            self.summaries_checked_at = -math.inf
+            self.statuses_checked_at = -math.inf
+
     def disconnect(self):
         for surface in list(self.attached):
             self.drop(surface, "disconnected")
+        self.close_event_stream()
         self.cmux.close()
         self.cmux = None
         self.listed = {}
@@ -1399,7 +1493,7 @@ class Loop:
             workspace_dir = workspace.get("current_directory")
             for terminal in workspace["terminals"]:
                 tty, pid, command, born = found.get(terminal["id"], (None, None, None, None))
-                terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command)
+                terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command, foreground_start=born)
                 repo_info = self.git_repo_for(terminal.get("current_directory") or workspace_dir)
                 if repo_info is not None:
                     terminal.update(repo_info)
@@ -1411,7 +1505,19 @@ class Loop:
                     if output_at is not None:
                         terminal["output_at_ms"] = output_at
                 helper_status = self.occupied_status(terminal)
-                if helper_status in ("blocked", "error"):
+                key_at = self.key_sent_at.get(terminal["id"].upper())
+                recent_key = key_at is not None and (time.time() - key_at) < 3.5
+                cmux_live = terminal.get("agent_state")
+                cmux_cleared = cmux_live is not None and not is_cmux_attention_state(cmux_live)
+                stale_helper_status = (
+                    recent_key and cmux_cleared
+                    and (self.statuses_wrote is None or (self.statuses_wrote / 1000.0) <= key_at)
+                )
+                stale_summary_ask = (
+                    recent_key and cmux_cleared
+                    and summary is not None and (summary.get("at", 0) / 1000.0) <= key_at
+                )
+                if helper_status in ("blocked", "error") and not stale_helper_status:
                     terminal["agent_state"] = helper_status
                 elif (helper_status == "working"
                       and not is_cmux_working_state(terminal.get("agent_state"))
@@ -1420,10 +1526,14 @@ class Loop:
                 elif (helper_status == "idle"
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
-                elif summary is not None and summary.get("k") == "ask" and terminal.get("agent_state") not in (
-                        "blocked", "error", "failed"):
+                elif (summary is not None and summary.get("k") == "ask" and not stale_summary_ask
+                      and terminal.get("agent_state") not in ("blocked", "error", "failed")):
                     terminal["agent_state"] = "blocked"
-        self.list_at = time.monotonic() + self.timing["list"]
+        now = time.monotonic()
+        self.list_at = now + self.timing["list"]
+        self.fast_list_deadlines = [t for t in self.fast_list_deadlines if t > now]
+        if self.fast_list_deadlines:
+            self.list_at = min(self.list_at, self.fast_list_deadlines[0])
         self.listed = surfaces_of(inventory)
         if inventory != self.inventory:
             # A summary changing alone is not worth a screenful of rows more than once in a while.
@@ -1947,6 +2057,7 @@ class Loop:
         self.state.sweep(self.timing["launch"])
 
     def close_link(self):
+        self.close_event_stream()
         if self.cmux is not None:
             self.cmux.close()
 
@@ -2037,6 +2148,13 @@ class Loop:
         if fence:
             # Only a screen sent after this many can show the command.
             reply.update(delivery="queued" if queued else "sent", after_seq=screens)
+            # Re-check inventory & helper status rapidly after answering a prompt instead of waiting 1.0s.
+            self.key_sent_at[attachment.surface.upper()] = time.time()
+            now_mono = time.monotonic()
+            self.fast_list_deadlines = [now_mono + 0.08, now_mono + 0.25]
+            self.list_at = min(self.list_at, now_mono + 0.08)
+            self.summaries_checked_at = -math.inf
+            self.statuses_checked_at = -math.inf
         if boost:
             self.boost(attachment)
         else:
@@ -2472,13 +2590,17 @@ class Loop:
                 if waiting and not self.backlogged():
                     wait = 0.0
                 readers = [] if waiting or self.backlogged() else [descriptor]
+                if self.event_sock is not None and not self.backlogged():
+                    readers.append(self.event_sock)
                 readable, writable, _ = select.select(readers, writers, [], wait)
                 if writable:
                     held_back = self.backlogged()
                     if self.output.flush() and held_back:
                         # Nothing is read meanwhile, so output being taken is the sign of life.
                         self.heard_at = time.monotonic()
-                if readable and not self.stopping:
+                if self.event_sock is not None and self.event_sock in readable and not self.stopping:
+                    self.read_events()
+                if descriptor in readable and not self.stopping:
                     self.read(descriptor)
         finally:
             self.leave()
@@ -2494,15 +2616,18 @@ def probe(loop):
 
 def main(
         argv, connect=None, timing=None, processes=None, environments=None, state_dir=None, first_generation=None,
-        helper_dir=None):
+        helper_dir=None, event_connect=None):
     mode, client = argv[0], argv[1]
     if not NAME.match(client):
         return 2
     output = Output(sys.stdout.fileno())
+    resolved_event_connect = event_connect if event_connect is not None else (
+        connect_socket if connect is None and mode != "probe" else None)
     loop = Loop(
         connect or connect_socket, processes, environments or list_environments, client,
         dict(TIMING, **(timing or {})), output, State(state_dir or os.path.expanduser(DEFAULT_STATE)),
-        first_generation, helper_dir or helper_directory(os.environ, sys.platform))
+        first_generation, helper_dir or helper_directory(os.environ, sys.platform),
+        event_connect=resolved_event_connect)
     if mode == "probe":
         probe(loop)
         return 0

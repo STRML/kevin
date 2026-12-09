@@ -228,27 +228,33 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         atWrite: ScreenTest? = nil
     ) async throws -> CmuxChatDelivery {
         let expected = inputHolder
+        let needsMultilinePasteCheck: Bool = if case .paste(let text) = input {
+            text.contains(where: \.isNewline)
+        } else {
+            false
+        }
         return try await withInput { attach in
-            let sample = try await attach.read()
-            if let check {
-                guard sample.showsLiveRows else { throw Refusal(message: Self.notLive) }
-                guard sample.holder == expected, await check(sample.screen), inputHolder == expected else {
-                    throw Refusal(message: BlockedCardStore.changedMessage)
+            var basis: Basis?
+            if check != nil || needsMultilinePasteCheck {
+                let sample = try await attach.read()
+                if let check {
+                    guard sample.showsLiveRows else { throw Refusal(message: Self.notLive) }
+                    guard sample.holder == expected, await check(sample.screen), inputHolder == expected else {
+                        throw Refusal(message: BlockedCardStore.changedMessage)
+                    }
                 }
-            }
-            if case .paste(let text) = input, text.contains(where: \.isNewline), !sample.bracketedPaste {
-                throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
+                if needsMultilinePasteCheck, !sample.bracketedPaste {
+                    throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
+                }
+                if check != nil {
+                    let question = atWrite ?? Self.sameQuestion(as: sample)
+                    basis = (sample.localWrites, Self.unmoved(
+                        since: sample, needsPasteMode: needsMultilinePasteCheck,
+                        screen: { (holds?() ?? true) && question($0) }))
+                }
             }
             guard holds?() ?? true else { throw Refusal(message: Self.agentChanged) }
             try Task.checkCancellation()
-            var basis: Basis?
-            if check != nil {
-                var multiline = false
-                if case .paste(let text) = input { multiline = text.contains(where: \.isNewline) }
-                let question = atWrite ?? Self.sameQuestion(as: sample)
-                basis = (sample.localWrites, Self.unmoved(
-                    since: sample, needsPasteMode: multiline, screen: { (holds?() ?? true) && question($0) }))
-            }
             do {
                 return try await write(input, on: attach, restingOn: basis)
             } catch is TypedElsewhere, is ScreenChanged {

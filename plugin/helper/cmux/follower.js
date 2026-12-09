@@ -22,17 +22,17 @@ const TIMINGS = {
   reconcileMs: 3000,
   retryDelayMs: 3000,
   retryCeilingMs: 60_000,
-  refreshGapMs: 250,
+  refreshGapMs: 50,
   resubscribeMs: 250,
   catchUpMs: 20,
   steadyMs: 60_000,
   // How long a replay may go nowhere before it is given up.
   stallSkipMs: 60_000,
-  agyPromptGraceMs: 2000,
-  agyScreenPollMs: 2000,
-  agyUnboundScreenPollMs: 4000,
+  agyPromptGraceMs: 250,
+  agyScreenPollMs: 350,
+  agyUnboundScreenPollMs: 750,
 };
-// Only what `paneSignal` reads, and the one event that brings a push forward.
+// Only what `paneSignal` reads, and the events that bring prompt detection/clearing forward.
 // cmux closes a subscriber it cannot write to at once, so less is safer.
 const EVENT_NAMES = [
   ...[
@@ -40,6 +40,7 @@ const EVENT_NAMES = [
     "UserPromptSubmit",
     "PreInvocation",
     "PreToolUse",
+    "PostToolUse",
     "Notification",
     "Stop",
     "PermissionRequest",
@@ -60,11 +61,14 @@ const coveredByTmux = (directory) => (verdict) =>
     (name) => name.startsWith("tmux/") && normalizeTmuxSocketName(name.slice("tmux/".length)) === verdict.tmux,
   );
 
-const wakesALook = (event, signal, priorProgramState) =>
+const wakesALook = (event, signal, priorProgramState, wasWaitingDialog = false) =>
   event.name === "notification.created" ||
+  event.name === "agent.hook.PostToolUse" ||
   signal?.activity === "strong" ||
+  signal?.activity === "request" ||
   signal?.hookEvent === "Stop" ||
   signal?.hookEvent === "StopFailure" ||
+  (wasWaitingDialog && event.name === "sidebar.metadata.updated") ||
   (signal?.programState !== undefined && (signal.programState === "blocked" || signal.programState !== priorProgramState));
 
 async function snapshot(requests) {
@@ -430,10 +434,12 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
         // What an earlier cmux sent says nothing of this one.
         if (event.boot_id !== book.boot) return;
         const news = paneSignal(event);
-        const priorProgramState = news !== null ? book.paneFor(news.surface).programState : undefined;
+        const priorPane = news !== null ? book.paneFor(news.surface) : null;
+        const priorProgramState = priorPane?.programState;
+        const wasWaitingDialog = priorPane !== null && holdsDialog(priorPane);
         if (news !== null) await book.note({ ...news, seededSession: seeds.get(news.surface) ?? null });
         book.noteSequence(event.seq, event.boot_id);
-        if (wakesALook(event, news, priorProgramState)) due.wake();
+        if (wakesALook(event, news, priorProgramState, wasWaitingDialog)) due.wake();
       });
     },
   }).catch((error) => {

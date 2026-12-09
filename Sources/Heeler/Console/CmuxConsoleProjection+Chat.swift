@@ -194,7 +194,24 @@ extension CmuxConsoleProjection {
         guard let agent = agentsByPane[pane]?.agent, let program = ChatProgram(rawValue: agent.kind) else { throw unavailable }
         let record = try chatRecord(pane, program: program)
         let run = claudeRuns[pane]?.id
-        guard let holder = try await binder(pane, program: program).cmuxChatHolder(of: record, connectionID: surface.connectionID),
+        let terminalStart = inventory?.workspaces.lazy.flatMap(\.terminals)
+            .first(where: { $0.id == pane })?.foregroundStart
+        let holderKey: ChatHolderKey? = if let pid = record.foreground?.pid, let start = terminalStart, !start.isEmpty {
+            ChatHolderKey(connectionID: surface.connectionID, paneID: pane, pid: pid, program: program, start: start)
+        } else {
+            nil
+        }
+        let resolvedHolder: CmuxChatHolder?
+        if let holderKey, let cached = verifiedChatHolders[holderKey] {
+            resolvedHolder = cached
+        } else {
+            let fresh = try await binder(pane, program: program).cmuxChatHolder(of: record, connectionID: surface.connectionID)
+            if let holderKey, let fresh {
+                verifiedChatHolders[holderKey] = fresh
+            }
+            resolvedHolder = fresh
+        }
+        guard let holder = resolvedHolder,
               record == (try? chatRecord(pane, program: program)), let foreground = chatForeground(pane),
               let grid = surface.grid else { throw unavailable }
         try Task.checkCancellation()
@@ -221,7 +238,8 @@ extension CmuxConsoleProjection {
             oldest = named
         }
         while surface.grid == nil || surface.gridSequence < oldest {
-            try await Task.sleep(for: .milliseconds(25))
+            await surface.waitForGrid(minSequence: oldest)
+            try Task.checkCancellation()
             try require(surface, user: user)
         }
     }

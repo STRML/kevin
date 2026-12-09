@@ -153,9 +153,9 @@ final class BlockedCardStore {
         var watchInterval: Duration = .seconds(1)
         /// Fast poll cadence right after an answer is written while waiting
         /// for the prompt to vanish from the terminal screen.
-        var deliveryPollInterval: Duration = .milliseconds(100)
+        var deliveryPollInterval: Duration = .milliseconds(50)
         /// Between reads while an action checks its steps and effect.
-        var pollInterval: Duration = .milliseconds(150)
+        var pollInterval: Duration = .milliseconds(60)
         var expectationWindow: Duration = .milliseconds(1_500)
         var confirmationWindow: Duration = .seconds(3)
         /// How long a dialog must have shown before the first key: a key
@@ -414,11 +414,20 @@ final class BlockedCardStore {
             viewportPreview = nil
         }
 
-        mutating func saw(_ evidence: Evidence?, at time: ContinuousClock.Instant, interval: Duration) {
-            if let evidence, evidence == previous {
+        mutating func saw(
+            _ evidence: Evidence?, at time: ContinuousClock.Instant, interval: Duration,
+            hostReportsBlocked: Bool = false
+        ) {
+            let immediateDialog: ClaudeDialogSample? = if hostReportsBlocked, case .dialog(let sample) = evidence {
+                sample
+            } else {
+                nil
+            }
+            let isDifferentDialog = immediateDialog != nil && immediateDialog?.fingerprint != confirmed?.fingerprint
+            if let evidence, evidence == previous || immediateDialog != nil {
                 let wasVisible = displayed != nil
                 let willBeVisible = evidence != .absent
-                if wasVisible != willBeVisible, let nextVisibilityChange, time < nextVisibilityChange {
+                if wasVisible != willBeVisible, !isDifferentDialog, let nextVisibilityChange, time < nextVisibilityChange {
                     nextRead = time + interval
                     return
                 }
@@ -2024,10 +2033,70 @@ final class BlockedCardStore {
             let readRexRecordEnd = readRexRecordEnd
             let verify: @Sendable (ANSIScreen) async -> Bool = { [weak self] screen in
                 guard check(screen) else { return false }
-                if let session, !(await session.verify()) { return false }
-                guard let self, await self.stillAnswersRex(card),
-                      let latest = try? await io.readScreen(), check(latest),
-                      let current = DialogObservation(screen: latest, program: program).result.dialog else { return false }
+                let verifyScreen: ANSIScreen
+                if let session {
+                    // Run session verification and transcript request check concurrently when possible;
+                    // reuse `screen` on cmux since `CmuxChatTyping` already enforces `atWrite` on live `surface.grid`.
+                    switch key {
+                    case .call:
+                        async let sessionOK = session.verify()
+                        async let calls = readRexRequests()
+                        guard await sessionOK else { return false }
+                        guard let self, await self.stillAnswersRex(card) else { return false }
+                        if screen.cmuxDialogRead != nil {
+                            verifyScreen = screen
+                        } else {
+                            guard let latest = try? await io.readScreen(), check(latest) else { return false }
+                            verifyScreen = latest
+                        }
+                        guard let current = DialogObservation(screen: verifyScreen, program: program).result.dialog,
+                              let resolvedCalls = await calls,
+                              Self.uniqueRequest(for: current, in: resolvedCalls) == card.request
+                        else { return false }
+                        return await self.stillAnswersRex(card)
+                    case .recordEnd(let end, _):
+                        async let sessionOK = session.verify()
+                        async let recordEnd: UInt64? = if let readRexRecordEnd { await readRexRecordEnd() } else { nil }
+                        guard await sessionOK else { return false }
+                        guard let self, await self.stillAnswersRex(card) else { return false }
+                        if screen.cmuxDialogRead != nil {
+                            verifyScreen = screen
+                        } else {
+                            guard let latest = try? await io.readScreen(), check(latest) else { return false }
+                            verifyScreen = latest
+                        }
+                        guard DialogObservation(screen: verifyScreen, program: program).result.dialog != nil,
+                              await recordEnd == end
+                        else { return false }
+                        return await self.stillAnswersRex(card)
+                    case .screenDialog(let shownFingerprint):
+                        guard await session.verify() else { return false }
+                        guard let self, await self.stillAnswersRex(card) else { return false }
+                        if screen.cmuxDialogRead != nil {
+                            verifyScreen = screen
+                        } else {
+                            guard let latest = try? await io.readScreen(), check(latest) else { return false }
+                            verifyScreen = latest
+                        }
+                        guard let current = DialogObservation(screen: verifyScreen, program: program).result.dialog else {
+                            return false
+                        }
+                        if let read = verifyScreen.cmuxDialogRead {
+                            guard read.showsLiveRows, read.holder.program == program,
+                                  displayedRead == nil || displayedRead == read else { return false }
+                        }
+                        guard current.fingerprint.matches(shownFingerprint) else { return false }
+                        return await self.stillAnswersRex(card)
+                    }
+                }
+                guard let self, await self.stillAnswersRex(card) else { return false }
+                if screen.cmuxDialogRead != nil {
+                    verifyScreen = screen
+                } else {
+                    guard let latest = try? await io.readScreen(), check(latest) else { return false }
+                    verifyScreen = latest
+                }
+                guard let current = DialogObservation(screen: verifyScreen, program: program).result.dialog else { return false }
                 switch key {
                 case .call:
                     guard let calls = await readRexRequests(), Self.uniqueRequest(for: current, in: calls) == card.request
@@ -2035,7 +2104,7 @@ final class BlockedCardStore {
                 case .recordEnd(let end, _):
                     guard let readRexRecordEnd, await readRexRecordEnd() == end else { return false }
                 case .screenDialog(let shownFingerprint):
-                    if let read = latest.cmuxDialogRead {
+                    if let read = verifyScreen.cmuxDialogRead {
                         guard read.showsLiveRows, read.holder.program == program,
                               displayedRead == nil || displayedRead == read else { return false }
                     }
@@ -2497,7 +2566,8 @@ final class BlockedCardStore {
         } else {
             evidence = nil
         }
-        claudeDialogWatch?.saw(evidence, at: clock.now(), interval: timing.watchInterval)
+        claudeDialogWatch?.saw(
+            evidence, at: clock.now(), interval: timing.watchInterval, hostReportsBlocked: activity == .blocked)
     }
 
     private func present(_ read: DialogObservation) {

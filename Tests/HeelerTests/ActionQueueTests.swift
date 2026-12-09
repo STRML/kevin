@@ -603,4 +603,44 @@ struct ActionQueueTests {
         #expect(store.items.map(\.id) == [blocked.id])
         #expect(store.badgeCount == 1)
     }
+
+    /// Ratchet: `enrichVisible` must run screen reads concurrently (not serially) and
+    /// default post-send delay must stay zero so Action Queue prompts detect and accept fast.
+    @Test func enrichVisibleRunsConcurrentlyAndDefaultsHaveZeroPostSendSleep() async throws {
+        let defaults = ActionQueueStore.Timing()
+        #expect(defaults.postSendCheckDelay == .zero)
+        #expect(defaults.stepPollInterval <= .milliseconds(50))
+
+        actor ConcurrencyProbe {
+            var inFlight = 0
+            var maxConcurrent = 0
+            func enter() {
+                inFlight += 1
+                maxConcurrent = max(maxConcurrent, inFlight)
+            }
+            func leave() { inFlight -= 1 }
+        }
+        let probe = ConcurrencyProbe()
+        let plain = ScreenFixture.synthetic(["plain"])
+        var io = ActionQueueIO.unavailable
+        io.isHostReadyForInput = { _ in true }
+        io.canWriteInline = { _ in true }
+        io.readScreen = { _ in
+            await probe.enter()
+            try await Task.sleep(for: .milliseconds(60))
+            await probe.leave()
+            return plain
+        }
+        let store = ActionQueueStore(io: io)
+        let agents = (1...4).map { makeAgent(paneID: "p-\($0)", kind: "claude", status: .blocked) }
+        store.sync(agents: agents, activityDates: [:], messageSummaries: [:])
+
+        let start = ContinuousClock.now
+        await store.enrichVisible(ids: agents.map(\.id), force: true)
+        let elapsed = ContinuousClock.now - start
+        let peak = await probe.maxConcurrent
+
+        #expect(peak >= 2, "Expected concurrent enrichment, saw max \(peak)")
+        #expect(elapsed < .milliseconds(190), "Expected concurrent enrichment under 190ms, took \(elapsed)")
+    }
 }

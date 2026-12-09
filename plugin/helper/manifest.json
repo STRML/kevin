@@ -1,9 +1,9 @@
 {
-  "version": "0.5.30",
+  "version": "0.5.31",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
-      "sha256": "890cda47672a8ce5648aab7978e44be4c10aa0a46e44bb63ed55f10d6438d879"
+      "sha256": "3e8bf6290d29cc0df87572e88b425fbf47445c6cdc214b8a6c720c3fcfabe69d"
     },
     {
       "path": "cmux/detail.js",
@@ -11,7 +11,7 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "c88892673f0816b18ca16ec8a54a1ce1ea5ecae3a20ee470e5d2569cecc5a46e"
+      "sha256": "96cc8ed1ac9167a1e75bc455b36327f2911cd22b146a40e5e512d6b2510a0231"
     },
     {
       "path": "cmux/hook-sessions.js",
@@ -435,7 +435,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "36d4c495726f4a2d7272e3e935029d5e8a8191905ac79e086aec06d4ff048eaa"
+      "sha256": "4e6310b1529cf489c0e696fb818279a2dc5554b5a12992046461c235ea3f9b1d"
     }
   ]
 }
