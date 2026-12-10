@@ -380,6 +380,71 @@ suite("transcript-index HTTP + SQLite WAL server", () => {
     }
   });
 
+  test("ignores in-place Pi/OMP session line-0 title rewrites without resetting the index", async () => {
+    const root = makeTempDir();
+    const helperDir = join(root, "helper");
+    const allowedDir = join(root, "allowed");
+    mkdirSync(helperDir, { recursive: true });
+    mkdirSync(allowedDir, { recursive: true });
+
+    const transcriptPath = join(allowedDir, "omp-session.jsonl");
+    const header1 = JSON.stringify({
+      type: "session",
+      version: 3,
+      id: "omp-1",
+      cwd: "/work/repo",
+      title: "Draft title         ",
+    });
+    const header2 = JSON.stringify({
+      type: "session",
+      version: 3,
+      id: "omp-1",
+      cwd: "/work/repo",
+      title: "Renamed title       ",
+    });
+    assert.equal(Buffer.byteLength(header1), Buffer.byteLength(header2));
+    const msg1 = JSON.stringify({
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-12-09T00:00:01Z",
+      message: { role: "user", content: "hello" },
+    });
+    const msg2 = JSON.stringify({
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-12-09T00:00:02Z",
+      message: { role: "assistant", content: [{ type: "text", text: "world" }], stopReason: "stop" },
+    });
+    writeFileSync(transcriptPath, `${header1}\n${msg1}\n`);
+
+    const srv = startTranscriptIndexServer({
+      directory: helperDir,
+      port: 0,
+      allowRoots: [allowedDir],
+    });
+    try {
+      const { port } = await srv.ready;
+      const first = (
+        await httpGet({ port, path: `/v1/tail?path=${encodeURIComponent(transcriptPath)}&limit=50` })
+      ).json();
+      assert.ok(first.totalRows >= 1);
+      const afterSeq = first.nextSeq - 1;
+
+      // Rewrite line 0 title in place and append a new assistant message.
+      writeFileSync(transcriptPath, `${header2}\n${msg1}\n${msg2}\n`);
+      const delta = (
+        await httpGet({ port, path: `/v1/since?path=${encodeURIComponent(transcriptPath)}&after=${afterSeq}` })
+      ).json();
+      assert.equal(delta.reset, false);
+      assert.equal(delta.rows.length, 1);
+    } finally {
+      srv.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("rejects path traversal, symlinks outside allowed roots, and oversized blobs; supports default ~/.agy* roots", async () => {
     const root = makeTempDir();
     const fakeHome = join(root, "home");

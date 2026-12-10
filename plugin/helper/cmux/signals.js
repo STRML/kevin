@@ -15,6 +15,8 @@ const NOTICE_WORDS = [
   ["question", "question"],
   ["error", "error"],
   ["completed", "completed"],
+  ["turn complete", "completed"],
+  ["task complete", "completed"],
   ["done", "completed"],
   ["stopped", "completed"],
   ["waiting", "waiting"],

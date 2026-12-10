@@ -1211,16 +1211,24 @@ suite("omp program status mirroring", () => {
     const statusesPath = join(directory, "cmux", "statuses.json");
     await waitFor(() => cmux.snapshots === 1, "the first snapshot");
 
+    const readPaneStatus = () => {
+      try {
+        return JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status ?? null;
+      } catch {
+        return null;
+      }
+    };
+
     cmux.program("a", "working");
     await waitFor(
-      () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status === "working",
+      () => readPaneStatus() === "working",
       "working status without waiting for pollMs",
       1000,
     );
 
     cmux.program("a", "idle");
     await waitFor(
-      () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status === "idle",
+      () => readPaneStatus() === "idle",
       "idle status without waiting for pollMs",
       1000,
     );

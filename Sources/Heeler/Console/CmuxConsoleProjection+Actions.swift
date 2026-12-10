@@ -124,7 +124,9 @@ extension CmuxConsoleProjection {
         { range in try await self.withHostServices { try await $0.readFileSlice(range) } }
     }
 
-    func modelContextWindowResolver() -> ModelContextWindowResolver { { _ in nil } }
+    func modelContextWindowResolver() -> ModelContextWindowResolver {
+        { selector in try await self.withHostServices { try await $0.modelContextWindow(selector: selector) } }
+    }
 
     func chatHostFiles() -> ChatHostFiles {
         ChatHostFiles(

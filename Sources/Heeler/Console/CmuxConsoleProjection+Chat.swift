@@ -73,13 +73,27 @@ extension CmuxConsoleProjection {
     func claudePermissionLaunch(paneID: String) async throws -> ClaudePermissionMode.Launch? {
         guard let record = try? chatRecord(paneID, program: .claude) else { return nil }
         let epoch = connectionID
+        let terminalStart = inventory?.workspaces.lazy.flatMap(\.terminals)
+            .first(where: { $0.id == paneID })?.foregroundStart
+        let cacheKey: ChatHolderKey? = if let pid = record.foreground?.pid, let start = terminalStart, !start.isEmpty {
+            ChatHolderKey(connectionID: epoch, paneID: paneID, pid: pid, program: .claude, start: start)
+        } else {
+            nil
+        }
+        if let cacheKey, let cached = verifiedClaudePermissionLaunches[cacheKey] {
+            return cached
+        }
         let binder = try binder(paneID, program: .claude)
         let ask = HerdrCoreSessionBinder.ProcessAsk(namesOf: [ChatTranscriptOffVariable.childSession.rawValue],
                                                    arguments: ClaudePermissionMode.argumentWords, preservesArgumentOrder: true)
         guard let tree = try await binder.readTerminalProcesses(of: record, ask: ask),
               let pid = binder.agentProcess(in: tree), let facts = tree.facts[pid],
               epoch == connectionID, record == (try? chatRecord(paneID, program: .claude)) else { return nil }
-        return ClaudePermissionMode.Launch(pid: pid, facts: facts)
+        let launch = ClaudePermissionMode.Launch(pid: pid, facts: facts)
+        if let cacheKey {
+            verifiedClaudePermissionLaunches[cacheKey] = launch
+        }
+        return launch
     }
 
     private func typing(_ paneID: String) -> CmuxChatTyping {

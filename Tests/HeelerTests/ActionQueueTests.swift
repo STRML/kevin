@@ -189,8 +189,35 @@ struct ActionQueueTests {
         #expect(store.items.map(\.id) == [blocked.id])
         #expect(store.badgeCount == 1)
 
-        // Active .blocked stays in the queue even if markRead is called.
+        // Marking read alone does NOT clear an active .blocked prompt.
+        unread.markRead(blocked.id)
+        #expect(store.items.map(\.id) == [blocked.id])
+        #expect(store.badgeCount == 1)
+
+        // Explicit single-item dismiss removes .blocked from queue, badge, and bottom bar
+        // while the agent's status remains .blocked, and stays hidden across repeated syncs.
         store.dismiss(blocked.id)
+        #expect(store.items.isEmpty)
+        #expect(store.badgeCount == 0)
+        #expect(store.nextAgent(excluding: done.id) == nil)
+        #expect(store.count(excluding: done.id) == 0)
+
+        store.sync(agents: [blocked])
+        #expect(store.items.isEmpty)
+        #expect(store.badgeCount == 0)
+
+        // Leaving .blocked and later becoming .blocked again re-surfaces the new prompt.
+        let resumed = makeAgent(hostID: hostID, paneID: "p-blocked", status: .working)
+        store.sync(agents: [resumed])
+        store.sync(agents: [blocked])
+        #expect(store.items.map(\.id) == [blocked.id])
+        #expect(store.badgeCount == 1)
+
+        // Dismissing while blocked also re-surfaces if a genuinely new prompt summary arrives.
+        store.sync(agents: [blocked], messageSummaries: [blocked.id: "Approve bash: ls"])
+        store.dismiss(blocked.id)
+        #expect(store.items.isEmpty)
+        store.sync(agents: [blocked], messageSummaries: [blocked.id: "Approve bash: rm -rf /tmp/x"])
         #expect(store.items.map(\.id) == [blocked.id])
         #expect(store.badgeCount == 1)
     }

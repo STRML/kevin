@@ -513,8 +513,14 @@ final class CmuxPaneAttach {
         let serverMatches = report.server == nil || report.server == size
         guard !closed, holdsSize, let size, size != asked || !serverMatches else { return }
         do {
-            if try await !ask(size, take: false), holdsSize {
+            let accepted = try await ask(size, take: false)
+            if !accepted, holdsSize {
                 settle(after: min(delay * 2, .seconds(5)), fatalOnError: fatalOnError)
+            } else if accepted, holdsSize, let server = report.server, server != size, settling == nil,
+                      convergenceRetries < Self.maxConvergenceRetries
+            {
+                convergenceRetries += 1
+                settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
             }
         } catch {
             if fatalOnError {

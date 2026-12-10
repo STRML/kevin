@@ -259,6 +259,31 @@ struct PiChatTests {
         #expect(tool.status == .running)
     }
 
+    @Test func extractsModelEffortContextTokensAndSupportsDropEviction() {
+        let lines = Self.lines([
+            Self.header,
+            #"{"type":"model_change","id":"m1","parentId":null,"provider":"anthropic","modelId":"claude-sonnet-5"}"#,
+            #"{"type":"thinking_level_change","id":"t1","parentId":"m1","thinkingLevel":"high"}"#,
+            #"{"type":"message","id":"u1","parentId":"t1","message":{"role":"user","content":"first"}}"#,
+            #"{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","model":"claude-sonnet-5","usage":{"input":1200,"cacheRead":4800,"output":300},"content":[{"type":"text","text":"reply 1"}],"stopReason":"stop"}}"#,
+            #"{"type":"message","id":"u2","parentId":"a1","message":{"role":"user","content":"second"}}"#,
+            #"{"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","usage":{"input":500,"cacheRead":9500,"output":100},"content":[{"type":"text","text":"reply 2"}],"stopReason":"stop"}}"#,
+        ])
+        var reducer = PiTranscriptReducer()
+        reducer.append(lines)
+        let full = reducer.transcript(.init())
+        #expect(full.model == "claude-sonnet-5")
+        #expect(full.effort == "high")
+        #expect(full.contextTokens == 10_000)
+        #expect(full.entries.count == 4)
+
+        // Dropping older lines frees memory while keeping active tail entries intact.
+        reducer.drop(before: lines[5].offset)
+        let trimmed = reducer.transcript(.init())
+        #expect(trimmed.entries.count == 2)
+        #expect(trimmed.contextTokens == 10_000)
+    }
+
     @Test func doesNotJoinCachedPrefixesAcrossPiBranchSwitches() async throws {
         let old = #"{"type":"message","id":"old","parentId":null,"message":{"role":"user","content":"abandoned"}}"#
         let padding =

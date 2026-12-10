@@ -234,6 +234,12 @@ suite("cmux wire words", () => {
     });
   }
 
+  test("classifies OMP Turn complete, waiting for input body as completed instead of waiting", () => {
+    assert.equal(noticeClass("", "Turn complete, waiting for input"), "completed");
+    assert.equal(noticeClass(null, "Turn complete, waiting for input"), "completed");
+    assert.equal(noticeClass("", "Task complete, waiting for input"), "completed");
+  });
+
   const sidebar = (args) =>
     paneSignal({ name: "sidebar.metadata.updated", occurred_at: "2026-12-01T00:00:00.500Z", payload: { command: "set_status", args } });
 
@@ -306,6 +312,49 @@ suite("cmux turn order", () => {
     });
     assert.equal(turns.agentStatus, "idle");
     assert.equal(turns.isDoneFor(), true);
+  });
+
+  test("ignores Claude idle_prompt reminders after settling idle or /compact", () => {
+    const turns = new CmuxTurnState();
+    const t0 = Date.parse("2026-12-10T01:00:00Z");
+    // /compact fires UserPromptSubmit then SessionStart (recorded as stopAt).
+    turns.noteSample({
+      kind: "claude",
+      strongAt: t0,
+      stopAt: t0 + 1_000,
+      notice: null,
+    });
+    assert.equal(turns.agentStatus, "idle");
+    // 60s later Claude emits an idle_prompt Waiting reminder with no permission/question request.
+    turns.noteSample({
+      kind: "claude",
+      strongAt: t0,
+      stopAt: t0 + 1_000,
+      requestAt: 0,
+      notice: {
+        id: "n-idle",
+        class: "waiting",
+        createdAt: t0 + 60_000,
+        read: false,
+        body: "Claude is waiting for your input",
+      },
+    });
+    assert.equal(turns.agentStatus, "idle");
+    // Compaction summary echo under "Needs input" is also ignored when no real request occurred.
+    turns.noteSample({
+      kind: "claude",
+      strongAt: t0,
+      stopAt: t0 + 1_000,
+      requestAt: 0,
+      notice: {
+        id: "n-compact",
+        class: "waiting",
+        createdAt: t0 + 61_000,
+        read: false,
+        body: "Waiting on: This session is being continued from a previous conversation that ran out of context.",
+      },
+    });
+    assert.equal(turns.agentStatus, "idle");
   });
 });
 

@@ -5,10 +5,6 @@ import Foundation
 /// cursors and other OMP composer shapes remain in the terminal rather than
 /// guessing Enter's role.
 enum PiInputBoxDetector {
-    static func detect(_ screen: ANSIScreen, program: ChatProgram) -> InputBoxState {
-        detect(screen, program: program, ignoringOverlay: false)
-    }
-
     /// Returns a hard hold (draft, shell mode, or OMP working turn) that
     /// `Send Anyway` must never override even when an overlay is also visible.
     static func hardHold(in screen: ANSIScreen, program: ChatProgram) -> InputBoxState? {
@@ -16,8 +12,8 @@ enum PiInputBoxDetector {
         return (!state.isSendable && !state.allowsSendAnyway) ? state : nil
     }
 
-    private static func detect(
-        _ screen: ANSIScreen, program: ChatProgram, ignoringOverlay: Bool
+    static func detect(
+        _ screen: ANSIScreen, program: ChatProgram, ignoringOverlay: Bool = false
     ) -> InputBoxState {
         if program == .omp, let band = ompBand(screen, ignoringOverlay: ignoringOverlay) { return band }
         let rows = screen.rows

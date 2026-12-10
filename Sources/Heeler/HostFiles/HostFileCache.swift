@@ -162,7 +162,15 @@ actor HostFileCache: DeviceCache {
         discard(download)
         markOpened(destination)
         note(opener, of: key)
-        prune()
+        if let current = knownTotalBytes {
+            let next = current + Int64(key.size)
+            knownTotalBytes = next
+            if next > policy.totalBudget {
+                prune()
+            }
+        } else {
+            prune()
+        }
         return destination
     }
 

@@ -4,7 +4,7 @@ import Foundation
 /// leaf's ancestry, including invisible extension/state entries. File order
 /// alone would resurrect messages abandoned by /tree or a branch switch.
 struct PiTranscriptReducer: ChatTranscriptReducer {
-    static let revision = 11
+    static let revision = 12
 
     private struct Record: Sendable {
         let offset: UInt64
@@ -18,6 +18,14 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
 
     private var records: [UInt64: Record] = [:]
     private var orderedRecords: [Record] = []
+    /// Incrementally maintained active-branch chain for O(1) linear streaming appends.
+    private var byID: [String: Record] = [:]
+    private var activeLeafID: String?
+    private var cachedChain: [Record] = []
+    private var cachedMissingAncestor = false
+    private var cachedTitle: String?
+    private var cachedDirectory: String?
+    private var chainDirty = false
     private var invalid: Set<UInt64> = []
     private var oversized: Set<UInt64> = []
     /// Oh My Pi flags every message that steered a running turn; only
@@ -44,9 +52,51 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
             }
             let record = Record(
                 offset: line.offset, length: line.length, value: value, isTruncated: line.isTruncated)
+            let wasAppendedAtEnd = !records.keys.contains(line.offset)
+                && (orderedRecords.last.map { $0.offset < record.offset } ?? true)
             let existed = records.updateValue(record, forKey: line.offset) != nil
             upsertOrdered(record, existed: existed)
+            if !chainDirty, wasAppendedAtEnd {
+                if record.type == "session" || record.type == "title" {
+                    if let name = record.value["title"]?.stringValue { cachedTitle = name }
+                    if let cwd = record.value["cwd"]?.stringValue { cachedDirectory = cwd }
+                } else if let id = record.id {
+                    byID[id] = record
+                    if record.type == "model_usage", let active = record.value["activeLeafId"] {
+                        if active.stringValue != activeLeafID {
+                            chainDirty = true
+                        }
+                    } else if activeLeafID == nil || record.parent == activeLeafID {
+                        activeLeafID = id
+                        cachedChain.append(record)
+                    } else {
+                        chainDirty = true
+                    }
+                }
+            } else {
+                chainDirty = true
+            }
         }
+    }
+
+    mutating func drop(before offset: UInt64) {
+        let beforeCount = orderedRecords.count
+        orderedRecords.removeAll { $0.offset < offset }
+        guard orderedRecords.count != beforeCount else { return }
+        records = records.filter { $0.key >= offset }
+        invalid = invalid.filter { $0 >= offset }
+        oversized = oversized.filter { $0 >= offset }
+        chainDirty = true
+    }
+
+    mutating func drop(from offset: UInt64) {
+        let beforeCount = orderedRecords.count
+        orderedRecords.removeAll { $0.offset >= offset }
+        guard orderedRecords.count != beforeCount else { return }
+        records = records.filter { $0.key < offset }
+        invalid = invalid.filter { $0 < offset }
+        oversized = oversized.filter { $0 < offset }
+        chainDirty = true
     }
 
     private mutating func upsertOrdered(_ record: Record, existed: Bool) {
@@ -83,39 +133,55 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
     }
 
     func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
-        let ordered = orderedRecords
-        var byID: [String: Record] = [:]
-        var leaf: String?
-        var title: String?
-        var directory: String?
-        for record in ordered {
-            if record.type == "session" || record.type == "title" {
-                if let name = record.value["title"]?.stringValue { title = name }
-                if let cwd = record.value["cwd"]?.stringValue { directory = cwd }
-                continue
+        let chain: [Record]
+        let title: String?
+        let directory: String?
+        let missingAncestor: Bool
+        if !chainDirty {
+            chain = cachedChain
+            title = cachedTitle
+            directory = cachedDirectory
+            missingAncestor = cachedMissingAncestor
+        } else {
+            let ordered = orderedRecords
+            var rebuiltByID: [String: Record] = [:]
+            rebuiltByID.reserveCapacity(ordered.count)
+            var leaf: String?
+            var rebuiltTitle: String?
+            var rebuiltDirectory: String?
+            for record in ordered {
+                if record.type == "session" || record.type == "title" {
+                    if let name = record.value["title"]?.stringValue { rebuiltTitle = name }
+                    if let cwd = record.value["cwd"]?.stringValue { rebuiltDirectory = cwd }
+                    continue
+                }
+                guard let id = record.id else { continue }
+                rebuiltByID[id] = record
+                if record.type == "model_usage", let active = record.value["activeLeafId"] {
+                    // Late usage belongs to an earlier call and must not
+                    // select that call's branch again.
+                    leaf = active.stringValue
+                } else {
+                    leaf = id
+                }
             }
-            guard let id = record.id else { continue }
-            byID[id] = record
-            if record.type == "model_usage", let active = record.value["activeLeafId"] {
-                // Late usage belongs to an earlier call and must not
-                // select that call's branch again.
-                leaf = active.stringValue
-            } else {
-                leaf = id
+            var rebuiltChain: [Record] = []
+            var seen: Set<String> = []
+            var missing = false
+            while let id = leaf, seen.insert(id).inserted {
+                guard let record = rebuiltByID[id] else {
+                    missing = true
+                    break
+                }
+                rebuiltChain.append(record)
+                leaf = record.parent
             }
+            rebuiltChain.reverse()
+            chain = rebuiltChain
+            title = rebuiltTitle
+            directory = rebuiltDirectory
+            missingAncestor = missing
         }
-        var chain: [Record] = []
-        var seen: Set<String> = []
-        var missingAncestor = false
-        while let id = leaf, seen.insert(id).inserted {
-            guard let record = byID[id] else {
-                missingAncestor = true
-                break
-            }
-            chain.append(record)
-            leaf = record.parent
-        }
-        chain.reverse()
 
         var transcript = ChatTranscript(
             title: title, needsOlderHistory: context.windowStart > 0 || missingAncestor,
@@ -285,6 +351,21 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                     }
                     toolResultWrittenAt = nil
                 case "assistant":
+                    if let model = message["model"]?.stringValue, !model.isEmpty {
+                        if let provider = message["provider"]?.stringValue, !provider.isEmpty, !model.contains("/") {
+                            transcript.model = "\(provider)/\(model)"
+                        } else {
+                            transcript.model = model
+                        }
+                    }
+                    if let usage = message["usage"] {
+                        let inputTokens: Int = if case .number(let n) = usage["input"] { Int(n) } else { 0 }
+                        let cacheReadTokens: Int = if case .number(let n) = usage["cacheRead"] { Int(n) } else { 0 }
+                        let contextTotal = inputTokens + cacheReadTokens
+                        if contextTotal > 0 {
+                            transcript.contextTokens = contextTotal
+                        }
+                    }
                     let planProposed = lastToolResultText == Self.planReady
                     lastToolResultText = nil
                     for (index, block) in Self.blocks(message["content"]).enumerated() {
@@ -487,7 +568,23 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                                 detail: ChatToolPreview(capping: message["output"]?.stringValue ?? "").text)))
                 default: transcript.diagnostics.unknownRecordTypes.insert("message:\(role)")
                 }
-            case "model_change", "thinking_level_change", "model_usage", "usage", "service_tier_change", "custom",
+            case "model_change":
+                if let model = record.value["modelId"]?.stringValue ?? record.value["model"]?.stringValue,
+                    !model.isEmpty
+                {
+                    if let provider = record.value["provider"]?.stringValue, !provider.isEmpty, !model.contains("/") {
+                        transcript.model = "\(provider)/\(model)"
+                    } else {
+                        transcript.model = model
+                    }
+                }
+            case "thinking_level_change":
+                if let level = record.value["thinkingLevel"]?.stringValue ?? record.value["level"]?.stringValue,
+                    !level.isEmpty
+                {
+                    transcript.effort = level
+                }
+            case "model_usage", "usage", "service_tier_change", "custom",
                 "label",
                 "context_edit", "session_init", "credential_pin", "ttsr_injection", "mode_change":
                 break

@@ -22,6 +22,36 @@ function sha256Hex(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
+/**
+ * Hashes the leading anchor bytes for file-identity checks. Pi/OMP rewrites its
+ * fixed-width `"title"` slot in line 0 in place; blanking that mutable field
+ * prevents routine title updates from triggering a full SQLite rebuild + reset.
+ */
+function anchorDigest(buf) {
+  if (buf.length === 0) return "";
+  if (buf[0] === 0x7b) {
+    const nl = buf.indexOf(0x0a);
+    const lineEnd = nl === -1 ? buf.length : nl;
+    if (lineEnd > 0 && lineEnd <= 4096) {
+      const line = buf.subarray(0, lineEnd).toString("utf8");
+      if (line.includes('"type":"session"') || line.includes('"type": "session"')) {
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed && parsed.type === "session" && typeof parsed.title === "string") {
+            const { title: _ignored, ...stable } = parsed;
+            const stableHead = Buffer.from(JSON.stringify(stable), "utf8");
+            const tail = nl === -1 ? Buffer.alloc(0) : buf.subarray(nl);
+            return sha256Hex(Buffer.concat([stableHead, tail]));
+          }
+        } catch {
+          // Fall back to raw bytes when line 0 is incomplete or non-JSON.
+        }
+      }
+    }
+  }
+  return sha256Hex(buf);
+}
+
 function readRangeSync(fd, offset, length) {
   if (length <= 0) return Buffer.alloc(0);
   const buf = Buffer.allocUnsafe(length);
@@ -291,7 +321,7 @@ export function createTranscriptStore({ cacheDir, maxOpenDbs = DEFAULT_MAX_OPEN_
         const checkLen = state.anchorLen > 0 ? Math.min(state.anchorLen, stat.size) : Math.min(ANCHOR_BYTES, stat.size);
         anchorBuf = readRangeSync(fd, 0, Math.min(ANCHOR_BYTES, stat.size));
         if (checkLen > 0) {
-          const prefixHash = sha256Hex(anchorBuf.subarray(0, checkLen));
+          const prefixHash = anchorDigest(anchorBuf.subarray(0, checkLen));
           if (prefixHash !== state.anchorHash) {
             needsRebuild = true;
           }
@@ -326,7 +356,7 @@ export function createTranscriptStore({ cacheDir, maxOpenDbs = DEFAULT_MAX_OPEN_
               anchorBuf && anchorBuf.length >= nextAnchorLen
                 ? anchorBuf.subarray(0, nextAnchorLen)
                 : readRangeSync(fd, 0, nextAnchorLen);
-            nextAnchorHash = sha256Hex(buf);
+            nextAnchorHash = anchorDigest(buf);
           }
         }
 

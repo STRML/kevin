@@ -2,7 +2,8 @@
 // user is talking to, and whether the user is at the Mac (ADR 0070).
 
 import { execFile } from "node:child_process";
-import { basename } from "node:path";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 
 import { readProcessEnvironment } from "../shared/usage/process-environment.js";
 
@@ -19,13 +20,29 @@ const ENVIRONMENT = [
   "CMUX_AGENT_MANAGED_SUBAGENT",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
+  "PI_CODING_AGENT_DIR",
+  "PI_CONFIG_DIR",
+  "OMP_PROFILE",
+  "PI_PROFILE",
 ];
 
 // Where the Agent keeps its sessions, when it says so with an absolute path.
-const homesIn = ({ CLAUDE_CONFIG_DIR, CODEX_HOME }) => ({
-  ...(CLAUDE_CONFIG_DIR?.startsWith("/") ? { claude: CLAUDE_CONFIG_DIR } : {}),
-  ...(CODEX_HOME?.startsWith("/") ? { codex: CODEX_HOME } : {}),
-});
+const homesIn = ({ CLAUDE_CONFIG_DIR, CODEX_HOME, PI_CODING_AGENT_DIR, PI_CONFIG_DIR, OMP_PROFILE, PI_PROFILE }) => {
+  let ompHome = null;
+  if (PI_CODING_AGENT_DIR?.startsWith("/")) ompHome = PI_CODING_AGENT_DIR;
+  else if (PI_CONFIG_DIR?.startsWith("/")) ompHome = PI_CONFIG_DIR;
+  else {
+    const profile = OMP_PROFILE || PI_PROFILE;
+    if (typeof profile === "string" && /^[A-Za-z0-9._-]+$/.test(profile)) {
+      ompHome = join(homedir(), ".omp", "profiles", profile, "agent");
+    }
+  }
+  return {
+    ...(CLAUDE_CONFIG_DIR?.startsWith("/") ? { claude: CLAUDE_CONFIG_DIR } : {}),
+    ...(CODEX_HOME?.startsWith("/") ? { codex: CODEX_HOME } : {}),
+    ...(ompHome ? { omp: ompHome } : {}),
+  };
+};
 const ANCESTOR_LIMIT = 32;
 
 const runPs = (args) =>

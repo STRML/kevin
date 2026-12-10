@@ -292,6 +292,22 @@ struct ActionQueueTriageSheet: View {
                             .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
+
+                    Button {
+                        let nextID = nextIDAfterRemoving(item.id)
+                        onDismissItem(item.id)
+                        selectedID = nextID
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss from Queue")
+                    .accessibilityIdentifier("action-queue.triage.dismiss")
                 }
             } else {
                 HStack(spacing: 10) {

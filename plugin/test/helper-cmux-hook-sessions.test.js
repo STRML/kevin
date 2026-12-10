@@ -429,3 +429,21 @@ suite("the file's own safety", () => {
     assert.equal((await seen.read(wanted())).get(SURFACE)?.id, OTHER);
   });
 });
+
+suite("omp kevin-session breadcrumb seeding", () => {
+  test("seeds a live foreground omp session from ~/.omp/agent/kevin-session/<pid>.json", async () => {
+    const ompDir = join(home, ".omp", "agent", "kevin-session");
+    mkdirSync(ompDir, { recursive: true });
+    writeFileSync(
+      join(ompDir, "4242.json"),
+      JSON.stringify({ pid: 4242, session: ID, file: "/work/repo/.omp/session.jsonl" }),
+    );
+    alive.set(4242, 1_796_100_000);
+    const result = await sessions().read(wanted());
+    const seed = result.get(SURFACE);
+    assert.equal(seed?.kind, "omp");
+    assert.equal(seed?.id, ID);
+    assert.equal(seed?.pid, 4242);
+    assert.equal(seed?.transcript, "/work/repo/.omp/session.jsonl");
+  });
+});

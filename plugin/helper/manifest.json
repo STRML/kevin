@@ -1,5 +1,5 @@
 {
-  "version": "0.5.31",
+  "version": "0.5.32",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -11,15 +11,15 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "96cc8ed1ac9167a1e75bc455b36327f2911cd22b146a40e5e512d6b2510a0231"
+      "sha256": "3e10f6eed395ae719908e26af9c1c5d03ff4d3da25e2d3282f2e6be2a22a5ed4"
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "c6ce5a8cc5a185be70bffab9327cf7db07732b798962317486be23fceef319ee"
+      "sha256": "523964c5b958a115393d2a3db9e070dd7931f66c6f0824cbcf4dca124fb21e11"
     },
     {
       "path": "cmux/host.js",
-      "sha256": "6f93833cd212fa66ce634fab013128e35ebb3e86c57b96f5804bb94cb5fe1fe9"
+      "sha256": "135b88f17cdaecbc57c7066c387391794b5c7b29a58a31add65df091d3416559"
     },
     {
       "path": "cmux/notifier.js",
@@ -27,11 +27,11 @@
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "783775de5288aa5ec9ebde50a48f5d7aec4b22029aeb90f4706be4700b825d26"
+      "sha256": "fb510bb8508dff9a50ba41c18515b26d571f0369e90d390312023af899280d7c"
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "c96048247d04b75a93e684f7d67749407adffd10f9e0aacd97089ef0ed3bb18c"
+      "sha256": "4c06a04095e6c283679e6c2bfc3fb198e614a03b0fa295a88df43468574a2a4d"
     },
     {
       "path": "cmux/socket.js",
@@ -51,7 +51,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "9e62c1f4a7c74383743f105221b7713d150165914755c16646dd7eb579fde294"
+      "sha256": "fe21843ce369d14a19037d54e266ba63bdb0b694c35938c3649f7fe6fa210f0f"
     },
     {
       "path": "core/agent-rule.js",
@@ -395,7 +395,7 @@
     },
     {
       "path": "transcript-index/store.js",
-      "sha256": "0a3fcdc9f7eab1108a7fce308541dafb38823503f39fd42a8928b4d0f9b0b399"
+      "sha256": "04a084f0ad9b507bf9b624a2357457a5287e1e09ce7737b34f4d29acf1b37a76"
     },
     {
       "path": "transcript-index/swarm.js",
@@ -435,7 +435,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "4e6310b1529cf489c0e696fb818279a2dc5554b5a12992046461c235ea3f9b1d"
+      "sha256": "de0d0ec0a439ef317186114b5bdffc6f7c34f98e29b31a4c526f70c09dd42d64"
     }
   ]
 }

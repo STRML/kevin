@@ -1292,7 +1292,12 @@ final class TerminalSessionCallbackBridge {
     private func forwardDeferredSize() -> TerminalGridSize? {
         guard let deferredSize else { return nil }
         self.deferredSize = nil
-        guard let onSizeChanged, canDeliverSizeReport?() != false else { return nil }
+        guard let onSizeChanged, canDeliverSizeReport?() != false else {
+            // Do not leave a stale lastDeliveredGridSize blocking the next
+            // settle pass once the view returns on stage.
+            clearDeliveredGridSize()
+            return nil
+        }
         onSizeChanged(deferredSize.columns, deferredSize.rows)
         let delivered = TerminalGridSize(
             columns: deferredSize.columns, rows: deferredSize.rows)
@@ -1980,6 +1985,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
         observeModeSource()
         observeInterfaceRotation()
+        observeTraitTransitions()
         installTouchScrolling()
         installZoom()
     }
@@ -2276,6 +2282,17 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         return orientation == .unknown ? nil : orientation
     }
 
+    private func observeTraitTransitions() {
+        registerForTraitChanges([
+            UITraitHorizontalSizeClass.self,
+            UITraitVerticalSizeClass.self,
+            UITraitDisplayScale.self,
+        ]) { (view: HeelerTerminalView, _) in
+            guard view.window != nil else { return }
+            view.scheduleTransitionReconcile()
+        }
+    }
+
     /// Detects portrait/landscape transitions (via `UIDevice` or `windowScene`)
     /// and schedules post-animation refit + Ghostty surface redraw + Host grid
     /// delivery so rotating the device fits the terminal without switching agents.
@@ -2284,13 +2301,19 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let changed = lastInterfaceOrientation != nil && lastInterfaceOrientation != orientation
         lastInterfaceOrientation = orientation
         guard changed || force else { return }
+        scheduleTransitionReconcile()
+    }
 
+    /// Reconciles Ghostty layout, layer scale, and Host grid delivery across
+    /// screen switches (e.g. foldable cover ↔ inner display), size-class transitions,
+    /// and rotations whose animations outlast the initial 150 ms resize deferral.
+    private func scheduleTransitionReconcile() {
         fitAttempt = FitAttempt()
         surfaceScaleSettle = TerminalSurfaceScaleSettle()
         rotationRedrawTask?.cancel()
         rotationRedrawTask = Task { @MainActor [weak self] in
             var elapsed: TimeInterval = 0
-            for delay in [0.18, 0.45, 0.75] {
+            for delay in [0.18, 0.45, 0.85] {
                 try? await Task.sleep(for: .seconds(delay - elapsed))
                 elapsed = delay
                 guard !Task.isCancelled, let self, self.window != nil,
@@ -2925,13 +2948,17 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         surfaceScaleSettleTask?.cancel()
         surfaceScaleSettleTask = Task { @MainActor [weak self] in
             var elapsed: TimeInterval = 0
-            for delay in TerminalSurfaceScaleSettle.followUpDelays {
+            let delays = TerminalSurfaceScaleSettle.followUpDelays
+            for (index, delay) in delays.enumerated() {
                 try? await Task.sleep(for: .seconds(delay - elapsed))
                 elapsed = delay
                 guard !Task.isCancelled, let self, self.window != nil else { return }
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
                 self.fitToSize()
+                if index == delays.count - 1 {
+                    self.callbackBridge.clearDeliveredGridSize()
+                }
                 self.reportCurrentGridIfNeeded()
             }
         }
@@ -2968,6 +2995,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             callbackBridge.beginSizeReportDeferral()
         }
         windowResizeGridIsPending = true
+        scheduleTransitionReconcile()
         keyboardGridReportTask?.cancel()
         let settleDelay = Self.windowResizeSettleDelay
         keyboardGridReportTask = Task { @MainActor [weak self] in
@@ -3020,6 +3048,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             viewportSnapshotDeadline = nil
         } else {
             DiagnosticsBreadcrumbs.setTerminal(owner)
+            surfaceScaleSettle = TerminalSurfaceScaleSettle()
+            callbackBridge.clearDeliveredGridSize()
             reconcileInterfaceOrientationIfChanged(force: false)
             inheritKeyboard()
             setNeedsLayout()
@@ -3032,6 +3062,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 self.fitToSize()
                 self.reportCurrentGridIfNeeded()
             }
+            scheduleTransitionReconcile()
             if hasPendingViewportSnapshot {
                 scheduleViewportSnapshot(after: .zero)
             }

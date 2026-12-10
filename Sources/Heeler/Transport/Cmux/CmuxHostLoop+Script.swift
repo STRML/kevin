@@ -2555,14 +2555,19 @@ class Loop:
                 self.alive_at = time.monotonic() + self.timing["heartbeat"]
                 self.emit("alive", now=host_now())
             return None
-        if self.cmux is not None and time.monotonic() >= self.list_at:
-            self.refresh()
-        # One poll a turn, the most overdue first: what was said to this loop waits for no more
-        # than one.
         now = time.monotonic()
-        overdue = [item for item in self.attached.values() if now >= item.poll_at]
-        if overdue:
-            self.poll(min(overdue, key=lambda item: item.poll_at).surface)
+        first_paint = [item for item in self.attached.values() if item.screens == 0 and now >= item.poll_at]
+        if first_paint:
+            self.poll(min(first_paint, key=lambda item: item.poll_at).surface)
+        else:
+            if self.cmux is not None and now >= self.list_at:
+                self.refresh()
+            # One poll a turn, the most overdue first: what was said to this loop waits for no more
+            # than one.
+            now = time.monotonic()
+            overdue = [item for item in self.attached.values() if now >= item.poll_at]
+            if overdue:
+                self.poll(min(overdue, key=lambda item: item.poll_at).surface)
         if time.monotonic() >= self.alive_at:
             # Whatever else was written: screens carry no time, and the app times commands by ours.
             self.alive_at = time.monotonic() + self.timing["heartbeat"]

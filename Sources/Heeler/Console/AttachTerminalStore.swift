@@ -551,6 +551,9 @@ final class AttachTerminalStore {
             if isViewed { session.setPresence(.viewed(feed.displayFacts)) }
             return
         }
+        // cmux renders statefully from render_grid frames and never needs a
+        // legacy SIGWINCH cols-1 / cols nudge on short foreground bounces.
+        if session.cmuxPane != nil { return }
         // A window-change only reaches the remote when the size actually
         // changes, so the nudge is a shrink followed by a restore. Both ride
         // the reliable input queue, in order, on the live channel; the

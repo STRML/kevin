@@ -189,7 +189,7 @@ export class PaneBook {
     }
     const field = ACTIVITY_FIELDS[activity];
     if (field !== undefined) pane[field] = Math.max(pane[field] ?? 0, at);
-    if (hookEvent === "Stop" || hookEvent === "StopFailure") {
+    if (hookEvent === "Stop" || hookEvent === "StopFailure" || hookEvent === "SessionStart") {
       pane.stopAt = Math.max(pane.stopAt ?? 0, at);
     }
     this.#book.panes[surface] = pane;

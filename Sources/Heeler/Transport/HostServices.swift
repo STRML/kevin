@@ -96,6 +96,9 @@ protocol HostServices: HarnessConfigFileAccess, OpenCodeReading, HostProjectRead
     /// grouped into families and effort levels for Chat's model menu.
     func listAgyModels() async throws -> [AgyModelCatalog.Choice]
 
+    /// Asks the Host (e.g. `omp models ls`) for the context window of `selector`.
+    func modelContextWindow(selector: String) async throws -> Int?
+
     /// Reads one byte range of a Host file. A file that only ever grows — an
     /// Agent's session transcript — is followed by asking for what has not
     /// been read yet, so a screen can show a running figure without pulling
@@ -214,6 +217,8 @@ extension HostServices {
     }
 
     func hostPlatform() async throws -> HostPlatform { .posix }
+
+    func modelContextWindow(selector: String) async throws -> Int? { nil }
 
 
     func readProcesses(_ request: HostProcessReader.Request) async throws -> [String: HostProcessReader.Facts] {

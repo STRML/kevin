@@ -45,7 +45,11 @@ final class AttachLinkIndex {
         streamContinuation.yield(.chunk(data, generation: streamGeneration))
     }
 
+    private var lastViewportText: String?
+
     func receiveViewportText(_ text: String) {
+        guard text != lastViewportText else { return }
+        lastViewportText = text
         var viewportScanner = AttachLinkScanner()
         viewportScanner.receive(text.utf8) { target in
             recordViewportTarget(target)
@@ -68,6 +72,7 @@ final class AttachLinkIndex {
         streamObservedTargets.removeAll(keepingCapacity: false)
         viewportOnlyTargets.removeAll(keepingCapacity: false)
         links.removeAll(keepingCapacity: false)
+        lastViewportText = nil
     }
 
     private func startStreamWorkerIfNeeded() {

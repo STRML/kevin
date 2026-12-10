@@ -270,6 +270,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                         if case ProjectedTranscriptClientError.httpStatus(404, _) = error, explicitPath == nil {
                             // Cached hint may have moved (e.g. Claude /cd); locate afresh below.
                             resolvedPath = nil
+                        } else if case ProjectedTranscriptClientError.httpStatus(404, _) = error,
+                            program == .omp || program == .pi
+                        {
+                            // OMP/Pi names its session file at startup but writes it only on the first
+                            // reply. Do not blacklist the path from the projected index for 5 minutes.
+                            return nil
                         } else if Self.shouldFallbackToSFTP(error) {
                             ProjectedSFTPFallbackPaths.mark(client: client, path: candidate)
                             if usesVerbatimRawHydration {
@@ -303,6 +309,11 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
+                if case ProjectedTranscriptClientError.httpStatus(404, _) = error,
+                    program == .omp || program == .pi
+                {
+                    return nil
+                }
                 if Self.shouldFallbackToSFTP(error) {
                     ProjectedSFTPFallbackPaths.mark(client: client, path: locatedPath)
                     forceSFTP = true

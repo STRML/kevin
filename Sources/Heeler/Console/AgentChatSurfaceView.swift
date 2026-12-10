@@ -2133,7 +2133,12 @@ struct AgentChatSurfaceView: View {
                 io, .paste(command),
                 whileShowing: { PreSendGate.check($0, program: .omp, activity: .idle) == .send })
             let checkTyped: @Sendable (ANSIScreen) -> Bool = { screen in
-                guard case .text(let typed) = InputBoxStateDetector.detect(screen, program: .omp) else {
+                // OMP opens a slash-command completion popup below `╰─` as soon as
+                // `/model` or `/thinking` is pasted; ignore the overlay when verifying
+                // the typed command in the prompt box.
+                guard case .text(let typed) = PiInputBoxDetector.detect(
+                    screen, program: .omp, ignoringOverlay: true)
+                else {
                     return false
                 }
                 return typed.trimmingCharacters(in: .whitespacesAndNewlines) == command

@@ -7,7 +7,7 @@
 // of a pane another now holds is not. Read only; nothing is logged.
 
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { isSessionId, reached } from "./transcript.js";
@@ -181,6 +181,80 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
     }
   }
 
+  async function readOmpSessions(surfaces, alreadySeeded) {
+    const missing = surfaces.filter((surface) => !alreadySeeded.has(surface));
+    if (missing.length === 0) return [];
+    const wantedSurfaces = new Set(missing);
+    const dirs = [join(home, ".omp", "agent", "kevin-session"), join(home, ".pi", "agent", "kevin-session")];
+    const records = [];
+    for (const dir of dirs) {
+      let names;
+      try {
+        names = await readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!name.endsWith(".json")) continue;
+        const pid = Number(name.slice(0, -5));
+        if (!isPid(pid)) continue;
+        let file;
+        try {
+          const path = join(dir, name);
+          file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          const stat = await file.stat();
+          if (!stat.isFile() || stat.uid !== process.getuid() || stat.size > 65536) continue;
+          const buf = Buffer.allocUnsafe(stat.size);
+          const { bytesRead } = await file.read(buf, 0, stat.size, 0);
+          const doc = JSON.parse(buf.subarray(0, bytesRead).toString("utf8"));
+          if (!isRecord(doc) || !isSessionId(doc.session) || doc.pid !== pid) continue;
+          records.push({
+            pid,
+            id: doc.session,
+            transcript: typeof doc.file === "string" && doc.file.startsWith("/") ? doc.file : null,
+            updatedAt: Math.round(stat.mtimeMs),
+          });
+        } catch {
+          continue;
+        } finally {
+          await file?.close().catch(() => {});
+        }
+      }
+    }
+    if (records.length === 0) return [];
+    const pids = [...new Set(records.map((r) => r.pid))];
+    let alive;
+    try {
+      alive = await starts(pids);
+    } catch {
+      return [];
+    }
+    const at = now();
+    const matched = [];
+    for (const rec of records) {
+      const info = alive.get(rec.pid);
+      if (!info?.start || !info.isForeground) continue;
+      const surface = ((await surfaceOf(rec.pid).catch(() => null)) ?? null)?.toUpperCase() ?? null;
+      if (!surface || !wantedSurfaces.has(surface)) continue;
+      matched.push({
+        surface,
+        seed: {
+          kind: "omp",
+          id: rec.id,
+          pid: rec.pid,
+          cwd: null,
+          transcript: rec.transcript,
+          updatedAt: rec.updatedAt,
+          provenAt: at,
+          lastBody: "",
+          lastSubtitle: "",
+          lifecycle: "",
+        },
+      });
+    }
+    return matched;
+  }
+
   return {
     async read(surfaces) {
       const seeds = new Map();
@@ -192,15 +266,19 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
           .slice(0, PER_SURFACE),
       );
       const proofOf = await proven(candidates.flat().map(({ entry }) => entry));
-      if (proofOf === null) return seeds;
-      for (const list of candidates) {
-        for (const { kind, entry } of list) {
-          const provenAt = proofOf(entry);
-          if (provenAt === null) continue;
-          const { surface, startedAt, ...seed } = entry;
-          seeds.set(surface, { kind, ...seed, provenAt });
-          break;
+      if (proofOf !== null) {
+        for (const list of candidates) {
+          for (const { kind, entry } of list) {
+            const provenAt = proofOf(entry);
+            if (provenAt === null) continue;
+            const { surface, startedAt, ...seed } = entry;
+            seeds.set(surface, { kind, ...seed, provenAt });
+            break;
+          }
         }
+      }
+      for (const { surface, seed } of await readOmpSessions(surfaces, seeds)) {
+        if (!seeds.has(surface)) seeds.set(surface, seed);
       }
       return seeds;
     },

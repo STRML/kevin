@@ -408,6 +408,18 @@ private struct ActionQueueTabCard: View {
                     .buttonStyle(.plain)
                     .disabled(item.prompt.state == .loading || item.execution.isSending)
                     .accessibilityLabel("Refresh live prompt")
+
+                    Button(action: onDismiss) {
+                        Label("Dismiss", systemImage: "xmark")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(ThemeVeil.strip, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss from Queue")
+                    .accessibilityIdentifier("action-queue.tab.dismiss")
                 }
             } else {
                 HStack(spacing: 8) {

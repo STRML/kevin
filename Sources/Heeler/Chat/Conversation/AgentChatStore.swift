@@ -2041,7 +2041,9 @@ final class AgentChatStore {
         let engine = engine
         finishing = Task {
             await loop.value
-            await engine?.save(force: true)
+        }
+        if let engine {
+            Task { await engine.save(force: true) }
         }
     }
 

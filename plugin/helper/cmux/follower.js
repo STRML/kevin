@@ -68,6 +68,7 @@ const wakesALook = (event, signal, priorProgramState, wasWaitingDialog = false) 
   signal?.activity === "request" ||
   signal?.hookEvent === "Stop" ||
   signal?.hookEvent === "StopFailure" ||
+  signal?.hookEvent === "SessionStart" ||
   (wasWaitingDialog && event.name === "sidebar.metadata.updated") ||
   (signal?.programState !== undefined && (signal.programState === "blocked" || signal.programState !== priorProgramState));
 

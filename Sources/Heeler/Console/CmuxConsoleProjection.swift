@@ -151,6 +151,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     /// Verified `CmuxChatHolder` cache keyed on immutable `(connectionID, paneID, pid, program, lstart)`
     /// so repeated `readScreen()` calls on the same live process skip redundant 3-RTT SSH `ps`/`perl` execs.
     var verifiedChatHolders: [ChatHolderKey: CmuxChatHolder] = [:]
+    /// Cached `ClaudePermissionMode.Launch` keyed on the same immutable live process identity.
+    var verifiedClaudePermissionLaunches: [ChatHolderKey: ClaudePermissionMode.Launch] = [:]
+    private var inventoryWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// A Claude foreground process can leave and return between Chat reads.
     /// Its run follows the process on this connection across status reports.
@@ -418,6 +421,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             staleRowsExpiry = nil
             let previous = self.inventory
             self.inventory = inventory
+            resumeInventoryWaiters()
             if status == .connected, let previous, inventory.hasSameRows(as: previous),
                pendingLaunchedAgents.isEmpty,
                inventory.continuousAgentPanes?.isSuperset(of: claudeRuns.keys) != false {
@@ -702,6 +706,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         summaryCells.removeAll()
         claudeRuns.removeAll()
         verifiedChatHolders.removeAll()
+        verifiedClaudePermissionLaunches.removeAll()
+        resumeInventoryWaiters()
         paneSessionEpoch &+= 1
         paneSessionSignatures.removeAll()
         for pane in Array(paneSessionRevisions.keys) {
@@ -817,6 +823,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         invalidate(Self.closedUnderViews)
         standingFailure = nil
         status = state
+        resumeInventoryWaiters()
         onChange()
         try? await old?.close()
     }
@@ -833,6 +840,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         transport = nil
         invalidate(Self.closedUnderViews)
         status = .ended
+        resumeInventoryWaiters()
         Task { try? await old?.close() }
     }
 
@@ -1013,6 +1021,16 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         try await handler.runEndingSession(session)
     }
 
+    private func resumeInventoryWaiters() {
+        let pending = Array(inventoryWaiters.values)
+        inventoryWaiters.removeAll()
+        for continuation in pending { continuation.resume() }
+    }
+
+    private func resumeInventoryWaiter(id: UUID) {
+        inventoryWaiters.removeValue(forKey: id)?.resume()
+    }
+
     /// A view whose connection was lost comes back before the Host's terminals
     /// do. It waits for them, until the Host gives up or the wait does.
     private func untilInventory() async throws {
@@ -1023,8 +1041,32 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             case .ended?: throw TransportError.sshUnreachable(detail: String(localized: "The Host is not connected."))
             default: break
             }
-            guard ContinuousClock.now < deadline else { throw TransportError.timedOut }
-            try await Task.sleep(for: .milliseconds(100))
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else { throw TransportError.timedOut }
+            let waiterID = UUID()
+            let timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: remaining)
+                self?.resumeInventoryWaiter(id: waiterID)
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled || self.inventory != nil {
+                        continuation.resume()
+                    } else if case .failed = self.status {
+                        continuation.resume()
+                    } else if case .ended = self.status {
+                        continuation.resume()
+                    } else {
+                        self.inventoryWaiters[waiterID] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.resumeInventoryWaiter(id: waiterID)
+                }
+            }
+            timeoutTask.cancel()
+            try Task.checkCancellation()
         }
     }
 

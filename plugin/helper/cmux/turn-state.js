@@ -19,15 +19,22 @@ const textOrNull = (value) => (typeof value === "string" ? value : null);
 const precedes = (createdAt, since) =>
   createdAt + (createdAt % 1000 === 0 ? WHOLE_SECOND_SLACK_MS : 0) < since;
 
+// Claude Code's built-in idle_prompt reminder text (and compaction summary echoes),
+// which cmux surfaces with subtitle "Waiting" / "Needs input" even though no dialog waits.
+const IDLE_REMINDER_BODY =
+  /^(?:claude is waiting for your input\.?|waiting on:\s*this session is being continued from a previous conversation\b)/i;
+
 const NOTICE_MOVES = {
   permission: (turns) => turns.enterAttention("blocked"),
   question: (turns) => turns.enterAttention("blocked"),
   error: (turns) => turns.enterAttention("error"),
   completed: (turns, { createdAt }) => turns.finish(createdAt),
-  // cmux also says Waiting as the idle reminder after a finished turn, where
-  // only a question asked since then makes it a prompt.
-  waiting: (turns, _notice, requestAt) => {
-    const isReminder = turns.phase === "done" && requestAt <= turns.since;
+  // cmux also says Waiting as the idle reminder after a finished turn or /compact,
+  // where only a question/permission request asked since then makes it a prompt.
+  waiting: (turns, notice, requestAt) => {
+    const bodyIsIdleReminder = typeof notice?.body === "string" && IDLE_REMINDER_BODY.test(notice.body.trim());
+    const isReminder =
+      requestAt <= turns.since && (turns.phase === "done" || turns.isSettledIdle || bodyIsIdleReminder);
     if (!isReminder && !ATTENTION.has(turns.phase)) turns.enterAttention("blocked");
   },
 };
@@ -230,6 +237,13 @@ export class CmuxTurnState {
       return;
     }
 
+    if (this.phase === "blocked") {
+      if (stopAt > this.since && (sample.requestAt ?? 0) <= this.since) {
+        this.phase = null;
+        this.#settledIdle = true;
+      }
+      return;
+    }
     if (ATTENTION.has(this.phase)) return;
 
     if (programState === "working" && programAt > Math.max(this.since, latestIdleAt)) {
@@ -386,6 +400,10 @@ export class CmuxTurnState {
     if (watched || read || this.predating === key) return null;
     this.announced = key;
     return key;
+  }
+
+  get isSettledIdle() {
+    return this.#settledIdle;
   }
 
   get agentStatus() {

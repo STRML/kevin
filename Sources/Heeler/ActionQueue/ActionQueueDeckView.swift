@@ -313,6 +313,17 @@ private struct ActionQueueDeckCard: View {
                 }
             }
             Spacer(minLength: 0)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(6)
+                    .background(ThemeVeil.strip, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss from Queue")
+            .accessibilityIdentifier("action-queue.card.dismiss")
         }
         .padding(.leading, 4)
     }
