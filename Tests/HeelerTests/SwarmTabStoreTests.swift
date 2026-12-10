@@ -690,4 +690,24 @@ struct SwarmTabStoreTests {
         #expect(store.unseenBells == 0)
         #expect(first?.bellCount == 0)
     }
+
+    @Test func visibleHostsDefaultsToAllMachinesAndSupportsSingleHostFilter() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        probe.answer(two, .success(true))
+        let (store, _) = makeStore(probe)
+        store.update([connection(one, "Dunkin", generation: 1), connection(two, "BitMEX", generation: 1)])
+        await store.waitForProbes()
+
+        #expect(store.activeHostFilter == nil)
+        #expect(store.visibleHosts.map(\.hostID) == [one, two])
+
+        store.selectHostFilter(two)
+        #expect(store.activeHostFilter == two)
+        #expect(store.visibleHosts.map(\.hostID) == [two])
+
+        store.selectHostFilter(nil)
+        #expect(store.activeHostFilter == nil)
+        #expect(store.visibleHosts.map(\.hostID) == [one, two])
+    }
 }

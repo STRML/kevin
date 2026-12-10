@@ -1596,4 +1596,63 @@ struct TerminalNativeScrollTests {
         #expect(requests.last?.older == true)
         #expect((requests.last?.lines ?? 0) >= 5)
     }
+
+    @MainActor
+    @Test("Backgrounding resets history scroll state so reopening never oscillates remote scroll on live frames")
+    func backgroundingResetsScrollStateAndHiddenOverlayNeverSendsSpontaneousScroll() {
+        let viewportRows = 24
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let transcript = (0..<120).map { "resume-row-\(String(format: "%03d", $0)) content" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            var body = Array(transcript[top..<bottom])
+            if scrollUp > 0 {
+                body[body.count - 1] = "            ↓ \(scrollUp) lines"
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 48,
+                rows: body + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        // Simulate user scrolled up before backgrounding the app.
+        host.ingest(frame(scrollUp: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.ingest(frame(scrollUp: 10))
+        host.ingest(frame(scrollUp: 20))
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+        #expect(host.store.distanceFromLiveBottom == 20)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        // App backgrounds -> resets stale scroll state.
+        host.didEnterBackground()
+        #expect(host.isHidden)
+        #expect(host.store.isEmpty)
+
+        // App reopens while agy is streaming shifted frames (e.g. ↓ 20 lines -> ↓ 11 lines -> ↓ 47 lines):
+        // without user touch, ZERO spontaneous remote scroll commands may fire!
+        host.ingestLive(frame(scrollUp: 20))
+        host.ingestLive(frame(scrollUp: 11))
+        host.ingestLive(frame(scrollUp: 47))
+        #expect(requests.isEmpty)
+        #expect(host.isHidden)
+    }
 }

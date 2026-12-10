@@ -31,6 +31,19 @@ final class SwarmTabStore {
     private(set) var connections: [Connection] = []
     private var answers: [UUID: Bool] = [:]
     private var chosen: UUID?
+    /// Host filter for the Swarms room list: `nil` shows all machines grouped by
+    /// host (default, matching the Agents view); non-nil narrows to one host.
+    private(set) var hostFilter: UUID?
+    /// Shared archived-rooms toggle across all visible host pickers.
+    var showsArchived = false {
+        didSet {
+            for picker in pickers.values {
+                if picker.showsArchived != showsArchived {
+                    picker.showsArchived = showsArchived
+                }
+            }
+        }
+    }
     /// The boards that have been started, which stay running while another tab is shown.
     private var sessions: [UUID: SwarmTerminalStore] = [:]
     @ObservationIgnored private var pickers: [UUID: SwarmRoomPickerStore] = [:]
@@ -237,8 +250,34 @@ final class SwarmTabStore {
         if let existing = pickers[hostID] { return existing }
         guard let roomsClient else { return nil }
         let made = SwarmRoomPickerStore(client: { try await roomsClient(hostID) })
+        made.showsArchived = showsArchived
         pickers[hostID] = made
         return made
+    }
+
+    /// Hosts displayed in the Swarms room list: all connected swarm hosts by
+    /// default (`hostFilter == nil`), or just the filtered host if still present.
+    var visibleHosts: [Connection] {
+        if let hostFilter, let matched = hosts.first(where: { $0.hostID == hostFilter }) {
+            return [matched]
+        }
+        return hosts
+    }
+
+    /// Effective host filter (clears automatically if the filtered host goes away).
+    var activeHostFilter: UUID? {
+        guard let hostFilter, hosts.contains(where: { $0.hostID == hostFilter }) else { return nil }
+        return hostFilter
+    }
+
+    func selectHostFilter(_ hostID: UUID?) {
+        if let hostID {
+            guard hosts.contains(where: { $0.hostID == hostID }) else { return }
+            hostFilter = hostID
+            select(hostID)
+        } else {
+            hostFilter = nil
+        }
     }
 
     /// The native hive's members for one room on one Host, made on first use and kept while that

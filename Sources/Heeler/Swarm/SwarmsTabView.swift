@@ -102,33 +102,36 @@ struct SwarmsTabView<TabMenu: View>: View {
                 } else {
                     Color.clear.overlay { ProgressView() }
                 }
-            } else if let hostID = store.selectedHostID, let picker = store.picker(for: hostID) {
+            } else if !store.visibleHosts.isEmpty {
                 NavigationStack {
-                    SwarmRoomPickerView(store: picker, hostName: selectedName) { store.open($0, on: hostID) }
-                        .id(hostID)
-                        .navigationTitle("Swarms")
-                        .toolbar {
-                            if showsTabMenu {
-                                ToolbarItem(placement: .topBarLeading) { tabMenu() }
+                    SwarmMultiHostRoomPickerView(hosts: store.visibleHosts, store: store) { hostID, source in
+                        store.select(hostID)
+                        store.open(source, on: hostID)
+                    }
+                    .navigationTitle("Swarms")
+                    .toolbar {
+                        if showsTabMenu {
+                            ToolbarItem(placement: .topBarLeading) { tabMenu() }
+                        }
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            Button {
+                                store.showsArchived.toggle()
+                            } label: {
+                                Image(systemName: store.showsArchived ? "archivebox.fill" : "archivebox")
                             }
-                            ToolbarItemGroup(placement: .topBarTrailing) {
-                                Button {
-                                    picker.showsArchived.toggle()
-                                } label: {
-                                    Image(systemName: picker.showsArchived ? "archivebox.fill" : "archivebox")
-                                }
-                                .accessibilityLabel(picker.showsArchived ? "Hide archived rooms" : "Show archived rooms")
-                                .accessibilityIdentifier("swarms.picker.archivedToggle")
+                            .accessibilityLabel(store.showsArchived ? "Hide archived rooms" : "Show archived rooms")
+                            .accessibilityIdentifier("swarms.picker.archivedToggle")
 
+                            if store.hosts.count > 1 {
                                 Menu {
-                                    hostChoices
+                                    hostFilterChoices
                                 } label: {
-                                    Label(selectedName, systemImage: "desktopcomputer")
+                                    Label(filterLabel, systemImage: "desktopcomputer")
                                 }
-                                .disabled(store.hosts.count < 2)
                                 .accessibilityIdentifier("swarms.host")
                             }
                         }
+                    }
                 }
             } else {
                 NavigationStack {
@@ -188,6 +191,31 @@ struct SwarmsTabView<TabMenu: View>: View {
     }
 
     @ViewBuilder
+    private var hostFilterChoices: some View {
+        Button {
+            store.selectHostFilter(nil)
+        } label: {
+            if store.activeHostFilter == nil {
+                Label("All Machines", systemImage: "checkmark")
+            } else {
+                Text("All Machines")
+            }
+        }
+        Divider()
+        ForEach(store.hosts, id: \.hostID) { host in
+            Button {
+                store.selectHostFilter(host.hostID)
+            } label: {
+                if host.hostID == store.activeHostFilter {
+                    Label(host.name, systemImage: "checkmark")
+                } else {
+                    Text(verbatim: host.name)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private var hostChoices: some View {
         ForEach(store.hosts, id: \.hostID) { host in
             Button {
@@ -231,6 +259,15 @@ struct SwarmsTabView<TabMenu: View>: View {
 
     private var selectedName: String {
         store.hosts.first { $0.hostID == store.selectedHostID }?.name ?? String(localized: "Swarms")
+    }
+
+    private var filterLabel: String {
+        if let filter = store.activeHostFilter,
+           let host = store.hosts.first(where: { $0.hostID == filter })
+        {
+            return host.name
+        }
+        return String(localized: "All Machines")
     }
 }
 

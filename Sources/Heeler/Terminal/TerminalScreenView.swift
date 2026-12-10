@@ -4084,8 +4084,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     func pauseOffscreenResources() {
         observedCmuxPane?.onGridReceived = nil
         observedCmuxPane = nil
-        historyScrollView.cancelRemoteSync()
-        historyScrollView.purgeTiles()
+        historyScrollView.reset()
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
         viewportSnapshotTask?.cancel()

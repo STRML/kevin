@@ -108,6 +108,220 @@ struct SwarmRoomPickerView: View {
     }
 }
 
+/// Multi-host Swarms room list organized by collapsible Host sections in the
+/// same layout as the Agents tab, showing all connected Swarm machines by default.
+struct SwarmMultiHostRoomPickerView: View {
+    let hosts: [SwarmTabStore.Connection]
+    let store: SwarmTabStore
+    let open: (UUID, SwarmRoomSource) -> Void
+
+    @State private var collapsedHostIDs: Set<UUID> = []
+    private static let refreshEvery: Duration = .seconds(15)
+
+    private var activePickers: [(host: SwarmTabStore.Connection, picker: SwarmRoomPickerStore)] {
+        hosts.compactMap { host in
+            guard let picker = store.picker(for: host.hostID) else { return nil }
+            return (host, picker)
+        }
+    }
+
+    private var allLoadedAndEmpty: Bool {
+        let pairs = activePickers
+        guard !pairs.isEmpty else { return false }
+        return pairs.allSatisfy { _, picker in
+            picker.error == nil
+                && picker.rooms?.isEmpty == true
+                && (!store.showsArchived || picker.archived?.isEmpty == true)
+        }
+    }
+
+    private var refreshIdentity: String {
+        hosts.map { "\($0.hostID.uuidString):\($0.generation ?? 0)" }.joined(separator: ",")
+            + "|arch:\(store.showsArchived)"
+    }
+
+    var body: some View {
+        List {
+            if allLoadedAndEmpty {
+                ContentUnavailableView(
+                    "No Swarm Rooms",
+                    systemImage: "hexagon",
+                    description: Text("Start a swarm room on your Mac to see it here."))
+                    .listRowSeparator(.hidden)
+            } else {
+                ForEach(activePickers, id: \.host.hostID) { pair in
+                    SwarmHostRoomsSection(
+                        host: pair.host,
+                        picker: pair.picker,
+                        showsHeader: hosts.count > 1,
+                        showsArchived: store.showsArchived,
+                        isCollapsed: collapsedHostIDs.contains(pair.host.hostID),
+                        onToggle: { toggleHost(pair.host.hostID) },
+                        open: { open(pair.host.hostID, $0) })
+                }
+            }
+        }
+        .listStyle(.plain)
+        .accessibilityIdentifier("swarms.picker")
+        .refreshable { await refreshAll() }
+        .task(id: refreshIdentity) { await keepAllFresh() }
+    }
+
+    private func toggleHost(_ hostID: UUID) {
+        if collapsedHostIDs.contains(hostID) {
+            collapsedHostIDs.remove(hostID)
+        } else {
+            collapsedHostIDs.insert(hostID)
+        }
+    }
+
+    private func refreshAll() async {
+        let pickers = activePickers.map(\.picker)
+        await withTaskGroup(of: Void.self) { group in
+            for picker in pickers {
+                group.addTask { await picker.refresh() }
+            }
+        }
+    }
+
+    private func keepAllFresh() async {
+        while !Task.isCancelled {
+            await refreshAll()
+            try? await Task.sleep(for: Self.refreshEvery)
+        }
+    }
+}
+
+private struct SwarmHostRoomsSection: View {
+    let host: SwarmTabStore.Connection
+    @Bindable var picker: SwarmRoomPickerStore
+    let showsHeader: Bool
+    let showsArchived: Bool
+    let isCollapsed: Bool
+    let onToggle: () -> Void
+    let open: (SwarmRoomSource) -> Void
+
+    private var totalWorking: Int {
+        (picker.rooms ?? []).reduce(0) { $0 + $1.working }
+    }
+
+    private var totalBlocked: Int {
+        (picker.rooms ?? []).reduce(0) { $0 + $1.blocked }
+    }
+
+    private var liveCount: Int {
+        picker.rooms?.count ?? 0
+    }
+
+    var body: some View {
+        Section {
+            if !isCollapsed {
+                if let error = picker.error {
+                    Text(verbatim: error)
+                        .font(.footnote)
+                        .foregroundStyle(.errorInk)
+                        .listRowSeparator(.hidden)
+                        .accessibilityIdentifier("swarms.picker.error")
+                }
+                if let rooms = picker.rooms {
+                    if rooms.isEmpty {
+                        if !showsArchived {
+                            Text("No active rooms")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        }
+                    } else {
+                        ForEach(rooms) { room in
+                            Button { open(.live(room: room.id)) } label: {
+                                SwarmRoomRow(room: room, hostName: host.name)
+                            }
+                            .buttonStyle(.plain)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            .accessibilityIdentifier("swarms.room.\(room.id)")
+                        }
+                    }
+                } else if picker.error == nil {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: SwarmRoomRow.minimumHeight)
+                        .listRowSeparator(.hidden)
+                }
+
+                if showsArchived {
+                    archivedRows
+                }
+            }
+        } header: {
+            if showsHeader {
+                Button(action: onToggle) {
+                    HStack(spacing: 8) {
+                        HostStatusGlyph(tone: .connected)
+                        Text(host.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if isCollapsed, liveCount > 0 {
+                            HStack(spacing: 4) {
+                                SwarmCountPill(count: totalBlocked, label: "blocked", tint: .red, hidesZero: true)
+                                SwarmCountPill(count: totalWorking, label: "working", tint: .green, hidesZero: true)
+                                if totalBlocked == 0 && totalWorking == 0 {
+                                    SwarmCountPill(count: liveCount, label: liveCount == 1 ? "room" : "rooms", tint: .blue)
+                                }
+                            }
+                        }
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 12, alignment: .center)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .textCase(nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var archivedRows: some View {
+        if let archivedError = picker.archivedError {
+            Text(verbatim: archivedError)
+                .font(.footnote)
+                .foregroundStyle(.errorInk)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("swarms.picker.archivedError")
+        } else if let archived = picker.archived {
+            if archived.isEmpty {
+                Text("No archived rooms")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            } else {
+                ForEach(archived) { room in
+                    Button { open(.archived(id: room.id)) } label: {
+                        SwarmArchivedRoomRow(room: room, hostName: host.name)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    .accessibilityIdentifier("swarms.archived.\(room.id)")
+                }
+            }
+        } else if picker.error == nil {
+            ProgressView()
+                .frame(maxWidth: .infinity, minHeight: SwarmRoomRow.minimumHeight)
+                .listRowSeparator(.hidden)
+        }
+    }
+}
+
 private struct SwarmRoomRow: View {
     static let minimumHeight: CGFloat = 52
     private static let avatarDiameter: CGFloat = 30
