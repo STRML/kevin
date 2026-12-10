@@ -2404,7 +2404,9 @@ private struct TerminalHostImagePreviewSheet: UIViewControllerRepresentable {
             onDone: onDone,
             animatesImages: true,
             loadImage: loadImage)
-        return UINavigationController(rootViewController: preview)
+        let navigation = UINavigationController(rootViewController: preview)
+        navigation.sheetPresentationController?.prefersScrollingExpandsWhenScrolledToEdge = false
+        return navigation
     }
 
     func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}

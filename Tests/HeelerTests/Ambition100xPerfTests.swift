@@ -509,6 +509,43 @@ struct Ambition100xPerfTests {
         #expect(leftItems[0].isEnabled)
         #expect(leftItems[1].isEnabled)
     }
+
+    @Test func chatImagePreviewPreservesZoomAcrossSafeAreaAndLayoutUpdates() async throws {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 800, height: 400))
+        let png = renderer.pngData { ctx in
+            UIColor.systemIndigo.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 800, height: 400))
+        }
+        let controller = ChatImagePreviewController(path: "/tmp/diagram.png") { _ in png }
+        let nav = UINavigationController(rootViewController: controller)
+        nav.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+
+        for _ in 0..<50 where !controller.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(controller.isLoaded)
+        controller.view.layoutIfNeeded()
+
+        // User zooms in to 3.0x.
+        controller.setZoomScaleForTesting(3.0)
+        #expect(abs(controller.zoomScaleForTesting - 3.0) < 0.01)
+        #expect(controller.isModalInPresentation)
+
+        // Simulate repeated iOS 26/27 Liquid Glass safe-area & background sheet layout passes.
+        for inset in [CGFloat(12), 44, 54, 44, 62, 44] {
+            controller.additionalSafeAreaInsets = UIEdgeInsets(top: inset, left: 0, bottom: inset / 2, right: 0)
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            #expect(abs(controller.zoomScaleForTesting - 3.0) < 0.01)
+        }
+
+        // Zooming back to 1.0x re-enables swipe-down sheet dismissal.
+        controller.setZoomScaleForTesting(1.0)
+        #expect(!controller.isModalInPresentation)
+    }
 }
 
 /// Production-sized /100x /ambition V2 profiling suite covering the 7 highest-leverage

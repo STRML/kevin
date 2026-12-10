@@ -28,9 +28,17 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
     private var loadTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
-    private var lastSize = CGSize.zero
+    private var lastViewportSize = CGSize.zero
+    private var needsImageFit = true
     private(set) var loadedData: Data?
     private(set) var isLoaded = false
+
+    /// Exposed for regression tests verifying zoom persistence across layout updates.
+    var zoomScaleForTesting: CGFloat { scroll.zoomScale }
+    func setZoomScaleForTesting(_ scale: CGFloat) {
+        scroll.setZoomScale(scale, animated: false)
+        scrollViewDidZoom(scroll)
+    }
 
     init(
         path: String,
@@ -64,7 +72,13 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
         view.backgroundColor = .systemBackground
         view.accessibilityIdentifier = "chat.image-preview"
         scroll.delegate = self
-        scroll.maximumZoomScale = 6
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 8
+        scroll.bouncesZoom = true
+        scroll.decelerationRate = .fast
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
         scroll.accessibilityIdentifier = "chat.image-preview.zoom"
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -131,25 +145,108 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        scroll.frame = view.safeAreaLayoutGuide.layoutFrame
+        let viewport = view.bounds
+        if abs(scroll.frame.minX - viewport.minX) > 0.5
+            || abs(scroll.frame.minY - viewport.minY) > 0.5
+            || abs(scroll.frame.width - viewport.width) > 0.5
+            || abs(scroll.frame.height - viewport.height) > 0.5
+        {
+            scroll.frame = viewport
+        }
         spinner.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         let textSize = message.sizeThatFits(CGSize(width: max(0, view.bounds.width - 40), height: .greatestFiniteMagnitude))
         message.frame = CGRect(x: 20, y: max(20, view.bounds.midY - textSize.height / 2 - 22),
                                width: max(0, view.bounds.width - 40), height: textSize.height)
         retry.frame = CGRect(x: 20, y: message.frame.maxY + 8, width: max(0, view.bounds.width - 40), height: 44)
-        if scroll.bounds.size != lastSize {
-            lastSize = scroll.bounds.size
-            scroll.zoomScale = 1
-            imageView.frame = CGRect(origin: .zero, size: scroll.bounds.size)
-            scroll.contentSize = scroll.bounds.size
+
+        guard viewport.width > 0, viewport.height > 0 else { return }
+        let isGesturing = scroll.isZooming || scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+        let viewportChanged = abs(viewport.width - lastViewportSize.width) > 2
+            || abs(viewport.height - lastViewportSize.height) > 2
+
+        if needsImageFit {
+            lastViewportSize = viewport.size
+            needsImageFit = false
+            fitImageToViewport(resettingZoom: true)
+        } else if viewportChanged, !isGesturing {
+            let previousScale = scroll.zoomScale
+            lastViewportSize = viewport.size
+            fitImageToViewport(resettingZoom: previousScale <= 1.02)
+            if previousScale > 1.02 {
+                scroll.zoomScale = min(scroll.maximumZoomScale, previousScale)
+                updateContentInsetForCentering()
+            }
+        } else if !isGesturing {
+            // Safe-area or parent SwiftUI updates must never disturb an active zoom or pan.
+            updateContentInsetForCentering()
         }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        updateContentInsetForCentering()
+        updateSheetDismissLock()
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        updateContentInsetForCentering()
+        updateSheetDismissLock()
+    }
+
+    private func fitImageToViewport(resettingZoom: Bool) {
+        let safeSize = view.safeAreaLayoutGuide.layoutFrame.size
+        let fitBounds = (safeSize.width > 1 && safeSize.height > 1) ? safeSize : scroll.bounds.size
+        guard fitBounds.width > 0, fitBounds.height > 0 else { return }
+
+        let fittedSize: CGSize
+        if let image = imageView.image, image.size.width > 0, image.size.height > 0 {
+            let scale = min(fitBounds.width / image.size.width, fitBounds.height / image.size.height)
+            fittedSize = CGSize(
+                width: max(1, (image.size.width * scale).rounded(.down)),
+                height: max(1, (image.size.height * scale).rounded(.down)))
+        } else {
+            fittedSize = fitBounds
+        }
+
+        if resettingZoom || scroll.zoomScale != 1 {
+            scroll.zoomScale = 1
+        }
+        imageView.transform = .identity
+        imageView.frame = CGRect(origin: .zero, size: fittedSize)
+        scroll.contentSize = fittedSize
+        updateContentInsetForCentering()
+        if resettingZoom {
+            scroll.contentOffset = CGPoint(x: -scroll.contentInset.left, y: -scroll.contentInset.top)
+        }
+        updateSheetDismissLock()
+    }
+
+    private func updateContentInsetForCentering() {
+        let boundsSize = scroll.bounds.size
+        guard boundsSize.width > 0, boundsSize.height > 0 else { return }
+        let contentSize = imageView.frame.size
+        let horizontal = max(0, (boundsSize.width - contentSize.width) * 0.5)
+        let vertical = max(0, (boundsSize.height - contentSize.height) * 0.5)
+        let next = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
+        if abs(scroll.contentInset.top - next.top) > 0.5
+            || abs(scroll.contentInset.left - next.left) > 0.5
+            || abs(scroll.contentInset.bottom - next.bottom) > 0.5
+            || abs(scroll.contentInset.right - next.right) > 0.5
+        {
+            scroll.contentInset = next
+        }
+    }
+
+    private func updateSheetDismissLock() {
+        let zoomed = scroll.zoomScale > 1.02
+        isModalInPresentation = zoomed
+        navigationController?.isModalInPresentation = zoomed
+    }
+
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
         guard isLoaded || imageView.image != nil else { return }
-        if scroll.zoomScale > 1.01 {
+        if scroll.zoomScale > 1.02 {
             scroll.setZoomScale(1, animated: true)
             return
         }
@@ -184,6 +281,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
                 imageView.image = decoded
                 if animatesImages, AnimatedImageView.isAnimated(data) { imageView.animationData = data }
                 isLoaded = true
+                needsImageFit = true
                 updateActionButtons(enabled: true)
                 spinner.stopAnimating()
                 loadTask = nil
@@ -311,6 +409,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
         let navigation = UINavigationController(rootViewController: self)
         navigation.modalPresentationStyle = .pageSheet
         navigation.sheetPresentationController?.detents = [.large()]
+        navigation.sheetPresentationController?.prefersScrollingExpandsWhenScrolledToEdge = false
         presenter.present(navigation, animated: true)
     }
 }
