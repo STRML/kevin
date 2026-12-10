@@ -45,11 +45,39 @@ struct AgentSessionUsage: Equatable, Sendable {
     /// A turn shorter than this measures nothing; omp's own floor.
     static let minimumRateDurationMilliseconds = 100.0
 
+    private static let usageKeyBytes = Data("usage".utf8)
+
     init() {}
+
+    init(
+        cost: Double?,
+        contextTokens: Int?,
+        model: String?,
+        provider: String?,
+        tokensPerSecond: Double?
+    ) {
+        self.cost = cost
+        self.contextTokens = contextTokens
+        self.model = model
+        self.provider = provider
+        self.tokensPerSecond = tokensPerSecond
+    }
+
+    /// Tail preview of current model, context, and rate without a partial cost
+    /// while full-file cost accounting is still catching up.
+    var withoutCost: AgentSessionUsage {
+        AgentSessionUsage(
+            cost: nil,
+            contextTokens: contextTokens,
+            model: model,
+            provider: provider,
+            tokensPerSecond: tokensPerSecond)
+    }
 
     /// Folds one line of the session file. Unknown entry kinds, malformed JSON,
     /// and entries without billing leave the totals untouched.
     mutating func fold(line: Data) {
+        guard line.range(of: Self.usageKeyBytes) != nil else { return }
         guard let entry = Self.object(from: line) else { return }
         let kind = entry["type"] as? String
         let message = entry["message"] as? [String: Any]
@@ -210,4 +238,14 @@ struct AgentSessionUsage: Equatable, Sendable {
         guard !line.isEmpty else { return nil }
         return (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
     }
+}
+
+/// One-shot remote summary of an Agent session file: final folded usage plus
+/// the exact byte offset through the last complete newline so subsequent ticks
+/// follow only appended bytes.
+struct AgentSessionUsageSummary: Equatable, Sendable {
+    let usage: AgentSessionUsage
+    let nextOffset: UInt64
+    let fileLength: UInt64
+    let fileIsMissing: Bool
 }

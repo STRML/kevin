@@ -318,11 +318,30 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .outcomeUnknown
                 }
                 guard pasted != .queued else { return .refused(.notSubmitted(Self.queuedPaste)) }
+                let want = Self.expectation(of: text, before: before)
+                if route == .terminal, want == nil, verifying == nil {
+                    guard current?() ?? true, !Task.isCancelled else {
+                        return withholding(before, expected: nil, accepted: nil)
+                    }
+                    do {
+                        let unmoved = Self.unmoved(
+                            since: before, needsPasteMode: true, screen: Self.sameDialog(as: before))
+                        try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
+                        state.withheld = nil
+                        return .submitted
+                    } catch is TypedElsewhere {
+                        return .refused(.notSubmitted(Self.typedAfterPaste))
+                    } catch let error
+                        where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
+                        return withholding(before, expected: nil, accepted: nil)
+                    } catch {
+                        return .outcomeUnknown
+                    }
+                }
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 guard current?() ?? true else { return withholding(before, expected: nil, accepted: nil) }
-                let want = Self.expectation(of: text, before: before)
                 let read = await readSettling(lease, want, since: evidenceStarted)
                 guard let after = read, after.holder == before.holder,
                       await agentHolds(before.foreground, after.foreground, text: text, verifying: verifying, current: current),

@@ -1048,6 +1048,16 @@ actor HeelerSSHTransport: Transport {
         return AgentModelProbe.contextWindow(in: result.stdout, selector: selector)
     }
 
+    func summarizeSessionUsage(atPath path: String) async throws -> AgentSessionUsageSummary? {
+        if isWindowsHost { return nil }
+        guard let command = AgentSessionUsageProbe.command(path: path) else { return nil }
+        let result = try await withRequestDeadline {
+            try await self.runExec(Self.cLocaleCommand(command))
+        }
+        guard result.exitStatus == 0, result.reachedEOF else { return nil }
+        return AgentSessionUsageProbe.summary(in: result.stdout)
+    }
+
     /// Reads one range of a Host file over a channel kept for exactly that.
     ///
     /// The holder is deliberate: a screen that looks every few seconds would

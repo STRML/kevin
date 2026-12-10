@@ -161,6 +161,22 @@ extension ChangesStore {
         }
     }
 
+    /// Runs a never-read or turn-triggered automatic refresh even while the row
+    /// is off-screen (e.g. while the user is inside another Agent session), so
+    /// switching back to the Agents list does not pop in branches and diff
+    /// totals all at once.
+    func runOffscreenBackgroundRefreshIfNeeded() {
+        guard autoRefresh.debounce == nil, activeRead == nil else { return }
+        guard autoRefresh.pending || readAt == nil else { return }
+        autoRefresh.pending = false
+        let requestedSequence = autoRefresh.refreshRequestedSequence
+        autoRefresh.debounce = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.autoRefresh.debounce = nil
+            await self.refresh(automatic: true, requestedSequence: requestedSequence)
+        }
+    }
+
     /// Back from Changes of this Checkout, which read in this store's
     /// place. When their last read answered every exit from Working, the
     /// Agent is still in their Checkout, and Back adopted it, the waiting

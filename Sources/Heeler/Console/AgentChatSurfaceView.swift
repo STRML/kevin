@@ -3238,6 +3238,9 @@ enum OMPSessionScreen: Sendable {
     }
 
     private static func statusBandRow(in screen: ANSIScreen) -> ScreenRow? {
+        if let detected = PiInputBoxDetector.ompStatusBandRow(in: screen) {
+            return detected
+        }
         let rows = screen.rows
         // Anchor strictly to the row immediately above OMP's `╰─` prompt so
         // arbitrary scrollback (e.g. Markdown tables) can never spoof the footer.

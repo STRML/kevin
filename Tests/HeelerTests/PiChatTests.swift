@@ -1805,6 +1805,31 @@ struct PiChatTests {
         #expect(!detect("\u{E0B6} \u{F0D58}").isSendable)
     }
 
+    @Test func ompBoxedComposerRecognizesEmptyDraftMultilineAndWorkingSpinner() {
+        let header = "╭── ◐ DeepSeek V3.2 (high) ▸ 📁 ~/git/oss/kevin ▸ $0.00 ─7%─┃─1M─ ──╮"
+        let empty = ANSIScreenDecoder.decode("\(header)\r\n╰─                                                                 ─╯")
+        #expect(InputBoxStateDetector.detect(empty, program: .omp) == .empty(placeholder: nil))
+
+        let drafted = ANSIScreenDecoder.decode("\(header)\r\n╰─ fix the resize race                                             ─╯")
+        #expect(InputBoxStateDetector.detect(drafted, program: .omp) == .text("fix the resize race"))
+
+        let multiline = ANSIScreenDecoder.decode(
+            "\(header)\r\n│ first line                                                       │\r\n╰─ second line                                                     ─╯")
+        #expect(InputBoxStateDetector.detect(multiline, program: .omp) == .text("first line\nsecond line"))
+
+        let workingBox = ANSIScreenDecoder.decode(
+            "╭── ⠴ 49m ▸ ◒ Gemini 4 Neon (@eu) ▸ 📁 ...rdor ─15%─┃─1M─ ──╮\r\n╰─                                                         ─╯")
+        #expect(
+            InputBoxStateDetector.detect(workingBox, program: .omp)
+                == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
+
+        let narrowWorking = ANSIScreenDecoder.decode(
+            "\u{1B}[48;2;15;18;22m ⠴ 49m > ◒ Gemini 4 Neon (@eu) via agentgateway \u{1B}[0m\r\n╰─ ")
+        #expect(
+            InputBoxStateDetector.detect(narrowWorking, program: .omp)
+                == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
+    }
+
     #if DEBUG && targetEnvironment(simulator)
         @Test(arguments: [ChatProgram.pi, .omp])
         func simulatorSamplesUseProductionLocatorFollowerAndReducer(program: ChatProgram) async throws {

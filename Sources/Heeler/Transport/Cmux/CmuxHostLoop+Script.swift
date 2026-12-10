@@ -539,6 +539,106 @@ def is_cmux_attention_state(state):
     return any(words == phrase or words.endswith(" " + phrase) for phrase in CMUX_ATTENTION_WORDS)
 
 
+ALWAYS_TITLE_GLYPHS = frozenset(
+    list(range(0x2800, 0x2900))
+    + list(range(0x25D0, 0x25D4))
+    + list(range(0x25F4, 0x25F8))
+    + list(range(0x25CB, 0x25D0))
+    + [0x2722, 0x2731, 0x2733, 0x2736, 0x273B, 0x273D]
+)
+SEPARATED_TITLE_GLYPHS = frozenset([0x00B7, 0x25C7, 0x2726, 0x2727])
+ALL_TITLE_GLYPHS = ALWAYS_TITLE_GLYPHS | SEPARATED_TITLE_GLYPHS
+ANIMATED_SPINNER_GLYPHS = frozenset(
+    list(range(0x2800, 0x2900))
+    + list(range(0x25D0, 0x25D4))
+    + list(range(0x25F4, 0x25F8))
+    + [0x2722, 0x2726, 0x2727, 0x2731, 0x2733, 0x2736, 0x273B, 0x273D]
+)
+HARNESS_TITLE_PREFIX = re.compile(r"^(OC \||π(?:-\S+)?)\s+(.*)$")
+OMP_PROGRAMS = frozenset({"omp", "oh-my-pi", "oh_my_pi", "pi"})
+
+
+def _is_title_glyph_boundary(text, index):
+    if index >= len(text):
+        return True
+    ch = text[index]
+    return ch.isspace() or ord(ch) in ALL_TITLE_GLYPHS
+
+
+def title_has_spinner(title):
+    if not isinstance(title, str) or not title:
+        return False
+    text = title.lstrip()
+    i = 0
+    while i < len(text):
+        code = ord(text[i])
+        if code in ANIMATED_SPINNER_GLYPHS:
+            return _is_title_glyph_boundary(text, i + 1)
+        if code in ALL_TITLE_GLYPHS or text[i].isspace():
+            i += 1
+            continue
+        break
+    match = HARNESS_TITLE_PREFIX.match(text[i:])
+    if not match:
+        return False
+    tail = match.group(2)
+    return bool(tail) and ord(tail[0]) in ANIMATED_SPINNER_GLYPHS and _is_title_glyph_boundary(tail, 1)
+
+
+def strip_title_spinners(title):
+    if not isinstance(title, str) or not title:
+        return title
+    i = 0
+    n = len(title)
+    while i < n:
+        ch = title[i]
+        code = ord(ch)
+        if ch.isspace() or code in ALWAYS_TITLE_GLYPHS:
+            i += 1
+            continue
+        if code in SEPARATED_TITLE_GLYPHS and _is_title_glyph_boundary(title, i + 1):
+            i += 1
+            continue
+        break
+    text = title[i:]
+    match = HARNESS_TITLE_PREFIX.match(text)
+    if not match:
+        return text
+    prefix, tail = match.group(1), match.group(2)
+    j = 0
+    dropped = False
+    while j < len(tail):
+        code = ord(tail[j])
+        if code in ALL_TITLE_GLYPHS and _is_title_glyph_boundary(tail, j + 1):
+            j += 1
+            dropped = True
+            while j < len(tail) and tail[j].isspace():
+                j += 1
+            continue
+        break
+    if not dropped:
+        return text
+    rest = tail[j:]
+    return (prefix + " " + rest) if rest else prefix
+
+
+def normalize_program_status(state):
+    if not isinstance(state, str):
+        return None
+    low = state.strip().lower()
+    if low == "working":
+        return "working"
+    if low == "blocked":
+        return "blocked"
+    if low in ("error", "failed"):
+        return "error"
+    if low in ("done", "idle"):
+        return "idle"
+    if low == "clear":
+        return "clear"
+    return None
+
+
 def peek_boot(connect, timeout):
     """The boot cmux reports to an event stream, or None. A stream with no `after_seq` replays
     nothing, so its first line is the acknowledgement."""
@@ -873,6 +973,7 @@ class Attachment:
         self.nudge_target = None
         self.nudge_restore_at = None
         self.nudge_deadline = 0.0
+        self.mismatch_nudges = 0
         # Polled faster until then, and a changed screen held back until `emit_at` is sent then.
         self.boost_until = 0.0
         self.emitted_at = -math.inf
@@ -1081,6 +1182,9 @@ class Loop:
         self.statuses_checked_at = -math.inf
         self.statuses_wrote = None
         self.status_occupants = {}
+        self.program_statuses = {}
+        self.program_status_occupants = {}
+        self.omp_output_activity = {}
         self.git_repos = {}
         self.summary_sent_at = -math.inf
         self.missing_ttys = {}
@@ -1264,16 +1368,44 @@ class Loop:
                 return
             if frame.get("type") == "event":
                 woke = True
+                if frame.get("name") == "program_status.changed":
+                    self.note_program_status_event(frame)
         if woke:
             # Micro-coalesce bursts (~20ms) while replacing the 1.0s list poll on prompt/status transitions.
             self.list_at = min(self.list_at, time.monotonic() + 0.02)
             self.summaries_checked_at = -math.inf
             self.statuses_checked_at = -math.inf
 
+    def note_program_status_event(self, frame):
+        surface = frame.get("surface_id")
+        payload = frame.get("payload")
+        if not isinstance(surface, str) or not surface or not isinstance(payload, dict):
+            return
+        key = surface.upper()
+        if payload.get("event") == "clear" and payload.get("id") == "":
+            self.program_statuses.pop(key, None)
+            self.program_status_occupants.pop(key, None)
+            return
+        records = payload.get("records")
+        if not isinstance(records, list):
+            return
+        root = next((r for r in records if isinstance(r, dict) and r.get("id") == ""), None)
+        if root is None:
+            return
+        status = normalize_program_status(root.get("state"))
+        if status == "clear":
+            self.program_statuses.pop(key, None)
+            self.program_status_occupants.pop(key, None)
+        elif status is not None:
+            self.program_statuses[key] = ((status, time.time()), None)
+
     def disconnect(self):
         for surface in list(self.attached):
             self.drop(surface, "disconnected")
         self.close_event_stream()
+        self.program_statuses.clear()
+        self.program_status_occupants.clear()
+        self.omp_output_activity.clear()
         self.cmux.close()
         self.cmux = None
         self.listed = {}
@@ -1468,6 +1600,42 @@ class Loop:
     def occupied_status(self, terminal):
         return self.occupied_from(self.statuses, self.status_occupants, terminal, lambda value, session: (session, value))
 
+    def occupied_program_status(self, terminal):
+        return self.occupied_from(
+            self.program_statuses,
+            self.program_status_occupants,
+            terminal,
+            lambda value, session: value,
+        )
+
+    def track_omp_output_working(self, terminal, output_at, recent_key, program_idle_at):
+        source = terminal.get("agent_source")
+        program = source.lower() if isinstance(source, str) and source else os.path.basename(
+            terminal.get("foreground_executable") or "").lower()
+        key = terminal["id"].upper()
+        if program not in OMP_PROGRAMS or output_at is None:
+            self.omp_output_activity.pop(key, None)
+            return False
+        pid = terminal.get("foreground_pid")
+        now_ms = int(time.time() * 1000)
+        prev = self.omp_output_activity.get(key)
+        if prev is None or (pid is not None and prev[0] is not None and prev[0] != pid):
+            self.omp_output_activity[key] = (pid, output_at, 0, now_ms)
+            return False
+        prev_pid, prev_at, streak, last_advance_ms = prev
+        use_pid = pid if pid is not None else prev_pid
+        if output_at > prev_at:
+            if not recent_key:
+                streak = min(streak + 1, 2) if (now_ms - last_advance_ms) <= 4500 else 1
+                last_advance_ms = now_ms
+            prev_at = output_at
+        elif (now_ms - prev_at) > 4000:
+            streak = 0
+        self.omp_output_activity[key] = (use_pid, prev_at, streak, last_advance_ms)
+        if program_idle_at is not None and prev_at <= int(program_idle_at * 1000):
+            return False
+        return streak >= 2 and (now_ms - prev_at) <= 4000
+
     def git_repo_for(self, cwd):
         if not cwd:
             return None
@@ -1494,36 +1662,61 @@ class Loop:
             for terminal in workspace["terminals"]:
                 tty, pid, command, born = found.get(terminal["id"], (None, None, None, None))
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command, foreground_start=born)
+                raw_title = terminal.get("title") or ""
+                has_title_spinner = title_has_spinner(raw_title)
+                if raw_title:
+                    stripped_title = strip_title_spinners(raw_title)
+                    if stripped_title:
+                        terminal["title"] = stripped_title
                 repo_info = self.git_repo_for(terminal.get("current_directory") or workspace_dir)
                 if repo_info is not None:
                     terminal.update(repo_info)
+                output_at = pane_output_at(terminal, born)
                 summary = self.occupied(terminal)
                 if summary is not None:
                     terminal["summary"] = summary
-                else:
-                    output_at = pane_output_at(terminal, born)
-                    if output_at is not None:
-                        terminal["output_at_ms"] = output_at
+                elif output_at is not None:
+                    terminal["output_at_ms"] = output_at
                 helper_status = self.occupied_status(terminal)
+                prog_entry = self.occupied_program_status(terminal)
+                prog_status = prog_entry[0] if prog_entry is not None else None
+                prog_at = prog_entry[1] if prog_entry is not None else None
                 key_at = self.key_sent_at.get(terminal["id"].upper())
                 recent_key = key_at is not None and (time.time() - key_at) < 3.5
+                omp_active_output = self.track_omp_output_working(
+                    terminal, output_at, recent_key, prog_at if prog_status == "idle" else None)
                 cmux_live = terminal.get("agent_state")
                 cmux_cleared = cmux_live is not None and not is_cmux_attention_state(cmux_live)
                 stale_helper_status = (
                     recent_key and cmux_cleared
                     and (self.statuses_wrote is None or (self.statuses_wrote / 1000.0) <= key_at)
                 )
+                stale_prog_status = (
+                    recent_key and cmux_cleared
+                    and prog_at is not None and prog_at <= key_at
+                )
                 stale_summary_ask = (
                     recent_key and cmux_cleared
                     and summary is not None and (summary.get("at", 0) / 1000.0) <= key_at
                 )
-                if helper_status in ("blocked", "error") and not stale_helper_status:
+                if prog_status in ("blocked", "error") and not stale_prog_status:
+                    terminal["agent_state"] = prog_status
+                elif helper_status in ("blocked", "error") and not stale_helper_status:
                     terminal["agent_state"] = helper_status
+                elif (prog_status == "working"
+                      and not is_cmux_working_state(terminal.get("agent_state"))
+                      and not is_cmux_attention_state(terminal.get("agent_state"))):
+                    terminal["agent_state"] = "working"
                 elif (helper_status == "working"
                       and not is_cmux_working_state(terminal.get("agent_state"))
                       and not is_cmux_attention_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "working"
-                elif (helper_status == "idle"
+                elif ((has_title_spinner or omp_active_output)
+                      and not is_cmux_working_state(terminal.get("agent_state"))
+                      and not is_cmux_attention_state(terminal.get("agent_state"))):
+                    terminal["agent_state"] = "working"
+                elif ((prog_status == "idle" or helper_status == "idle")
+                      and not has_title_spinner and not omp_active_output
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
                 elif (summary is not None and summary.get("k") == "ask" and not stale_summary_ask
@@ -1618,6 +1811,7 @@ class Loop:
             attachment.nudge_target = None
             attachment.nudge_restore_at = None
             attachment.nudge_deadline = 0.0
+            attachment.mismatch_nudges = 0
             self.event(
                 "viewport", surface_id=attachment.surface, attachment=attachment.identifier, active=False,
                 reason="taken_over")
@@ -1722,6 +1916,7 @@ class Loop:
         want_cols, want_rows = attachment.size
         got_cols, got_rows = grid.get("columns"), grid.get("rows")
         if got_cols == want_cols and got_rows == want_rows:
+            attachment.mismatch_nudges = 0
             return
         # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
@@ -1733,6 +1928,19 @@ class Loop:
             attachment.renew_at = min(attachment.renew_at, now + 0.25)
         size_state = result.get("size_state")
         if not isinstance(size_state, dict):
+            if (attachment.nudge_target is None
+                    and attachment.mismatch_nudges < 2
+                    and now - attachment.size_changed_at >= 1.2
+                    and want_cols > 20):
+                attachment.mismatch_nudges += 1
+                attachment.size = (want_cols - 1, want_rows)
+                attachment.nudge_target = (want_cols, want_rows)
+                attachment.nudge_restore_at = None
+                attachment.nudge_deadline = now + 1.0
+                attachment.size_changed_at = now
+                attachment.renew_at = attachment.poll_at = 0.0
+                attachment.forced = True
+                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return
         participants = size_state.get("participants")
         if not isinstance(participants, list):
@@ -1764,6 +1972,22 @@ class Loop:
                 attachment.forced = True
                 attachment.poll_at = min(attachment.poll_at, now + 0.04)
                 attachment.renew_at = min(attachment.renew_at, now + 0.04)
+            elif (attachment.nudge_target is None
+                  and attachment.mismatch_nudges < 2
+                  and now - attachment.size_changed_at >= 1.2
+                  and want_cols > 20):
+                # Priority is already held, yet cmux kept returning an older grid size
+                # (e.g. after a viewport_transition or governor drop). Briefly nudging
+                # columns by -1 forces cmux and the PTY to apply and emit SIGWINCH.
+                attachment.mismatch_nudges += 1
+                attachment.size = (want_cols - 1, want_rows)
+                attachment.nudge_target = (want_cols, want_rows)
+                attachment.nudge_restore_at = None
+                attachment.nudge_deadline = now + 1.0
+                attachment.size_changed_at = now
+                attachment.renew_at = attachment.poll_at = 0.0
+                attachment.forced = True
+                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return
         if self.superseded() or self.leaving():
             self.stopping = True
@@ -2307,6 +2531,7 @@ class Loop:
         attachment.nudge_target = None
         attachment.nudge_restore_at = None
         attachment.nudge_deadline = 0.0
+        attachment.mismatch_nudges = 0
         # Differential alternate-screen TUIs (such as agy) can skip redrawing newly revealed
         # rows on a vertical-only resize where columns stay identical (e.g. dismissing the
         # phone keyboard). Briefly nudging columns by -1 forces a full-screen TUI repaint
@@ -2340,6 +2565,7 @@ class Loop:
             attachment.nudge_target = None
             attachment.nudge_restore_at = None
             attachment.nudge_deadline = 0.0
+            attachment.mismatch_nudges = 0
         key = (surface, participant_of(self.client, identifier))
         if key not in self.held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.

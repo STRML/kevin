@@ -640,6 +640,41 @@ struct ChangesAutoRefreshTests {
         #expect(rows.store(for: other)?.directoryPrefix == Data("other/".utf8))
     }
 
+    @Test func offscreenBackgroundRefreshWarmsUnreadRowsAndDeduplicatesSharedCheckouts() async throws {
+        let hostID = UUID()
+        let base = try ChangesStoreTests.read(GitProbeRecordings.hostile)
+        let transport = ScriptedTransport()
+        await transport.scriptChangesReads([.success(base)])
+        let gate = GitExecGate()
+        func makeAgent(_ dir: String, _ paneID: String) -> ConsoleAgent {
+            ConsoleAgent(
+                hostID: hostID, hostName: "Mac",
+                agent: Agent(
+                    AgentInfo(
+                        agentStatus: .idle, focused: false, paneID: paneID, revision: 1,
+                        tabID: "w1:t1", terminalID: "term_\(paneID)", workspaceID: "w1",
+                        agent: "claude", cwd: dir, terminalTitleStripped: paneID)),
+                workspaceLabel: "ws",
+                repositoryCheckout: nil)
+        }
+        let offscreen1 = makeAgent("/home/dev/src/app", "w1:p1")
+        let offscreen2 = makeAgent("/home/dev/src/app", "w1:p2")
+        let rows = AgentRowChanges { agent in
+            ChangesStore(
+                directory: { agent.directory },
+                read: { try await transport.readChanges($0) },
+                gate: gate,
+                sleep: { _ in })
+        }
+        // Neither row is visible (user is inside another session).
+        rows.refreshOffscreenPending(for: [offscreen1, offscreen2])
+        await Self.waitUntil {
+            [offscreen1, offscreen2].allSatisfy { rows.store(for: $0)?.phase == .loaded(base.changes) }
+        }
+        // Only one git exec ran; sibling adopted via shareCompletedRead.
+        #expect(await transport.changesReadRequests.count == 1)
+    }
+
     private static func drain() async {
         for _ in 0..<100 { await Task.yield() }
     }

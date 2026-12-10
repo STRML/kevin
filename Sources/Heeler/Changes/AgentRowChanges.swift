@@ -143,6 +143,30 @@ final class AgentRowChanges {
         for agent in agents { agentReportedDirectory(agent) }
     }
 
+    /// Periodically warms off-screen Agent rows that have never been read or
+    /// have a pending refresh after a completed turn while the user is inside
+    /// another session, so returning to the Agents view does not jump as
+    /// branches and diff totals arrive. Deduplicates by Host + checkout path so
+    /// sibling rows reuse one git read via `shareCompletedRead`.
+    func refreshOffscreenPending(for agents: [ConsoleAgent]) {
+        guard !isScrollActive else { return }
+        var dispatchedCheckouts: Set<String> = []
+        for agent in agents {
+            guard visibleRows[agent.id] == nil else { continue }
+            guard !shouldDeferForForegroundLoad(on: agent.hostID) else { continue }
+            guard let entry = entry(for: agent), !entry.isStoodInFor else { continue }
+            if followings[agent.id] == nil {
+                startFollowing(entry, for: agent.id)
+            }
+            let dir = agent.repositoryCheckout?.checkoutPath ?? agent.directory ?? ""
+            let checkoutKey = "\(agent.hostID.uuidString)\0\(dir)"
+            if !dir.isEmpty, !dispatchedCheckouts.insert(checkoutKey).inserted {
+                continue
+            }
+            entry.store.runOffscreenBackgroundRefreshIfNeeded()
+        }
+    }
+
     /// Changes opened from the Agent's detail. Its own Changes (`startsFromRow`)
     /// show the row's read at once; either kind reads in the row's place
     /// while it shows the Checkout the row would read.

@@ -94,32 +94,24 @@ enum PiInputBoxDetector {
             String(localized: "The \(program == .pi ? "Pi" : "Oh My Pi") input box is not recognized. Continue in the Agent terminal."))
     }
 
-    /// OMP draws its default composer as a filled status band followed by
-    /// an unboxed `╰─ ` prompt; agent.read omits the hardware cursor. The
-    /// band's leading segment says whether OMP takes a message: idle shows
-    /// `π > ` (18.10.4 unicode preset), `π-<profile> > ` under a profile
-    /// (18.13.3, Linux and Windows), or U+E0B6 then U+F0D57 (18.11.1
-    /// nerd preset, plan mode included); a running turn swaps that glyph
-    /// for a braille spinner and elapsed time. Any other band, such as the
-    /// ASCII preset or a focused subagent, stays unrecognized. Approval
-    /// and ask panels sit directly on the band without replacing the
-    /// prompt. Every row after the prompt is consumed so a multiline draft
-    /// cannot look empty.
+    /// OMP draws its composer either as a filled status band followed by an
+    /// unboxed `╰─ ` prompt, or (OMP 19.x) as a boxed status band (`╭── ... ──╮`,
+    /// optional `│ ... │` continuation rows, and `╰─ ... ─╯` prompt); `agent.read`
+    /// and cmux omit the hardware cursor. Idle bands show `π > `, `π-<profile> > `,
+    /// U+E0B6 + U+F0D57, or custom user-configured segments (such as starting
+    /// directly with the model segment); a running turn shows a braille spinner
+    /// with or without U+E0B6. Vim non-insert modes (`π N`), focused subagents
+    /// (`@ ...`), ASCII `pi >`, and unknown `π-` variants stay unrecognized.
     private static func ompBand(_ screen: ANSIScreen, ignoringOverlay: Bool) -> InputBoxState? {
+        if let boxed = ompBoxedBand(screen, ignoringOverlay: ignoringOverlay) {
+            return boxed
+        }
         let rows = screen.rows
         guard let prompt = rows.indices.last(where: { isOMPPrompt(rows[$0]) }), prompt > 0 else { return nil }
         let band = rows[prompt - 1]
         guard isOMPStatusBand(band) else { return nil }
-        let header = band.trimmedText
-        let isWorking: Bool
-        if ompIdleBand(header) {
-            isWorking = false
-        } else if ompSpinnerBand(header) {
-            isWorking = true
-        } else {
-            return nil
-        }
-        if !ignoringOverlay, prompt > 1, rows[prompt - 2].trimmedText.hasSuffix("╯") {
+        guard let isWorking = ompBandWorkingState(band, isBoxed: false) else { return nil }
+        if !ignoringOverlay, prompt > 1, isPanelBottomBorder(rows[prompt - 2]) {
             return .overlay(rows[prompt - 2].trimmedText)
         }
         var lines: [String] = []
@@ -146,6 +138,82 @@ enum PiInputBoxDetector {
         return isWorking ? .disabled(ompWorking) : .empty(placeholder: nil)
     }
 
+    /// OMP 19.x boxed composer: a status-band top border (`╭── <segments> ──╮`
+    /// or `┌── <segments> ──┐`), zero or more `│ ... │` rows, and a bottom
+    /// prompt row (`╰─ ... ─╯` or `└─ ... ─┘`).
+    private static func ompBoxedBand(_ screen: ANSIScreen, ignoringOverlay: Bool) -> InputBoxState? {
+        let rows = screen.rows
+        guard let (top, bottom) = ompBoxedComposerRange(in: rows) else { return nil }
+        let band = rows[top]
+        guard let isWorking = ompBandWorkingState(band, isBoxed: true) else { return nil }
+        if !ignoringOverlay, top > 0, isPanelBottomBorder(rows[top - 1]) {
+            return .overlay(rows[top - 1].trimmedText)
+        }
+        if !ignoringOverlay {
+            for row in rows.dropFirst(bottom + 1) where !row.isBlank {
+                return .overlay(row.trimmedText)
+            }
+        }
+        var lines: [String] = []
+        for index in (top + 1)...bottom {
+            let text = ompBoxedLineText(rows[index], isBottom: index == bottom)
+            guard !text.isEmpty, text != "▏" else { continue }
+            lines.append(text)
+        }
+        let draft = lines.joined(separator: "\n")
+        if draft.hasPrefix("!") { return .shellMode(draft) }
+        if !draft.isEmpty { return .text(draft) }
+        return isWorking ? .disabled(ompWorking) : .empty(placeholder: nil)
+    }
+
+    /// Returns `(top, bottom)` for the lowest boxed OMP status-band composer on
+    /// screen, or nil when the screen does not end with one.
+    static func ompBoxedComposerRange(in rows: [ScreenRow]) -> (top: Int, bottom: Int)? {
+        for bottom in rows.indices.reversed() {
+            if let top = ompBoxedComposerTop(in: rows, bottom: bottom) {
+                return (top, bottom)
+            }
+        }
+        return nil
+    }
+
+    /// If `rows[bottom]` is the bottom border of a boxed OMP status-band
+    /// composer, returns the index of its top status-band border.
+    static func ompBoxedComposerTop(in rows: [ScreenRow], bottom: Int) -> Int? {
+        guard bottom > 0, bottom < rows.count else { return nil }
+        let end = rows[bottom].trimmedText
+        let rounded = end.hasPrefix("╰") && end.hasSuffix("╯")
+        let square = end.hasPrefix("└") && end.hasSuffix("┘")
+        guard rounded || square else { return nil }
+        let topOpen: Character = rounded ? "╭" : "┌"
+        let topClose: Character = rounded ? "╮" : "┐"
+        let minTop = max(0, bottom - 12)
+        var top = bottom - 1
+        while top >= minTop {
+            let candidate = rows[top].trimmedText
+            if candidate.first == topOpen && candidate.last == topClose {
+                return isOMPStatusBand(rows[top], isBoxed: true) ? top : nil
+            }
+            guard candidate.hasPrefix("│"), candidate.hasSuffix("│") else { return nil }
+            top -= 1
+        }
+        return nil
+    }
+
+    /// Returns the status-band row of the active OMP composer (boxed or unboxed).
+    static func ompStatusBandRow(in screen: ANSIScreen) -> ScreenRow? {
+        let rows = screen.rows
+        if let (top, _) = ompBoxedComposerRange(in: rows) {
+            return rows[top]
+        }
+        if let prompt = rows.indices.last(where: { isOMPPrompt(rows[$0]) }), prompt > 0,
+            isOMPStatusBand(rows[prompt - 1])
+        {
+            return rows[prompt - 1]
+        }
+        return nil
+    }
+
     static let ompWorking = String(localized: "Oh My Pi is working. Send once it's idle, or steer from the terminal.")
 
     /// OMP's unboxed `╰─` prompt row under the status band.
@@ -154,10 +222,78 @@ enum PiInputBoxDetector {
         row.text.hasPrefix("╰─ ") || row.text == "╰─"
     }
 
-    /// OMP's status band: a filled row with rules and a context gauge.
-    static func isOMPStatusBand(_ row: ScreenRow) -> Bool {
-        row.text.contains("─") && row.text.range(of: #"\d{1,3}%"#, options: .regularExpression) != nil
-            && row.runs.contains { $0.style.background != nil }
+    private static func isPanelBottomBorder(_ row: ScreenRow) -> Bool {
+        let text = row.trimmedText
+        return (text.hasPrefix("╰") && text.hasSuffix("╯")) || (text.hasPrefix("└") && text.hasSuffix("┘"))
+    }
+
+    /// OMP's status band: a filled row with rules and a context gauge, or a
+    /// narrow/boxed row with OMP statusline segment separators. Boxed OMP 19.x
+    /// composers (`╭── ... ──╮` / `╰─ ... ─╯`) may draw their status border on
+    /// the default terminal background without an explicit background fill.
+    static func isOMPStatusBand(_ row: ScreenRow, isBoxed: Bool = false) -> Bool {
+        if !isBoxed {
+            guard row.runs.contains(where: { $0.style.background != nil }) else { return false }
+        }
+        if row.text.contains("─") && row.text.range(of: #"\d{1,3}%"#, options: .regularExpression) != nil {
+            return true
+        }
+        let header = row.trimmedText
+        guard hasStatusBandSeparator(header) else { return false }
+        let isBoxedBorder =
+            (header.hasPrefix("╭") && header.hasSuffix("╮"))
+            || (header.hasPrefix("┌") && header.hasSuffix("┐"))
+        if isBoxedBorder { return true }
+        return ompIdleBand(header) || ompSpinnerBand(header)
+    }
+
+    private static func hasStatusBandSeparator(_ text: String) -> Bool {
+        text.contains("\u{E0B1}") || text.contains("\u{E0B0}")
+            || text.contains("\u{E0B2}") || text.contains("\u{E0B3}")
+            || text.contains(" ▸ ") || text.contains(" ◂ ")
+            || text.contains(" > ")
+    }
+
+    /// Returns `true` when the OMP status band indicates an active working turn,
+    /// `false` when idle and ready for messages, or `nil` when unrecognized
+    /// (such as Vim normal mode, a focused subagent, or ASCII `pi >`).
+    private static func ompBandWorkingState(_ band: ScreenRow, isBoxed: Bool) -> Bool? {
+        var header = band.trimmedText
+        if isBoxed {
+            header = stripBoxedBandFrame(header)
+        }
+        if ompSpinnerBand(header) { return true }
+        if ompIdleBand(header) { return false }
+        // Explicitly reject malformed π / Vim modes / ASCII preset / subagent focus / unknown nerd glyphs.
+        if header.hasPrefix("π") || header.hasPrefix("pi ") || header == "pi"
+            || header.hasPrefix("@") || header.hasPrefix("\u{E0B6}")
+        {
+            return nil
+        }
+        // User-configured statuslines (such as OMP 19.x starting directly with
+        // the model segment, omitting the `π` segment) carry filled multi-segment
+        // chrome.
+        if isBoxed || hasStatusBandSeparator(header) {
+            return false
+        }
+        return nil
+    }
+
+    private static func stripBoxedBandFrame(_ header: String) -> String {
+        var text = Substring(header)
+        if let first = text.first, first == "╭" || first == "┌" {
+            text = text.dropFirst()
+        }
+        while let first = text.first, first == "─" || first.isWhitespace {
+            text = text.dropFirst()
+        }
+        if let last = text.last, last == "╮" || last == "┐" {
+            text = text.dropLast()
+        }
+        while let last = text.last, last == "─" || last.isWhitespace {
+            text = text.dropLast()
+        }
+        return String(text)
     }
 
     private static func ompIdleBand(_ header: String) -> Bool {
@@ -166,8 +302,58 @@ enum PiInputBoxDetector {
 
     private static func ompSpinnerBand(_ header: String) -> Bool {
         let scalars = Array(header.unicodeScalars.prefix(3))
-        return scalars.count == 3 && scalars[0] == "\u{E0B6}" && scalars[1] == " "
-            && (0x2800...0x28FF).contains(scalars[2].value)
+        if scalars.count == 3, scalars[0] == "\u{E0B6}", scalars[1] == " ",
+            (0x2800...0x28FF).contains(scalars[2].value)
+        {
+            return true
+        }
+        if scalars.count >= 2, (0x2800...0x28FF).contains(scalars[0].value),
+            scalars[1] == " "
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func ompBoxedLineText(_ row: ScreenRow, isBottom: Bool) -> String {
+        // Strip right-aligned italic OMP hint if present before removing borders.
+        let baseText = isBottom ? ompBoxedPromptText(row) : row.text
+        var text = baseText.trimmingCharacters(in: .whitespaces)
+        if isBottom {
+            if text.hasPrefix("╰") || text.hasPrefix("└") { text.removeFirst() }
+            if text.hasPrefix("─") { text.removeFirst() }
+            if text.hasSuffix("╯") || text.hasSuffix("┘") { text.removeLast() }
+            if text.hasSuffix("─") { text.removeLast() }
+        } else {
+            if text.hasPrefix("│") { text.removeFirst() }
+            if text.hasSuffix("│") { text.removeLast() }
+        }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func ompBoxedPromptText(_ row: ScreenRow) -> String {
+        var runs = row.runs
+        while let last = runs.last, last.text.allSatisfy(ScreenRow.isBlank) { runs.removeLast() }
+        var trailingBorder = ""
+        if let last = runs.last {
+            let trimmed = last.text.trimmingCharacters(in: .whitespaces)
+            if trimmed == "─╯" || trimmed == "╯" || trimmed == "─┘" || trimmed == "┘" {
+                trailingBorder = last.text
+                runs.removeLast()
+                while let tail = runs.last, tail.text.allSatisfy(ScreenRow.isBlank) { runs.removeLast() }
+            }
+        }
+        guard let hint = runs.last, hint.style.isItalic,
+            hint.text.range(of: #"(?:to change thinking effort|to see \d+ running agents?)\s*$"#,
+                options: .regularExpression) != nil
+        else { return row.text }
+        var body = runs.dropLast().map(\.text).joined()
+        var gap = 0
+        while let last = body.last, ScreenRow.isBlank(last) || ompHintIcons.contains(last) {
+            gap = ScreenRow.isBlank(last) ? gap + 1 : 0
+            body.removeLast()
+        }
+        return gap >= 2 ? (body + trailingBorder) : row.text
     }
 
     /// The prompt row without OMP's right-aligned italic hint: before the

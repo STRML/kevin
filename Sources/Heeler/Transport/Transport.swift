@@ -563,6 +563,10 @@ typealias SessionFileReader = @Sendable (RemoteFileRange) async throws -> Remote
 /// same reason as `SessionFileReader`.
 typealias ModelContextWindowResolver = @Sendable (String) async throws -> Int?
 
+/// A late-bound host-side session usage summary, resolved per call so a
+/// reconnect cannot leave a follower reading through a dead transport.
+typealias SessionUsageSummarizer = @Sendable (String) async throws -> AgentSessionUsageSummary?
+
 /// App-domain refinements for the fresh-worktree launch variant (#97). Nil
 /// fields use herdr's defaults, verified live against 0.7.5: branch
 /// `worktree/<generated-name>` off HEAD, checkout under herdr's worktree

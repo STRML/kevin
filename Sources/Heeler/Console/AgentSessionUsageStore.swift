@@ -48,6 +48,8 @@ final class AgentSessionUsageStore {
     /// store, so it is excluded from observation.
     @ObservationIgnored private var followedPath: String?
     @ObservationIgnored private var offset: UInt64 = 0
+    @ObservationIgnored private var foldedUsage = AgentSessionUsage()
+    @ObservationIgnored private var hasTailPreview = false
     @ObservationIgnored private(set) var isCaughtUp = false
     @ObservationIgnored private(set) var fileIsMissing = false
     /// Bytes after the last newline: a line is folded only once it is complete,
@@ -68,6 +70,7 @@ final class AgentSessionUsageStore {
     func refresh(
         path: String,
         read: (RemoteFileRange) async throws -> RemoteFileSlice,
+        summarize: ((String) async throws -> AgentSessionUsageSummary?)? = nil,
         resolveContextWindow: ((String) async throws -> Int?)? = nil
     ) async {
         refreshGeneration &+= 1
@@ -78,7 +81,27 @@ final class AgentSessionUsageStore {
         }
         await refreshConfigIfDue(sessionPath: path, generation: generation, read: read)
         guard generation == refreshGeneration, !Task.isCancelled else { return }
-        await follow(path: path, generation: generation, read: read)
+        if offset == 0, pending.isEmpty, let summarize,
+           let summary = try? await summarize(path)
+        {
+            guard generation == refreshGeneration, !Task.isCancelled else { return }
+            if summary.fileIsMissing {
+                clear()
+                fileIsMissing = true
+                isCaughtUp = true
+                return
+            }
+            fileIsMissing = false
+            offset = summary.nextOffset
+            foldedUsage = summary.usage
+            hasTailPreview = false
+            isCaughtUp = true
+            if usage != summary.usage {
+                usage = summary.usage
+            }
+        } else {
+            await follow(path: path, generation: generation, read: read)
+        }
         guard generation == refreshGeneration, !Task.isCancelled else { return }
         if let resolveContextWindow {
             await resolveContextWindowIfNeeded(generation: generation, resolve: resolveContextWindow)
@@ -93,6 +116,7 @@ final class AgentSessionUsageStore {
     ) async {
         var budget = Self.catchUpBytes
         while budget > 0 {
+            let startingFromZero = (offset == 0 && pending.isEmpty && !isCaughtUp)
             let maxBytes = min(budget, Self.chunkBytes)
             let slice: RemoteFileSlice
             do {
@@ -127,15 +151,66 @@ final class AgentSessionUsageStore {
             offset += UInt64(slice.data.count)
             budget -= slice.data.count
             pending.append(slice.data)
-            await foldCompleteLines(generation: generation)
+            let reachedEOF = slice.data.count < maxBytes || offset >= length
+            // Only publish live updates once caught up (or on incremental
+            // tail appends after catch-up). During multi-chunk initial catch-up,
+            // keep folding privately so the UI never replays turn 1 -> N stats.
+            await foldCompleteLines(generation: generation, publish: reachedEOF || isCaughtUp)
             guard generation == refreshGeneration, !Task.isCancelled else { return }
-            // A short read is the end of the file: stop here instead of issuing
-            // another round trip that could only return nothing.
-            if slice.data.count < maxBytes {
+            if reachedEOF {
                 isCaughtUp = true
+                hasTailPreview = false
+                if usage != foldedUsage {
+                    usage = foldedUsage
+                }
                 return
             }
             isCaughtUp = false
+            // Multi-chunk initial catch-up fallback: read the tail once so
+            // model, context, and tok/s reflect the END of the session right
+            // away instead of historical turn-1 values while cost finishes
+            // summing in the background.
+            if startingFromZero, !hasTailPreview, length > offset {
+                hasTailPreview = true
+                await loadTailPreview(
+                    path: path, length: length, generation: generation, read: read)
+                guard generation == refreshGeneration, !Task.isCancelled else { return }
+            }
+        }
+    }
+
+    private func loadTailPreview(
+        path: String,
+        length: UInt64,
+        generation: UInt64,
+        read: (RemoteFileRange) async throws -> RemoteFileSlice
+    ) async {
+        let tailMax = Self.chunkBytes
+        let tailOffset = length > UInt64(tailMax) ? length - UInt64(tailMax) : 0
+        guard let tailSlice = try? await read(
+            RemoteFileRange(path: path, offset: tailOffset, maxBytes: tailMax))
+        else { return }
+        guard generation == refreshGeneration, !Task.isCancelled else { return }
+        var bytes = tailSlice.data
+        if tailOffset > 0 {
+            guard let firstNewline = bytes.firstIndex(of: 0x0A) else { return }
+            bytes = Data(bytes[bytes.index(after: firstNewline)...])
+        }
+        guard let lastNewline = bytes.lastIndex(of: 0x0A) else { return }
+        let complete = Data(bytes[bytes.startIndex..<bytes.index(after: lastNewline)])
+        guard !complete.isEmpty else { return }
+        let folded: AgentSessionUsage
+        if complete.count >= Self.offActorFoldThreshold {
+            folded = await Task.detached(priority: .utility) {
+                Self.foldChunk(complete, into: AgentSessionUsage())
+            }.value
+            guard generation == refreshGeneration, !Task.isCancelled else { return }
+        } else {
+            folded = Self.foldChunk(complete, into: AgentSessionUsage())
+        }
+        let preview = folded.withoutCost
+        if preview != AgentSessionUsage(), usage != preview {
+            usage = preview
         }
     }
 
@@ -211,7 +286,9 @@ final class AgentSessionUsageStore {
     private func restart() {
         offset = 0
         isCaughtUp = false
+        hasTailPreview = false
         pending = Data()
+        foldedUsage = AgentSessionUsage()
         if usage != AgentSessionUsage() { usage = AgentSessionUsage() }
         if contextWindow != nil { contextWindow = nil }
     }
@@ -231,12 +308,12 @@ final class AgentSessionUsageStore {
         return folded
     }
 
-    private func foldCompleteLines(generation: UInt64) async {
+    private func foldCompleteLines(generation: UInt64, publish: Bool) async {
         guard let lastNewline = pending.lastIndex(of: 0x0A) else { return }
         let completeEnd = pending.index(after: lastNewline)
         let chunk = Data(pending[pending.startIndex..<completeEnd])
         pending.removeSubrange(pending.startIndex..<completeEnd)
-        let base = usage
+        let base = foldedUsage
         let updated: AgentSessionUsage
         if chunk.count >= Self.offActorFoldThreshold {
             updated = await Task.detached(priority: .utility) {
@@ -246,7 +323,8 @@ final class AgentSessionUsageStore {
         } else {
             updated = Self.foldChunk(chunk, into: base)
         }
-        if updated != usage {
+        foldedUsage = updated
+        if publish, updated != usage {
             usage = updated
         }
     }

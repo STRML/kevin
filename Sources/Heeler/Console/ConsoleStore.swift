@@ -39,6 +39,9 @@ final class ConsoleStore {
     }
     /// See `setAgentShown`.
     @ObservationIgnored private var agentViewers: [UUID: AgentViewer] = [:]
+    @ObservationIgnored private var backgroundAgentsRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var backgroundAgentsRefreshIntervalForTesting: Duration?
+    nonisolated static let backgroundAgentsRefreshInterval: Duration = .seconds(25)
     /// Agents whose Composer input box should be revealed when their detail
     /// screen opens (e.g. GitHub Send to Agent staging a draft).
     @ObservationIgnored private var pendingComposerRevealAgentIDs: Set<ConsoleAgent.ID> = []
@@ -782,6 +785,9 @@ final class ConsoleStore {
             terminalStatusUsage = terminalStatusUsage.filter {
                 $0.key.hostID != id
             }
+            sessionUsageStores = sessionUsageStores.filter {
+                $0.key.hostID != id
+            }
             chatCacheValidatedGenerations[id] = nil
         }
         for id in projections.keys where incoming[id] == nil {
@@ -883,6 +889,7 @@ final class ConsoleStore {
             agyTitles.bumpRefreshEpoch()
             reconcileAgyAnnotationTitles()
             reconcilePendingTitleRenames()
+            reconcileBackgroundAgentsRefresh()
             guard revalidating else {
                 // A core Host with no connection never reports coming up.
                 refreshStaleWidgetUsage()
@@ -913,6 +920,7 @@ final class ConsoleStore {
     func suspend() async {
         await enqueueLifecycleTransition { [self] in
             isActive = false
+            reconcileBackgroundAgentsRefresh()
             networkPausedHostIDs.removeAll()
             resumeAllForegroundChatLoadWaiters()
             coreHostMemory.flush()
@@ -1288,6 +1296,45 @@ final class ConsoleStore {
 
     private func liveSessionFileReader(for hostID: Host.ID) -> SessionFileReader? {
         projections[hostID]?.sessionFileReader()
+    }
+
+    /// Per-Agent session usage stores retained across view navigation so
+    /// switching away from an omp terminal and returning does not restart
+    /// folding from byte 0.
+    @ObservationIgnored private var sessionUsageStores: [ConsoleAgent.ID: AgentSessionUsageStore] = [:]
+
+    func sessionUsageStore(for agentID: ConsoleAgent.ID) -> AgentSessionUsageStore {
+        if let existing = sessionUsageStores[agentID] {
+            return existing
+        }
+        if sessionUsageStores.count >= 64 {
+            let liveIDs = Set(agents.map(\.id))
+            sessionUsageStores = sessionUsageStores.filter { liveIDs.contains($0.key) }
+            if sessionUsageStores.count >= 64, let dropKey = sessionUsageStores.keys.first {
+                sessionUsageStores.removeValue(forKey: dropKey)
+            }
+        }
+        let store = AgentSessionUsageStore()
+        sessionUsageStores[agentID] = store
+        return store
+    }
+
+    /// Host-side one-shot session usage summary, late-bound like
+    /// `sessionFileReader(for:)`.
+    func sessionUsageSummarizer(for hostID: Host.ID) -> SessionUsageSummarizer {
+        { [weak self] path in
+            try await self?.summarizeSessionUsage(on: hostID, path: path)
+        }
+    }
+
+    private func summarizeSessionUsage(
+        on hostID: Host.ID,
+        path: String
+    ) async throws -> AgentSessionUsageSummary? {
+        guard let projection = projections[hostID] else { return nil }
+        return try await projection.withHostServices { services in
+            try await services.summarizeSessionUsage(atPath: path)
+        }
     }
 
     /// Model window lookups for the terminal usage strip (#325), late-bound
@@ -3217,7 +3264,58 @@ final class ConsoleStore {
             projections[hostID]?.setShownAgents(shownAgents(on: hostID))
         }
         pruneHiddenChatStores(limit: maximumHiddenChatStores)
+        reconcileBackgroundAgentsRefresh()
         flushScheduledRebuild()
+    }
+
+    /// Runs a lightweight periodic Agents refresh while the user is inside a
+    /// session (`isActive && !agentViewers.isEmpty`), warming off-screen git
+    /// row metadata and asking connected Hosts for fresh inventory so returning
+    /// to the Agents list does not jump right after opening.
+    private func reconcileBackgroundAgentsRefresh() {
+        guard isActive, !agentViewers.isEmpty else {
+            backgroundAgentsRefreshTask?.cancel()
+            backgroundAgentsRefreshTask = nil
+            return
+        }
+        guard backgroundAgentsRefreshTask == nil else { return }
+        let interval = backgroundAgentsRefreshIntervalForTesting ?? Self.backgroundAgentsRefreshInterval
+        backgroundAgentsRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: interval)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, let self, self.isActive, !self.agentViewers.isEmpty else {
+                    return
+                }
+                await self.runBackgroundAgentsRefreshTick()
+            }
+        }
+    }
+
+    func runBackgroundAgentsRefreshTick() async {
+        let connectedAgents = agents.filter {
+            hostStatuses[$0.hostID] == .connected && !hostsAwaitingSnapshot.contains($0.hostID)
+        }
+        rowChanges.refreshOffscreenPending(for: connectedAgents)
+        agyTitles.bumpRefreshEpoch()
+        reconcileAgyAnnotationTitles()
+        let eligibleProjections = projections.values.filter { projection in
+            projection.status == .connected
+                && !projection.isAwaitingSnapshot
+                && !hasForegroundChatInitialLoad(on: projection.host.id)
+        }
+        guard !eligibleProjections.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for projection in eligibleProjections {
+                group.addTask {
+                    await projection.refreshTerminalInventory()
+                    await projection.refreshSidebarMetadata()
+                }
+            }
+        }
     }
 
     private func shownAgents(on hostID: Host.ID) -> Set<String> {

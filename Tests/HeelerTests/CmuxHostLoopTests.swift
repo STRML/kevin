@@ -205,6 +205,15 @@ import Testing
         #expect(program.contains("attachment.renew_at = min(attachment.renew_at, now + 0.15)"))
         #expect(program.contains("was_policy_set = attachment.policy_set"))
         #expect(program.contains("if not was_policy_set:"))
+        #expect(program.contains("attachment.mismatch_nudges"))
+    }
+
+    @Test func hostLoopNormalizesSpinnerTitlesAndTracksLiveProgramStatusAndOmpOutput() {
+        let program = CmuxHostLoop.program
+        #expect(program.contains("def strip_title_spinners("))
+        #expect(program.contains("def title_has_spinner("))
+        #expect(program.contains("def note_program_status_event("))
+        #expect(program.contains("def track_omp_output_working("))
     }
 
     @Test func readerReassemblesScrollbackAppendDeltaAndWindowShrink() throws {

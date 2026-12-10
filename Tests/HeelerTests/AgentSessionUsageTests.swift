@@ -680,6 +680,94 @@ struct AgentSessionUsageStoreTests {
         await store.refresh(path: "/home/dev/.omp/sessions/s.jsonl", read: read)
         #expect(sumsTo(store, 1.65))
     }
+
+    @Test("host summary sets final totals immediately and subsequent refreshes read only appended tail")
+    func hostSummarySkipsFullFileReplay() async {
+        let file = SessionFile()
+        file.append(Self.assistant(model: "old-model", tokens: 47_000, cost: 0.26))
+        file.append(Self.assistant(model: "gemini-4-neon", tokens: 425_000, cost: 53.0))
+        let initialOffset = UInt64(file.contents.count)
+        let store = AgentSessionUsageStore()
+        let (read, ranges) = Self.reader(file)
+        var summarizeCalls = 0
+        let summarize: (String) async throws -> AgentSessionUsageSummary? = { _ in
+            summarizeCalls += 1
+            return AgentSessionUsageSummary(
+                usage: AgentSessionUsage(
+                    cost: 53.26, contextTokens: 425_000,
+                    model: "gemini-4-neon", provider: "google", tokensPerSecond: 31.4),
+                nextOffset: initialOffset,
+                fileLength: initialOffset,
+                fileIsMissing: false)
+        }
+
+        await store.refresh(path: "/home/dev/.omp/sessions/s.jsonl", read: read, summarize: summarize)
+        #expect(summarizeCalls == 1)
+        #expect(await ranges().isEmpty)
+        #expect(store.usage.model == "gemini-4-neon")
+        #expect(store.usage.contextTokens == 425_000)
+        #expect(sumsTo(store, 53.26))
+        #expect(store.isCaughtUp)
+
+        // Next refresh appends one turn and reads only from initialOffset (no second summarize).
+        file.append(Self.assistant(model: "gemini-4-neon", tokens: 430_000, cost: 0.74))
+        await store.refresh(path: "/home/dev/.omp/sessions/s.jsonl", read: read, summarize: summarize)
+        #expect(summarizeCalls == 1)
+        #expect(await ranges().map(\.offset) == [initialOffset])
+        #expect(store.usage.contextTokens == 430_000)
+        #expect(sumsTo(store, 54.0))
+    }
+
+    @Test("multi-chunk fallback shows tail preview instead of replaying turn 1")
+    func multiChunkFallbackAvoidsTurnOneReplay() async {
+        let file = SessionFile()
+        file.append(Self.assistant(model: "turn-1-model", tokens: 12_000, cost: 0.25))
+        // Pad past one 512 KB chunk with non-usage toolResult lines.
+        let filler = #"{"type":"message","message":{"role":"toolResult","toolName":"bash","content":[{"type":"text","text":""#
+            + String(repeating: "x", count: 8_000) + #""}]}}"#
+        for _ in 0..<75 {
+            file.append(filler)
+        }
+        file.append(Self.assistant(model: "latest-model", tokens: 320_000, cost: 4.75))
+
+        let store = AgentSessionUsageStore()
+        var observedModels: [String?] = []
+        let (baseRead, _) = Self.reader(file)
+        let observingRead: (RemoteFileRange) async throws -> RemoteFileSlice = { range in
+            observedModels.append(store.usage.model)
+            return try await baseRead(range)
+        }
+
+        await store.refresh(path: "/home/dev/.omp/sessions/big.jsonl", read: observingRead)
+        #expect(!observedModels.contains("turn-1-model"))
+        #expect(store.usage.model == "latest-model")
+        #expect(store.usage.contextTokens == 320_000)
+        #expect(sumsTo(store, 5.0))
+        #expect(store.isCaughtUp)
+    }
+
+    @Test("AgentSessionUsageProbe parses summary JSON and validates paths")
+    func usageProbeParsesSummaryAndValidatesPaths() {
+        #expect(AgentSessionUsageProbe.command(path: "") == nil)
+        #expect(AgentSessionUsageProbe.command(path: "/tmp/bad\0path") == nil)
+        #expect(AgentSessionUsageProbe.command(path: "/home/dev/.omp/s.jsonl")?.contains("python3 -c") == true)
+
+        let ok = Data(
+            #"{"missing":false,"length":1024,"offset":1000,"cost":53.26,"contextTokens":425000,"model":"gemini-4-neon","provider":"google","tokensPerSecond":31.4}"#
+                .utf8)
+        let parsed = AgentSessionUsageProbe.summary(in: ok)
+        #expect(parsed?.fileIsMissing == false)
+        #expect(parsed?.nextOffset == 1000)
+        #expect(parsed?.fileLength == 1024)
+        #expect(parsed?.usage.model == "gemini-4-neon")
+        #expect(parsed?.usage.provider == "google")
+        #expect(parsed?.usage.contextTokens == 425_000)
+        #expect(parsed?.usage.cost == 53.26)
+        #expect(parsed?.usage.tokensPerSecond == 31.4)
+
+        let missing = AgentSessionUsageProbe.summary(in: Data(#"{"missing":true}"#.utf8))
+        #expect(missing?.fileIsMissing == true)
+    }
 }
 
 /// The strip shows omp's `tok/s` exactly when omp does, so the config must

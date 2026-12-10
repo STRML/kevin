@@ -376,6 +376,7 @@ struct CmuxPaneAttachTests {
 
     @Test func anAttachPaintsItsSurfaceAndStopsWritingWhenThePaneCloses() async throws {
         let pane = UUID().uuidString
+        let tally = TerminalInputTally()
         var writes: [CmuxPaneAttach.Input] = []
         var releases = 0
         let attach = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: { releases += 1 })
@@ -405,6 +406,7 @@ struct CmuxPaneAttachTests {
 
     @Test(.timeLimit(.minutes(1))) func aViewNotBeingViewedClipsLocallyAndRepaintsOnRotationWithoutTakingThePane() async throws {
         let pane = UUID().uuidString
+        let tally = TerminalInputTally()
         var writes: [CmuxPaneAttach.Input] = []
         let viewer = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
         let session = viewer.open(columns: 4, rows: 2)
@@ -607,6 +609,7 @@ struct CmuxPaneAttachTests {
 extension CmuxPaneAttachTests {
     @MainActor private final class Recorder {
         let pane = UUID().uuidString
+        let tally = TerminalInputTally()
         var writes: [CmuxPaneAttach.Input] = []
         var answer: (CmuxPaneAttach.Input) throws -> Void = { _ in }
 
@@ -914,6 +917,7 @@ extension CmuxPaneAttachTests {
     /// A pane that takes the wheel, its view, and a clock the test moves.
     @MainActor private final class Wheel {
         let pane = UUID().uuidString
+        let tally = TerminalInputTally()
         var writes: [CmuxPaneAttach.Input] = []
         var now = ContinuousClock.now
         var hold: ScriptedTransportCallGate?
@@ -952,7 +956,7 @@ extension CmuxPaneAttachTests {
             columns: Int = 80, rows: Int = 24, paneColumns: Int = 80, paneRows: Int = 24,
             screen: CmuxGrid.Screen = .alternate, mouse: Bool = true, reading: Bool = true
         ) async throws -> TerminalAttachSession {
-            let attach = CmuxPaneAttach(surfaceID: pane, now: { self.now }, write: { input in
+            let attach = CmuxPaneAttach(surfaceID: pane, tally: tally, now: { self.now }, write: { input in
                 try await self.record(input)
             }, scroll: { input, withdrawal in
                 await self.turn?.waitUntilOpen()
@@ -1624,6 +1628,24 @@ extension CmuxPaneAttachTests {
         try await session.sendAcknowledged(reports(64, 1))
         try await quiet()
         #expect(wheel.writes.isEmpty)
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func wheelScrollDoesNotBumpLocalWritesOrPendingInput() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open()
+        let attach = try #require(wheel.attach)
+        #expect(wheel.tally.count == 0)
+        #expect(!attach.hasPendingInput)
+        attach.requestNativeScroll(older: true, lines: 1)
+        try await settles { !wheel.writes.isEmpty }
+        #expect(wheel.tally.count == 0)
+        #expect(!attach.hasPendingInput)
+        wheel.now += .milliseconds(25)
+        attach.requestNativeScroll(older: true, lines: 1)
+        try await settles { wheel.writes.count >= 2 }
+        #expect(wheel.tally.count == 0)
+        #expect(!attach.hasPendingInput)
         await session.end()
     }
 }

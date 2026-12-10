@@ -242,8 +242,12 @@ struct AgentTerminalView: View {
     /// Bumped to put the Composer's keyboard away.
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var composerKeyboardDismissRequest = 0
-    /// Follows the Agent's own session file for the usage strip (#325).
-    @State private var sessionUsage = AgentSessionUsageStore()
+    /// Follows the Agent's own session file for the usage strip (#325),
+    /// retained on `ConsoleStore` across view switches so returning to an omp
+    /// session resumes from its last offset instead of re-reading from byte 0.
+    private var sessionUsage: AgentSessionUsageStore {
+        console.sessionUsageStore(for: agent.id)
+    }
     @State private var attach: AgentAttachStore
 
     /// Nil for agent kinds without a skills source catalog.
@@ -473,21 +477,30 @@ struct AgentTerminalView: View {
         } else {
             path = await console.resolveOMPSessionFilePath(for: agent)
         }
-        guard !Task.isCancelled, let path else {
+        guard !Task.isCancelled else { return }
+        guard let path else {
             sessionUsage.clear()
             return
         }
         let isActive = agent.agent.status == .working || agent.agent.status == .blocked
         let read = console.sessionFileReader(for: agent.hostID)
+        let summarize = console.sessionUsageSummarizer(for: agent.hostID)
         let resolveContextWindow = console.modelContextWindowResolver(for: agent.hostID)
         while !Task.isCancelled {
             await sessionUsage.refresh(
-                path: path, read: read, resolveContextWindow: resolveContextWindow)
+                path: path,
+                read: read,
+                summarize: summarize,
+                resolveContextWindow: resolveContextWindow)
             if sessionUsage.fileIsMissing || (!isActive && sessionUsage.isCaughtUp) {
                 return
             }
             do {
-                try await Task.sleep(for: .seconds(Self.sessionUsageInterval))
+                if sessionUsage.isCaughtUp {
+                    try await Task.sleep(for: .seconds(Self.sessionUsageInterval))
+                } else {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
             } catch {
                 return
             }

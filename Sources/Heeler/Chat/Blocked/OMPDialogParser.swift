@@ -1175,7 +1175,17 @@ private struct OMPPanel {
         guard let last = rows.lastIndex(where: { !$0.isBlank }) else { return nil }
         let bottom: Int
         let requiresTitle: Bool
-        if isBottomBorder(rows[last]) {
+        if let composerTop = PiInputBoxDetector.ompBoxedComposerTop(in: rows, bottom: last) {
+            if composerTop >= 1, isBottomBorder(rows[composerTop - 1]) {
+                bottom = composerTop - 1
+                requiresTitle = false
+            } else if let docked = dockedBottom(above: composerTop, in: rows) {
+                bottom = docked
+                requiresTitle = true
+            } else {
+                return nil
+            }
+        } else if isBottomBorder(rows[last]) {
             bottom = last
             requiresTitle = false
         } else if let prompt = rows.indices.last(where: { PiInputBoxDetector.isOMPPrompt(rows[$0]) }), prompt >= 2,

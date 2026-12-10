@@ -26,7 +26,13 @@ enum CmuxOrganization {
                 let kind = agentKind(terminal.agentSource) ?? terminal.foregroundExecutable.flatMap { path in
                     agentKind((path as NSString).lastPathComponent)
                 }
-                let rawStatus = agentStatus(terminal.agentState, holdsAgent: kind != nil)
+                let rawStatus: AgentStatus = {
+                    let parsed = agentStatus(terminal.agentState, holdsAgent: kind != nil)
+                    if parsed == .idle, terminal.agentState == nil, TerminalTitleGlyphs.hasSpinner(title) {
+                        return .working
+                    }
+                    return parsed
+                }()
                 let status: AgentStatus = terminal.summary?.kind == .ask && rawStatus != .error ? .blocked : rawStatus
                 tabs.append(TabInfo(agentStatus: status, focused: terminal.isFocused, label: title,
                                     number: index + 1, paneCount: 1, tabID: id, workspaceID: space.id))

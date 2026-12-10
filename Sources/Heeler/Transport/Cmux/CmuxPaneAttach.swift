@@ -125,7 +125,7 @@ final class CmuxPaneAttach {
     private var lastSequence = 0
 
     /// Whether input this view accepted can still reach the program.
-    var hasPendingInput: Bool { input.holdsTalliedInput || isScrolling }
+    var hasPendingInput: Bool { input.holdsTalliedInput }
 
     init(surfaceID: String, tally: TerminalInputTally = TerminalInputTally(),
          sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
@@ -414,8 +414,6 @@ final class CmuxPaneAttach {
         guard lastGrid?.takesWheel == true else { return dropWheel() }
         guard !closed, !isScrolling, let unit = wheel.take(at: now()) else { return wakeForScroll() }
         isScrolling = true
-        // Counted again as it leaves: a wheel report may have come as keystrokes.
-        tally.add()
         let withdrawal = CmuxCancellation()
         inFlight = (unit.id, withdrawal)
         Task { [weak self] in
@@ -492,6 +490,8 @@ final class CmuxPaneAttach {
             wheel.rebase()
             prediction?.reset()
             receive(lastGrid, sequence: lastSequence)
+        } else if serverMismatch, settling == nil {
+            convergenceRetries = 0
         }
         report.local = grid
         reports.continuation.yield(report)
