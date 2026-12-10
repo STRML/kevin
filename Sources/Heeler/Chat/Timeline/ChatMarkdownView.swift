@@ -1171,13 +1171,22 @@ enum ChatCodeSyntaxHighlighter {
         let spans = tokenize(source, family: family)
         guard !spans.isEmpty else { return content }
 
+        // Collect link ranges once up front instead of re-scanning `.runs` on every token span.
+        let linkRanges: [Range<AttributedString.Index>] = content.runs.compactMap { run in
+            let isLink = run.link != nil
+                || run[ChatImageLink.PathAttribute.self] != nil
+                || run[ChatFileLink.self] != nil
+            return isLink ? run.range : nil
+        }
         var result = content
         var utf16Cursor = source.utf16.startIndex
         var utf16Offset = 0
+        var linkIndex = 0
         for span in spans {
             if span.lowerUTF16 < utf16Offset {
                 utf16Cursor = source.utf16.startIndex
                 utf16Offset = 0
+                linkIndex = 0
             }
             let loUTF16 = source.utf16.index(utf16Cursor, offsetBy: span.lowerUTF16 - utf16Offset)
             let hiUTF16 = source.utf16.index(loUTF16, offsetBy: span.upperUTF16 - span.lowerUTF16)
@@ -1189,12 +1198,12 @@ enum ChatCodeSyntaxHighlighter {
                   let hiAttr = AttributedString.Index(hiStr, within: result),
                   loAttr < hiAttr
             else { continue }
-            let overlapsLink = result[loAttr..<hiAttr].runs.contains { run in
-                run.link != nil
-                    || run[ChatImageLink.PathAttribute.self] != nil
-                    || run[ChatFileLink.self] != nil
+            while linkIndex < linkRanges.count, linkRanges[linkIndex].upperBound <= loAttr {
+                linkIndex += 1
             }
-            guard !overlapsLink else { continue }
+            if linkIndex < linkRanges.count, linkRanges[linkIndex].lowerBound < hiAttr {
+                continue
+            }
             result[loAttr..<hiAttr].foregroundColor = color(for: span.kind)
         }
         return result
@@ -1204,6 +1213,70 @@ enum ChatCodeSyntaxHighlighter {
         let lowerUTF16: Int
         let upperUTF16: Int
         let kind: TokenKind
+    }
+
+    private struct KeywordTable: Sendable {
+        /// Packed 1..8-byte ASCII keywords stored in a Swift stdlib `Set<UInt64>`
+        /// (compiled `-O`, zero heap allocation per lookup).
+        private let shortPacked: Set<UInt64>
+        private let longWords: Set<String>
+        let minLen: Int
+        let maxLen: Int
+
+        nonisolated init(_ words: Set<String>) {
+            var shortSet: Set<UInt64> = []
+            var longSet: Set<String> = []
+            shortSet.reserveCapacity(words.count)
+            var lo = Int.max
+            var hi = 0
+            for word in words {
+                let utf8 = word.utf8
+                let count = utf8.count
+                lo = min(lo, count)
+                hi = max(hi, count)
+                if count <= 8 {
+                    var packed: UInt64 = UInt64(count)
+                    for b in utf8 {
+                        packed = (packed << 8) | UInt64(b)
+                    }
+                    shortSet.insert(packed)
+                } else {
+                    longSet.insert(word)
+                }
+            }
+            shortPacked = shortSet
+            longWords = longSet
+            minLen = lo
+            maxLen = hi
+        }
+
+        nonisolated func contains(
+            _ buf: UnsafeBufferPointer<UInt8>,
+            start: Int,
+            end: Int,
+            lowercased: Bool
+        ) -> Bool {
+            let len = end - start
+            guard len >= minLen, len <= maxLen else { return false }
+            if len <= 8 {
+                var packed: UInt64 = UInt64(len)
+                if lowercased {
+                    for p in start..<end {
+                        let b = buf[p]
+                        let lb = (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b
+                        packed = (packed << 8) | UInt64(lb)
+                    }
+                } else {
+                    for p in start..<end {
+                        packed = (packed << 8) | UInt64(buf[p])
+                    }
+                }
+                return shortPacked.contains(packed)
+            }
+            guard !longWords.isEmpty else { return false }
+            let word = String(decoding: buf[start..<end], as: UTF8.self)
+            return longWords.contains(lowercased ? word.lowercased() : word)
+        }
     }
 
     nonisolated static func tokenize(_ source: String, family: Family) -> [Span] {
@@ -1219,10 +1292,25 @@ enum ChatCodeSyntaxHighlighter {
         default:
             break
         }
-        let units = Array(source.utf16)
-        let n = units.count
+        if let result = source.utf8.withContiguousStorageIfAvailable({ buf in
+            tokenizeUTF8(buf, family: family)
+        }) {
+            return result
+        }
+        let bytes = Array(source.utf8)
+        return bytes.withUnsafeBufferPointer { buf in
+            tokenizeUTF8(buf, family: family)
+        }
+    }
+
+    nonisolated private static func tokenizeUTF8(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        family: Family
+    ) -> [Span] {
+        let n = buf.count
         var spans: [Span] = []
-        let keywords = Self.keywords(for: family)
+        spans.reserveCapacity(max(8, n / 16))
+        let keywordTable = Self.keywordTable(for: family)
         let hashComments =
             family == .python || family == .shell || family == .yaml || family == .nix
             || family == .ruby || family == .php || family == .hcl
@@ -1233,39 +1321,83 @@ enum ChatCodeSyntaxHighlighter {
         let supportsSingleQuoteString = family != .rust && family != .json
         let supportsBacktickString =
             family == .javascript || family == .go || family == .shell || family == .sql || family == .ruby
+        let isSQL = family == .sql
+
+        // utf16Offset(at: i) == i - utf16Bias.
+        // Only non-ASCII bytes (>= 0x80) update `utf16Bias`.
+        var utf16Bias = 0
+        @inline(__always) func advanceBias(_ byte: UInt8) {
+            if byte >= 0x80 {
+                if byte < 0xC0 {
+                    utf16Bias += 1
+                } else if byte >= 0xF0 {
+                    utf16Bias -= 1
+                }
+            }
+        }
 
         var i = 0
         while i < n {
-            let c = units[i]
+            let c = buf[i]
 
-            // Line comments: //, #, --
-            if slashComments, c == 0x2F, i + 1 < n, units[i + 1] == 0x2F {
-                let start = i
-                i += 2
-                while i < n, units[i] != 0x0A { i += 1 }
-                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+            if c >= 0x80 {
+                advanceBias(c)
+                i += 1
                 continue
             }
-            if slashComments, c == 0x2F, i + 1 < n, units[i + 1] == 0x2A {
-                let start = i
+
+            // Line comments: //, #, --
+            if slashComments, c == 0x2F, i + 1 < n, buf[i + 1] == 0x2F {
+                let startU16 = i - utf16Bias
                 i += 2
-                while i + 1 < n, !(units[i] == 0x2A && units[i + 1] == 0x2F) { i += 1 }
-                i = min(n, i + 2)
-                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+                while i < n {
+                    let b = buf[i]
+                    if b == 0x0A { break }
+                    if b >= 0x80 { advanceBias(b) }
+                    i += 1
+                }
+                spans.append(Span(lowerUTF16: startU16, upperUTF16: i - utf16Bias, kind: .comment))
+                continue
+            }
+            if slashComments, c == 0x2F, i + 1 < n, buf[i + 1] == 0x2A {
+                let startU16 = i - utf16Bias
+                i += 2
+                while i + 1 < n, !(buf[i] == 0x2A && buf[i + 1] == 0x2F) {
+                    let b = buf[i]
+                    if b >= 0x80 { advanceBias(b) }
+                    i += 1
+                }
+                let closeEnd = min(n, i + 2)
+                while i < closeEnd {
+                    let b = buf[i]
+                    if b >= 0x80 { advanceBias(b) }
+                    i += 1
+                }
+                spans.append(Span(lowerUTF16: startU16, upperUTF16: i - utf16Bias, kind: .comment))
                 continue
             }
             if hashComments, c == 0x23 {
-                let start = i
+                let startU16 = i - utf16Bias
                 i += 1
-                while i < n, units[i] != 0x0A { i += 1 }
-                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+                while i < n {
+                    let b = buf[i]
+                    if b == 0x0A { break }
+                    if b >= 0x80 { advanceBias(b) }
+                    i += 1
+                }
+                spans.append(Span(lowerUTF16: startU16, upperUTF16: i - utf16Bias, kind: .comment))
                 continue
             }
-            if dashComments, c == 0x2D, i + 1 < n, units[i + 1] == 0x2D {
-                let start = i
+            if dashComments, c == 0x2D, i + 1 < n, buf[i + 1] == 0x2D {
+                let startU16 = i - utf16Bias
                 i += 2
-                while i < n, units[i] != 0x0A { i += 1 }
-                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+                while i < n {
+                    let b = buf[i]
+                    if b == 0x0A { break }
+                    if b >= 0x80 { advanceBias(b) }
+                    i += 1
+                }
+                spans.append(Span(lowerUTF16: startU16, upperUTF16: i - utf16Bias, kind: .comment))
                 continue
             }
 
@@ -1275,30 +1407,34 @@ enum ChatCodeSyntaxHighlighter {
                 || (supportsBacktickString && c == 0x60)
             {
                 let quote = c
-                let start = i
+                let startU16 = i - utf16Bias
                 i += 1
                 while i < n {
-                    if units[i] == 0x5C, i + 1 < n {
+                    let b = buf[i]
+                    if b == 0x5C, i + 1 < n {
+                        let escaped = buf[i + 1]
+                        if escaped >= 0x80 { advanceBias(escaped) }
                         i += 2
                         continue
                     }
-                    if units[i] == quote {
+                    if b == quote {
                         i += 1
                         break
                     }
-                    if units[i] == 0x0A, quote != 0x60 {
+                    if b == 0x0A, quote != 0x60 {
                         break
                     }
+                    if b >= 0x80 { advanceBias(b) }
                     i += 1
                 }
+                let endU16 = i - utf16Bias
                 if family == .json, quote == 0x22 {
-                    // JSON object keys vs string values: peek past whitespace for ':'
                     var j = i
-                    while j < n, units[j] == 0x20 || units[j] == 0x09 { j += 1 }
-                    let kind: TokenKind = (j < n && units[j] == 0x3A) ? .typeName : .string
-                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: kind))
+                    while j < n, buf[j] == 0x20 || buf[j] == 0x09 { j += 1 }
+                    let kind: TokenKind = (j < n && buf[j] == 0x3A) ? .typeName : .string
+                    spans.append(Span(lowerUTF16: startU16, upperUTF16: endU16, kind: kind))
                 } else {
-                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .string))
+                    spans.append(Span(lowerUTF16: startU16, upperUTF16: endU16, kind: .string))
                 }
                 continue
             }
@@ -1307,48 +1443,48 @@ enum ChatCodeSyntaxHighlighter {
             if (c == 0x40
                 || (c == 0x23 && (family == .swift || family == .cLike || family == .rust))
                 || (c == 0x24 && family == .php)
-                || (c == 0x3A && family == .ruby && (i == 0 || !isIdentContinue(units[i - 1])))),
-               i + 1 < n, isIdentStart(units[i + 1])
+                || (c == 0x3A && family == .ruby && (i == 0 || !isIdentContinueByte(buf[i - 1])))),
+               i + 1 < n, isIdentStartByte(buf[i + 1])
             {
-                let start = i
+                let startU16 = i - utf16Bias
                 i += 2
-                while i < n, isIdentContinue(units[i]) { i += 1 }
-                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .attribute))
+                while i < n, isIdentContinueByte(buf[i]) { i += 1 }
+                spans.append(Span(lowerUTF16: startU16, upperUTF16: i - utf16Bias, kind: .attribute))
                 continue
             }
 
             // Numbers
-            if isDigit(c), (i == 0 || !isIdentContinue(units[i - 1])) {
-                let start = i
+            if isDigitByte(c), (i == 0 || !isIdentContinueByte(buf[i - 1])) {
+                let startU16 = i - utf16Bias
                 i += 1
-                while i < n, isNumberContinue(units[i]) { i += 1 }
-                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .number))
+                while i < n, isNumberContinueByte(buf[i]) { i += 1 }
+                spans.append(Span(lowerUTF16: startU16, upperUTF16: i - utf16Bias, kind: .number))
                 continue
             }
 
             // Identifiers, keywords, YAML/TOML keys, and UpperCamelCase types
-            if isIdentStart(c) {
+            if isIdentStartByte(c) {
                 let start = i
+                let startU16 = i - utf16Bias
                 i += 1
-                while i < n, isIdentContinue(units[i]) || (family == .yaml && (units[i] == 0x2D || units[i] == 0x2E)) {
+                while i < n, isIdentContinueByte(buf[i]) || (family == .yaml && (buf[i] == 0x2D || buf[i] == 0x2E)) {
                     i += 1
                 }
+                let endU16 = i - utf16Bias
                 if family == .yaml {
                     var j = i
-                    while j < n, units[j] == 0x20 || units[j] == 0x09 { j += 1 }
-                    if j < n, units[j] == 0x3A || units[j] == 0x3D {
-                        spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .typeName))
+                    while j < n, buf[j] == 0x20 || buf[j] == 0x09 { j += 1 }
+                    if j < n, buf[j] == 0x3A || buf[j] == 0x3D {
+                        spans.append(Span(lowerUTF16: startU16, upperUTF16: endU16, kind: .typeName))
                         continue
                     }
                 }
-                let word = String(decoding: units[start..<i], as: UTF16.self)
-                let lookup = family == .sql ? word.lowercased() : word
-                if keywords.contains(lookup) {
-                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .keyword))
+                if keywordTable.contains(buf, start: start, end: i, lowercased: isSQL) {
+                    spans.append(Span(lowerUTF16: startU16, upperUTF16: endU16, kind: .keyword))
                 } else if family != .shell, family != .yaml, family != .json, family != .sql,
-                          isUpperCamelType(units: units, start: start, end: i)
+                          isUpperCamelTypeBytes(buf: buf, start: start, end: i)
                 {
-                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .typeName))
+                    spans.append(Span(lowerUTF16: startU16, upperUTF16: endU16, kind: .typeName))
                 }
                 continue
             }
@@ -1575,20 +1711,28 @@ enum ChatCodeSyntaxHighlighter {
         isIdentStart(u) || isDigit(u)
     }
 
-    nonisolated private static func isNumberContinue(_ u: UInt16) -> Bool {
-        isDigit(u) || u == 0x5F || u == 0x2E
-            || (u >= 0x41 && u <= 0x46) || (u >= 0x61 && u <= 0x66)
-            || u == 0x78 || u == 0x58 || u == 0x62 || u == 0x6F
+    nonisolated private static func isDigitByte(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+
+    nonisolated private static func isIdentStartByte(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
     }
 
-    nonisolated private static func isUpperCamelType(units: [UInt16], start: Int, end: Int) -> Bool {
-        guard end - start >= 2, units[start] >= 0x41, units[start] <= 0x5A else { return false }
-        var hasLower = false
-        for idx in (start + 1)..<end where units[idx] >= 0x61 && units[idx] <= 0x7A {
-            hasLower = true
-            break
+    nonisolated private static func isIdentContinueByte(_ b: UInt8) -> Bool {
+        isIdentStartByte(b) || isDigitByte(b)
+    }
+
+    nonisolated private static func isNumberContinueByte(_ b: UInt8) -> Bool {
+        isDigitByte(b) || b == 0x5F || b == 0x2E
+            || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+            || b == 0x78 || b == 0x58 || b == 0x62 || b == 0x6F
+    }
+
+    nonisolated private static func isUpperCamelTypeBytes(buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
+        guard end - start >= 2, buf[start] >= 0x41, buf[start] <= 0x5A else { return false }
+        for idx in (start + 1)..<end where buf[idx] >= 0x61 && buf[idx] <= 0x7A {
+            return true
         }
-        return hasLower
+        return false
     }
 
     private nonisolated static let swiftKeywords: Set<String> = [
@@ -1679,25 +1823,43 @@ enum ChatCodeSyntaxHighlighter {
     ]
     private nonisolated static let emptyKeywords: Set<String> = []
 
-    nonisolated private static func keywords(for family: Family) -> Set<String> {
+    private nonisolated static let swiftKeywordTable = KeywordTable(swiftKeywords)
+    private nonisolated static let pythonKeywordTable = KeywordTable(pythonKeywords)
+    private nonisolated static let javascriptKeywordTable = KeywordTable(javascriptKeywords)
+    private nonisolated static let rustKeywordTable = KeywordTable(rustKeywords)
+    private nonisolated static let goKeywordTable = KeywordTable(goKeywords)
+    private nonisolated static let zigKeywordTable = KeywordTable(zigKeywords)
+    private nonisolated static let cLikeKeywordTable = KeywordTable(cLikeKeywords)
+    private nonisolated static let shellKeywordTable = KeywordTable(shellKeywords)
+    private nonisolated static let jsonKeywordTable = KeywordTable(jsonKeywords)
+    private nonisolated static let yamlKeywordTable = KeywordTable(yamlKeywords)
+    private nonisolated static let sqlKeywordTable = KeywordTable(sqlKeywords)
+    private nonisolated static let nixKeywordTable = KeywordTable(nixKeywords)
+    private nonisolated static let rubyKeywordTable = KeywordTable(rubyKeywords)
+    private nonisolated static let luaKeywordTable = KeywordTable(luaKeywords)
+    private nonisolated static let phpKeywordTable = KeywordTable(phpKeywords)
+    private nonisolated static let hclKeywordTable = KeywordTable(hclKeywords)
+    private nonisolated static let emptyKeywordTable = KeywordTable(emptyKeywords)
+
+    nonisolated private static func keywordTable(for family: Family) -> KeywordTable {
         switch family {
-        case .swift: swiftKeywords
-        case .python: pythonKeywords
-        case .javascript: javascriptKeywords
-        case .rust: rustKeywords
-        case .go: goKeywords
-        case .zig: zigKeywords
-        case .cLike: cLikeKeywords
-        case .shell: shellKeywords
-        case .json: jsonKeywords
-        case .yaml: yamlKeywords
-        case .sql: sqlKeywords
-        case .nix: nixKeywords
-        case .ruby: rubyKeywords
-        case .lua: luaKeywords
-        case .php: phpKeywords
-        case .hcl: hclKeywords
-        case .diff, .markup, .css, .ini: emptyKeywords
+        case .swift: swiftKeywordTable
+        case .python: pythonKeywordTable
+        case .javascript: javascriptKeywordTable
+        case .rust: rustKeywordTable
+        case .go: goKeywordTable
+        case .zig: zigKeywordTable
+        case .cLike: cLikeKeywordTable
+        case .shell: shellKeywordTable
+        case .json: jsonKeywordTable
+        case .yaml: yamlKeywordTable
+        case .sql: sqlKeywordTable
+        case .nix: nixKeywordTable
+        case .ruby: rubyKeywordTable
+        case .lua: luaKeywordTable
+        case .php: phpKeywordTable
+        case .hcl: hclKeywordTable
+        case .diff, .markup, .css, .ini: emptyKeywordTable
         }
     }
 }
@@ -2657,6 +2819,14 @@ private final class ChatMarkdownTableScrollUIView: UIView {
         totalHeight: CGFloat,
         typography: ChatMarkdownNativeTypography
     ) {
+        if let blockID, lastBlockID == blockID, lastTypography == typography,
+           let cached = cachedLayout,
+           abs(cached.totalWidth - totalWidth) < 0.01,
+           abs(cached.totalHeight - totalHeight) < 0.01,
+           cached.rowHeights == rowHeights
+        {
+            return
+        }
         overrideUserInterfaceStyle = typography.colorScheme == .dark ? .dark : .light
         if let blockID, lastBlockID != blockID {
             scrollView.contentOffset = .zero
@@ -2799,6 +2969,13 @@ private final class ChatMarkdownCodeCanvasUIView: UIView {
         horizontalPadding: CGFloat,
         verticalPadding: CGFloat
     ) {
+        if attributedCode === code,
+           self.codeSize == codeSize,
+           self.horizontalPadding == horizontalPadding,
+           self.verticalPadding == verticalPadding
+        {
+            return
+        }
         self.attributedCode = code
         self.codeSize = codeSize
         self.horizontalPadding = horizontalPadding
@@ -2920,6 +3097,8 @@ private final class ChatMarkdownCodeCardUIView: UIView {
 
     private var blockID: UInt64 = 0
     private var rawCode: String = ""
+    private var lastHeaderLanguage: String?
+    private var lastHighlightedCode: NSAttributedString?
     private var codeSize: CGSize = .zero
     private var headerHeight: CGFloat = 28
     private var hairlineHeight: CGFloat = 0.5
@@ -3002,6 +3181,14 @@ private final class ChatMarkdownCodeCardUIView: UIView {
         fonts: ChatMarkdownNativeFontPack,
         typography: ChatMarkdownNativeTypography
     ) {
+        if self.blockID == blockID,
+           self.lastTypography == typography,
+           self.codeSize == codeSize,
+           self.lastHeaderLanguage == headerLanguage,
+           self.lastHighlightedCode === highlightedCode
+        {
+            return
+        }
         let blockChanged = self.blockID != blockID
         if blockChanged {
             resetTask?.cancel()
@@ -3011,6 +3198,8 @@ private final class ChatMarkdownCodeCardUIView: UIView {
         }
         self.blockID = blockID
         self.rawCode = rawCode
+        self.lastHeaderLanguage = headerLanguage
+        self.lastHighlightedCode = highlightedCode
         self.codeSize = codeSize
         self.lastTypography = typography
         overrideUserInterfaceStyle = typography.colorScheme == .dark ? .dark : .light

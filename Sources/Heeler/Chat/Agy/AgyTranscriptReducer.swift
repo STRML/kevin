@@ -187,13 +187,13 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         var projection: Projection
         var read = 0
         if let saved = checkpoint.take(
-            lineage: lineage, activity: context.activity, windowStart: context.windowStart, steps: ordered)
+            lineage: lineage, windowStart: context.windowStart, steps: ordered)
         {
             projection = saved.projection
             read = saved.count
         } else {
             projection = Projection(
-                activity: context.activity, windowStart: context.windowStart, toolCache: toolCache,
+                windowStart: context.windowStart, toolCache: toolCache,
                 schedules: carriedSchedules)
             // A fork's file starts where its parent stopped numbering,
             // without the parent's steps.
@@ -204,9 +204,10 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         for step in ordered[read...] {
             projection.read(step)
         }
+        projection.resolveDirtyAndOpenCalls(activity: context.activity)
+        var transcript = projection.snapshotTranscript(activity: context.activity)
         checkpoint.save(
-            projection, lineage: lineage, activity: context.activity, windowStart: context.windowStart, steps: ordered)
-        var transcript = projection.finish()
+            projection, lineage: lineage, windowStart: context.windowStart, steps: ordered)
         transcript.needsOlderHistory = context.windowStart > 0
         transcript.diagnostics.invalidLines = invalid.count
         transcript.diagnostics.oversizedLines = oversized.count
@@ -463,12 +464,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         }
     }
 
-    /// The projection of the steps read so far, before `finish`, so the next
-    /// one reads only the steps appended since.
+    /// The projection of the steps read so far, before `snapshotTranscript`, so the next
+    /// one reads only the steps appended since (and survives `working ↔ idle` flips).
     private final class ProjectionCheckpoint: @unchecked Sendable {
         private struct Saved {
             let lineage: UUID
-            let activity: ChatAgentActivity
             let windowStart: UInt64
             let count: Int
             let lastOffset: UInt64
@@ -481,11 +481,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         /// Hands over the saved projection when it read a prefix of `steps`.
         /// It is taken out, so the next one appends to it without copying.
         func take(
-            lineage: UUID, activity: ChatAgentActivity, windowStart: UInt64, steps: [AgyStep]
+            lineage: UUID, windowStart: UInt64, steps: [AgyStep]
         ) -> (projection: Projection, count: Int)? {
             lock.lock()
             defer { lock.unlock() }
-            guard let held = saved, held.lineage == lineage, held.activity == activity,
+            guard let held = saved, held.lineage == lineage,
                 held.windowStart == windowStart, held.count <= steps.count,
                 steps[held.count - 1].offset == held.lastOffset
             else { return nil }
@@ -508,13 +508,13 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         }
 
         func save(
-            _ projection: Projection, lineage: UUID, activity: ChatAgentActivity, windowStart: UInt64,
+            _ projection: Projection, lineage: UUID, windowStart: UInt64,
             steps: [AgyStep]
         ) {
             guard let last = steps.last else { return }
             lock.lock()
             saved = Saved(
-                lineage: lineage, activity: activity, windowStart: windowStart, count: steps.count,
+                lineage: lineage, windowStart: windowStart, count: steps.count,
                 lastOffset: last.offset, projection: projection)
             lock.unlock()
         }
@@ -527,11 +527,17 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     }
 
     private struct Projection {
-        let activity: ChatAgentActivity
         let windowStart: UInt64
         var transcript = ChatTranscript()
+        var entryIndexByID: [ChatEntryID: Int] = [:]
         var open: OpenTurn?
         var calls: [AgyToolCall] = []
+        /// Calls created or mutated since the last `resolveDirtyAndOpenCalls`.
+        var dirtyCallIndices: Set<Int> = []
+        /// Calls with `isOpen == true` (the only ones whose tool row depends on
+        /// `ChatAgentActivity` or that emit `pendingRequests`).
+        var openCallIndices: Set<Int> = []
+        var lastResolvedActivity: ChatAgentActivity?
         /// The latest planner response's calls still waiting for a result,
         /// first in line first.
         var pending: [Int] = []
@@ -566,10 +572,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         }
 
         init(
-            activity: ChatAgentActivity, windowStart: UInt64 = 0, toolCache: ToolActivityCache,
+            windowStart: UInt64 = 0, toolCache: ToolActivityCache,
             schedules: [String: ActiveSchedule] = [:]
         ) {
-            self.activity = activity
             self.windowStart = windowStart
             self.toolCache = toolCache
             self.schedules = schedules
@@ -577,9 +582,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         }
 
         mutating func placeForkDivider(_ first: AgyStep) {
+            let entryID = ChatEntryID("agy:\(first.stepIndex ?? 0):history")
+            entryIndexByID[entryID] = transcript.entries.count
             transcript.entries.append(
                 ChatEntry(
-                    id: ChatEntryID("agy:\(first.stepIndex ?? 0):history"), sourceOffset: first.offset,
+                    id: entryID, sourceOffset: first.offset,
                     content: .divider(
                         ChatDivider(
                             kind: .historyUnavailable,
@@ -599,6 +606,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                         let call = calls.firstIndex(where: { $0.result?.stepIndex == index })
                     {
                         calls[call].result = step
+                        dirtyCallIndices.insert(call)
                     }
                     return
                 }
@@ -616,16 +624,90 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
         }
 
-        mutating func finish() -> ChatTranscript {
+        /// Resolves only newly dirty calls and (on `working ↔ idle` flips) open calls
+        /// directly into `transcript.entries` while `self` is uniquely owned before
+        /// saving the checkpoint, eliminating O(N + C) scans and full CoW copies.
+        mutating func resolveDirtyAndOpenCalls(activity: ChatAgentActivity) {
+            guard !calls.isEmpty else {
+                lastResolvedActivity = activity
+                return
+            }
+            let hadDirty = !dirtyCallIndices.isEmpty
+            if hadDirty {
+                for callIndex in dirtyCallIndices {
+                    let call = calls[callIndex]
+                    guard let entryIndex = entryIndexByID[call.entryID] else { continue }
+                    let tool = toolCache.activity(for: call, agent: activity)
+                    transcript.entries[entryIndex].content = .tool(tool)
+                    if call.isOpen {
+                        openCallIndices.insert(callIndex)
+                    } else {
+                        openCallIndices.remove(callIndex)
+                    }
+                }
+                dirtyCallIndices.removeAll(keepingCapacity: true)
+            }
+            if lastResolvedActivity != activity {
+                for callIndex in openCallIndices {
+                    let call = calls[callIndex]
+                    guard let entryIndex = entryIndexByID[call.entryID] else { continue }
+                    let tool = toolCache.activity(for: call, agent: activity)
+                    transcript.entries[entryIndex].content = .tool(tool)
+                }
+                lastResolvedActivity = activity
+            }
+            if hadDirty {
+                toolCache.prune(keeping: calls)
+            }
+        }
+
+        /// Returns the finalized `ChatTranscript` without mutating `self` so the
+        /// checkpoint keeps the unclosed open turn and shares `transcript.entries`
+        /// with zero CoW copies on the common path.
+        func snapshotTranscript(activity: ChatAgentActivity) -> ChatTranscript {
+            var out = transcript
+            var settledCallIndices: Set<Int>?
             if let open, open.hasSettled {
-                close(open, ending: .completed, interruptedNotice: false)
+                if let turn = open.turn {
+                    out.turns[turn].ending = .completed
+                } else if open.isAboveWindow, open.hasSteps, out.precedingTurnEnd == nil {
+                    out.precedingTurnEnd = ChatTurnEnd(ending: .completed)
+                }
+                if !open.calls.isEmpty {
+                    var closedIndices: Set<Int> = []
+                    for callIndex in open.calls where calls[callIndex].turnEnd == nil {
+                        closedIndices.insert(callIndex)
+                        var closedCall = calls[callIndex]
+                        closedCall.turnEnd = .movedOn
+                        if let entryIndex = entryIndexByID[closedCall.entryID] {
+                            let closedTool = toolCache.activity(for: closedCall, agent: activity)
+                            let nextContent = ChatEntry.Content.tool(closedTool)
+                            if out.entries[entryIndex].content != nextContent {
+                                out.entries[entryIndex].content = nextContent
+                            }
+                        }
+                    }
+                    if !closedIndices.isEmpty {
+                        settledCallIndices = closedIndices
+                    }
+                }
             } else if let open {
                 // agy writes nothing on Esc, so a turn Stop just ended reads
                 // as still open.
-                transcript.openTurnBackgroundCommands = open.calls.compactMap { calls[$0].backgroundCommand }
+                out.openTurnBackgroundCommands = open.calls.compactMap { calls[$0].backgroundCommand }
             }
-            resolveTools()
-            return transcript
+
+            if !openCallIndices.isEmpty {
+                for callIndex in openCallIndices.sorted() {
+                    if let settledCallIndices, settledCallIndices.contains(callIndex) { continue }
+                    let call = calls[callIndex]
+                    guard let entryIndex = entryIndexByID[call.entryID],
+                          case .tool(let tool) = out.entries[entryIndex].content
+                    else { continue }
+                    out.pendingRequests.append(call.pendingRequest(for: tool))
+                }
+            }
+            return out
         }
 
         // MARK: Prompts
@@ -671,12 +753,15 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         private mutating func close(_ turn: OpenTurn, ending: ChatTurn.Ending, interruptedNotice: Bool) {
             for index in turn.calls where calls[index].turnEnd == nil {
                 calls[index].turnEnd = ending == .interrupted ? .interrupted : .movedOn
+                dirtyCallIndices.insert(index)
             }
             pending.removeAll()
             if interruptedNotice, let last = turn.lastStep {
+                let entryID = ChatEntryID("agy:\(last.stepIndex ?? 0):interrupted")
+                entryIndexByID[entryID] = transcript.entries.count
                 transcript.entries.append(
                     ChatEntry(
-                        id: ChatEntryID("agy:\(last.stepIndex ?? 0):interrupted"), sourceOffset: last.offset,
+                        id: entryID, sourceOffset: last.offset,
                         content: .notice(ChatNotice(kind: .interrupted, title: String(localized: "Interrupted")))))
             }
             if let index = turn.turn {
@@ -701,6 +786,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             // Calls an earlier response left without a result never get one.
             for index in pending where calls[index].turnEnd == nil {
                 calls[index].turnEnd = .movedOn
+                dirtyCallIndices.insert(index)
             }
             pending.removeAll()
             if let thinking = step.thinking, !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -716,6 +802,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 let entryID = Self.id(step, "tool:\(position)")
                 let index = calls.count
                 calls.append(AgyToolCall(entryID: entryID, call: call, offset: step.offset, createdAt: step.createdAt))
+                dirtyCallIndices.insert(index)
                 pending.append(index)
                 open?.calls.append(index)
                 let placeholder = ChatToolActivity(kind: .other, name: call.name, title: call.name, status: .running)
@@ -733,6 +820,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             note(step)
             let index = pending.removeFirst()
             calls[index].result = step
+            dirtyCallIndices.insert(index)
             if step.status == .running {
                 if calls[index].name == "schedule" {
                     waits.append(index)
@@ -797,6 +885,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 if let subCall = subagents[recipient] {
                     calls[subCall].subagentEnd = nil
                     calls[subCall].stoppedByRestart = false
+                    dirtyCallIndices.insert(subCall)
                 }
                 if let workIndex = backgroundIndexByID[Self.subagentWorkID(recipient)] {
                     if transcript.backgroundWork[workIndex].state != .running {
@@ -828,6 +917,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                         !calls[subCall].stoppedByRestart
                     {
                         calls[subCall].subagentEnd = .init(outcome: .killed, text: nil, line: nil)
+                        dirtyCallIndices.insert(subCall)
                     }
                     let workID = Self.subagentWorkID(subagentID)
                     if backgroundIndexByID[workID] == nil, windowStart > 0 {
@@ -850,6 +940,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 for subCall in subagents.values
                 where calls[subCall].subagentEnd == nil && !calls[subCall].stoppedByRestart {
                     calls[subCall].subagentEnd = .init(outcome: .killed, text: nil, line: nil)
+                    dirtyCallIndices.insert(subCall)
                 }
                 for workIndex in transcript.backgroundWork.indices
                 where transcript.backgroundWork[workIndex].kind == .subagent
@@ -878,6 +969,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                                 fallbackDate: lastStepTime ?? result.createdAt)
                             if let subCall = subagents[subagentID], calls[subCall].subagentEnd == nil {
                                 calls[subCall].subagentEnd = .init(outcome: .completed, text: nil, line: nil)
+                                dirtyCallIndices.insert(subCall)
                             }
                         case "errored":
                             let detail = entry["stateDetail"]?.stringValue
@@ -886,6 +978,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                                 fallbackDate: lastStepTime ?? result.createdAt)
                             if let subCall = subagents[subagentID], calls[subCall].subagentEnd == nil {
                                 calls[subCall].subagentEnd = .init(outcome: .failed, text: detail, line: nil)
+                                dirtyCallIndices.insert(subCall)
                             }
                         default:
                             break
@@ -914,6 +1007,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 schedules.removeValue(forKey: taskID)
                 if let taskCall = tasks[taskID], calls[taskCall].taskEnd == nil, !calls[taskCall].stoppedByRestart {
                     calls[taskCall].killedByManageTask = true
+                    dirtyCallIndices.insert(taskCall)
                 }
                 let workID = Self.taskWorkID(taskID)
                 if backgroundIndexByID[workID] == nil, windowStart > 0 {
@@ -997,6 +1091,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 let line = ChatOutputReference(offset: step.offset, length: step.length)
                 if let subCall = subagents[error.subagentID] {
                     calls[subCall].subagentEnd = .init(outcome: .failed, text: error.detail, line: line)
+                    dirtyCallIndices.insert(subCall)
                 }
                 endBackgroundWork(
                     id: Self.subagentWorkID(error.subagentID), state: .failed, offset: step.offset, step: step)
@@ -1017,6 +1112,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                             schedules.removeValue(forKey: sender)
                             if let callIndex = active.callIndex {
                                 calls[callIndex].scheduleEnded = true
+                                dirtyCallIndices.insert(callIndex)
                             }
                             endBackgroundWork(id: workID, state: .completed, offset: step.offset, step: step)
                         } else {
@@ -1026,6 +1122,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                         schedules.removeValue(forKey: sender)
                         if let callIndex = active.callIndex {
                             calls[callIndex].scheduleEnded = true
+                            dirtyCallIndices.insert(callIndex)
                         }
                         endBackgroundWork(id: workID, state: .completed, offset: step.offset, step: step)
                     }
@@ -1037,6 +1134,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     let line = ChatOutputReference(offset: step.offset, length: step.length)
                     if let subCall = subagents[sender] {
                         calls[subCall].subagentEnd = .init(outcome: .completed, text: message.text, line: line)
+                        dirtyCallIndices.insert(subCall)
                     }
                     endBackgroundWork(id: workID, state: .completed, offset: step.offset, step: step)
                     return
@@ -1092,9 +1190,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             guard stoppedCount > 0 else { return }
             for index in stoppedTasks {
                 calls[index].stoppedByRestart = true
+                dirtyCallIndices.insert(index)
             }
             for index in stoppedSubagents {
                 calls[index].stoppedByRestart = true
+                dirtyCallIndices.insert(index)
             }
             ensureOpen()
             note(step)
@@ -1128,6 +1228,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 schedules.removeValue(forKey: taskID)
                 if let callIndex = active.callIndex {
                     calls[callIndex].scheduleEnded = true
+                    dirtyCallIndices.insert(callIndex)
                 }
                 endBackgroundWork(id: Self.taskWorkID(taskID), state: .stopped, offset: offset, step: step)
             }
@@ -1140,12 +1241,14 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         private mutating func readTaskEnd(_ step: AgyStep, _ end: (taskID: String, wasCanceled: Bool, result: String)) {
             if let active = schedules.removeValue(forKey: end.taskID), let callIndex = active.callIndex {
                 calls[callIndex].scheduleEnded = true
+                dirtyCallIndices.insert(callIndex)
             }
             var command: String?
             if let index = tasks[end.taskID] {
                 calls[index].taskEnd = AgyToolCall.TaskEnd(
                     wasCanceled: end.wasCanceled, result: end.result,
                     line: ChatOutputReference(offset: step.offset, length: step.length))
+                dirtyCallIndices.insert(index)
                 command = calls[index].command
             }
             let exitCode = end.wasCanceled ? nil : AgyToolCall.exitCode(in: end.result)
@@ -1177,8 +1280,12 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     excluding: end.taskID, offset: promptOffset, step: step)
                 endBackgroundWork(
                     id: Self.taskWorkID(end.taskID), state: workState, offset: promptOffset, step: step)
+                let noticeID = Self.id(step)
                 transcript.entries.insert(
-                    ChatEntry(id: Self.id(step), sourceOffset: step.offset, content: .notice(notice)), at: prompt)
+                    ChatEntry(id: noticeID, sourceOffset: step.offset, content: .notice(notice)), at: prompt)
+                for idx in prompt..<transcript.entries.count {
+                    entryIndexByID[transcript.entries[idx].id] = idx
+                }
                 return
             }
             cancelTimers(
@@ -1220,27 +1327,6 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         }
 
         // MARK: Tools
-
-        /// Builds each call's row in its placeholder's place, and offers
-        /// every open call to the Blocked card, whatever herdr reports: an
-        /// idle agy can be asking about a command, whose row reads `no
-        /// result`, and a card's answer waits on its call to resolve.
-        private mutating func resolveTools() {
-            guard !calls.isEmpty else { return }
-            var positions: [ChatEntryID: Int] = [:]
-            for (index, entry) in transcript.entries.enumerated() {
-                positions[entry.id] = index
-            }
-            for call in calls {
-                guard let index = positions[call.entryID] else { continue }
-                let tool = toolCache.activity(for: call, agent: activity)
-                transcript.entries[index].content = .tool(tool)
-                if call.isOpen {
-                    transcript.pendingRequests.append(call.pendingRequest(for: tool))
-                }
-            }
-            toolCache.prune(keeping: calls)
-        }
 
         static func backgroundTaskID(in body: String) -> String? {
             AgyTranscriptReducer.backgroundTaskID(in: body)
@@ -1315,6 +1401,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         private mutating func note(_ step: AgyStep) {
             for index in waits {
                 calls[index].isFollowed = true
+                dirtyCallIndices.insert(index)
             }
             waits.removeAll()
             guard var open else { return }
@@ -1325,6 +1412,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
 
         /// Appends an entry; the open turn's first entry starts it.
         private mutating func place(_ content: ChatEntry.Content, id: ChatEntryID, _ step: AgyStep) {
+            entryIndexByID[id] = transcript.entries.count
             transcript.entries.append(ChatEntry(id: id, sourceOffset: step.offset, content: content))
             guard var open, open.turn == nil, !open.isAboveWindow else { return }
             open.turn = transcript.turns.count

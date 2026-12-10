@@ -113,6 +113,10 @@ extension ConsoleView {
                 }
                 .modifier(ConsoleAgentListStyle(showsCards: mode == .byWorkspace))
                 .modifier(ConsoleSidebarListTint())
+                .environment(\.consoleListRowWidth, agentListRowWidth)
+                .onGeometryChange(for: CGFloat.self) { max(0, ($0.size.width - 2 * ConsoleRowLift.padding).rounded()) } action: { width in
+                    if agentListRowWidth != width { agentListRowWidth = width }
+                }
                 .modifier(
                     ConsoleAgentListScrollFreeze(
                         presentation: listPresentation,

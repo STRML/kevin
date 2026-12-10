@@ -1,4 +1,6 @@
 import Foundation
+import os
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -506,5 +508,425 @@ struct Ambition100xPerfTests {
         #expect(controller.loadedData == png)
         #expect(leftItems[0].isEnabled)
         #expect(leftItems[1].isEnabled)
+    }
+}
+
+/// Production-sized /100x /ambition V2 profiling suite covering the 7 highest-leverage
+/// unoptimized hot paths across Terminal, Chat, Agy Reducer, Layout, Syntax Highlighting,
+/// and the Agents list / sidebar. Prints `TIMING ambition2.<bucket>` lines for clean
+/// Studio Latch A/B scoreboards.
+@MainActor
+@Suite("Ambition V2 100x perf", .serialized)
+struct AmbitionV2PerfTests {
+    private static func elapsedMs(_ start: ContinuousClock.Instant) -> Double {
+        let d = ContinuousClock.now - start
+        return Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000
+    }
+
+    // MARK: - Bucket 1: Terminal 3,000-row scrollback streaming (CmuxGridEncoder + TerminalRowStore)
+
+    @Test func terminalScrollback3000Rows100Frames() {
+        let scrollbackCount = 3_000
+        let viewportRows = 40
+        let cols = 100
+        let style = CmuxGrid.Style(foreground: .palette(7), background: .default, flags: [])
+        let accent = CmuxGrid.Style(foreground: .palette(2), background: .default, flags: .bold)
+
+        var scrollbackSpans: [CmuxGrid.Span] = []
+        scrollbackSpans.reserveCapacity(scrollbackCount * 2)
+        for row in 0..<scrollbackCount {
+            scrollbackSpans.append(.init(row: row, column: 0, text: "[\(String(format: "%05d", row))] INFO ", style: accent))
+            scrollbackSpans.append(.init(row: row, column: 14, text: "compiled module_\(row % 97).swift in 14.2ms (0 warnings)  ", style: style))
+        }
+
+        func makeViewportSpans(tick: Int) -> [CmuxGrid.Span] {
+            (0..<viewportRows).flatMap { row -> [CmuxGrid.Span] in
+                [
+                    .init(row: row, column: 0, text: "live[\(String(format: "%03d", tick))] ", style: accent),
+                    .init(row: row, column: 10, text: "output line \(row) at tick \(tick) with status ok      ", style: style),
+                ]
+            }
+        }
+
+        var store = TerminalRowStore(maxRows: 5_000)
+        var encoder = CmuxGridEncoder()
+
+        let base = CmuxGrid(
+            surfaceID: "surf-perf",
+            renderEpoch: "ep-1",
+            columns: cols,
+            rows: viewportRows,
+            isFull: true,
+            activeScreen: .primary,
+            cursor: .init(row: viewportRows - 1, column: 0, visible: true, shape: .block, blinking: false),
+            modes: [],
+            rowSpans: makeViewportSpans(tick: 0),
+            scrollbackSpans: scrollbackSpans,
+            scrollbackRows: scrollbackCount,
+            theme: nil,
+            historyRows: UInt64(scrollbackCount),
+            rowSpaceRevision: 1,
+            anchor: "screen")
+
+        _ = encoder.encode(base)
+        _ = store.ingest(base, localColumns: cols, localRows: viewportRows)
+
+        // Stream 100 incremental 1-line pushes over a 3,000-row scrollback.
+        var rolling = scrollbackSpans
+        var encodeMs = 0.0
+        var ingestMs = 0.0
+        for tick in 1...100 {
+            // Shift scrollback by 1 row (modeling a full resolved CmuxGrid frame after a 1-line push).
+            rolling.removeFirst(2)
+            for idx in rolling.indices {
+                rolling[idx].row -= 1
+            }
+            let newRow = scrollbackCount - 1
+            rolling.append(.init(row: newRow, column: 0, text: "[\(String(format: "%05d", scrollbackCount + tick))] INFO ", style: accent))
+            rolling.append(.init(row: newRow, column: 14, text: "streamed line \(tick) appended to scrollback ring buffer   ", style: style))
+
+            let frame = CmuxGrid(
+                surfaceID: "surf-perf",
+                renderEpoch: "ep-1",
+                columns: cols,
+                rows: viewportRows,
+                isFull: true,
+                activeScreen: .primary,
+                cursor: .init(row: viewportRows - 1, column: 0, visible: true, shape: .block, blinking: false),
+                modes: [],
+                rowSpans: makeViewportSpans(tick: tick),
+                scrollbackSpans: rolling,
+                scrollbackRows: scrollbackCount,
+                theme: nil,
+                historyRows: UInt64(scrollbackCount + tick),
+                rowSpaceRevision: 1,
+                anchor: "screen")
+
+            let t0 = ContinuousClock.now
+            _ = encoder.encode(frame)
+            encodeMs += Self.elapsedMs(t0)
+
+            let t1 = ContinuousClock.now
+            _ = store.ingest(frame, localColumns: cols, localRows: viewportRows)
+            ingestMs += Self.elapsedMs(t1)
+        }
+
+        let totalMs = encodeMs + ingestMs
+        print("TIMING ambition2.terminal3000x100 encodeMs=\(String(format: "%.2f", encodeMs)) ingestMs=\(String(format: "%.2f", ingestMs)) totalMs=\(String(format: "%.2f", totalMs))")
+        #expect(store.bodyRows.count >= scrollbackCount)
+        #expect(totalMs < 600, "Regression: 3,000-row scrollback encode+ingest exceeded 600 ms (\(totalMs) ms)")
+    }
+
+    // MARK: - Bucket 2: TerminalHistoryScrollView Alt-Screen Prepend + Unicode Rasterize
+
+    @Test func terminalHistoryUnicodePrependRasterize25Ticks() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let hostVC = UIViewController()
+        let historyView = TerminalHistoryScrollView(frame: window.bounds)
+        historyView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hostVC.view.addSubview(historyView)
+        window.rootViewController = hostVC
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let cols = 90
+        let rows = 36
+        let rule = String(repeating: "─", count: 84)
+        let style = CmuxGrid.Style(foreground: .palette(7), background: .default, flags: [])
+        let accent = CmuxGrid.Style(foreground: .palette(6), background: .default, flags: .bold)
+
+        func altFrame(offset: Int) -> CmuxGrid {
+            var spans: [CmuxGrid.Span] = []
+            spans.reserveCapacity(rows * 2)
+            for r in 0..<rows {
+                if r == 0 {
+                    spans.append(.init(row: r, column: 0, text: "⠋ Working · session #\(offset) • main", style: accent))
+                } else if r == rows - 2 {
+                    spans.append(.init(row: r, column: 0, text: rule, style: style))
+                } else if r == rows - 1 {
+                    spans.append(.init(row: r, column: 0, text: "❯ Type a message…       ", style: accent))
+                } else {
+                    let lineNo = offset + r
+                    spans.append(.init(row: r, column: 0, text: "• Step \(String(format: "%04d", lineNo)) ──▶ Ran swift test ✓ (12 passed, 0 failed) ── \(String(repeating: "─", count: 24))", style: style))
+                }
+            }
+            return CmuxGrid(
+                surfaceID: "surf-alt",
+                renderEpoch: "ep-alt",
+                columns: cols,
+                rows: rows,
+                isFull: true,
+                activeScreen: .alternate,
+                cursor: .init(row: rows - 1, column: 2, visible: true, shape: .block, blinking: false),
+                modes: [],
+                rowSpans: spans,
+                scrollbackSpans: [],
+                scrollbackRows: 0,
+                theme: nil,
+                historyRows: 0,
+                rowSpaceRevision: 1,
+                anchor: "screen")
+        }
+
+        // Initial alt-screen frame at offset 100.
+        historyView.ingest(altFrame(offset: 100))
+        window.layoutIfNeeded()
+
+        // Simulate 25 upward scroll ticks (each prepending 3 new rows at the top).
+        let start = ContinuousClock.now
+        for step in 1...25 {
+            historyView.ingest(altFrame(offset: 100 - step * 3))
+            window.layoutIfNeeded()
+        }
+        let ms = Self.elapsedMs(start)
+        print("TIMING ambition2.terminalHistoryPrepend25 ms=\(String(format: "%.2f", ms)) bodyRows=\(historyView.store.bodyRows.count)")
+        #expect(historyView.store.bodyRows.count > rows)
+        #expect(ms < 180, "Regression: 25 alt-screen Unicode prepends exceeded 180 ms (\(ms) ms)")
+    }
+
+    // MARK: - Bucket 3: AgyTranscriptReducer 1,200 Steps Streaming + Activity Flips
+
+    private static func makeAgySessionLines(turns: Int) -> [ChatLine] {
+        var lines: [ChatLine] = []
+        lines.reserveCapacity(turns * 4)
+        var offset: UInt64 = 0
+        var stepIndex = 0
+        func append(_ json: String) {
+            let data = Data(json.utf8)
+            lines.append(ChatLine(offset: offset, data: data))
+            offset += UInt64(data.count) + 1
+            stepIndex += 1
+        }
+        for turn in 0..<turns {
+            let ts = "2026-12-09T10:\(String(format: "%02d", (turn / 60) % 60)):\(String(format: "%02d", turn % 60))Z"
+            append(#"{"step_index":\#(stepIndex),"source":"user","type":"USER_INPUT","status":"DONE","created_at":"\#(ts)","content":"<USER_REQUEST>Turn \#(turn): optimize hot path in module \#(turn)</USER_REQUEST>"}"#)
+            append(#"{"step_index":\#(stepIndex),"source":"model","type":"PLANNER_RESPONSE","status":"DONE","created_at":"\#(ts)","thinking":"Checking module \#(turn) implementation and test suite.","tool_calls":[{"name":"run_command","args":{"CommandLine":"swift test --filter Suite\#(turn)"}}]}"#)
+            append(#"{"step_index":\#(stepIndex),"source":"tool","type":"GENERIC","status":"DONE","created_at":"\#(ts)","content":"Command exited with code 0.\nTest Suite Suite\#(turn) passed (14 tests in 0.12s)."}"#)
+            append(#"{"step_index":\#(stepIndex),"source":"model","type":"PLANNER_RESPONSE","status":"DONE","created_at":"\#(ts)","content":"Completed step \#(turn): Suite\#(turn) passed cleanly."}"#)
+        }
+        return lines
+    }
+
+    @Test func agyReducer1200StepsStreamingAndActivityFlips() {
+        let allLines = Self.makeAgySessionLines(turns: 330) // 1,320 steps
+        var reducer = AgyTranscriptReducer()
+        reducer.append(Array(allLines[0..<1_200]))
+        let working = ChatProjectionContext(activity: .working)
+        let idle = ChatProjectionContext(activity: .idle)
+        _ = reducer.transcript(working)
+
+        let streamStart = ContinuousClock.now
+        for idx in 1_200..<allLines.count {
+            reducer.append([allLines[idx]])
+            let t = reducer.transcript(working)
+            #expect(!t.entries.isEmpty)
+        }
+        let streamMs = Self.elapsedMs(streamStart)
+
+        let flipStart = ContinuousClock.now
+        for i in 0..<20 {
+            let t = reducer.transcript(i.isMultiple(of: 2) ? idle : working)
+            #expect(!t.entries.isEmpty)
+        }
+        let flipMs = Self.elapsedMs(flipStart)
+        print("TIMING ambition2.agyReducer1200 stream120Ms=\(String(format: "%.2f", streamMs)) flips20Ms=\(String(format: "%.2f", flipMs))")
+        #expect(streamMs < 25, "Regression: 120 streaming agy appends exceeded 25 ms (\(streamMs) ms)")
+        #expect(flipMs < 10, "Regression: 20 agy working/idle flips exceeded 10 ms (\(flipMs) ms)")
+    }
+
+    // MARK: - Bucket 4: ChatTimelineLayout Eviction Cliff Past 8,000 Rows
+
+    @Test func chatTimelineLayoutEvictionPast8000Rows() {
+        let total = 8_500
+        let ids = (0..<total).map { ChatRowID.entry(ChatEntryID("r-\($0)")) }
+        let layout = ChatTimelineLayout()
+        layout.itemIDs = { ids }
+        layout.rowRevision = { _ in 1 }
+        layout.rowInfo = { _ in (.system, nil, 1) }
+
+        let collectionView = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), collectionViewLayout: layout)
+        layout.prepare()
+
+        // Seed exactly 8,000 measured rows (at the cap).
+        let traits = collectionView.traitCollection
+        let category = "\(traits[ChatReadingTrait.self])|\(traits.preferredContentSizeCategory.rawValue)|\(traits.chatFont.rawValue)|\(traits[ChatPercentTrait.self])|\(traits[ChatDensityTrait.self].rawValue)"
+        var seeded: [ChatRowID: ChatMeasuredHeight] = [:]
+        seeded.reserveCapacity(8_000)
+        for i in 0..<8_000 {
+            seeded[ids[i]] = ChatMeasuredHeight(height: 64, width: 390, contentSizeCategory: category, revision: 1)
+        }
+        layout.seedMeasurements(seeded)
+
+        // Now trigger 500 cell self-sizing measurements past the 8,000-row cap.
+        let start = ContinuousClock.now
+        for i in 8_000..<8_500 {
+            let ip = IndexPath(item: i, section: 0)
+            let orig = UICollectionViewLayoutAttributes(forCellWith: ip)
+            orig.frame = CGRect(x: 0, y: CGFloat(i) * 64, width: 390, height: 64)
+            let pref = UICollectionViewLayoutAttributes(forCellWith: ip)
+            pref.frame = CGRect(x: 0, y: CGFloat(i) * 64, width: 390, height: 88)
+            _ = layout.invalidationContext(forPreferredLayoutAttributes: pref, withOriginalAttributes: orig)
+        }
+        let ms = Self.elapsedMs(start)
+        print("TIMING ambition2.layoutEvict500Past8000 ms=\(String(format: "%.2f", ms)) measuredCount=\(layout.measuredCount)")
+        #expect(layout.measuredCount == 8_000)
+        #expect(ms < 50, "Regression: 500 layout measurements past 8,000-row cap exceeded 50 ms (\(ms) ms)")
+    }
+
+    // MARK: - Bucket 5: ChatCodeSyntaxHighlighter 200 KB Source Highlighting
+
+    @Test func codeSyntaxHighlighterThroughput() {
+        let chunk = """
+        // Performance hot path benchmark fixture
+        import Foundation
+        struct TokenScanner: Sendable {
+            let source: String
+            var offset: Int = 0
+            mutating func nextToken(limit: Int) -> String? {
+                guard offset < limit else { return nil }
+                let value = "token_\\(offset)_swift_value"
+                offset += 1
+                return value
+            }
+        }
+        """
+        let block10KB = String(repeating: chunk + "\n", count: 32) // ~10.5 KB (under 12 KB cap)
+        let file200KB = String(repeating: chunk + "\n", count: 600) // ~195 KB (HostFileTextView)
+
+        let t0 = ContinuousClock.now
+        var highlightedRuns = 0
+        for _ in 0..<15 {
+            let out = ChatCodeSyntaxHighlighter.highlight(AttributedString(block10KB), language: "swift")
+            highlightedRuns += out.runs.count
+        }
+        let attrMs = Self.elapsedMs(t0)
+
+        let t1 = ContinuousClock.now
+        let spans = ChatCodeSyntaxHighlighter.highlightText(file200KB, fileName: "Scanner.swift")
+        let fileMs = Self.elapsedMs(t1)
+
+        print("TIMING ambition2.syntaxHighlight blocks15x10KBMs=\(String(format: "%.2f", attrMs)) file200KBMs=\(String(format: "%.2f", fileMs)) spans=\(spans.count) runs=\(highlightedRuns)")
+        #expect(!spans.isEmpty)
+        #expect(attrMs < 250, "Regression: 15x10KB AttributedString highlighting exceeded 250 ms (\(attrMs) ms)")
+        #expect(fileMs < 50, "Regression: 200KB source tokenization exceeded 50 ms (\(fileMs) ms)")
+    }
+
+    // MARK: - Bucket 6: Agents List (40 Agents × 200 Ticks) + UnreadAgentsStore + ListRowFocusHaloView
+
+    @Test func agentsList40Agents200TicksAndSidebarHalos() throws {
+        let hosts: [Host] = (0..<4).map { i in
+            Host(id: UUID(), name: "Studio-\(i)", address: "studio\(i).local", username: "dev")
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var agents: [ConsoleAgent] = []
+        for i in 0..<40 {
+            let host = hosts[i % hosts.count]
+            let repoIndex = i % 12
+            let repoPath = "/work/repo-\(repoIndex)"
+            let isWorktree = i >= 12 && i % 2 == 0
+            let checkoutPath = isWorktree ? "\(repoPath)-wt-\(i)" : repoPath
+            agents.append(ConsoleAgent(
+                hostID: host.id,
+                hostName: host.name,
+                agent: Agent(
+                    terminalID: "term-\(i)",
+                    kind: ["claude", "agy", "omp", "codex"][i % 4],
+                    title: "Agent Task #\(i)",
+                    status: i % 5 == 0 ? .working : (i % 7 == 0 ? .blocked : .idle),
+                    workspaceID: "ws-\(repoIndex)",
+                    tabID: "tab-\(i)",
+                    paneID: "pane-\(i)",
+                    cwd: checkoutPath,
+                    revision: 1),
+                workspaceLabel: "Repo \(repoIndex)",
+                repositoryCheckout: RepositoryCheckout(
+                    repoKey: "\(repoPath)/.git",
+                    repoName: "repo-\(repoIndex)",
+                    repoRoot: repoPath,
+                    checkoutPath: checkoutPath,
+                    isLinkedWorktree: isWorktree)))
+        }
+
+        // 6a: UnreadAgentsStore observe() 200 ticks with unchanged unread status + observation tracking count.
+        let suiteName = "ambition2-unread-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let unread = UnreadAgentsStore(defaults: defaults)
+        var obsMap: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = Dictionary(
+            uniqueKeysWithValues: agents.map {
+                ($0.id, UnreadAgentsStore.AgentObservation(status: $0.agent.status, activityAt: 1_800_000_000_000, hasAssistantSummary: true))
+            })
+        unread.observe(observations: obsMap)
+
+        var spuriousInvalidations = 0
+        let unreadStart = ContinuousClock.now
+        for tick in 1...200 {
+            let invalidated = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking {
+                _ = unread.isUnread(agents[0].id)
+            } onChange: {
+                invalidated.withLock { $0 = true }
+            }
+            // Tick a working agent's timestamp (does NOT change unread state of agents[0] or any agent!).
+            obsMap[agents[0].id] = UnreadAgentsStore.AgentObservation(
+                status: .working,
+                activityAt: 1_800_000_000_000 + Int64(tick * 1_000),
+                hasAssistantSummary: true)
+            unread.observe(observations: obsMap)
+            if invalidated.withLock({ $0 }) { spuriousInvalidations += 1 }
+        }
+        let unreadMs = Self.elapsedMs(unreadStart)
+
+        // 6b: AgentCardPresentation + AgentRowRenderer × 40 agents × 200 passes.
+        let presStart = ContinuousClock.now
+        var renderedCount = 0
+        for _ in 0..<200 {
+            for agent in agents {
+                let pres = AgentCardPresentation(agent: agent, layout: .consoleDefault, hiding: [], leadsWithMark: true)
+                renderedCount += pres.rows.count
+            }
+        }
+        let presMs = Self.elapsedMs(presStart)
+
+        // 6c: 40 ListRowFocusHaloView cells × 50 layout passes.
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 844)
+        let rootVC = UIViewController()
+        window.rootViewController = rootVC
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        var cells: [UICollectionViewCell] = []
+        var halos: [ListRowFocusHaloView] = []
+        for i in 0..<40 {
+            let cell = UICollectionViewCell(frame: CGRect(x: 0, y: CGFloat(i) * 60, width: 320, height: 56))
+            let halo = ListRowFocusHaloView()
+            halo.frame = CGRect(x: 8, y: 3, width: 304, height: 50)
+            cell.contentView.addSubview(halo)
+            rootVC.view.addSubview(cell)
+            cells.append(cell)
+            halos.append(halo)
+        }
+        var effectChanges = 0
+        let haloStart = ContinuousClock.now
+        for _ in 0..<50 {
+            for (idx, halo) in halos.enumerated() {
+                let before = cells[idx].focusEffect
+                halo.outline = .roundedRect(cornerRadius: 12)
+                halo.layoutIfNeeded()
+                if cells[idx].focusEffect !== before { effectChanges += 1 }
+            }
+        }
+        let haloMs = Self.elapsedMs(haloStart)
+
+        print("TIMING ambition2.agents40x200 unreadMs=\(String(format: "%.2f", unreadMs)) spuriousUnread=\(spuriousInvalidations) presMs=\(String(format: "%.2f", presMs)) haloMs=\(String(format: "%.2f", haloMs)) haloReallocs=\(effectChanges) rendered=\(renderedCount)")
+        #expect(now.timeIntervalSince1970 > 0)
+        #expect(spuriousInvalidations == 0, "Regression: UnreadAgentsStore triggered \(spuriousInvalidations) spurious invalidations")
+        #expect(effectChanges == 40, "Regression: ListRowFocusHaloView reallocated \(effectChanges) focus effects (expected 40)")
+        #expect(presMs < 60, "Regression: 8,000 cached AgentCardPresentation builds exceeded 60 ms (\(presMs) ms)")
     }
 }

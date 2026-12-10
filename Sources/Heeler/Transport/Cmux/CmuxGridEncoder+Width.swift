@@ -8,8 +8,21 @@ import Foundation
 /// its total agrees with the grid.
 enum CmuxCellWidth {
     static func of(_ cluster: Character) -> Int {
+        if let ascii = cluster.asciiValue, ascii >= 0x20, ascii < 0x7F {
+            return 1
+        }
         let scalars = cluster.unicodeScalars
         guard let first = scalars.first else { return 0 }
+        let v = first.value
+        if scalars.index(after: scalars.startIndex) == scalars.endIndex {
+            // Fast path for common single-scalar narrow terminal glyphs (box drawing,
+            // braille spinners, bullets, checkmarks, prompts) without ICU property lookups.
+            if (v >= 0x2500 && v <= 0x257F) || (v >= 0x2800 && v <= 0x28FF)
+                || v == 0x2022 || v == 0x2026 || v == 0x2713 || v == 0x276F
+            {
+                return 1
+            }
+        }
         if isZeroWidth(first) { return scalars.allSatisfy(isZeroWidth) ? 0 : 1 }
         let properties = first.properties
         if properties.isEmoji, scalars.contains("\u{FE0E}"), !scalars.contains("\u{200D}") { return 1 }

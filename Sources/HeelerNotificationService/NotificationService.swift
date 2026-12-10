@@ -24,6 +24,15 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private static func rewritten(_ content: UNNotificationContent) -> UNNotificationContent {
         let records = (try? NotificationKeyStore().allRecords()) ?? []
-        return AgentNotificationRenderer.content(rewriting: content, keys: records)
+        let rendered = AgentNotificationRenderer.content(rewriting: content, keys: records)
+        guard let mutable = rendered as? UNMutableNotificationContent
+            ?? (rendered.mutableCopy() as? UNMutableNotificationContent)
+        else {
+            return rendered
+        }
+        let nextBadge = AppBadgeLedger.shared.recordBackgroundNotification(
+            threadIdentifier: mutable.threadIdentifier)
+        mutable.badge = NSNumber(value: nextBadge)
+        return mutable
     }
 }

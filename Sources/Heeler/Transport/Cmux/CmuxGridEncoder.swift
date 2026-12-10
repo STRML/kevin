@@ -91,21 +91,23 @@ struct CmuxGridEncoder: Sendable {
         } else if grid.openingHistory == nil {
             installedOpeningHistory = nil
         }
-        var next = Painted(grid, size: size, previous: painted, theme: applyTheme ? grid.theme : nil)
         var last = painted
+        painted = nil
+        var next = Painted(grid, size: size, previous: &last, theme: applyTheme ? grid.theme : nil)
         // Only a terminal the caller sizes resizes itself before it is painted.
         if local != nil, last?.takesRowChange(to: next) == true { last?.followTerminalResize(to: next.rows) }
         defer { painted = next }
-        guard let previous = last, previous.canPatch(to: next) else {
-            return Paint(bytes: bytes(Painted.blank(like: next), next, fresh: true), kind: .full)
+        guard let previous = last, let patchPushed = previous.patchLinesPushed(to: next) else {
+            let freshPushed = next.screen == .alternate ? 0 : next.historyCount
+            return Paint(bytes: bytes(Painted.blank(like: next), next, fresh: true, pushed: freshPushed), kind: .full)
         }
-        next.carry(from: previous)
-        let patch = bytes(previous, next, fresh: false)
+        next.carry(from: previous, pushed: patchPushed)
+        let patch = bytes(previous, next, fresh: false, pushed: patchPushed)
         return Paint(bytes: patch, kind: patch.isEmpty ? .unchanged : .diff)
     }
 
-    private func bytes(_ old: Painted, _ new: Painted, fresh: Bool) -> Data {
-        var plan = Plan(old: old, new: new, fresh: fresh)
+    private func bytes(_ old: Painted, _ new: Painted, fresh: Bool, pushed: Int) -> Data {
+        var plan = Plan(old: old, new: new, fresh: fresh, pushed: pushed)
         plan.run()
         return Data(plan.writer.bytes)
     }
@@ -137,11 +139,18 @@ extension CmuxGridEncoder {
         var rows: Int
         var screen: CmuxGrid.Screen
         var lines: [Line]
-        var history: [Line]
+        var historyStorage: [Line]
+        var historyHead = 0
         var sourceColumns: Int
         var historySpans: [CmuxGrid.Span]
         var reusedHistory = false
+        /// Non-nil when `init` already proved `next.history` is `previous.history`
+        /// grown by exactly this many pushed rows (same rowSpace and verified span prefix).
+        var reusedHistoryPushed: Int?
         var maxScrollbackRows: Int?
+
+        var history: ArraySlice<Line> { historyStorage[historyHead...] }
+        var historyCount: Int { historyStorage.count - historyHead }
         var modes: [ModeKey: Bool]
         var cursor: CmuxGrid.Cursor?
         var theme: CmuxGrid.Theme?
@@ -163,7 +172,7 @@ extension CmuxGridEncoder {
         /// Rows nothing is known about, so each is erased and painted.
         private static let unknown: Line = [Run(column: -1, width: 0, text: "", style: .default)]
 
-        init(_ grid: CmuxGrid, size: CmuxGrid.Size, previous: Painted?, theme: CmuxGrid.Theme?) {
+        init(_ grid: CmuxGrid, size: CmuxGrid.Size, previous: inout Painted?, theme: CmuxGrid.Theme?) {
             maxScrollbackRows = grid.maxScrollbackRows
             historyTotal = grid.historyRows
             rowSpace = grid.rowSpaceRevision
@@ -182,19 +191,68 @@ extension CmuxGridEncoder {
             historySpans = grid.scrollbackSpans
             // The wire flag is relative to the decoded predecessor. A slow viewer
             // may have skipped it, so verify both grids share the same retained spans.
-            if grid.scrollbackUnchanged, let previous,
-               previous.surfaceID == grid.surfaceID, previous.epoch == grid.renderEpoch,
-               previous.sourceColumns == grid.columns, previous.columns == size.columns,
-               previous.history.count == grid.scrollbackRows, previous.historyTotal == grid.historyRows,
-               previous.rowSpace == grid.rowSpaceRevision,
+            if grid.scrollbackUnchanged, let prev = previous,
+               prev.surfaceID == grid.surfaceID, prev.epoch == grid.renderEpoch,
+               prev.sourceColumns == grid.columns, prev.columns == size.columns,
+               prev.historyCount == grid.scrollbackRows, prev.historyTotal == grid.historyRows,
+               prev.rowSpace == grid.rowSpaceRevision,
                grid.scrollbackSpans.withUnsafeBufferPointer({ current in
-                   previous.historySpans.withUnsafeBufferPointer { $0.baseAddress == current.baseAddress && $0.count == current.count }
+                   prev.historySpans.withUnsafeBufferPointer { $0.baseAddress == current.baseAddress && $0.count == current.count }
                }) {
-                history = previous.history
+                historyStorage = prev.historyStorage
+                historyHead = prev.historyHead
                 reusedHistory = true
+                reusedHistoryPushed = 0
+            } else if var prev = previous,
+                      prev.surfaceID == grid.surfaceID, prev.epoch == grid.renderEpoch,
+                      prev.sourceColumns == grid.columns, prev.columns == size.columns,
+                      prev.rows == size.rows, prev.screen == grid.activeScreen,
+                      prev.rowSpace != nil, prev.rowSpace == grid.rowSpaceRevision,
+                      let prevTotal = prev.historyTotal, let nextTotal = grid.historyRows,
+                      nextTotal >= prevTotal
+            {
+                let pushed = Int(clamping: nextTotal - prevTotal)
+                let kept = grid.scrollbackRows - pushed
+                let prevCount = prev.historyCount
+                let dropped = prevCount - kept
+                if kept > 0, dropped >= 0, (pushed > 0 || dropped == 0),
+                   (prev.screen == .primary || (pushed == 0 && dropped == 0)),
+                   Self.spanShiftMatches(
+                       previous: prev.historySpans, previousRowCount: prevCount,
+                       current: grid.scrollbackSpans, dropped: dropped, kept: kept)
+                {
+                    // Steal `prev.historyStorage` with unique ownership (zero copy of kept rows).
+                    previous = nil
+                    var reused = prev.historyStorage
+                    var head = prev.historyHead + dropped
+                    prev.historyStorage = []
+                    prev.historyHead = 0
+                    previous = prev
+                    if pushed > 0 {
+                        let added = Self.lines(
+                            grid.scrollbackSpans,
+                            rowRange: kept..<grid.scrollbackRows,
+                            columns: grid.columns
+                        ).map { Self.clip($0, to: size.columns) }
+                        reused.append(contentsOf: added)
+                    }
+                    if head >= 512, head * 2 >= reused.count {
+                        reused.removeFirst(head)
+                        head = 0
+                    }
+                    historyStorage = reused
+                    historyHead = head
+                    reusedHistory = (pushed == 0 && dropped == 0)
+                    reusedHistoryPushed = pushed
+                } else {
+                    historyStorage = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
+                        .map { Self.clip($0, to: size.columns) }
+                    historyHead = 0
+                }
             } else {
-                history = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
+                historyStorage = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
                     .map { Self.clip($0, to: size.columns) }
+                historyHead = 0
             }
             modes = Dictionary(
                 grid.modes.filter { (0...65_535).contains($0.code) }.map { (ModeKey(code: $0.code, ansi: $0.ansi), $0.on) },
@@ -242,7 +300,8 @@ extension CmuxGridEncoder {
             lines = Array(repeating: [], count: other.rows)
             sourceColumns = other.sourceColumns
             historySpans = []
-            history = []
+            historyStorage = []
+            historyHead = 0
             modes = [:]
             paneRows = other.paneRows
         }
@@ -252,17 +311,94 @@ extension CmuxGridEncoder {
             Painted(like: other)
         }
 
-        private static func lines(_ spans: [CmuxGrid.Span], count: Int, columns: Int) -> [Line] {
-            var lines = [Line](repeating: [], count: count)
-            for span in spans where !span.text.isEmpty {
-                guard lines.indices.contains(span.row), (0..<columns).contains(span.column) else { continue }
-                let width = span.cellWidth ?? span.text.reduce(0) { $0 + CmuxCellWidth.of($1) }
-                guard width > 0, width <= columns - span.column else { continue }
-                var text = span.text
-                if text.utf8.count > width, text.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) {
-                    text = String(text.prefix(width))
+        private static func spanShiftMatches(
+            previous: [CmuxGrid.Span],
+            previousRowCount: Int,
+            current: [CmuxGrid.Span],
+            dropped: Int,
+            kept: Int
+        ) -> Bool {
+            guard dropped >= 0, kept >= 0, dropped + kept == previousRowCount else { return false }
+            return previous.withUnsafeBufferPointer { pBuf in
+                current.withUnsafeBufferPointer { cBuf in
+                    var pi = 0
+                    let pCount = pBuf.count
+                    var lastPRow = -1
+                    while pi < pCount {
+                        let pRow = pBuf[pi].row
+                        if pRow < lastPRow { return false }
+                        lastPRow = pRow
+                        if pRow >= dropped { break }
+                        pi += 1
+                    }
+
+                    var ci = 0
+                    let cCount = cBuf.count
+                    var lastCRow = -1
+                    while ci < cCount {
+                        let cRow = cBuf[ci].row
+                        if cRow < lastCRow { return false }
+                        lastCRow = cRow
+                        if cRow >= kept { break }
+                        guard pi < pCount else { return false }
+                        let pRow = pBuf[pi].row
+                        guard pRow < previousRowCount,
+                              cRow == pRow - dropped,
+                              cBuf[ci].column == pBuf[pi].column,
+                              cBuf[ci].cellWidth == pBuf[pi].cellWidth,
+                              cBuf[ci].style == pBuf[pi].style,
+                              cBuf[ci].text == pBuf[pi].text
+                        else { return false }
+                        pi += 1
+                        ci += 1
+                    }
+                    while pi < pCount {
+                        if pBuf[pi].row < previousRowCount { return false }
+                        pi += 1
+                    }
+                    while ci < cCount {
+                        if cBuf[ci].row < kept { return false }
+                        ci += 1
+                    }
+                    return true
                 }
-                lines[span.row].append(Run(column: span.column, width: width, text: text, style: span.style))
+            }
+        }
+
+        private static func lines(_ spans: [CmuxGrid.Span], count: Int, columns: Int) -> [Line] {
+            lines(spans, rowRange: 0..<max(0, count), columns: columns)
+        }
+
+        private static func lines(_ spans: [CmuxGrid.Span], rowRange: Range<Int>, columns: Int) -> [Line] {
+            let count = rowRange.count
+            guard count > 0, columns > 0 else { return [] }
+            let lower = rowRange.lowerBound
+            let upper = rowRange.upperBound
+            var lines = [Line](repeating: [], count: count)
+            spans.withUnsafeBufferPointer { buf in
+                for idx in 0..<buf.count {
+                    let row = buf[idx].row
+                    guard row >= lower, row < upper else { continue }
+                    let col = buf[idx].column
+                    guard col >= 0, col < columns else { continue }
+                    let spanText = buf[idx].text
+                    guard !spanText.isEmpty else { continue }
+                    let isPrintableASCII = spanText.utf8.allSatisfy { $0 >= 0x20 && $0 <= 0x7E }
+                    let width: Int
+                    if let explicit = buf[idx].cellWidth {
+                        width = explicit
+                    } else if isPrintableASCII {
+                        width = spanText.utf8.count
+                    } else {
+                        width = spanText.reduce(0) { $0 + CmuxCellWidth.of($1) }
+                    }
+                    guard width > 0, width <= columns - col else { continue }
+                    var text = spanText
+                    if text.utf8.count > width, isPrintableASCII {
+                        text = String(text.prefix(width))
+                    }
+                    lines[row - lower].append(Run(column: col, width: width, text: text, style: buf[idx].style))
+                }
             }
             for index in lines.indices where lines[index].count > 1 {
                 lines[index].sort { $0.column < $1.column }
@@ -300,8 +436,7 @@ extension CmuxGridEncoder {
         }
 
         /// What of `previous` still holds once this is painted over it.
-        mutating func carry(from previous: Painted) {
-            let pushed = screen == .alternate ? 0 : previous.linesPushed(to: self) ?? 0
+        mutating func carry(from previous: Painted, pushed: Int) {
             restore(from: previous, after: pushed)
             // A pane that has followed holds everything the terminal moved.
             guard !(previous.awaitsPane && paneRows != previous.paneRows) else { return }
@@ -322,7 +457,7 @@ extension CmuxGridEncoder {
                 pulled = owed
                 return
             }
-            restored = max(0, min(owed, history.count - pushed))
+            restored = max(0, min(owed, historyCount - pushed))
         }
 
         /// How many of the `pushed` lines at the end of `next`'s scrollback the
@@ -331,12 +466,19 @@ extension CmuxGridEncoder {
             zip(next.history.suffix(pushed), held).prefix { pair in pair.0 == pair.1 }.count
         }
 
-        func canPatch(to next: Painted) -> Bool {
+        /// Returns the number of scrollback lines pushed if `self` can patch to `next`,
+        /// or `nil` when a full paint is required.
+        func patchLinesPushed(to next: Painted) -> Int? {
             guard surfaceID == next.surfaceID, epoch == next.epoch, columns == next.columns, rows == next.rows,
                 screen == next.screen
-            else { return false }
-            if screen == .alternate { return next.reusedHistory || shorterReplay(of: next) || history == next.history }
-            return linesPushed(to: next) != nil
+            else { return nil }
+            if screen == .alternate {
+                if next.reusedHistory || next.reusedHistoryPushed == 0 || shorterReplay(of: next) || history == next.history {
+                    return 0
+                }
+                return nil
+            }
+            return linesPushed(to: next)
         }
 
         /// How many lines `next` gained at its end over this history, or nil
@@ -345,7 +487,8 @@ extension CmuxGridEncoder {
         /// and after. Without it, or when the producer's rows moved, the lines
         /// are matched by content, and the Mac's dropped head is allowed for.
         func linesPushed(to next: Painted) -> Int? {
-            if history.isEmpty { return next.history.count }
+            if let fastPushed = next.reusedHistoryPushed { return fastPushed }
+            if history.isEmpty { return next.historyCount }
             if next.reusedHistory || shorterReplay(of: next) { return 0 }
             if awaitsPane, next.paneRows > paneRows, gaveBack(to: next) { return 0 }
             guard let before = historyTotal, let after = next.historyTotal else {
@@ -388,12 +531,16 @@ extension CmuxGridEncoder {
             return kept.suffix(shared) == next.history.suffix(shared) && (shared > 0 || next.history.isEmpty)
         }
 
-        static func matched(from old: [Line], to new: [Line]) -> Int? {
+        static func matched(from old: ArraySlice<Line>, to new: ArraySlice<Line>) -> Int? {
             if old.isEmpty { return new.count }
             guard new.count >= old.count, let first = new.first else { return nil }
-            for dropped in 0..<old.count where old[dropped] == first {
-                let overlap = old.count - dropped
-                if overlap <= new.count, old[dropped...] == new[..<overlap] { return new.count - overlap }
+            for dropped in 0..<old.count {
+                let oldIdx = old.index(old.startIndex, offsetBy: dropped)
+                if old[oldIdx] == first {
+                    let overlap = old.count - dropped
+                    let newEnd = new.index(new.startIndex, offsetBy: overlap)
+                    if overlap <= new.count, old[oldIdx...].elementsEqual(new[..<newEnd]) { return new.count - overlap }
+                }
             }
             return nil
         }
@@ -410,13 +557,15 @@ extension CmuxGridEncoder {
         let old: Painted
         let new: Painted
         let fresh: Bool
+        let pushed: Int
         private var shadow: [Line]
         private var began = false
 
-        init(old: Painted, new: Painted, fresh: Bool) {
+        init(old: Painted, new: Painted, fresh: Bool, pushed: Int) {
             self.old = old
             self.new = new
             self.fresh = fresh
+            self.pushed = pushed
             shadow = old.lines
         }
 
@@ -445,11 +594,10 @@ extension CmuxGridEncoder {
         }
 
         private mutating func pushHistory() {
-            let pushed = new.screen == .alternate ? 0 : (old.linesPushed(to: new) ?? 0)
             // Nothing is held while lines are owed: a grow takes held ones first.
             let owed = new.history.suffix(pushed + new.restored)
             var lines = Array(owed.dropFirst(old.alreadyHeld(pushed, of: new)))
-            if fresh, new.screen == .alternate { lines = new.history }
+            if fresh, new.screen == .alternate { lines = Array(new.history) }
             var start = 0
             while start < lines.count {
                 let count = min(new.rows, lines.count - start)

@@ -13,6 +13,12 @@ enum ConsoleRowSelection {
     static let fill = Color(uiColor: ThemeVeil.selection)
 }
 
+extension EnvironmentValues {
+    /// Hoisted row content width measured once at the list container so individual
+    /// rows do not attach per-row `.onGeometryChange` modifiers for context menus.
+    @Entry var consoleListRowWidth: CGFloat? = nil
+}
+
 /// A rounded, inset fill behind a selected sidebar row; nothing elsewhere.
 /// Compact width keeps no persistent selection, so the list's own press
 /// highlight is left alone there.
@@ -26,7 +32,7 @@ struct ConsoleRowSelectionBackground: ViewModifier {
             content.listRowBackground(
                 shape
                     .fill(isSelected ? ConsoleRowSelection.fill : Color.clear)
-                    .background(ListRowFocusHalo(shape: shape))
+                    .background(ListRowRoundedFocusHalo(cornerRadius: 12))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3))
         } else {
@@ -63,6 +69,39 @@ struct ConsoleSidebarListTint: ViewModifier {
     }
 }
 
+/// Fits a plain list row's keyboard focus ring to a continuous rounded rectangle
+/// without allocating a new closure or `UIFocusHaloEffect` on unchanged layout passes.
+struct ListRowRoundedFocusHalo: UIViewRepresentable {
+    let cornerRadius: CGFloat
+
+    func makeUIView(context: Context) -> ListRowFocusHaloView {
+        let view = ListRowFocusHaloView()
+        view.outline = .roundedRect(cornerRadius: cornerRadius)
+        return view
+    }
+
+    func updateUIView(_ view: ListRowFocusHaloView, context: Context) {
+        view.outline = .roundedRect(cornerRadius: cornerRadius)
+    }
+}
+
+/// Fits a card slice row's keyboard focus ring to uneven top/bottom continuous corners
+/// without allocating a new closure or `UIFocusHaloEffect` on unchanged layout passes.
+struct ListRowUnevenFocusHalo: UIViewRepresentable {
+    let topRadius: CGFloat
+    let bottomRadius: CGFloat
+
+    func makeUIView(context: Context) -> ListRowFocusHaloView {
+        let view = ListRowFocusHaloView()
+        view.outline = .unevenRect(topRadius: topRadius, bottomRadius: bottomRadius)
+        return view
+    }
+
+    func updateUIView(_ view: ListRowFocusHaloView, context: Context) {
+        view.outline = .unevenRect(topRadius: topRadius, bottomRadius: bottomRadius)
+    }
+}
+
 /// Fits a plain list row's keyboard focus ring to `shape`, drawn where this
 /// view sits in the row's background. A plain list rings the whole cell, a
 /// square band across the sidebar around the rounded, inset row it frames.
@@ -84,7 +123,9 @@ struct ListRowFocusHalo<S: Shape>: UIViewRepresentable {
 /// so on a card's first and last rows it overhangs the card's corners.
 struct ListRowCellFocusHalo: UIViewRepresentable {
     func makeUIView(context: Context) -> ListRowFocusHaloView {
-        ListRowFocusHaloView()
+        let view = ListRowFocusHaloView()
+        view.outline = .cellCorners
+        return view
     }
 
     func updateUIView(_ view: ListRowFocusHaloView, context: Context) {
@@ -94,19 +135,53 @@ struct ListRowCellFocusHalo: UIViewRepresentable {
 
 final class ListRowFocusHaloView: UIView {
     enum Outline {
+        /// A continuous rounded rectangle laid out in this view's bounds.
+        case roundedRect(cornerRadius: CGFloat)
+        /// A continuous uneven rounded rectangle (shared top and bottom radii).
+        case unevenRect(topRadius: CGFloat, bottomRadius: CGFloat)
         /// A shape laid out in this view's bounds.
         case shape((CGRect) -> CGPath)
         /// The corners the cell's section rounds.
         case cellCorners
+
+        fileprivate var cacheKey: OutlineKey? {
+            switch self {
+            case .roundedRect(let r): .roundedRect(r)
+            case .unevenRect(let top, let bottom): .unevenRect(top, bottom)
+            case .cellCorners: .cellCorners
+            case .shape: nil
+            }
+        }
+    }
+
+    fileprivate enum OutlineKey: Equatable {
+        case roundedRect(CGFloat)
+        case unevenRect(CGFloat, CGFloat)
+        case cellCorners
+    }
+
+    private struct CornerRadii: Equatable {
+        let topLeading: CGFloat
+        let bottomLeading: CGFloat
+        let bottomTrailing: CGFloat
+        let topTrailing: CGFloat
     }
 
     var outline: Outline? {
-        didSet { setNeedsLayout() }
+        didSet {
+            if let nextKey = outline?.cacheKey, let prevKey = oldValue?.cacheKey, nextKey == prevKey {
+                return
+            }
+            setNeedsLayout()
+        }
     }
 
     /// The cell this view shaped, and the effect it set there.
     private weak var shapedCell: UICollectionViewCell?
     private weak var shapedEffect: UIFocusEffect?
+    private var appliedFrame: CGRect = .null
+    private var appliedOutlineKey: OutlineKey?
+    private var appliedCorners: CornerRadii?
 
     init() {
         super.init(frame: .zero)
@@ -146,8 +221,29 @@ final class ListRowFocusHaloView: UIView {
     private func applyHalo() {
         guard window != nil, let outline, let cell, !bounds.isEmpty else { return }
         let frame = convert(bounds, to: cell)
+        let outlineKey = outline.cacheKey
+        let corners: CornerRadii? = if case .cellCorners = outline { Self.cornerRadii(of: cell) } else { nil }
+
+        if let outlineKey,
+           shapedCell === cell,
+           cell.focusEffect === shapedEffect,
+           appliedOutlineKey == outlineKey,
+           appliedFrame == frame,
+           appliedCorners == corners
+        {
+            return
+        }
+
         let path: CGPath
         switch outline {
+        case .roundedRect(let radius):
+            path = RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: frame).cgPath
+        case .unevenRect(let top, let bottom):
+            path = UnevenRoundedRectangle(
+                topLeadingRadius: top, bottomLeadingRadius: bottom,
+                bottomTrailingRadius: bottom, topTrailingRadius: top,
+                style: .continuous
+            ).path(in: frame).cgPath
         case .shape(let makePath):
             var transform = CGAffineTransform(translationX: frame.minX, y: frame.minY)
             guard
@@ -156,13 +252,23 @@ final class ListRowFocusHaloView: UIView {
             else { return }
             path = placed
         case .cellCorners:
-            path = Self.cornerPath(of: cell, in: frame)
+            let radii = corners ?? Self.cornerRadii(of: cell)
+            path = UnevenRoundedRectangle(
+                topLeadingRadius: radii.topLeading,
+                bottomLeadingRadius: radii.bottomLeading,
+                bottomTrailingRadius: radii.bottomTrailing,
+                topTrailingRadius: radii.topTrailing,
+                style: .continuous
+            ).path(in: frame).cgPath
         }
         if shapedCell !== cell { releaseHalo() }
         let effect = UIFocusHaloEffect(path: UIBezierPath(cgPath: path))
         cell.focusEffect = effect
         shapedCell = cell
         shapedEffect = effect
+        appliedFrame = frame
+        appliedOutlineKey = outlineKey
+        appliedCorners = corners
     }
 
     /// Hands the cell back to the system's ring, which UIKit fits to
@@ -175,24 +281,25 @@ final class ListRowFocusHaloView: UIView {
         }
         shapedCell = nil
         shapedEffect = nil
+        appliedFrame = .null
+        appliedOutlineKey = nil
+        appliedCorners = nil
     }
 
     /// `rect` with the cell's corners. An inset grouped list rounds a
     /// card's first and last rows through the cell's corner configuration
     /// (read here in layout, so UIKit lays this view out again when the
     /// cell's corners change), and before iOS 26 through its layer.
-    private static func cornerPath(of cell: UICollectionViewCell, in rect: CGRect) -> CGPath {
+    private static func cornerRadii(of cell: UICollectionViewCell) -> CornerRadii {
         func radius(_ corner: UIRectCorner, _ mask: CACornerMask) -> CGFloat {
             if #available(iOS 26.0, *) { return cell.effectiveRadius(corner: corner) }
             return cell.layer.maskedCorners.contains(mask) ? cell.layer.cornerRadius : 0
         }
-        return UnevenRoundedRectangle(
-            topLeadingRadius: radius(.topLeft, .layerMinXMinYCorner),
-            bottomLeadingRadius: radius(.bottomLeft, .layerMinXMaxYCorner),
-            bottomTrailingRadius: radius(.bottomRight, .layerMaxXMaxYCorner),
-            topTrailingRadius: radius(.topRight, .layerMaxXMinYCorner),
-            style: .continuous
-        ).path(in: rect).cgPath
+        return CornerRadii(
+            topLeading: radius(.topLeft, .layerMinXMinYCorner),
+            bottomLeading: radius(.bottomLeft, .layerMinXMaxYCorner),
+            bottomTrailing: radius(.bottomRight, .layerMaxXMaxYCorner),
+            topTrailing: radius(.topRight, .layerMaxXMinYCorner))
     }
 }
 
@@ -206,7 +313,8 @@ struct ConsoleRowContextMenu<MenuItems: View, Preview: View>: ViewModifier {
     private let menuItems: () -> MenuItems
     private let preview: () -> Preview
     @Environment(\.isSidebarColumn) private var isSidebarColumn
-    @State private var rowWidth: CGFloat?
+    @Environment(\.consoleListRowWidth) private var listRowWidth
+    @State private var measuredRowWidth: CGFloat?
 
     init(
         liftsCard: Bool = false,
@@ -221,13 +329,15 @@ struct ConsoleRowContextMenu<MenuItems: View, Preview: View>: ViewModifier {
     func body(content: Content) -> some View {
         let _ = PerfTrace.count("ConsoleRowContextMenu.body")
         if isSidebarColumn || liftsCard {
+            let effectiveRowWidth = listRowWidth ?? measuredRowWidth
             content
-                // Measured from a background: reading the row's own
-                // geometry drops the list-row background and focus halo
-                // an Agent row carries.
+                // Only attach a per-row geometry observer when no list-level
+                // width was hoisted into the environment.
                 .background {
-                    Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
-                        rowWidth = $0
+                    if listRowWidth == nil {
+                        Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                            if measuredRowWidth != width { measuredRowWidth = width }
+                        }
                     }
                 }
                 .contextMenu {
@@ -240,8 +350,8 @@ struct ConsoleRowContextMenu<MenuItems: View, Preview: View>: ViewModifier {
                         // preview's width, and a fixed frame past the cap
                         // would clip the row's ends.
                         .frame(
-                            idealWidth: ConsoleRowLift.cardWidth(rowWidth: rowWidth),
-                            maxWidth: ConsoleRowLift.cardWidth(rowWidth: rowWidth),
+                            idealWidth: ConsoleRowLift.cardWidth(rowWidth: effectiveRowWidth),
+                            maxWidth: ConsoleRowLift.cardWidth(rowWidth: effectiveRowWidth),
                             alignment: .leading)
                         .background(Color(uiColor: .secondarySystemGroupedBackground))
                 }

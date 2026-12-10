@@ -298,11 +298,17 @@ struct AgentDetailHeader: View {
             trailingControls
                 .frame(width: trailingSlotWidth, alignment: .trailing)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: {
-            trailingSafeInset = $0
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing.rounded() } action: { inset in
+            if abs(inset - trailingSafeInset) > 0.5 { trailingSafeInset = inset }
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-            frame = $0
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { next in
+            if abs(next.minX - frame.minX) > 0.5
+                || abs(next.minY - frame.minY) > 0.5
+                || abs(next.width - frame.width) > 0.5
+                || abs(next.height - frame.height) > 0.5
+            {
+                frame = next
+            }
         }
         .padding(.leading, controlPlacement == .horizontalToolbar ? 0 : trailingSafeInset)
         .foregroundStyle(palette.foreground)
@@ -416,8 +422,8 @@ struct AgentDetailHeader: View {
                 palette: palette, isExpanded: $isExpanded, actions: actions,
                 surfaceSwitch: surfaceSwitch, details: details,
                 usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
-                trailingWidth = $0
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                if abs(width - trailingWidth) > 0.5 { trailingWidth = width }
             }
         case .verticalToolbar:
             EmptyView()

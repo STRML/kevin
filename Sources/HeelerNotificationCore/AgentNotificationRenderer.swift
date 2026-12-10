@@ -156,3 +156,68 @@ enum AgentNotificationRenderer {
         }
     }
 }
+
+/// Coordinates the iOS Home Screen app icon badge count between the foreground
+/// app (`ActionQueueStore.badgeCount`) and the Notification Service Extension
+/// via the shared App Group `UserDefaults`.
+///
+/// While foregrounded, the app is authoritative and calls `syncLiveCount(_:)`
+/// (clearing any background delta). When pushes arrive while suspended, the
+/// extension calls `recordBackgroundNotification(threadIdentifier:)` so each
+/// distinct waiting Agent increments the badge without double-counting repeated
+/// pushes for the same pane.
+struct AppBadgeLedger: Sendable {
+    private static let defaultsKey = "kevin.app-badge-ledger.v1"
+    private static let maxTrackedThreads = 99
+
+    private struct State: Codable, Equatable {
+        var liveCount: Int = 0
+        var backgroundThreads: [String] = []
+        var unthreadedCount: Int = 0
+    }
+
+    static var shared: AppBadgeLedger {
+        AppBadgeLedger(defaults: UserDefaults(suiteName: AppIdentity.appGroup) ?? .standard)
+    }
+
+    private nonisolated(unsafe) let defaults: UserDefaults
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    @discardableResult
+    func syncLiveCount(_ count: Int) -> Int {
+        let clamped = max(0, count)
+        save(State(liveCount: clamped, backgroundThreads: [], unthreadedCount: 0))
+        return clamped
+    }
+
+    @discardableResult
+    func recordBackgroundNotification(threadIdentifier: String?) -> Int {
+        var state = load()
+        if let thread = threadIdentifier, !thread.isEmpty {
+            if !state.backgroundThreads.contains(thread), state.backgroundThreads.count < Self.maxTrackedThreads {
+                state.backgroundThreads.append(thread)
+            }
+        } else {
+            state.unthreadedCount = min(Self.maxTrackedThreads, state.unthreadedCount + 1)
+        }
+        save(state)
+        return max(1, state.liveCount + state.backgroundThreads.count + state.unthreadedCount)
+    }
+
+    private func load() -> State {
+        guard let data = defaults.data(forKey: Self.defaultsKey),
+              let state = try? JSONDecoder().decode(State.self, from: data)
+        else {
+            return State()
+        }
+        return state
+    }
+
+    private func save(_ state: State) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        defaults.set(data, forKey: Self.defaultsKey)
+    }
+}

@@ -32,6 +32,7 @@ struct TerminalListView: View {
     @State private var movePaneRequest: MovePaneRequest?
     @State private var closeFailure: String?
     @State private var hiddenSidebarCache = HiddenTerminalListCache()
+    @State private var terminalListRowWidth: CGFloat?
 
     /// Between Workspace cards; the header's own 44-point row already
     /// separates collapsed ones.
@@ -55,6 +56,10 @@ struct TerminalListView: View {
             case .byWorkspace: byWorkspace
             case .byHost: byHost
             }
+        }
+        .environment(\.consoleListRowWidth, terminalListRowWidth)
+        .onGeometryChange(for: CGFloat.self) { max(0, ($0.size.width - 2 * ConsoleRowLift.padding).rounded()) } action: { width in
+            if terminalListRowWidth != width { terminalListRowWidth = width }
         }
         .modifier(TabRenameSheetPresenter(request: $tabRename, console: console))
         .modifier(
@@ -683,7 +688,11 @@ private struct TerminalCardRow: ViewModifier {
             .listRowBackground(
                 slice
                 .fill(ListCard.fill(inSidebar: isSidebarColumn))
-                .background { if isSidebarColumn { ListRowFocusHalo(shape: slice) } }
+                .background {
+                    if isSidebarColumn {
+                        ListRowUnevenFocusHalo(topRadius: top, bottomRadius: bottom)
+                    }
+                }
                 .overlay {
                     if isSelected { slice.fill(ConsoleRowSelection.fill) }
                 }

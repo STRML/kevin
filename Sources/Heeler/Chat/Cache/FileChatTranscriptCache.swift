@@ -320,22 +320,78 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     /// The document's bytes, keeping only its newest entries when the whole
     /// document is over the size limit. Nil when even that does not fit.
     private func encodeWithinBudget(_ document: ChatCacheDocument) -> Data? {
-        guard let data = try? Self.encoder.encode(document) else { return nil }
-        guard data.count > policy.maxDocumentBytes, !document.entries.isEmpty else {
+        // Fast pre-trim when obviously over budget so huge transcripts don't
+        // pay for two full JSON encodes on every write.
+        var candidate = document
+        if candidate.entries.count > 64 {
+            let estimatedBytes = Self.estimatedEntryBytes(candidate.entries)
+            if estimatedBytes > policy.maxDocumentBytes {
+                var keptBytes = 0
+                let budget = Int(Double(policy.maxDocumentBytes) * 0.92)
+                var startIndex = candidate.entries.count
+                while startIndex > 0 {
+                    let next = Self.estimatedBytes(of: candidate.entries[startIndex - 1])
+                    if keptBytes + next > budget, startIndex < candidate.entries.count { break }
+                    keptBytes += next
+                    startIndex -= 1
+                }
+                if startIndex > 0 {
+                    candidate.entries = Array(candidate.entries[startIndex...])
+                    candidate.reachedStart = false
+                    candidate.coverageStart = candidate.entries.first?.sourceOffset ?? document.coverageStart
+                }
+            }
+        }
+        guard let data = try? Self.encoder.encode(candidate) else { return nil }
+        guard data.count > policy.maxDocumentBytes, !candidate.entries.isEmpty else {
             return data.count <= policy.maxDocumentBytes ? data : nil
         }
         // Entries are roughly even in size; keep the share that should fit,
         // with room for the document's other fields.
         let share = Double(policy.maxDocumentBytes) / Double(data.count) * 0.9
-        let keep = max(0, Int(Double(document.entries.count) * share))
-        var trimmed = document
-        trimmed.entries = Array(document.entries.suffix(keep))
+        let keep = max(0, Int(Double(candidate.entries.count) * share))
+        var trimmed = candidate
+        trimmed.entries = Array(candidate.entries.suffix(keep))
         trimmed.reachedStart = false
         trimmed.coverageStart = trimmed.entries.first?.sourceOffset ?? document.coverageStart
         guard let trimmedData = try? Self.encoder.encode(trimmed),
             trimmedData.count <= policy.maxDocumentBytes
         else { return nil }
         return trimmedData
+    }
+
+    private static func estimatedEntryBytes(_ entries: [ChatEntry]) -> Int {
+        var total = 0
+        for entry in entries {
+            total += estimatedBytes(of: entry)
+        }
+        return total
+    }
+
+    private static func estimatedBytes(of entry: ChatEntry) -> Int {
+        let base = 96 + entry.id.rawValue.utf8.count
+        switch entry.content {
+        case .user(let message):
+            return base + message.text.utf8.count
+        case .assistant(let message):
+            return base + message.text.utf8.count
+        case .reasoning(let reasoning):
+            return base + reasoning.text.utf8.count
+        case .tool(let tool):
+            var bytes = base + tool.name.utf8.count + tool.title.utf8.count + (tool.subtitle?.utf8.count ?? 0)
+            if let preview = tool.preview {
+                bytes += preview.text.utf8.count
+            }
+            return bytes
+        case .plan(let plan):
+            return base + plan.text.utf8.count
+        case .questions(let set):
+            return base + set.questions.reduce(0) { $0 + $1.text.utf8.count + $1.options.count * 32 }
+        case .notice(let notice):
+            return base + notice.title.utf8.count + (notice.detail?.utf8.count ?? 0)
+        case .divider(let divider):
+            return base + (divider.detail?.utf8.count ?? 0)
+        }
     }
 
     private func ensureDirectory(_ directory: URL) throws {

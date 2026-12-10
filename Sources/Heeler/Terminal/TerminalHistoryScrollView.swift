@@ -41,8 +41,19 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private let pinnedTopView = UIImageView()
     private let pinnedBottomView = UIImageView()
 
-    private var activeTiles: [Int: UIImageView] = [:]
+    private struct ActiveTile {
+        let view: UIImageView
+        let virtualStart: Int
+        let virtualEnd: Int
+        let rowStartOffset: CGFloat
+    }
+
+    private var activeTiles: [Int: ActiveTile] = [:]
     private var tilePool: [UIImageView] = []
+    /// Monotonic virtual row index corresponding to `store.bodyRows[0]`.
+    /// Decrements on top prepend and increments on top trim so interior tiles
+    /// stay cached and only shift their `frame.origin.y` instead of re-rasterizing.
+    private var tileRowOrigin: Int = 0
     private var renderedPinnedTop: [TerminalStyledRow] = []
     private var renderedPinnedBottom: [TerminalStyledRow] = []
 
@@ -263,10 +274,15 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let hadPrepended = update.prependedTopRows > 0
         let hadTrimmed = update.trimmedTopRows > 0
 
-        if update.reset || hadPrepended || hadTrimmed || store.theme != oldTheme {
+        if update.reset || store.theme != oldTheme {
             purgeTiles()
-        } else if let dirty = update.dirtyRowRange {
-            invalidateTiles(for: dirty)
+        } else {
+            if hadPrepended || hadTrimmed {
+                tileRowOrigin += update.trimmedTopRows - update.prependedTopRows
+            }
+            if let dirty = update.dirtyRowRange {
+                invalidateTiles(forBodyRows: dirty)
+            }
         }
 
         if update.pinnedBandsChanged || update.reset || store.theme != oldTheme {
@@ -368,12 +384,13 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func purgeTiles() {
-        for (_, view) in activeTiles {
-            view.image = nil
-            view.isHidden = true
-            tilePool.append(view)
+        for (_, tile) in activeTiles {
+            tile.view.image = nil
+            tile.view.isHidden = true
+            tilePool.append(tile.view)
         }
         activeTiles.removeAll(keepingCapacity: true)
+        tileRowOrigin = 0
     }
 
     // MARK: - UIScrollViewDelegate
@@ -657,15 +674,21 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     // MARK: - Tiled CoreText Rendering
 
-    private func invalidateTiles(for rowRange: Range<Int>) {
+    private static func floorDiv(_ value: Int, _ divisor: Int) -> Int {
+        let q = value / divisor
+        let r = value % divisor
+        return r < 0 ? q - 1 : q
+    }
+
+    private func invalidateTiles(forBodyRows rowRange: Range<Int>) {
         guard !rowRange.isEmpty else { return }
-        let firstTile = rowRange.lowerBound / Self.rowsPerTile
-        let lastTile = max(firstTile, (rowRange.upperBound - 1) / Self.rowsPerTile)
+        let firstTile = Self.floorDiv(rowRange.lowerBound + tileRowOrigin, Self.rowsPerTile)
+        let lastTile = Self.floorDiv(rowRange.upperBound - 1 + tileRowOrigin, Self.rowsPerTile)
         for index in firstTile...lastTile {
-            if let view = activeTiles.removeValue(forKey: index) {
-                view.image = nil
-                view.isHidden = true
-                tilePool.append(view)
+            if let tile = activeTiles.removeValue(forKey: index) {
+                tile.view.image = nil
+                tile.view.isHidden = true
+                tilePool.append(tile.view)
             }
         }
     }
@@ -676,21 +699,23 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             purgeTiles()
             return
         }
-        let tileHeight = CGFloat(Self.rowsPerTile) * cellSize.height
         let visibleTop = max(0, scrollView.contentOffset.y)
         let visibleBottom = max(visibleTop, scrollView.contentOffset.y + scrollView.bounds.height)
-        let maxTileIndex = (rowCount - 1) / Self.rowsPerTile
-        let firstTile = min(maxTileIndex, max(0, Int(floor(visibleTop / tileHeight)) - 1))
-        let lastTile = max(firstTile, min(maxTileIndex, Int(floor(visibleBottom / tileHeight)) + 1))
+        let firstVisibleBodyRow = max(0, Int(floor(visibleTop / cellSize.height)) - Self.rowsPerTile)
+        let lastVisibleBodyRow = min(
+            rowCount - 1,
+            max(firstVisibleBodyRow, Int(floor(visibleBottom / cellSize.height)) + Self.rowsPerTile))
+        let firstTile = Self.floorDiv(firstVisibleBodyRow + tileRowOrigin, Self.rowsPerTile)
+        let lastTile = Self.floorDiv(lastVisibleBodyRow + tileRowOrigin, Self.rowsPerTile)
         let needed = firstTile...lastTile
 
         // Recycle tiles outside the visible + 1-tile margin window.
         let staleKeys = activeTiles.keys.filter { !needed.contains($0) }
         for key in staleKeys {
-            if let view = activeTiles.removeValue(forKey: key) {
-                view.image = nil
-                view.isHidden = true
-                tilePool.append(view)
+            if let tile = activeTiles.removeValue(forKey: key) {
+                tile.view.image = nil
+                tile.view.isHidden = true
+                tilePool.append(tile.view)
             }
         }
 
@@ -700,21 +725,40 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         lastRenderScale = scale
         let width = ceil(scrollView.bounds.width * scale) / scale
 
-        for tileIndex in needed where activeTiles[tileIndex] == nil {
-            let startRow = tileIndex * Self.rowsPerTile
-            let endRow = min(rowCount, startRow + Self.rowsPerTile)
-            guard startRow < endRow else { continue }
-            let rows = Array(store.bodyRows[startRow..<endRow])
+        for tileIndex in needed {
+            let tileVirtualStart = tileIndex * Self.rowsPerTile
+            let tileVirtualEnd = tileVirtualStart + Self.rowsPerTile
+            let virtualStart = max(tileVirtualStart, tileRowOrigin)
+            let virtualEnd = min(tileVirtualEnd, tileRowOrigin + rowCount)
+            guard virtualStart < virtualEnd else { continue }
+
+            let startRow = virtualStart - tileRowOrigin
+            let endRow = virtualEnd - tileRowOrigin
             let exactTop = CGFloat(startRow) * cellSize.height
             let exactBottom = CGFloat(endRow) * cellSize.height
             let snappedTop = floor(exactTop * scale) / scale
             let snappedBottom = (endRow == rowCount ? ceil(exactBottom * scale) : floor(exactBottom * scale)) / scale
             let height = max(1 / scale, snappedBottom - snappedTop)
             let rowStartOffset = exactTop - snappedTop
+
+            if let existing = activeTiles[tileIndex],
+               existing.virtualStart == virtualStart,
+               existing.virtualEnd == virtualEnd,
+               abs(existing.rowStartOffset - rowStartOffset) < (0.5 / scale),
+               abs(existing.view.frame.width - width) < 0.01,
+               abs(existing.view.frame.height - height) < 0.01
+            {
+                if abs(existing.view.frame.origin.y - snappedTop) > 0.01 {
+                    existing.view.frame = CGRect(x: 0, y: snappedTop, width: width, height: height)
+                }
+                continue
+            }
+
+            let rows = Array(store.bodyRows[startRow..<endRow])
             let image = renderRows(
                 rows, width: width, height: height, topPadding: rowStartOffset,
                 scale: scale, palette: palette, fonts: fonts)
-            let view = tilePool.popLast() ?? {
+            let view = activeTiles.removeValue(forKey: tileIndex)?.view ?? tilePool.popLast() ?? {
                 let iv = UIImageView()
                 iv.isUserInteractionEnabled = false
                 iv.contentMode = .topLeft
@@ -724,7 +768,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             view.image = image
             view.frame = CGRect(x: 0, y: snappedTop, width: width, height: height)
             view.isHidden = false
-            activeTiles[tileIndex] = view
+            activeTiles[tileIndex] = ActiveTile(
+                view: view,
+                virtualStart: virtualStart,
+                virtualEnd: virtualEnd,
+                rowStartOffset: rowStartOffset)
         }
     }
 
@@ -827,6 +875,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                         cg.fill(CGRect(x: runX, y: rowY, width: runW, height: cellH))
                     }
 
+                    let hasDecoration = flags.contains(.underline) || flags.contains(.strikethrough)
+                    if !hasDecoration, run.text.utf8.allSatisfy({ $0 == 0x20 }) {
+                        continue
+                    }
+
                     let font = fonts.font(bold: flags.contains(.bold), italic: flags.contains(.italic))
                     var attrs: [NSAttributedString.Key: Any] = [
                         .font: font,
@@ -839,19 +892,88 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                         attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                     }
 
+                    let textY = rowY + baselineOffset
                     if run.text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) {
                         if abs(fonts.kern) > 0.05 {
                             attrs[.kern] = fonts.kern
                         }
-                        (run.text as NSString).draw(at: CGPoint(x: runX, y: rowY + baselineOffset), withAttributes: attrs)
+                        (run.text as NSString).draw(at: CGPoint(x: runX, y: textY), withAttributes: attrs)
                     } else {
+                        var asciiAttrs = attrs
+                        if abs(fonts.kern) > 0.05 {
+                            asciiAttrs[.kern] = fonts.kern
+                        }
+                        let utf8 = run.text.utf8
                         var col = run.column
-                        for cluster in run.text {
+                        var idx = utf8.startIndex
+                        let end = utf8.endIndex
+                        while idx < end {
+                            let b = utf8[idx]
+                            if !hasDecoration, b == 0x20 {
+                                col += 1
+                                idx = utf8.index(after: idx)
+                                continue
+                            }
+                            // Fast UTF-8 match for box-drawing rules: ─ (E2 94 80) and ━ (E2 94 81).
+                            if !hasDecoration, b == 0xE2 {
+                                let i1 = utf8.index(after: idx)
+                                if i1 < end, utf8[i1] == 0x94 {
+                                    let i2 = utf8.index(after: i1)
+                                    if i2 < end, utf8[i2] == 0x80 || utf8[i2] == 0x81 {
+                                        let ruleByte = utf8[i2]
+                                        let startCol = col
+                                        while idx < end, utf8[idx] == 0xE2 {
+                                            let n1 = utf8.index(after: idx)
+                                            guard n1 < end, utf8[n1] == 0x94 else { break }
+                                            let n2 = utf8.index(after: n1)
+                                            guard n2 < end, utf8[n2] == ruleByte else { break }
+                                            col += 1
+                                            idx = utf8.index(after: n2)
+                                        }
+                                        let thickness: CGFloat = ruleByte == 0x81 ? max(1.5, 2.0 / scale) : max(1.0 / scale, 1.0)
+                                        let ruleY = rowY + floor((cellH - thickness) * 0.5 * scale) / scale
+                                        fg.setFill()
+                                        cg.fill(CGRect(
+                                            x: originX + CGFloat(startCol) * cellW,
+                                            y: ruleY,
+                                            width: CGFloat(col - startCol) * cellW,
+                                            height: thickness))
+                                        continue
+                                    }
+                                }
+                            }
+                            if b >= 0x20, b < 0x7F {
+                                let sliceStart = idx
+                                let startCol = col
+                                while idx < end {
+                                    let nextByte = utf8[idx]
+                                    guard nextByte >= 0x20, nextByte < 0x7F else { break }
+                                    col += 1
+                                    idx = utf8.index(after: idx)
+                                }
+                                // If the ASCII slice is followed by a combining mark (non-ASCII),
+                                // back off 1 ASCII byte so the base + combining mark draw together.
+                                if idx < end, (utf8[idx] == 0xCC || utf8[idx] == 0xCD), idx > sliceStart {
+                                    idx = utf8.index(before: idx)
+                                    col -= 1
+                                }
+                                if idx > sliceStart {
+                                    let slice = String(run.text[sliceStart..<idx])
+                                    (slice as NSString).draw(
+                                        at: CGPoint(x: originX + CGFloat(startCol) * cellW, y: textY),
+                                        withAttributes: asciiAttrs)
+                                    continue
+                                }
+                            }
+                            let charIndex = idx.samePosition(in: run.text) ?? run.text.index(before: run.text.index(after: idx))
+                            let cluster = run.text[charIndex]
+                            let nextChar = run.text.index(after: charIndex)
                             let w = CmuxCellWidth.of(cluster)
                             let x = originX + CGFloat(col) * cellW
                             (String(cluster) as NSString).draw(
-                                at: CGPoint(x: x, y: rowY + baselineOffset), withAttributes: attrs)
+                                at: CGPoint(x: x, y: textY), withAttributes: attrs)
                             col += max(1, w)
+                            idx = nextChar.samePosition(in: utf8) ?? end
                         }
                     }
                 }

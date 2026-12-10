@@ -963,7 +963,8 @@ final class ConsoleListPresentationStore {
                 let hostAgents = agentsByHost[host.id] ?? []
                 let buckets = Dictionary(grouping: hostAgents, by: \.agent.workspaceID)
                 var order: [String] = []
-                for agent in hostAgents where !order.contains(agent.agent.workspaceID) {
+                var seenOrder: Set<String> = []
+                for agent in hostAgents where seenOrder.insert(agent.agent.workspaceID).inserted {
                     order.append(agent.agent.workspaceID)
                 }
 
@@ -978,26 +979,38 @@ final class ConsoleListPresentationStore {
                 let saved = savedStructures[host.id] ?? []
                 let savedByID = Dictionary(saved.map { ($0.id, $0) }) { first, _ in first }
                 var allOrder: [String] = []
-                for agent in everyAgent where !allOrder.contains(agent.agent.workspaceID) {
+                var seenAllOrder: Set<String> = []
+                for agent in everyAgent where seenAllOrder.insert(agent.agent.workspaceID).inserted {
                     allOrder.append(agent.agent.workspaceID)
                 }
-                for workspace in saved where !allOrder.contains(workspace.id) {
+                for workspace in saved where seenAllOrder.insert(workspace.id).inserted {
                     allOrder.append(workspace.id)
                 }
-                func checkout(_ workspaceID: String) -> RepositoryCheckout? {
-                    allBuckets[workspaceID]?.compactMap(\.repositoryCheckout).first
-                        ?? savedByID[workspaceID]?.checkout
+                var checkoutCache: [String: RepositoryCheckout] = [:]
+                checkoutCache.reserveCapacity(allOrder.count)
+                for wsID in allOrder {
+                    if let info = allBuckets[wsID]?.compactMap(\.repositoryCheckout).first ?? savedByID[wsID]?.checkout {
+                        checkoutCache[wsID] = info
+                    }
                 }
-                func mainCheckouts(_ repoKey: String, in ids: [String]) -> [String] {
-                    ids.filter {
-                        let info = checkout($0)
-                        return info?.repoKey == repoKey && info?.isLinkedWorktree == false
+                func checkout(_ workspaceID: String) -> RepositoryCheckout? {
+                    checkoutCache[workspaceID]
+                }
+                var firstMainInOrder: [String: String] = [:]
+                for wsID in order {
+                    if let info = checkoutCache[wsID], !info.isLinkedWorktree, firstMainInOrder[info.repoKey] == nil {
+                        firstMainInOrder[info.repoKey] = wsID
+                    }
+                }
+                var firstMainInAllOrder: [String: String] = [:]
+                for wsID in allOrder {
+                    if let info = checkoutCache[wsID], !info.isLinkedWorktree, firstMainInAllOrder[info.repoKey] == nil {
+                        firstMainInAllOrder[info.repoKey] = wsID
                     }
                 }
                 func parent(of workspaceID: String) -> String? {
                     guard let info = checkout(workspaceID), info.isLinkedWorktree else { return nil }
-                    return mainCheckouts(info.repoKey, in: order).first
-                        ?? mainCheckouts(info.repoKey, in: allOrder).first
+                    return firstMainInOrder[info.repoKey] ?? firstMainInAllOrder[info.repoKey]
                 }
                 var parentOf: [String: String] = [:]
                 for workspaceID in order {

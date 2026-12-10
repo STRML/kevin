@@ -34,6 +34,9 @@ struct TerminalStyledRow: Equatable, Sendable {
 
     private static func composePlainText(from runs: [TerminalStyledRun]) -> String {
         guard !runs.isEmpty else { return "" }
+        if runs.count == 1, runs[0].column == 0 {
+            return runs[0].text
+        }
         var output = ""
         var edge = 0
         for run in runs {
@@ -240,14 +243,10 @@ struct TerminalRowStore: Sendable {
         theme = grid.theme ?? theme
 
         if targetMode == .primary {
-            let rawScrollback = Self.buildRows(
-                from: grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
-            let clippedScrollback = rawScrollback.map { Self.clip($0, to: targetCols) }
             return ingestPrimary(
                 grid: grid,
                 cols: targetCols,
                 rows: targetRows,
-                scrollback: clippedScrollback,
                 live: clippedLive,
                 geometryChanged: geometryChanged)
         } else {
@@ -267,7 +266,6 @@ struct TerminalRowStore: Sendable {
         grid: CmuxGrid,
         cols: Int,
         rows: Int,
-        scrollback: [TerminalStyledRow],
         live: [TerminalStyledRow],
         geometryChanged: Bool
     ) -> TerminalRowStoreUpdate {
@@ -281,29 +279,39 @@ struct TerminalRowStore: Sendable {
 
         if canIncrement, let prevTotal = historyTotal, let nextTotal = grid.historyRows {
             let delta = Int(clamping: nextTotal - prevTotal)
-            if delta <= scrollback.count {
+            if delta <= grid.scrollbackRows {
                 var update = TerminalRowStoreUpdate()
                 let storedHistoryCount = max(0, bodyRows.count - viewportRows)
-                var nextBody = Array(bodyRows.prefix(storedHistoryCount))
-                if delta > 0 {
-                    let newlyPushed = scrollback.suffix(delta)
-                    nextBody.append(contentsOf: newlyPushed)
+
+                if delta == 0 {
+                    let liveChanged = bodyRows.count != storedHistoryCount + live.count
+                        || !bodyRows[storedHistoryCount...].elementsEqual(live)
+                    if liveChanged {
+                        bodyRows.replaceSubrange(storedHistoryCount..<bodyRows.count, with: live)
+                        update.dirtyRowRange = storedHistoryCount..<bodyRows.count
+                    }
+                } else {
+                    let tailRange = (grid.scrollbackRows - delta)..<grid.scrollbackRows
+                    let newlyPushed = Self.buildRows(
+                        from: grid.scrollbackSpans, rowRange: tailRange, columns: grid.columns
+                    ).map { Self.clip($0, to: cols) }
+
+                    bodyRows.removeLast(bodyRows.count - storedHistoryCount)
+                    bodyRows.append(contentsOf: newlyPushed)
                     update.appendedBottomRows = delta
-                }
-                let liveStartBeforeTrim = nextBody.count
-                nextBody.append(contentsOf: live)
+                    let liveStartBeforeTrim = bodyRows.count
+                    bodyRows.append(contentsOf: live)
 
-                if nextBody.count > maxRows {
-                    let excess = nextBody.count - maxRows
-                    nextBody.removeFirst(excess)
-                    update.trimmedTopRows = excess
+                    if bodyRows.count > maxRows {
+                        let excess = bodyRows.count - maxRows
+                        bodyRows.removeFirst(excess)
+                        update.trimmedTopRows = excess
+                    }
+
+                    let dirtyStart = max(0, liveStartBeforeTrim - update.trimmedTopRows - delta)
+                    update.dirtyRowRange = dirtyStart..<bodyRows.count
                 }
 
-                let dirtyStart = max(0, liveStartBeforeTrim - update.trimmedTopRows - delta)
-                if nextBody != bodyRows {
-                    update.dirtyRowRange = dirtyStart..<nextBody.count
-                }
-                bodyRows = nextBody
                 liveWindowStart = max(0, bodyRows.count - rows)
                 historyTotal = nextTotal
                 if !pinnedTopRows.isEmpty || !pinnedBottomRows.isEmpty {
@@ -316,7 +324,14 @@ struct TerminalRowStore: Sendable {
         }
 
         // Full rebuild from incoming scrollback + live rows.
-        var combined = scrollback + live
+        let scrollbackKeep = max(0, maxRows - live.count)
+        let scrollbackStart = max(0, grid.scrollbackRows - scrollbackKeep)
+        var combined = Self.buildRows(
+            from: grid.scrollbackSpans,
+            rowRange: scrollbackStart..<grid.scrollbackRows,
+            columns: grid.columns
+        ).map { Self.clip($0, to: cols) }
+        combined.append(contentsOf: live)
         if combined.count > maxRows {
             combined.removeFirst(combined.count - maxRows)
         }
@@ -1626,18 +1641,44 @@ struct TerminalRowStore: Sendable {
         count: Int,
         columns: Int
     ) -> [TerminalStyledRow] {
+        buildRows(from: spans, rowRange: 0..<max(0, count), columns: columns)
+    }
+
+    private static func buildRows(
+        from spans: [CmuxGrid.Span],
+        rowRange: Range<Int>,
+        columns: Int
+    ) -> [TerminalStyledRow] {
+        let count = rowRange.count
         guard count > 0, columns > 0 else { return [] }
+        let lower = rowRange.lowerBound
+        let upper = rowRange.upperBound
         var buckets = [[TerminalStyledRun]](repeating: [], count: count)
-        for span in spans where !span.text.isEmpty {
-            guard buckets.indices.contains(span.row), (0..<columns).contains(span.column) else { continue }
-            let width = span.cellWidth ?? span.text.reduce(0) { $0 + CmuxCellWidth.of($1) }
-            guard width > 0, width <= columns - span.column else { continue }
-            var text = span.text
-            if text.utf8.count > width, text.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) {
-                text = String(text.prefix(width))
+        spans.withUnsafeBufferPointer { buf in
+            for idx in 0..<buf.count {
+                let row = buf[idx].row
+                guard row >= lower, row < upper else { continue }
+                let col = buf[idx].column
+                guard col >= 0, col < columns else { continue }
+                let spanText = buf[idx].text
+                guard !spanText.isEmpty else { continue }
+                let isPrintableASCII = spanText.utf8.allSatisfy { $0 >= 0x20 && $0 <= 0x7E }
+                let width: Int
+                if let explicit = buf[idx].cellWidth {
+                    width = explicit
+                } else if isPrintableASCII {
+                    width = spanText.utf8.count
+                } else {
+                    width = spanText.reduce(0) { $0 + CmuxCellWidth.of($1) }
+                }
+                guard width > 0, width <= columns - col else { continue }
+                var text = spanText
+                if text.utf8.count > width, isPrintableASCII {
+                    text = String(text.prefix(width))
+                }
+                buckets[row - lower].append(
+                    TerminalStyledRun(column: col, width: width, text: text, style: buf[idx].style))
             }
-            buckets[span.row].append(
-                TerminalStyledRun(column: span.column, width: width, text: text, style: span.style))
         }
         return buckets.map { runs in
             let sorted = runs.count > 1 ? runs.sorted { $0.column < $1.column } : runs
@@ -1648,22 +1689,44 @@ struct TerminalRowStore: Sendable {
     private static func clip(_ row: TerminalStyledRow, to columns: Int) -> TerminalStyledRow {
         guard row.runs.contains(where: { $0.column + $0.width > columns }) else { return row }
         var kept: [TerminalStyledRun] = []
+        kept.reserveCapacity(row.runs.count)
         for run in row.runs where run.column < columns {
             if run.column + run.width <= columns {
                 kept.append(run)
                 continue
             }
-            guard run.text.reduce(0, { $0 + CmuxCellWidth.of($1) }) == run.width else { continue }
-            var edge = run.column
-            var text = ""
-            for cluster in run.text {
-                let w = CmuxCellWidth.of(cluster)
-                guard edge + w <= columns else { break }
-                text.append(cluster)
-                edge += w
+            // Fast path for printable ASCII where byte count == cell width.
+            if run.text.utf8.count == run.width, run.text.utf8.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) {
+                let take = columns - run.column
+                if take > 0 {
+                    kept.append(TerminalStyledRun(
+                        column: run.column, width: take, text: String(run.text.prefix(take)), style: run.style))
+                }
+                continue
             }
-            if !text.isEmpty {
-                kept.append(TerminalStyledRun(column: run.column, width: edge - run.column, text: text, style: run.style))
+            var totalWidth = 0
+            var edge = run.column
+            var cutIndex = run.text.startIndex
+            var hitEdge = false
+            var idx = run.text.startIndex
+            let end = run.text.endIndex
+            while idx < end {
+                let w = CmuxCellWidth.of(run.text[idx])
+                totalWidth += w
+                if !hitEdge {
+                    if edge + w <= columns {
+                        edge += w
+                        cutIndex = run.text.index(after: idx)
+                    } else {
+                        hitEdge = true
+                    }
+                }
+                idx = run.text.index(after: idx)
+            }
+            guard totalWidth == run.width else { continue }
+            if cutIndex > run.text.startIndex {
+                kept.append(TerminalStyledRun(
+                    column: run.column, width: edge - run.column, text: String(run.text[..<cutIndex]), style: run.style))
             }
         }
         return TerminalStyledRow(runs: kept)

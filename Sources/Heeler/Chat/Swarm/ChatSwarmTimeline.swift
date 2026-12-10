@@ -1555,6 +1555,8 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     private var indexByID: [ItemID: Int] = [:]
     private var measured: [ItemID: ChatMeasuredHeight] = [:]
     private var measuredStamps: [ItemID: UInt64] = [:]
+    private var measuredOrder: [(id: ItemID, stamp: UInt64)] = []
+    private var measuredOrderHead = 0
     private var nextMeasuredStamp: UInt64 = 0
     private let maximumMeasuredEntries: Int
     private var width: CGFloat = 0
@@ -1602,6 +1604,7 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
         if measured.count > kept.count || measured.keys.contains(where: { !kept.contains($0) }) {
             measured = measured.filter { kept.contains($0.key) }
             measuredStamps = measuredStamps.filter { measured[$0.key] != nil }
+            compactMeasuredOrderIfNeeded()
         }
         evictMeasuredOverflow()
         onForgetMeasurements?(kept)
@@ -1763,15 +1766,39 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     private func touchMeasuredOrder(_ id: ItemID) {
         nextMeasuredStamp &+= 1
         measuredStamps[id] = nextMeasuredStamp
+        measuredOrder.append((id, nextMeasuredStamp))
+        compactMeasuredOrderIfNeeded()
     }
 
     private func evictMeasuredOverflow() {
         guard measured.count > maximumMeasuredEntries else { return }
-        let excess = measured.count - maximumMeasuredEntries
-        let ordered = measuredStamps.sorted { $0.value < $1.value }
-        for (id, _) in ordered.prefix(excess) {
-            measured.removeValue(forKey: id)
-            measuredStamps.removeValue(forKey: id)
+        while measured.count > maximumMeasuredEntries, measuredOrderHead < measuredOrder.count {
+            let entry = measuredOrder[measuredOrderHead]
+            measuredOrderHead += 1
+            if measuredStamps[entry.id] == entry.stamp {
+                measured.removeValue(forKey: entry.id)
+                measuredStamps.removeValue(forKey: entry.id)
+            }
+        }
+        compactMeasuredOrderIfNeeded()
+    }
+
+    private func compactMeasuredOrderIfNeeded() {
+        let liveSpan = measuredOrder.count - measuredOrderHead
+        if measuredOrderHead >= 1024, measuredOrderHead * 2 >= measuredOrder.count {
+            measuredOrder.removeFirst(measuredOrderHead)
+            measuredOrderHead = 0
+        } else if liveSpan > max(512, measured.count * 4) {
+            var compacted: [(id: ItemID, stamp: UInt64)] = []
+            compacted.reserveCapacity(measured.count)
+            for idx in measuredOrderHead..<measuredOrder.count {
+                let entry = measuredOrder[idx]
+                if measuredStamps[entry.id] == entry.stamp {
+                    compacted.append(entry)
+                }
+            }
+            measuredOrder = compacted
+            measuredOrderHead = 0
         }
     }
 

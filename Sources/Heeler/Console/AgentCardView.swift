@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UIKit
 
@@ -194,7 +195,9 @@ struct AgentCardView: View {
         let showsHost = showsHostText
         let showsBadge = showsStatusBadge
         let requiresHost = saved != nil
-        guard totalsSource != nil else {
+        guard totalsSource != nil,
+              presentation.trailing.contains(where: { $0.contains(.changes) })
+        else {
             return AgentCardLines(
                 presentation: presentation, headingTakesTitle: headingTakesTitle,
                 showsHost: showsHost, showsTotals: false, showsStatusBadge: showsBadge,
@@ -443,6 +446,84 @@ struct AgentCardPresentation: Equatable, Sendable {
     var headline: String { rows.first?.map(\.text).joined() ?? String(localized: "Agent") }
     var additionalRows: [String] { rows.dropFirst().map { $0.map(\.text).joined() } }
 
+    private struct CacheEntry: Sendable {
+        let leadsWithMark: Bool
+        let hiding: Set<AgentRowToken>
+        let layout: AgentRowLayout
+        let hostName: String
+        let backend: AgentBackend?
+        let hostUsername: String?
+        let workspaceLabel: String?
+        let tabLabel: String?
+        let paneLabel: String?
+        let showsTabLabel: Bool
+        let directory: String?
+        let repositoryCheckout: RepositoryCheckout?
+        let kind: String
+        let displayName: String
+        let paneTitle: String?
+        let terminalTitle: String?
+        let terminalTitleStripped: String?
+        let cwd: String
+        let status: AgentStatus
+        let tokens: [String: String]
+        let value: AgentCardPresentation
+
+        func matches(
+            agent: ConsoleAgent,
+            layout: AgentRowLayout,
+            hiding: Set<AgentRowToken>,
+            leadsWithMark: Bool
+        ) -> Bool {
+            self.leadsWithMark == leadsWithMark
+                && self.status == agent.agent.status
+                && self.kind == agent.agent.kind
+                && self.displayName == agent.agent.displayName
+                && self.cwd == agent.agent.cwd
+                && self.hostName == agent.hostName
+                && self.workspaceLabel == agent.workspaceLabel
+                && (self.hiding.isEmpty && hiding.isEmpty || self.hiding == hiding)
+                && Self.layoutsEqual(self.layout, layout)
+                && self.backend == agent.backend
+                && self.hostUsername == agent.hostUsername
+                && self.tabLabel == agent.tabLabel
+                && self.paneLabel == agent.paneLabel
+                && self.showsTabLabel == agent.showsTabLabel
+                && self.directory == agent.directory
+                && self.repositoryCheckout == agent.repositoryCheckout
+                && self.paneTitle == agent.agent.paneTitle
+                && self.terminalTitle == agent.agent.terminalTitle
+                && self.terminalTitleStripped == agent.agent.terminalTitleStripped
+                && (self.tokens.isEmpty && agent.agent.tokens.isEmpty || self.tokens == agent.agent.tokens)
+        }
+
+        private static func layoutsEqual(_ lhs: AgentRowLayout, _ rhs: AgentRowLayout) -> Bool {
+            guard lhs.rowGap == rhs.rowGap,
+                  lhs.rows.count == rhs.rows.count,
+                  lhs.rowsByAgent.count == rhs.rowsByAgent.count
+            else { return false }
+            let sameRows = lhs.rows.withUnsafeBufferPointer { a in
+                rhs.rows.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress && a.count == b.count }
+            }
+            if sameRows, lhs.rowsByAgent.isEmpty {
+                switch (lhs.trailing, rhs.trailing) {
+                case (nil, nil):
+                    return true
+                case (let a?, let b?):
+                    let sameTrailing = a.withUnsafeBufferPointer { ab in
+                        b.withUnsafeBufferPointer { bb in ab.baseAddress == bb.baseAddress && ab.count == bb.count }
+                    }
+                    if sameTrailing { return true }
+                default:
+                    return false
+                }
+            }
+            return lhs == rhs
+        }
+    }
+
+    private static let presentationCache = OSAllocatedUnfairLock<[ConsoleAgent.ID: CacheEntry]>(initialState: [:])
+
     /// `leadsWithMark` for an Agents list row, which leads with the
     /// program's mark: the kind word leaves rows it would only repeat (see
     /// `AgentRowRenderer.render`).
@@ -450,6 +531,17 @@ struct AgentCardPresentation: Equatable, Sendable {
         agent: ConsoleAgent, layout: AgentRowLayout = .heelerDefault, hiding: Set<AgentRowToken> = [],
         leadsWithMark: Bool = false
     ) {
+        let agentID = agent.id
+        if let hit = Self.presentationCache.withLock({ map -> AgentCardPresentation? in
+            guard let entry = map[agentID],
+                  entry.matches(agent: agent, layout: layout, hiding: hiding, leadsWithMark: leadsWithMark)
+            else { return nil }
+            return entry.value
+        }) {
+            self = hit
+            return
+        }
+
         isMarked = leadsWithMark && AgentKindMark.names(kind: agent.agent.kind)
         var omitsMarkedKind = leadsWithMark
         var rendered = AgentRowRenderer.renderSlots(
@@ -475,6 +567,35 @@ struct AgentCardPresentation: Equatable, Sendable {
         emptiedSlots = Set(configured.map(\.offset)).subtracting(slots)
         trailing = AgentRowRenderer.renderTrailing(
             layout: layout, agent: agent, hiding: hiding, omittingMarkedKind: omitsMarkedKind)
+
+        let entry = CacheEntry(
+            leadsWithMark: leadsWithMark,
+            hiding: hiding,
+            layout: layout,
+            hostName: agent.hostName,
+            backend: agent.backend,
+            hostUsername: agent.hostUsername,
+            workspaceLabel: agent.workspaceLabel,
+            tabLabel: agent.tabLabel,
+            paneLabel: agent.paneLabel,
+            showsTabLabel: agent.showsTabLabel,
+            directory: agent.directory,
+            repositoryCheckout: agent.repositoryCheckout,
+            kind: agent.agent.kind,
+            displayName: agent.agent.displayName,
+            paneTitle: agent.agent.paneTitle,
+            terminalTitle: agent.agent.terminalTitle,
+            terminalTitleStripped: agent.agent.terminalTitleStripped,
+            cwd: agent.agent.cwd,
+            status: agent.agent.status,
+            tokens: agent.agent.tokens,
+            value: self)
+        Self.presentationCache.withLock { map in
+            if map.count >= 512 {
+                map.removeAll(keepingCapacity: true)
+            }
+            map[agentID] = entry
+        }
     }
 
     /// Bound by graphemes, preserving literal plugin text and whole emoji.

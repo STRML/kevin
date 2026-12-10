@@ -216,12 +216,13 @@ final class UnreadAgentsStore {
         let timestamp: Int64
     }
 
-    private var acknowledged: [ConsoleAgent.ID: String]
-    private var manualUnread: Set<ConsoleAgent.ID>
-    private var transitionUnread: Set<ConsoleAgent.ID>
-    private var lastReadAt: [ConsoleAgent.ID: Int64]
-    private var markAllReadAt: Int64
-    private var observations: [ConsoleAgent.ID: AgentObservation] = [:]
+    @ObservationIgnored private var acknowledged: [ConsoleAgent.ID: String]
+    @ObservationIgnored private var manualUnread: Set<ConsoleAgent.ID>
+    @ObservationIgnored private var transitionUnread: Set<ConsoleAgent.ID>
+    @ObservationIgnored private var lastReadAt: [ConsoleAgent.ID: Int64]
+    @ObservationIgnored private var markAllReadAt: Int64
+    @ObservationIgnored private var observations: [ConsoleAgent.ID: AgentObservation] = [:]
+    @ObservationIgnored private var cachedUnreadIDs: Set<ConsoleAgent.ID> = []
     private(set) var revision: UInt64 = 0
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
     @ObservationIgnored private let nowMs: @MainActor () -> Int64
@@ -256,28 +257,41 @@ final class UnreadAgentsStore {
             },
             uniquingKeysWith: { first, second in max(first, second) })
         markAllReadAt = blob.markAllReadAt ?? 0
+        cachedUnreadIDs = computeUnreadIDs()
     }
 
     func isUnread(_ id: ConsoleAgent.ID) -> Bool {
         _ = revision
-        if manualUnread.contains(id) { return true }
-        if transitionUnread.contains(id) { return true }
-        guard let obs = observations[id] else { return false }
-        let rawStatus = obs.status.rawValue
-        let watermark = readWatermark(for: id)
-        if Self.attention.contains(rawStatus) {
-            if acknowledged[id] == rawStatus {
-                if let at = obs.activityAt, at > watermark {
-                    return true
+        return cachedUnreadIDs.contains(id)
+    }
+
+    private func computeUnreadIDs() -> Set<ConsoleAgent.ID> {
+        var result = manualUnread
+        result.formUnion(transitionUnread)
+        for (id, obs) in observations {
+            if result.contains(id) { continue }
+            let rawStatus = obs.status.rawValue
+            let watermark = readWatermark(for: id)
+            if Self.attention.contains(rawStatus) {
+                if acknowledged[id] == rawStatus {
+                    if let at = obs.activityAt, at > watermark {
+                        result.insert(id)
+                    }
+                } else {
+                    result.insert(id)
                 }
-                return false
+            } else if obs.hasAssistantSummary, obs.status != .working, let at = obs.activityAt, at > watermark {
+                result.insert(id)
             }
-            return true
         }
-        if obs.hasAssistantSummary, obs.status != .working, let at = obs.activityAt, at > watermark {
-            return true
-        }
-        return false
+        return result
+    }
+
+    private func refreshUnreadCacheAndBumpIfNeeded() {
+        let next = computeUnreadIDs()
+        guard next != cachedUnreadIDs else { return }
+        cachedUnreadIDs = next
+        revision += 1
     }
 
     /// Status-only observation entry point preserved for callers and tests
@@ -372,7 +386,7 @@ final class UnreadAgentsStore {
             persist()
         }
         if observationsChanged || acknowledgedChanged || transitionChanged || watermarksChanged || persistedChanged {
-            revision += 1
+            refreshUnreadCacheAndBumpIfNeeded()
         }
     }
 
@@ -390,7 +404,7 @@ final class UnreadAgentsStore {
         let watermarkChanged = advanceReadWatermarkIfNeeded(for: id)
         guard removedTransition || acknowledgedStatus || watermarkChanged else { return }
         persist()
-        revision += 1
+        refreshUnreadCacheAndBumpIfNeeded()
     }
 
     /// Marks one Agent read immediately and advances its read watermark so the
@@ -403,7 +417,7 @@ final class UnreadAgentsStore {
         let watermarkChanged = advanceReadWatermarkIfNeeded(for: id, includeClock: true)
         guard removedManual || removedTransition || acknowledgedStatus || watermarkChanged else { return }
         persist()
-        revision += 1
+        refreshUnreadCacheAndBumpIfNeeded()
     }
 
     /// Marks one Agent unread manually; persists across subsequent polls until
@@ -413,7 +427,7 @@ final class UnreadAgentsStore {
         let clearedWatermark = acknowledged.removeValue(forKey: id) != nil
         guard inserted || clearedWatermark else { return }
         persist()
-        revision += 1
+        refreshUnreadCacheAndBumpIfNeeded()
     }
 
     /// Marks every unread Agent read, updating `markAllReadAt` and watermarks
@@ -442,7 +456,7 @@ final class UnreadAgentsStore {
         }
         guard changed else { return }
         persist()
-        revision += 1
+        refreshUnreadCacheAndBumpIfNeeded()
     }
 
     private func readWatermark(for id: ConsoleAgent.ID) -> Int64 {

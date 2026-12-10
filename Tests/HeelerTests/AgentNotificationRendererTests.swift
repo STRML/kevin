@@ -453,6 +453,28 @@ struct AgentNotificationRendererTests {
         #expect(plainBlocked.categoryIdentifier == AgentNotificationRenderer.category.identifier)
     }
 
+    @Test func appBadgeLedgerSyncsLiveCountAndDeduplicatesBackgroundThreads() throws {
+        let suite = "app-badge-ledger-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ledger = AppBadgeLedger(defaults: defaults)
+
+        #expect(ledger.syncLiveCount(0) == 0)
+        // First background push for thread A raises badge to 1.
+        #expect(ledger.recordBackgroundNotification(threadIdentifier: "thread-a") == 1)
+        // Duplicate push for same thread A keeps badge at 1.
+        #expect(ledger.recordBackgroundNotification(threadIdentifier: "thread-a") == 1)
+        // Distinct thread B raises badge to 2.
+        #expect(ledger.recordBackgroundNotification(threadIdentifier: "thread-b") == 2)
+        // Unthreaded fallback push raises badge to 3.
+        #expect(ledger.recordBackgroundNotification(threadIdentifier: "") == 3)
+        // Foreground sync reconciles to the exact live action queue count and clears background delta.
+        #expect(ledger.syncLiveCount(2) == 2)
+        #expect(ledger.recordBackgroundNotification(threadIdentifier: "thread-c") == 3)
+        // Clearing pending questions resets badge to 0.
+        #expect(ledger.syncLiveCount(0) == 0)
+    }
+
     /// The content iOS builds from the relay's alert push, before the
     /// extension runs.
     private static func relayWrap(envelope: String) -> UNNotificationContent {
