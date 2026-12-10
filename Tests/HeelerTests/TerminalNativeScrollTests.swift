@@ -1655,4 +1655,45 @@ struct TerminalNativeScrollTests {
         #expect(requests.isEmpty)
         #expect(host.isHidden)
     }
+
+    @MainActor
+    @Test("Scroll indicator hides in dynamically growing alternate mode, stays steady in primary mode, and never re-invokes onWillShowOverlay per scroll frame")
+    func scrollIndicatorVisibilityAndOverlayHookAvoidPerFrameFlicker() {
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 384))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: 24,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        var showOverlayCalls = 0
+        host.onWillShowOverlay = {
+            showOverlayCalls += 1
+        }
+
+        // Primary mode (known upfront scrollback) shows the vertical scroll indicator.
+        let primaryRows = (0..<24).map { "live-\($0)" }
+        let primaryScrollback = (0..<120).map { "hist-\($0)" }
+        host.ingest(Self.makeGrid(screen: .primary, columns: 48, rows: primaryRows, scrollback: primaryScrollback))
+        #expect(host.scrollView.showsVerticalScrollIndicator)
+
+        // Dragging shows the overlay once; subsequent scroll frames must NOT re-trigger showOverlay.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        #expect(showOverlayCalls == 1)
+        for step in 1...10 {
+            host.scrollView.contentOffset = CGPoint(x: 0, y: max(0, host.maxOffsetY - CGFloat(step * 16)))
+            host.scrollViewDidScroll(host.scrollView)
+        }
+        #expect(showOverlayCalls == 1)
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+
+        // Switching to alternate mode (unknown top depth growing via upward prefetch) hides
+        // the native vertical indicator so top-prepends never sawtooth-flicker the thumb.
+        let altRows = (0..<24).map { "alt-\($0)" }
+        host.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: altRows, tracksMouse: true))
+        #expect(!host.scrollView.showsVerticalScrollIndicator)
+    }
 }

@@ -493,7 +493,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             wantsLiveBottom = false
         }
 
-        if scrollView.isDragging || scrollView.isDecelerating || y < maxOffsetY - 1.0 {
+        if isHidden, scrollView.isDragging || scrollView.isDecelerating || y < maxOffsetY - 1.0 {
             showOverlay()
         }
 
@@ -555,7 +555,17 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let wasAdjusting = isAdjustingOffset
         isAdjustingOffset = true
         defer { isAdjustingOffset = wasAdjusting }
-        scrollView.frame = body
+        if !scrollView.frame.equalTo(body) {
+            scrollView.frame = body
+        }
+        // Only show the native vertical scroll indicator in `.primary` mode where total
+        // scrollback height is known upfront. In `.alternate` mode, rows are discovered
+        // lazily and prepended at the top as the user scrolls up, which would make
+        // UIKit's indicator thumb jump downward and shrink on every prefetch batch.
+        let wantsIndicator = store.mode == .primary
+        if scrollView.showsVerticalScrollIndicator != wantsIndicator {
+            scrollView.showsVerticalScrollIndicator = wantsIndicator
+        }
         let totalHeight = max(body.height, CGFloat(store.bodyRows.count) * cellSize.height)
         if scrollView.contentSize.width != body.width || abs(scrollView.contentSize.height - totalHeight) > 0.5 {
             scrollView.contentSize = CGSize(width: body.width, height: totalHeight)
@@ -566,11 +576,17 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
 
         if !store.pinnedTopRows.isEmpty, pinnedTopHeight > 0 {
-            pinnedTopView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: pinnedTopHeight)
+            let nextFrame = CGRect(x: 0, y: 0, width: bounds.width, height: pinnedTopHeight)
+            if !pinnedTopView.frame.equalTo(nextFrame) {
+                pinnedTopView.frame = nextFrame
+            }
         }
         if !store.pinnedBottomRows.isEmpty, bounds.height > pinnedBottomTop {
-            pinnedBottomView.frame = CGRect(
+            let nextFrame = CGRect(
                 x: 0, y: pinnedBottomTop, width: bounds.width, height: bounds.height - pinnedBottomTop)
+            if !pinnedBottomView.frame.equalTo(nextFrame) {
+                pinnedBottomView.frame = nextFrame
+            }
         }
     }
 
@@ -583,11 +599,24 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     private func showOverlay() {
         flushPendingLiveGridIfNeeded()
-        onWillShowOverlay?()
+        if isHidden {
+            onWillShowOverlay?()
+        }
         let palette = resolvedPalette()
-        backgroundColor = palette.background
-        scrollView.backgroundColor = palette.background
-        scrollView.indicatorStyle = palette.isDark ? .white : .black
+        if backgroundColor != palette.background {
+            backgroundColor = palette.background
+        }
+        if scrollView.backgroundColor != palette.background {
+            scrollView.backgroundColor = palette.background
+        }
+        let desiredIndicatorStyle: UIScrollView.IndicatorStyle = palette.isDark ? .white : .black
+        if scrollView.indicatorStyle != desiredIndicatorStyle {
+            scrollView.indicatorStyle = desiredIndicatorStyle
+        }
+        let wantsIndicator = store.mode == .primary
+        if scrollView.showsVerticalScrollIndicator != wantsIndicator {
+            scrollView.showsVerticalScrollIndicator = wantsIndicator
+        }
         if isHidden {
             isHidden = false
             renderVisibleTiles()

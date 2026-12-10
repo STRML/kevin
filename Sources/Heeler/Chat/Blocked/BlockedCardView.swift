@@ -45,6 +45,12 @@ struct BlockedCardView: View {
                 }
             }
         }
+        .padding(12)
+        .background(ChatVisualStyle.approvalCardBackground, in: BlockedCardStyle.cardShape)
+        .overlay(
+            BlockedCardStyle.cardShape
+                .strokeBorder(ChatVisualStyle.approvalCardBorder, lineWidth: 1)
+                .allowsHitTesting(false))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.blocked-card")
     }
@@ -1607,14 +1613,16 @@ extension BlockedDialog {
 // MARK: - Parts
 
 enum BlockedCardStyle {
+    /// Outer approval card shell.
+    static let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
     /// Buttons, fields and the answers' list.
-    static let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    static let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     /// A list row's inset, and a field's.
     static let rowInset: CGFloat = 14
     /// For a dialog Heeler can't name.
     static let unknownSymbol = "ellipsis.rectangle"
     /// A row's line about what else choosing it does.
-    static let caution = Color(uiColor: AgentStatusPalette.yellowInk)
+    static let caution = ChatVisualStyle.amberInk
 }
 
 /// What a dialog asks about, in a column as wide for every glyph so titles
@@ -1782,27 +1790,43 @@ struct BlockedButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(isCompact ? chatFonts.subheadline : tone == .filled ? chatFonts.body.weight(.semibold) : chatFonts.body)
+            .font(isCompact ? chatFonts.subheadline : tone == .filled ? chatFonts.body.weight(.semibold) : chatFonts.body.weight(.medium))
             .multilineTextAlignment(.center)
             .foregroundStyle(foreground)
             .padding(.horizontal, BlockedCardStyle.rowInset)
-            .padding(.vertical, isCompact ? 6 : 10)
-            .frame(minHeight: isCompact ? 40 : 46)
+            .padding(.vertical, isCompact ? 6 : 9)
+            .frame(minHeight: isCompact ? 38 : 42)
             .background(fill, in: BlockedCardStyle.shape)
+            .overlay(
+                BlockedCardStyle.shape
+                    .strokeBorder(border, lineWidth: 1)
+                    .allowsHitTesting(false))
             .contentShape(BlockedCardStyle.shape)
-            .opacity(configuration.isPressed ? 0.6 : isEnabled ? 1 : 0.45)
+            .opacity(configuration.isPressed ? 0.65 : isEnabled ? 1 : 0.45)
     }
 
     private var foreground: Color {
         switch tone {
-        case .filled: .white
+        case .filled: ChatVisualStyle.emeraldPillInk
         case .quiet: .primary
-        case .destructive: .red
+        case .destructive: ChatVisualStyle.diffRemovedInk
         }
     }
 
     private var fill: Color {
-        tone == .filled ? .accentColor : ThemeVeil.control
+        switch tone {
+        case .filled: ChatVisualStyle.emeraldPillFill
+        case .quiet: ChatVisualStyle.approvalSecondaryFill
+        case .destructive: ChatVisualStyle.rosePillFill
+        }
+    }
+
+    private var border: Color {
+        switch tone {
+        case .filled: ChatVisualStyle.emeraldPillBorder
+        case .quiet: ChatVisualStyle.approvalSecondaryBorder
+        case .destructive: ChatVisualStyle.rosePillBorder
+        }
     }
 }
 
@@ -1822,8 +1846,12 @@ struct BlockedOptionGroup<Content: View>: View {
         VStack(spacing: 0) {
             content
         }
-        .background(ThemeVeil.control, in: BlockedCardStyle.shape)
+        .background(ChatVisualStyle.approvalOptionSurface, in: BlockedCardStyle.shape)
         .clipShape(BlockedCardStyle.shape)
+        .overlay(
+            BlockedCardStyle.shape
+                .strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1)
+                .allowsHitTesting(false))
     }
 }
 
@@ -1985,11 +2013,11 @@ struct BlockedTextField: View {
         // A card short of room squeezes the row, and the lines it holds
         // would spill out over the card.
         .fixedSize(horizontal: false, vertical: isMultiline)
-        .background(ThemeVeil.control, in: BlockedCardStyle.shape)
+        .background(ChatVisualStyle.approvalOptionSurface, in: BlockedCardStyle.shape)
         .overlay {
-            if isFocused.wrappedValue {
-                BlockedCardStyle.shape.strokeBorder(Color.accentColor, lineWidth: 1.5)
-            }
+            BlockedCardStyle.shape.strokeBorder(
+                isFocused.wrappedValue ? ChatVisualStyle.emerald : ChatVisualStyle.approvalSecondaryBorder,
+                lineWidth: isFocused.wrappedValue ? 1.5 : 1)
         }
         // The whole row takes the tap, not only the text's line.
         .contentShape(BlockedCardStyle.shape)

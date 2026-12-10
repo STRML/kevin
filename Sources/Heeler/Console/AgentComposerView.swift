@@ -633,12 +633,18 @@ struct AgentComposerView<InputReplacement: View>: View {
             }
             .padding(.leading, 14)
             .frame(minHeight: AgentDisplayDensity.controlHeight)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(
+                sendPolicy.route == .chat ? AnyShapeStyle(ChatVisualStyle.composerPillFill) : AnyShapeStyle(.quaternary),
+                in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay {
                 if store.voice.isInRecordingMode || isDropTargeted {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(store.voice.isInRecordingMode ? Color.red : .accentColor)
+                        .stroke(store.voice.isInRecordingMode ? Color.red : ChatVisualStyle.emerald)
+                        .allowsHitTesting(false)
+                } else if sendPolicy.route == .chat {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(ChatVisualStyle.composerPillBorder, lineWidth: 1)
                         .allowsHitTesting(false)
                 }
             }
@@ -900,6 +906,7 @@ struct AgentComposerView<InputReplacement: View>: View {
             case .send:
                 AgentComposerSendButton(
                     isEnabled: store.canSend,
+                    usesChatEmeraldAccent: sendPolicy.route == .chat,
                     accessibilityHint: store.sendAccessibilityHint
                 ) {
                     sendDraft()
@@ -1418,6 +1425,7 @@ private struct AgentComposerSkillSuggestions: View {
 
 struct AgentComposerSendButton: View {
     let isEnabled: Bool
+    var usesChatEmeraldAccent: Bool = false
     var accessibilityHint: String = String(localized: "Delivers the complete draft to the Agent")
     let action: () -> Void
 
@@ -1427,7 +1435,7 @@ struct AgentComposerSendButton: View {
                 .font(.system(size: 15, weight: .bold))
                 .frame(width: 18, height: 18)
         }
-        .buttonStyle(AgentComposerSendButtonStyle())
+        .buttonStyle(AgentComposerSendButtonStyle(usesChatEmeraldAccent: usesChatEmeraldAccent))
         .disabled(!isEnabled)
         .accessibilityLabel("Send")
         .accessibilityHint(accessibilityHint)
@@ -1435,21 +1443,27 @@ struct AgentComposerSendButton: View {
 }
 
 struct AgentComposerSendButtonStyle: ButtonStyle {
+    var usesChatEmeraldAccent: Bool = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(
-                Color(uiColor: isEnabled ? .systemBackground : .secondaryLabel))
+            .foregroundStyle(foreground)
             .frame(width: 32, height: 32)
-            .background(
-                isEnabled
-                    ? Color(uiColor: .label)
-                    : Color(uiColor: .label).opacity(0.12),
-                in: Circle())
+            .background(background, in: Circle())
             .frame(width: 44, height: 44)
             .opacity(configuration.isPressed && isEnabled ? 0.72 : 1)
             .contentShape(.circle)
+    }
+
+    private var foreground: Color {
+        guard isEnabled else { return Color(uiColor: .secondaryLabel) }
+        return usesChatEmeraldAccent ? ChatVisualStyle.emeraldOnAccent : Color(uiColor: .systemBackground)
+    }
+
+    private var background: Color {
+        guard isEnabled else { return Color(uiColor: .label).opacity(0.12) }
+        return usesChatEmeraldAccent ? ChatVisualStyle.emerald : Color(uiColor: .label)
     }
 }
 

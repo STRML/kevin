@@ -5,7 +5,7 @@ import SwiftUI
 /// the terminal's and not as Chat's own words. The content pads itself,
 /// clear of the corners, which nothing clips it to.
 struct ChatTerminalBlock<Content: View>: View {
-    var cornerRadius: CGFloat = 10
+    var cornerRadius: CGFloat = 8
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -13,18 +13,18 @@ struct ChatTerminalBlock<Content: View>: View {
         content
             .foregroundStyle(ChatTerminalBlockStyle.text)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.black, in: shape)
+            .background(ChatVisualStyle.terminalBlockBackground, in: shape)
             .overlay { shape.strokeBorder(ChatTerminalBlockStyle.border, lineWidth: 1) }
-            // Colours inside take their dark variants on the black.
+            // Colours inside take their dark variants on the deep OLED surface.
             .environment(\.colorScheme, .dark)
     }
 }
 
 enum ChatTerminalBlockStyle {
-    static let text = Color(white: 0.92)
-    static let border = Color.white.opacity(0.12)
-    /// A shell prompt's `$`, and a change's added lines.
-    static let prompt = Color(red: 0xA6 / 255, green: 0xE3 / 255, blue: 0xA1 / 255)
+    static let text = Color(white: 0.90)
+    static let border = ChatVisualStyle.terminalBlockBorder
+    /// Emerald OLED shell prompt `$`.
+    static let prompt = ChatVisualStyle.terminalPromptGlyph
 }
 
 /// Text in a `ChatTerminalBlock`. A command leads with the shell's `$`,
@@ -125,8 +125,8 @@ struct ChatTerminalChangeLines: View {
             case .numbered: line.drop { $0 == " " || $0.isNumber }.first
             }
         switch mark {
-        case "+": return .green.opacity(0.22)
-        case "-": return .red.opacity(0.24)
+        case "+": return Color(uiColor: ChatVisualStyle.hex(0x173122))
+        case "-": return Color(uiColor: ChatVisualStyle.hex(0x361F23))
         default: return .clear
         }
     }

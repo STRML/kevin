@@ -320,7 +320,7 @@ struct AgentChatSurfaceView: View {
 
     private var lifecycleSurface: some View {
         chatSurface
-        .wearsTheme(themeColors)
+        .wearsTheme(chatThemeColors)
         .onAppear {
             isOpening = false
             closer.didReturnToScreen()
@@ -435,6 +435,12 @@ struct AgentChatSurfaceView: View {
         themeColors.colorScheme ?? themeAppearance
     }
 
+    /// Chat-only Emerald OLED × Warm Obsidian theme, leaving Terminal, Sidebar,
+    /// Agents, Queue, Swarms, and Settings untouched.
+    private var chatThemeColors: ThemeColors {
+        ChatVisualStyle.themeColors(for: chromeColorScheme)
+    }
+
     private var isBoundAntigravity: Bool {
         program == .agy && console.capabilities(for: agent.hostID).requiresBoundAntigravity
     }
@@ -487,7 +493,7 @@ struct AgentChatSurfaceView: View {
                     // Composer's place and height with it: the keyboard, the
                     // input's fold, the strip of work folding over it.
                     .background {
-                        ChatBottomFade(color: themeColors.background)
+                        ChatBottomFade(color: chatThemeColors.background)
                             .ignoresSafeArea(.container, edges: .horizontal)
                     }
                     .keyboardLiftPadding(
@@ -544,7 +550,7 @@ struct AgentChatSurfaceView: View {
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,
             windowControlsHeight: $windowControlsHeight,
-            surfaceBackground: themeColors.background,
+            surfaceBackground: chatThemeColors.background,
             surfaceEdges: surfaceEdges,
             showsBackButton: showsBackButton,
             portraitCoverHeaderFrame: portraitCoverHeaderFrame,

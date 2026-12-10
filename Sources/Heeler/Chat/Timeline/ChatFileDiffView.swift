@@ -347,12 +347,18 @@ struct ChatInlineFileDiff: View {
     var body: some View {
         let diff = precomputedDiff ?? ChatFileDiff(file.keeping(ChatFileChanges.rowLimits))
         let footer = ChatFileDiffFooter(file: file, read: read, missingOutputText: missingOutputText)
+        let cardShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             if !diff.hunks.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ChatFileDiffRows(diff: diff)
                 }
-                .clipShape(.rect(cornerRadius: 8))
+                .background(ChatVisualStyle.diffCardBackground)
+                .clipShape(cardShape)
+                .overlay(
+                    cardShape
+                        .strokeBorder(ChatVisualStyle.diffBorder, lineWidth: 1)
+                        .allowsHitTesting(false))
             }
             if footer != .empty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -365,15 +371,17 @@ struct ChatInlineFileDiff: View {
                         }
                     }
                     .font(chatFonts.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     switch footer.action {
                     case .viewAll?:
                         Button("View All") { actions.showAll(file.path) }
                             .font(chatFonts.caption.weight(.semibold))
+                            .foregroundStyle(ChatVisualStyle.emeraldPillInk)
                     case .tryAgain?:
                         Button("Try Again", action: actions.retry)
                             .font(chatFonts.caption.weight(.semibold))
+                            .foregroundStyle(ChatVisualStyle.amberInk)
                     case nil:
                         EmptyView()
                     }
@@ -461,6 +469,14 @@ private struct ChatFileDiffFlatRowView: View {
                 line: line, numbers: [ChatFileDiff.number(of: line)], numberDigits: diff.numberDigits,
                 gutterLeading: DiffLayoutPolicy.numberSpacing, wordChanges: diff.wordChanges[line.id] ?? [],
                 syntaxSpans: diff.syntaxSpans[line.id] ?? [])
+                .overlay(alignment: .leading) {
+                    if line.kind == .added || line.kind == .removed {
+                        Rectangle()
+                            .fill(line.kind == .added ? ChatVisualStyle.diffAddedInk : ChatVisualStyle.diffRemovedInk)
+                            .frame(width: 2)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(line.accessibilityLabel)
         }

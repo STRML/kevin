@@ -553,7 +553,10 @@ struct ChatMarkdownView: View {
             if opensImages, let path = run[ChatImageLink.PathAttribute.self] {
                 piece.link = ChatImageLink.url(for: path, title: run[ChatImageLink.TitleAttribute.self])
             }
-            if isCode && piece.link == nil { piece.foregroundColor = tint }
+            if isCode && piece.link == nil {
+                piece.foregroundColor = tint
+                piece.backgroundColor = ChatVisualStyle.inlineCodeBackground
+            }
             result.append(piece)
         }
         return result
@@ -875,21 +878,21 @@ struct ChatMarkdownCodeBlockView: View {
                     minimumColumnWidth: 112))
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
             VStack(alignment: .leading, spacing: 0) {
                 header
                 Rectangle()
-                    .fill(Color(uiColor: .separator))
+                    .fill(ChatVisualStyle.codeBorder)
                     .frame(height: hairline)
                     .accessibilityHidden(true)
                 codeBody
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(themeColors.raised, in: shape)
+            .background(ChatVisualStyle.codeCardBackground, in: shape)
             .clipShape(shape)
             .overlay(
                 shape
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                    .strokeBorder(ChatVisualStyle.codeBorder, lineWidth: 1)
                     .allowsHitTesting(false))
             .onDisappear {
                 resetTask?.cancel()
@@ -899,25 +902,30 @@ struct ChatMarkdownCodeBlockView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        let copyShape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return HStack(spacing: 8) {
             if let label = language?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
                 Text(label)
                     .font(chatFonts.caption2.monospaced().weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ChatVisualStyle.dimInk)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             Button(action: copyCode) {
                 HStack(spacing: 4) {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                     Text(copied ? String(localized: "Copied") : String(localized: "Copy"))
-                        .font(chatFonts.caption2.weight(.medium))
+                        .font(chatFonts.caption2.monospaced().weight(.medium))
                 }
-                .foregroundStyle(copied ? Color.green : Color.secondary)
+                .foregroundStyle(copied ? ChatVisualStyle.emeraldPillInk : ChatVisualStyle.mutedInk)
                 .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.primary.opacity(0.06), in: Capsule())
+                .padding(.vertical, 2.5)
+                .background(copied ? ChatVisualStyle.emeraldPillFill : Color.clear, in: copyShape)
+                .overlay(
+                    copyShape
+                        .strokeBorder(copied ? ChatVisualStyle.emeraldPillBorder : ChatVisualStyle.codeBorder, lineWidth: 1)
+                        .allowsHitTesting(false))
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -925,8 +933,8 @@ struct ChatMarkdownCodeBlockView: View {
             .accessibilityIdentifier("chat.code-block.copy")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.035))
+        .padding(.vertical, 6)
+        .background(ChatVisualStyle.codeHeaderBackground)
     }
 
     @ViewBuilder
@@ -1072,31 +1080,11 @@ enum ChatCodeSyntaxHighlighter {
         return family(for: ext)
     }
 
-    private nonisolated static let keywordUIColor = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.78, green: 0.58, blue: 0.94, alpha: 1)
-            : UIColor(red: 0.56, green: 0.16, blue: 0.65, alpha: 1)
-    }
-    private nonisolated static let typeNameUIColor = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.45, green: 0.78, blue: 0.88, alpha: 1)
-            : UIColor(red: 0.08, green: 0.43, blue: 0.57, alpha: 1)
-    }
-    private nonisolated static let stringUIColor = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.90, green: 0.71, blue: 0.47, alpha: 1)
-            : UIColor(red: 0.67, green: 0.25, blue: 0.08, alpha: 1)
-    }
-    private nonisolated static let numberUIColor = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.84, green: 0.76, blue: 0.48, alpha: 1)
-            : UIColor(red: 0.11, green: 0.36, blue: 0.74, alpha: 1)
-    }
-    private nonisolated static let attributeUIColor = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.86, green: 0.62, blue: 0.52, alpha: 1)
-            : UIColor(red: 0.58, green: 0.27, blue: 0.16, alpha: 1)
-    }
+    private nonisolated static let keywordUIColor = ChatVisualStyle.syntaxKeywordUIColor
+    private nonisolated static let typeNameUIColor = ChatVisualStyle.syntaxTypeUIColor
+    private nonisolated static let stringUIColor = ChatVisualStyle.syntaxStringUIColor
+    private nonisolated static let numberUIColor = ChatVisualStyle.syntaxNumberUIColor
+    private nonisolated static let attributeUIColor = ChatVisualStyle.syntaxAttributeUIColor
 
     nonisolated static func uiColor(for kind: TokenKind) -> UIColor {
         switch kind {
@@ -1106,8 +1094,8 @@ enum ChatCodeSyntaxHighlighter {
         case .comment: .secondaryLabel
         case .number: numberUIColor
         case .attribute: attributeUIColor
-        case .diffAdded: .systemGreen
-        case .diffRemoved: .systemRed
+        case .diffAdded: ChatVisualStyle.syntaxDiffAddedUIColor
+        case .diffRemoved: ChatVisualStyle.syntaxDiffRemovedUIColor
         }
     }
 
@@ -2323,6 +2311,7 @@ final class ChatMarkdownNativeFontPack {
                         ? Self.applyingTraits(to: codeBase, bold: false, italic: true, monospaced: false)
                         : codeBase
                     attributes[.foregroundColor] = inlineCodeColor
+                    attributes[.backgroundColor] = ChatVisualStyle.inlineCodeBackgroundUIColor
                 } else {
                     pieceText = raw
                     attributes[.font] = Self.applyingTraits(
@@ -3009,7 +2998,11 @@ private final class ChatMarkdownCodeCopyButton: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        backgroundColor = .clear
+        layer.cornerRadius = 5
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = ChatVisualStyle.codeBorderUIColor.cgColor
         clipsToBounds = true
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -3022,6 +3015,9 @@ private final class ChatMarkdownCodeCopyButton: UIControl {
         addSubview(iconView)
         addSubview(titleLabel)
         applyVisualState()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in
+            self.applyVisualState()
+        }
     }
 
     @available(*, unavailable)
@@ -3044,7 +3040,12 @@ private final class ChatMarkdownCodeCopyButton: UIControl {
     }
 
     private func applyVisualState() {
-        let tint: UIColor = copied ? .systemGreen : .secondaryLabel
+        let tint: UIColor = copied ? ChatVisualStyle.emeraldPillInkUIColor : ChatVisualStyle.mutedInkUIColor
+        let border = copied
+            ? UIColor(ChatVisualStyle.emeraldPillBorder)
+            : ChatVisualStyle.codeBorderUIColor
+        backgroundColor = copied ? UIColor(ChatVisualStyle.emeraldPillFill) : .clear
+        layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
         iconView.image = copied ? Self.copiedImage : Self.copyImage
         iconView.tintColor = tint
         titleLabel.text = copied ? String(localized: "Copied") : String(localized: "Copy")
@@ -3066,7 +3067,7 @@ private final class ChatMarkdownCodeCopyButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
+        layer.cornerRadius = 5
         let iconSize = iconView.image?.size ?? CGSize(width: 12, height: 12)
         let titleSize = titleLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: bounds.height))
         let iconW = ceil(iconSize.width)
@@ -3109,21 +3110,21 @@ private final class ChatMarkdownCodeCardUIView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.cornerRadius = 10
+        layer.cornerRadius = 8
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.5
-        layer.borderColor = UIColor.label.withAlphaComponent(0.10).cgColor
+        layer.borderWidth = 1
+        layer.borderColor = ChatVisualStyle.codeBorderUIColor.cgColor
         clipsToBounds = true
 
-        headerView.backgroundColor = UIColor.label.withAlphaComponent(0.035)
-        languageLabel.textColor = .secondaryLabel
+        headerView.backgroundColor = ChatVisualStyle.codeHeaderBackgroundUIColor
+        languageLabel.textColor = ChatVisualStyle.dimInkUIColor
         languageLabel.numberOfLines = 1
         languageLabel.lineBreakMode = .byTruncatingTail
         copyButton.addTarget(self, action: #selector(handleCopyTap), for: .touchUpInside)
         headerView.addSubview(languageLabel)
         headerView.addSubview(copyButton)
 
-        hairlineView.backgroundColor = .separator
+        hairlineView.backgroundColor = ChatVisualStyle.codeBorderUIColor
         hairlineView.isAccessibilityElement = false
 
         scrollView.showsHorizontalScrollIndicator = false
@@ -3138,7 +3139,7 @@ private final class ChatMarkdownCodeCardUIView: UIView {
         addSubview(scrollView)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in
-            self.layer.borderColor = UIColor.label.withAlphaComponent(0.10).cgColor
+            self.layer.borderColor = ChatVisualStyle.codeBorderUIColor.resolvedColor(with: self.traitCollection).cgColor
             self.canvasView.setNeedsDisplay()
         }
     }
@@ -3204,8 +3205,10 @@ private final class ChatMarkdownCodeCardUIView: UIView {
         self.lastTypography = typography
         overrideUserInterfaceStyle = typography.colorScheme == .dark ? .dark : .light
         let styleTraits = UITraitCollection(userInterfaceStyle: typography.colorScheme == .dark ? .dark : .light)
-        backgroundColor = UIColor(typography.themeColors.raised)
-        layer.borderColor = UIColor.label.withAlphaComponent(0.10).resolvedColor(with: styleTraits).cgColor
+        backgroundColor = ChatVisualStyle.codeCardBackgroundUIColor.resolvedColor(with: styleTraits)
+        headerView.backgroundColor = ChatVisualStyle.codeHeaderBackgroundUIColor.resolvedColor(with: styleTraits)
+        hairlineView.backgroundColor = ChatVisualStyle.codeBorderUIColor.resolvedColor(with: styleTraits)
+        layer.borderColor = ChatVisualStyle.codeBorderUIColor.resolvedColor(with: styleTraits).cgColor
 
         let m = Self.metrics(
             codeSize: codeSize,

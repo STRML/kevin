@@ -47,7 +47,7 @@ struct ChatRowView: View {
             .overlay(alignment: .leading) {
                 if row.isNested {
                     Rectangle()
-                        .fill(Color(uiColor: .separator))
+                        .fill(ChatVisualStyle.reasoningRail)
                         .frame(width: 1.5)
                         .padding(.leading, 8.25)
                         .accessibilityHidden(true)
@@ -185,12 +185,17 @@ private struct ChatBubble<Content: View>: View {
     }
 
     var body: some View {
+        let shape = ChatVisualStyle.userBubbleShape
         HStack(spacing: 0) {
             Spacer(minLength: 48)
             content
                 .padding(.horizontal, density.bubbleHorizontal)
                 .padding(.vertical, density.bubbleVertical)
-                .background(Color(uiColor: .secondarySystemFill), in: .rect(cornerRadius: 18))
+                .background(ChatVisualStyle.userBubbleFill, in: shape)
+                .overlay(
+                    shape
+                        .strokeBorder(ChatVisualStyle.userBubbleBorder, lineWidth: 1)
+                        .allowsHitTesting(false))
         }
     }
 }
@@ -223,7 +228,7 @@ private struct ChatUserBubble: View {
         let body = ChatMarkdownView.text(marked, in: chatFonts.body, opensImages: imageOpener != nil)
         let text: Text
         if let command = message.command {
-            let name = Text("/\(command.name)").fontDesign(.monospaced).foregroundStyle(.tint)
+            let name = Text("/\(command.name)").fontDesign(.monospaced).foregroundStyle(ChatVisualStyle.cyanInk)
             text = command.arguments.isEmpty ? name : name + Text(verbatim: " ") + body
         } else {
             text = body
@@ -484,21 +489,24 @@ private struct ChatReasoningRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Button(action: toggle) {
                 HStack(alignment: .firstTextBaseline, spacing: ChatTimelineMetrics.inlineIconSpacing) {
-                    ChatInlineRowIcon(image: Image(systemName: "brain"))
-                    Text(title)
                     if !reasoning.text.isEmpty {
                         Image(systemName: "chevron.right")
                             .font(chatFonts.caption2.weight(.semibold))
+                            .foregroundStyle(ChatVisualStyle.dimInk)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isExpanded)
+                            .frame(width: 12, alignment: .center)
+                    } else {
+                        ChatInlineRowIcon(image: Image(systemName: "brain"))
                     }
+                    Text(title)
+                        .font(chatFonts.caption.monospaced())
                     Spacer(minLength: 0)
                 }
-                .font(chatFonts.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ChatVisualStyle.mutedInk)
                 .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: !reasoning.text.isEmpty), alignment: .leading)
                 .contentShape(.rect)
             }
@@ -508,7 +516,7 @@ private struct ChatReasoningRow: View {
             if isExpanded {
                 HStack(alignment: .top, spacing: 10) {
                     Capsule()
-                        .fill(Color(uiColor: .separator))
+                        .fill(ChatVisualStyle.reasoningRail)
                         .frame(width: 1.5)
                         .accessibilityHidden(true)
                     ChatReasoningMarkdown(source: reasoning.text)
@@ -595,7 +603,7 @@ private struct ChatTurnHeaderRow: View {
                 .accessibilityHint(Self.hint(isOpen: header.isOpen, steps: header.stepCount))
             }
             Rectangle()
-                .fill(Color(uiColor: .separator))
+                .fill(ChatVisualStyle.dividerLine)
                 .frame(height: 1 / max(displayScale, 1))
                 .accessibilityHidden(true)
         }
@@ -652,11 +660,11 @@ private struct ChatToolGroupRow: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         Button(action: toggle) {
-            HStack(alignment: .firstTextBaseline, spacing: ChatTimelineMetrics.inlineIconSpacing) {
-                ChatToolKindIcon(kind: group.kind, tint: nil)
+            HStack(alignment: .center, spacing: 8) {
+                ChatToolBadgeIcon(kind: group.kind)
                 Text(verbatim: group.summary)
-                    .font(chatFonts.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(chatFonts.caption.monospaced())
+                    .foregroundStyle(ChatVisualStyle.toolInk)
                     // Keep compact summaries to a single line at standard sizes so prose stays prominent.
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
@@ -668,26 +676,28 @@ private struct ChatToolGroupRow: View {
                     ChatRunningSpinner()
                 } else if group.failed > 0 {
                     Label("\(group.failed) failed", systemImage: "xmark.circle")
-                        .font(chatFonts.caption)
-                        .foregroundStyle(.errorInk)
+                        .font(chatFonts.caption2.monospaced().weight(.medium))
+                        .foregroundStyle(ChatVisualStyle.diffRemovedInk)
                         .labelStyle(.titleAndIcon)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(ChatVisualStyle.rosePillFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ChatVisualStyle.rosePillBorder, lineWidth: 1))
                         .fixedSize()
                 }
                 Image(systemName: "chevron.right")
                     .font(chatFonts.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(ChatVisualStyle.dimInk)
                     .rotationEffect(.degrees(group.isOpen ? 90 : 0))
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: group.isOpen)
             }
-            .font(chatFonts.subheadline)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: true), alignment: .leading)
-            .background(themeColors.raised, in: shape)
+            .background(ChatVisualStyle.toolSurface, in: shape)
             .overlay(
                 shape
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5)
+                    .strokeBorder(ChatVisualStyle.toolBorder, lineWidth: 1)
                     .allowsHitTesting(false))
             .contentShape(.rect)
         }
@@ -916,10 +926,10 @@ private struct ChatToolRow: View {
                     if let diff = tool.diff {
                         ChatDiffBadge(diff: diff)
                     }
-                    if tool.status != .succeeded || tool.cardAnswer == .allowed {
+                    if tool.status != .succeeded || tool.cardAnswer == .allowed || tool.showsDiffAsOutput {
                         ChatToolStatusBadge(
                             status: tool.status, exitCode: tool.exitCode, cardAnswer: tool.cardAnswer,
-                            isNotUpdating: tool.isNotUpdating)
+                            isNotUpdating: tool.isNotUpdating, showsDonePill: tool.showsDiffAsOutput)
                     }
                     if canExpand {
                         Image(systemName: "chevron.right")
@@ -1173,7 +1183,25 @@ private struct ChatToolKindIcon: View {
 
     var body: some View {
         ChatInlineRowIcon(image: ChatToolRow.icon(for: kind))
-            .foregroundStyle(tint ?? Color(uiColor: .secondaryLabel))
+            .foregroundStyle(tint ?? ChatVisualStyle.toolBadgeColors(for: kind).ink.opacity(0.9))
+    }
+}
+
+/// Compact rounded-square badge for grouped tool rows, matching Warm Obsidian's
+/// colored tool markers on Emerald OLED's dark surface.
+private struct ChatToolBadgeIcon: View {
+    let kind: ChatToolActivity.Kind
+
+    var body: some View {
+        let palette = ChatVisualStyle.toolBadgeColors(for: kind)
+        ChatToolRow.icon(for: kind)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 10.5, height: 10.5)
+            .foregroundStyle(palette.ink)
+            .frame(width: 18, height: 18)
+            .background(palette.fill, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -1181,21 +1209,22 @@ private struct ChatToolKindIcon: View {
 /// inside, so a long output never makes the row a screen tall.
 private struct ChatToolOutputText: View {
     @Environment(\.chatFonts) private var chatFonts
-    @Environment(\.themeColors) private var themeColors
     let text: String
     @ScaledMetric(relativeTo: .caption) private var maximumHeight: CGFloat = 240
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         ScrollView {
             Text(verbatim: text)
                 .font(chatFonts.caption.monospaced())
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
+                .padding(9)
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: maximumHeight)
         .fixedSize(horizontal: false, vertical: true)
-        .background(themeColors.raised, in: .rect(cornerRadius: 8))
+        .background(ChatVisualStyle.codeCardBackground, in: shape)
+        .overlay(shape.strokeBorder(ChatVisualStyle.codeBorder, lineWidth: 1).allowsHitTesting(false))
     }
 }
 
@@ -1205,10 +1234,10 @@ struct ChatDiffBadge: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text("+\(diff.added)").foregroundStyle(.green)
-            Text("−\(diff.removed)").foregroundStyle(.red)
+            Text("+\(diff.added)").foregroundStyle(ChatVisualStyle.diffAddedInk)
+            Text("−\(diff.removed)").foregroundStyle(ChatVisualStyle.diffRemovedInk)
         }
-        .font(chatFonts.caption.monospacedDigit())
+        .font(chatFonts.caption2.monospaced().weight(.medium))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(diff.added) added, \(diff.removed) removed")
     }
@@ -1225,7 +1254,7 @@ private struct ChatRunningSpinner: View {
             .overlay {
                 Image(systemName: "circle.dotted")
                     .font(chatFonts.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(ChatVisualStyle.emerald)
                     .accessibilityHidden(true)
             }
     }
@@ -1240,27 +1269,62 @@ private struct ChatToolStatusBadge: View {
     var cardAnswer: ChatToolActivity.CardAnswer? = nil
     /// A running call shown while nothing live backs the timeline.
     var isNotUpdating = false
+    /// When true, completed file-edit/write rows render an Emerald OLED `✓ Done` pill.
+    var showsDonePill = false
 
     var body: some View {
         switch status {
         case .running where isNotUpdating:
             Label("Running when last seen", systemImage: "clock")
-                .font(chatFonts.caption)
-                .foregroundStyle(.secondary)
+                .font(chatFonts.caption2.monospaced())
+                .foregroundStyle(ChatVisualStyle.mutedInk)
                 .labelStyle(.titleAndIcon)
         case .running:
             ChatRunningSpinner()
                 .accessibilityLabel("Running")
+        case .succeeded where cardAnswer != .allowed && showsDonePill:
+            Label("Done", systemImage: "checkmark")
+                .font(chatFonts.caption2.monospaced().weight(.medium))
+                .foregroundStyle(ChatVisualStyle.emeraldPillInk)
+                .labelStyle(.titleAndIcon)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(ChatVisualStyle.emeraldPillFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(ChatVisualStyle.emeraldPillBorder, lineWidth: 1))
+                .fixedSize()
+                .accessibilityLabel("Done")
         case .succeeded where cardAnswer != .allowed:
             Image(systemName: "checkmark")
                 .font(chatFonts.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ChatVisualStyle.emeraldPillInk)
                 .accessibilityLabel("Done")
         default:
+            let pill = pillColors
             Label(label, systemImage: symbol)
-                .font(chatFonts.caption)
-                .foregroundStyle(color)
+                .font(chatFonts.caption2.monospaced().weight(.medium))
+                .foregroundStyle(pill.ink)
                 .labelStyle(.titleAndIcon)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2)
+                .background(pill.fill, in: Capsule())
+                .overlay(Capsule().strokeBorder(pill.border, lineWidth: 1))
+                .fixedSize()
+        }
+    }
+
+    private var pillColors: (fill: Color, border: Color, ink: Color) {
+        if cardAnswer == .stopped {
+            return (ChatVisualStyle.toolSurface, ChatVisualStyle.toolBorder, ChatVisualStyle.mutedInk)
+        }
+        switch status {
+        case .succeeded:
+            return (ChatVisualStyle.emeraldPillFill, ChatVisualStyle.emeraldPillBorder, ChatVisualStyle.emeraldPillInk)
+        case .awaitingApproval, .declined:
+            return (ChatVisualStyle.amberPillFill, ChatVisualStyle.amberPillBorder, ChatVisualStyle.amberInk)
+        case .failed:
+            return (ChatVisualStyle.rosePillFill, ChatVisualStyle.rosePillBorder, ChatVisualStyle.diffRemovedInk)
+        default:
+            return (ChatVisualStyle.toolSurface, ChatVisualStyle.toolBorder, ChatVisualStyle.mutedInk)
         }
     }
 
@@ -1296,15 +1360,6 @@ private struct ChatToolStatusBadge: View {
         case .running: return ""
         }
     }
-
-    private var color: Color {
-        if cardAnswer == .stopped { return .secondary }
-        switch status {
-        case .awaitingApproval, .declined: return .orange
-        case .failed: return .errorInk
-        default: return .secondary
-        }
-    }
 }
 
 private struct ChatPlanRow: View {
@@ -1314,15 +1369,17 @@ private struct ChatPlanRow: View {
     let blocks: [ChatMarkdownBlock]
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "list.bullet.clipboard")
+                    .foregroundStyle(ChatVisualStyle.violetBadgeInk)
                 Text("Plan")
                     .font(chatFonts.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                 Spacer(minLength: 0)
                 ChatToolStatusBadge(status: plan.status, exitCode: nil, cardAnswer: plan.cardAnswer)
             }
-            .foregroundStyle(.secondary)
             ChatMarkdownView(blocks: blocks)
             if let note = plan.note, !note.isEmpty {
                 Label {
@@ -1331,11 +1388,12 @@ private struct ChatPlanRow: View {
                     Image(systemName: "text.bubble")
                 }
                 .font(chatFonts.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ChatVisualStyle.mutedInk)
             }
         }
         .padding(12)
-        .background(themeColors.raised, in: .rect(cornerRadius: 12))
+        .background(ChatVisualStyle.toolSurface, in: shape)
+        .overlay(shape.strokeBorder(ChatVisualStyle.toolBorder, lineWidth: 1).allowsHitTesting(false))
     }
 }
 
@@ -1529,21 +1587,30 @@ private struct ChatDividerRow: View {
                 if divider.kind == .skippedHistory {
                     Button(action: loadNewer) {
                         Text(title)
-                            .font(chatFonts.caption.weight(.medium))
+                            .font(chatFonts.caption2.monospaced().weight(.medium))
+                            .foregroundStyle(ChatVisualStyle.cyanInk)
                             .fixedSize()
                     }
                 } else {
-                    Text(title)
-                        .font(chatFonts.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
+                    HStack(spacing: 6) {
+                        if divider.kind == .compaction {
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(ChatVisualStyle.violetBadgeFill)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                        }
+                        Text(title)
+                            .font(chatFonts.caption2.monospaced().weight(.medium))
+                            .foregroundStyle(ChatVisualStyle.mutedInk)
+                            .fixedSize()
+                    }
                 }
                 line
             }
             if divider.kind == .compaction, let detail = divider.detail, !detail.isEmpty {
                 Text(verbatim: detail)
                     .font(chatFonts.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(ChatVisualStyle.dimInk)
                     .lineLimit(ChatDivider.previewLines)
                     .multilineTextAlignment(.center)
             }
@@ -1555,7 +1622,7 @@ private struct ChatDividerRow: View {
 
     private var line: some View {
         Rectangle()
-            .fill(Color(uiColor: .separator))
+            .fill(ChatVisualStyle.dividerLine)
             .frame(height: 1 / max(displayScale, 1))
             .frame(maxWidth: .infinity)
     }
