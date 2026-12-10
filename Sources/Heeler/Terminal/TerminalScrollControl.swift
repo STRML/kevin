@@ -58,6 +58,13 @@ final class TerminalScrollControl {
         terminal?.scrollRows(towardOlderContent: towardOlderContent, rows: rows)
     }
 
+    /// Snaps local scrollback to the live bottom and sends `End` (`\e[F`) to
+    /// scrollable remote alternate-screen TUIs so double-tapping or holding the
+    /// Down button jumps straight to the bottom.
+    func jumpToBottom() {
+        terminal?.jumpToBottom()
+    }
+
     /// Rows the live grid shows, or nil when unknown. Bounds the jump loop's
     /// step size so no row can pass by unrendered.
     var viewportRows: Int? { terminal?.viewportRows }

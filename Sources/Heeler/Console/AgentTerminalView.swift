@@ -2150,6 +2150,8 @@ struct AgentTerminalView: View {
 
     @ViewBuilder
     private var messageJumpChrome: some View {
+        let canJumpToBottomWhileRunning = messageJumpAvailability.showsNewer
+            && messageJump.runningDirection == .newer
         MessageJumpChromeOverlay(
             availability: messageJumpAvailability,
             runningDirection: messageJump.runningDirection,
@@ -2159,13 +2161,13 @@ struct AgentTerminalView: View {
             edgeFraction: terminal.edgeDock.fraction(for: .messageJump),
             onOlder: { jumpToOlderMessage() },
             onNewer: { jumpToNewerMessageOrLive() },
+            onJumpToBottom: { jumpToLiveBottom() },
             onDock: { terminal.edgeDock.setFraction($0, for: .messageJump) },
             // Reported from UIKit layout, so the state changes after it.
             onFrameChange: { frame in Task { @MainActor in messageJumpFrame = frame } })
-        // Hit-test only while enabled. The in-flight spinner must not eat
-        // terminal drags. Placement and pass-through live in
-        // MessageJumpChromeContainer.
-        .allowsHitTesting(messageJumpAvailability.isEnabled)
+        // Hit-test while enabled, or while Down is walking so a second tap
+        // immediately upgrades to Jump to Bottom.
+        .allowsHitTesting(messageJumpAvailability.isEnabled || canJumpToBottomWhileRunning)
     }
 
     private func jumpToOlderMessage() {
@@ -2187,6 +2189,17 @@ struct AgentTerminalView: View {
         guard availability.isEnabled, availability.showsNewer else { return }
         messageJump.runJump(.newer) { session in
             _ = await self.messageJump.jumpNewerOrLive(in: session)
+        }
+    }
+
+    /// Double-tap or hold on Down: cancels any in-flight walk, snaps local
+    /// scrollback to bottom, sends `End`, and drains any remaining remote
+    /// scroll-back at full viewport speed.
+    private func jumpToLiveBottom() {
+        let availability = messageJumpAvailability
+        guard availability.showsNewer else { return }
+        messageJump.runJump(.newer) { session in
+            _ = await self.messageJump.jumpToBottom(in: session)
         }
     }
 

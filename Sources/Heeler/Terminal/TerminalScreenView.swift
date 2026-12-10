@@ -3389,7 +3389,32 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// ``scrollTouch(translationY:)`` and leaves the touch accumulator alone.
     func scrollRows(towardOlderContent: Bool, rows rowCount: Int) {
         guard rowCount > 0 else { return }
+        if usesNativeHistoryScroll, isRemoteScrollEnabled,
+           let pane = inputController?.liveCmuxPane, pane.currentGrid?.takesWheel == true
+        {
+            dialogInteraction?.clear()
+            historyScrollView.cancelRemoteSync()
+            let lines = min(CmuxWheel.maxBatchLines, max(1, (rowCount + 2) / 3))
+            let targetRow = historyScrollView.store.preferredRemoteScrollRow
+            pane.requestNativeScroll(older: towardOlderContent, lines: lines, viewportRow: targetRow)
+            return
+        }
         applyScroll(towardOlderContent: towardOlderContent, rowCount: rowCount)
+    }
+
+    /// Jumps straight to the live bottom of the terminal: snaps local scrollback
+    /// and the native history overlay to bottom, and sends `End` (`\e[F`) to a
+    /// remote alternate-screen TUI when local input is enabled.
+    func jumpToBottom() {
+        dialogInteraction?.clear()
+        stopTouchScrollMomentum()
+        touchScrollAccumulator.reset()
+        historyScrollView.scrollToLiveBottom(animated: false)
+        _ = performBindingAction("scroll_to_bottom")
+        didPerformBindingAction?("scroll_to_bottom")
+        if isLocalInputEnabled, remoteTracksMouse {
+            callbackBridge.send(Data("\u{1B}[F".utf8))
+        }
     }
 
     /// Test seam observing local Ghostty binding actions from scroll paths.
@@ -3969,6 +3994,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         historyScrollView.onWillFlushPendingGrid = { [weak self] in
             self?.syncHistoryScrollMetrics()
         }
+        historyScrollView.onWillShowOverlay = { [weak self] in
+            self?.syncHistoryScrollMetrics()
+        }
         historyScrollView.onRequestRemoteScroll = { [weak self] older, lines in
             guard let self, self.isRemoteScrollEnabled else { return }
             let targetRow = self.historyScrollView.store.preferredRemoteScrollRow
@@ -3992,11 +4020,20 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 return true
             }
             let velocity = gesture.velocity(in: self)
+            let verticalDirection: CGFloat
             if velocity == .zero {
                 let translation = gesture.translation(in: self)
                 guard abs(translation.y) > abs(translation.x) else { return false }
+                verticalDirection = translation.y
             } else {
                 guard abs(velocity.y) > abs(velocity.x) else { return false }
+                verticalDirection = velocity.y
+            }
+            // When already resting at the live bottom with nothing below, ignore
+            // swipes trying to scroll further down (finger moving up, dy < 0) so
+            // we never flash the overlay, rubber-band blank space, or jerk.
+            if verticalDirection < 0, self.historyScrollView.isAtLiveBottomWithNothingBelowForPan() {
+                return false
             }
             self.dialogInteraction?.clear()
             return true

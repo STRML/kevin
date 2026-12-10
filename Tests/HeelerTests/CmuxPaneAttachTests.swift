@@ -1648,4 +1648,14 @@ extension CmuxPaneAttachTests {
         #expect(!attach.hasPendingInput)
         await session.end()
     }
+
+    @Test(.timeLimit(.minutes(1))) func nativeScrollBatchesMultipleLinesIntoOneRPC() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open()
+        let attach = try #require(wheel.attach)
+        attach.requestNativeScroll(older: true, lines: 6)
+        try await settles { !wheel.writes.isEmpty }
+        #expect(wheel.moves == [.scroll(lines: 6, column: 40, row: 12)])
+        await session.end()
+    }
 }

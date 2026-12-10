@@ -10,6 +10,7 @@ import UIKit
 /// modifier clears the flag only after that release has been delivered.
 struct EdgeDockLift: ViewModifier {
     @Binding var isLifted: Bool
+    var isEnabled: Bool = true
     let onMove: (CGFloat) -> Void
     let onDrop: (CGFloat) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,6 +27,7 @@ struct EdgeDockLift: ViewModifier {
                 LongPressGesture(minimumDuration: Self.longPressDuration)
                     .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
                     .onChanged { value in
+                        guard isEnabled else { return }
                         guard case .second(true, let drag) = value else { return }
                         if !isLifted {
                             isLifted = true
@@ -53,9 +55,10 @@ extension View {
     /// See ``EdgeDockLift``.
     func edgeDockLift(
         isLifted: Binding<Bool>,
+        isEnabled: Bool = true,
         onMove: @escaping (CGFloat) -> Void,
         onDrop: @escaping (CGFloat) -> Void
     ) -> some View {
-        modifier(EdgeDockLift(isLifted: isLifted, onMove: onMove, onDrop: onDrop))
+        modifier(EdgeDockLift(isLifted: isLifted, isEnabled: isEnabled, onMove: onMove, onDrop: onDrop))
     }
 }

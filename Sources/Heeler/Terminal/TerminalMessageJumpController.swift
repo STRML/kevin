@@ -409,7 +409,9 @@ final class TerminalMessageJumpController {
             if isCancelPending { return .cancelled }
 
             beginAwaitingFrame()
-            step(.newer, rows(forStep: index))
+            // `returnToLive` skips intermediate messages, so jump at full
+            // viewport ceiling from step 0 instead of crawling through fineSteps.
+            step(.newer, rows(forStep: index + configuration.fineSteps + 4))
 
             switch await waitForFrame() {
             case .cancelled:

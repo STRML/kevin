@@ -363,6 +363,20 @@ final class AgentMessageJumpWiring {
         return outcome
     }
 
+    /// Immediately jumps to the live bottom: snaps local scrollback, sends
+    /// `End` (`\e[F`) to the remote TUI, and follows with full-page
+    /// `returnToLive()` steps for TUIs that ignore `End`.
+    func jumpToBottom(
+        in session: SessionGeneration
+    ) async -> TerminalMessageJumpController.Outcome? {
+        controller.cancel()
+        scrollControl.jumpToBottom()
+        let outcome = await controller.returnToLive()
+        guard isLive(session) else { return nil }
+        reach.noteNewerJump(outcome == .cancelled ? .reachedEnd : outcome, movedViewport: true)
+        return outcome
+    }
+
     /// The agent began a new turn; see ``MessageJumpReach/noteConversationGrew()``.
     func noteConversationGrew() {
         var next = reach
@@ -454,6 +468,8 @@ struct MessageJumpControlView: View {
     var palette: TerminalThemePalette = .system
     let onOlder: () -> Void
     let onNewer: () -> Void
+    /// Double-tap or hold on Down: jump straight to End / live bottom.
+    var onJumpToBottom: (() -> Void)? = nil
     /// Lift in progress: vertical travel so far. See ``EdgeDockLift``.
     var onMove: (CGFloat) -> Void = { _ in }
     /// Lift ended: final vertical travel to dock at.
@@ -462,9 +478,21 @@ struct MessageJumpControlView: View {
     static let buttonSize: CGFloat = 44
     /// One accessibility nudge moves the chrome by one button.
     private static let nudge: CGFloat = 44
+    /// Maximum gap between two Down taps to trigger Jump to Bottom.
+    static let doubleTapWindow: Duration = .milliseconds(380)
+    /// Hold duration on Down to trigger Jump to Bottom (shorter than
+    /// `EdgeDockLift.longPressDuration` so holding Down jumps instead of lifting).
+    static let holdToBottomDuration: TimeInterval = 0.30
 
     @State private var isLifted = false
+    @State private var isSuppressingLiftFromHold = false
+    @State private var lastNewerTapAt: ContinuousClock.Instant?
+    @State private var suppressNextNewerTap = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var allowsNewerDoubleTapWhileRunning: Bool {
+        onJumpToBottom != nil && availability.showsNewer && runningDirection == .newer
+    }
 
     var body: some View {
         if availability.isVisible {
@@ -476,6 +504,7 @@ struct MessageJumpControlView: View {
                         label: String(localized: "Earlier message"),
                         hint: String(localized: "Scrolls the Agent to the previous message you sent"),
                         action: onOlder)
+                        .disabled(!availability.isEnabled || isLifted)
                 }
                 if availability.showsOlder, availability.showsNewer {
                     // Centred within the visible tab, not the wider hit area.
@@ -491,8 +520,26 @@ struct MessageJumpControlView: View {
                         .newer,
                         systemImage: "chevron.down",
                         label: String(localized: "Newer message"),
-                        hint: String(localized: "Scrolls the Agent to the next message you sent, then back to live output"),
-                        action: onNewer)
+                        hint: String(localized: "Tap for next message; double-tap or hold to jump to the bottom"),
+                        action: handleNewerTap)
+                        .disabled((!availability.isEnabled && !allowsNewerDoubleTapWhileRunning) || isLifted)
+                        .simultaneousGesture(
+                            LongPressGesture(minimumDuration: Self.holdToBottomDuration)
+                                .onEnded { _ in
+                                    guard !isLifted, let onJumpToBottom else { return }
+                                    suppressNextNewerTap = true
+                                    isSuppressingLiftFromHold = true
+                                    lastNewerTapAt = nil
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    onJumpToBottom()
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .milliseconds(500))
+                                        isSuppressingLiftFromHold = false
+                                    }
+                                })
+                        .accessibilityAction(named: String(localized: "Jump to bottom")) {
+                            onJumpToBottom?()
+                        }
                 }
             }
             // Docked flush against the trailing edge like the Workspace
@@ -501,11 +548,14 @@ struct MessageJumpControlView: View {
                 TerminalEdgeTabBackground(palette: palette)
                     .frame(width: TerminalEdgeTabBackground.width)
             }
-            .edgeDockLift(isLifted: $isLifted, onMove: onMove, onDrop: onDrop)
+            .edgeDockLift(
+                isLifted: $isLifted,
+                isEnabled: !isSuppressingLiftFromHold,
+                onMove: onMove,
+                onDrop: onDrop)
             .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
             .foregroundStyle(palette.foreground)
             .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: availability)
-            .disabled(!availability.isEnabled)
             .accessibilityElement(children: .contain)
             .accessibilityAction(named: "Move up") {
                 onMove(-Self.nudge)
@@ -518,6 +568,24 @@ struct MessageJumpControlView: View {
         }
     }
 
+    private func handleNewerTap() {
+        if suppressNextNewerTap {
+            suppressNextNewerTap = false
+            return
+        }
+        let now = ContinuousClock.now
+        let isRapidSecondTap = lastNewerTapAt.map { now - $0 <= Self.doubleTapWindow } ?? false
+        if let onJumpToBottom, runningDirection == .newer || isRapidSecondTap {
+            lastNewerTapAt = nil
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onJumpToBottom()
+            return
+        }
+        lastNewerTapAt = now
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onNewer()
+    }
+
     private func jumpButton(
         _ direction: TerminalMessageJumpController.Direction,
         systemImage: String,
@@ -528,9 +596,9 @@ struct MessageJumpControlView: View {
         Button {
             // A release that ends a lift is not a jump.
             guard !isLifted else { return }
-            // The walk itself is silent for up to a second; a light tap says
-            // the press landed.
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if direction == .older {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
             action()
         } label: {
             ZStack {
@@ -688,6 +756,7 @@ struct MessageJumpChromeOverlay: UIViewRepresentable {
     var edgeFraction: CGFloat = 1
     var onOlder: () -> Void
     var onNewer: () -> Void
+    var onJumpToBottom: (() -> Void)? = nil
     /// The user docked the chrome at a new fraction; remember it.
     var onDock: (CGFloat) -> Void = { _ in }
     /// The chrome moved, or hid on nil, so other edge controls can clear it.
@@ -735,6 +804,7 @@ struct MessageJumpChromeOverlay: UIViewRepresentable {
             palette: palette,
             onOlder: onOlder,
             onNewer: onNewer,
+            onJumpToBottom: onJumpToBottom,
             onMove: { [weak coordinator] travel in coordinator?.move(by: travel) },
             onDrop: { [weak coordinator] travel in coordinator?.drop(after: travel) })
     }

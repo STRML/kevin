@@ -374,9 +374,7 @@ final class CmuxPaneAttach {
         } else {
             row = max(0, shown.grid.rows / 2)
         }
-        for _ in 0..<(lines * CmuxWheel.notchesPerLine) {
-            wheel.turn(older: older, column: col, row: row, at: now())
-        }
+        wheel.requestLines(older: older, lines: lines, column: col, row: row, at: now())
         cancelUnwantedUnit()
         sendScroll()
     }
@@ -863,6 +861,8 @@ struct CmuxWheel {
     }
 
     static let notchesPerLine = 3
+    /// Maximum wheel lines dispatched in one RPC (matches cmux `SCROLL_LIMIT`).
+    static let maxBatchLines = 10
     /// Lines of finger travel that may wait ahead of what was dispatched.
     private static let backlogLines = 4
     /// For wheel reports that come with no drag to say when one starts: after
@@ -870,7 +870,7 @@ struct CmuxWheel {
     private static let rest = Duration.seconds(1)
     /// How long a wanted line may wait to leave, and a dispatched unit to be sent.
     private static let lifetime = Duration.milliseconds(200)
-    private static let matcher = RowShiftMatcher(maximumShift: 6)
+    private static let matcher = RowShiftMatcher(maximumShift: 36)
     private static let shiftsKept = 4
 
     private let origin: ContinuousClock.Instant
@@ -878,6 +878,9 @@ struct CmuxWheel {
     private var notches = 0
     /// Lines dispatched in this touch and not written off.
     private var committed = 0
+    /// Maximum lines per dispatched unit: 1 for raw wheel reports, up to `maxBatchLines`
+    /// for native scroll prefetch batches so a single RPC jumps multiple rows cleanly.
+    private var batchMaxLines = 1
     private var cell = (column: 0, row: 0)
     private var last: ContinuousClock.Instant?
     private var waitingSince: ContinuousClock.Instant?
@@ -904,10 +907,27 @@ struct CmuxWheel {
     mutating func turn(older: Bool, column: Int, row: Int, at now: ContinuousClock.Instant) {
         let rested = last.map { now - $0 > Self.rest } ?? false
         if rested { startOver(newTouch: !dragging) } else if cell != (column, row) { startOver(newTouch: false) }
+        batchMaxLines = 1
         cell = (column, row)
         last = now
         let ahead = Self.backlogLines * Self.notchesPerLine + Self.notchesPerLine - 1
         notches = min(max(notches + (older ? 1 : -1), committed * Self.notchesPerLine - ahead),
+                      committed * Self.notchesPerLine + ahead)
+        if wanted != committed, waitingSince == nil { waitingSince = now }
+    }
+
+    /// Queues a multi-line native scroll batch (up to `maxBatchLines`) to send in
+    /// one `mobile.terminal.scroll` RPC instead of serializing 1 line per RTT.
+    mutating func requestLines(older: Bool, lines: Int, column: Int, row: Int, at now: ContinuousClock.Instant) {
+        let clamped = min(max(1, lines), Self.maxBatchLines)
+        let rested = last.map { now - $0 > Self.rest } ?? false
+        if rested { startOver(newTouch: !dragging) } else if cell != (column, row) { startOver(newTouch: false) }
+        batchMaxLines = max(batchMaxLines, clamped)
+        cell = (column, row)
+        last = now
+        let deltaNotches = (older ? clamped : -clamped) * Self.notchesPerLine
+        let ahead = max(Self.backlogLines, batchMaxLines) * Self.notchesPerLine + Self.notchesPerLine - 1
+        notches = min(max(notches + deltaNotches, committed * Self.notchesPerLine - ahead),
                       committed * Self.notchesPerLine + ahead)
         if wanted != committed, waitingSince == nil { waitingSince = now }
     }
@@ -927,7 +947,8 @@ struct CmuxWheel {
             waitingSince = nil
             return nil
         }
-        let line = remaining > 0 ? 1 : -1
+        let step = min(abs(remaining), max(1, batchMaxLines))
+        let line = remaining > 0 ? step : -step
         guard ledger.canDispatch(target: committed + line, at: offset) else { return nil }
         let id = ledger.dispatch(direction: line > 0 ? .older : .newer, target: committed + line, at: offset)
         units[id] = (line, touch)
@@ -962,7 +983,7 @@ struct CmuxWheel {
                 detectedShift = TerminalRowStore.detectAlternateScrollShift(
                     old: rows.old,
                     new: rows.new,
-                    maximumShift: 6)
+                    maximumShift: 36)
             }
             if let detectedShift, detectedShift != 0 {
                 shifts = Array((shifts + [(detectedShift, sequence)]).suffix(Self.shiftsKept))
@@ -982,11 +1003,12 @@ struct CmuxWheel {
             var left = abs(shift.rows)
             var credited = 0
             while left > 0, let oldest = ledger.oldestID, credited == 0 || left >= ledger.maximumCredit {
+                let unitRows = max(ledger.maximumCredit, abs(units[oldest]?.line ?? 1) * Self.notchesPerLine)
                 let rows = min(left, ledger.maximumCredit)
                 guard ledger.observe(shift: shift.rows < 0 ? -rows : rows, seq: shift.seq, at: offset) else { break }
                 units[oldest] = nil
                 credited += 1
-                left -= rows
+                left -= min(left, unitRows)
             }
             if credited == 0 { unclaimed.append(shift) }
         }
@@ -1039,6 +1061,7 @@ struct CmuxWheel {
     private mutating func startOver(newTouch: Bool) {
         notches = 0
         committed = 0
+        batchMaxLines = 1
         waitingSince = nil
         shifts = []
         touch += 1

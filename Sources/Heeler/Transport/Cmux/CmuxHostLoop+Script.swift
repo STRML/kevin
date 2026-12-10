@@ -80,7 +80,7 @@ MOUSE_MODES = (1000, 1002, 1003)
 # Every replay reads the rows a program is writing to, wherever the Mac has scrolled to, with as
 # much history above them as a plain replay gives.
 LIVE_SCREEN = {"anchor": "screen", "max_scrollback_rows": 240}
-INITIAL_SCROLLBACK_ROWS = 600
+INITIAL_SCROLLBACK_ROWS = 2000
 # What the Helper writes about each pane for the app to show beside its name.
 SUMMARY_LIMIT = 256 * 1024
 SUMMARY_KINDS = ("ask", "said", "prompt", "error")
