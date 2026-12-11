@@ -78,6 +78,101 @@ enum TerminalLinkPolicy {
         return mediaPath(in: joined.text, atCharacterOffset: joined.offset)
     }
 
+    static func webURLTargets(inViewportText text: String, gridColumns: Int? = nil) -> [String] {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map {
+            String($0.last == "\r" ? $0.dropLast() : $0[...])
+        }
+        guard !lines.isEmpty else { return [] }
+        let effectiveColumns = gridColumns ?? max(1, lines.map(\.count).max() ?? 1)
+        var results: [String] = []
+        var seen: Set<String> = []
+        var row = 0
+        while row < lines.count {
+            let group = logicalLineGroup(
+                inViewportLines: lines,
+                startingAt: row,
+                gridColumns: effectiveColumns)
+            row = group.endRow + 1
+            // Single-row URLs are already found by AttachLinkScanner; only emit
+            // joined multi-row URLs here so single-line scanning stays untouched.
+            guard group.endRow > group.startRow else { continue }
+            for target in allWebURLTargets(in: group.combined) where seen.insert(target).inserted {
+                results.append(target)
+            }
+        }
+        return results
+    }
+
+    private struct LogicalLineGroup {
+        let startRow: Int
+        let endRow: Int
+        let combined: String
+        let rowStartOffsets: [Int]
+        let rowStripCounts: [Int]
+        let rowContentCounts: [Int]
+    }
+
+    private static func logicalLineGroup(
+        inViewportLines lines: [String],
+        startingAt startRow: Int,
+        gridColumns: Int
+    ) -> LogicalLineGroup {
+        var endRow = startRow
+        var stripCounts = [0]
+        while endRow + 1 < lines.count,
+              let strip = wrapJoinLowerPrefixCount(
+                  upper: lines[endRow],
+                  lower: lines[endRow + 1],
+                  gridColumns: gridColumns)
+        {
+            stripCounts.append(strip)
+            endRow += 1
+        }
+        return buildLogicalLineGroup(
+            inViewportLines: lines,
+            startRow: startRow,
+            endRow: endRow,
+            stripCounts: stripCounts)
+    }
+
+    private static func buildLogicalLineGroup(
+        inViewportLines lines: [String],
+        startRow: Int,
+        endRow: Int,
+        stripCounts: [Int]
+    ) -> LogicalLineGroup {
+        var combined = ""
+        var rowStartOffsets: [Int] = []
+        var rowContentCounts: [Int] = []
+        rowStartOffsets.reserveCapacity(endRow - startRow + 1)
+        rowContentCounts.reserveCapacity(endRow - startRow + 1)
+
+        for (offset, index) in (startRow ... endRow).enumerated() {
+            let strip = stripCounts[offset]
+            let trimmed = trimTrailingHorizontalWhitespace(lines[index])
+            let slice: Substring
+            if strip > 0 {
+                let start = trimmed.index(
+                    trimmed.startIndex,
+                    offsetBy: min(strip, trimmed.count))
+                slice = trimmed[start...]
+            } else {
+                slice = trimmed[...]
+            }
+            rowStartOffsets.append(combined.count)
+            rowContentCounts.append(slice.count)
+            combined += slice
+        }
+
+        return LogicalLineGroup(
+            startRow: startRow,
+            endRow: endRow,
+            combined: combined,
+            rowStartOffsets: rowStartOffsets,
+            rowStripCounts: stripCounts,
+            rowContentCounts: rowContentCounts)
+    }
+
     private static func joinedLogicalLine(
         inViewportLines lines: [String],
         atRow row: Int,
@@ -88,36 +183,40 @@ enum TerminalLinkPolicy {
         guard column < lines[row].count else { return nil }
 
         var groupStart = row
+        var backwardStrips: [Int] = []
         while groupStart > 0,
-              canJoinWrappedLines(
+              let strip = wrapJoinLowerPrefixCount(
                   upper: lines[groupStart - 1],
                   lower: lines[groupStart],
                   gridColumns: gridColumns)
         {
+            backwardStrips.append(strip)
             groupStart -= 1
         }
 
+        var stripCounts = [0] + backwardStrips.reversed()
         var groupEnd = row
         while groupEnd + 1 < lines.count,
-              canJoinWrappedLines(
+              let strip = wrapJoinLowerPrefixCount(
                   upper: lines[groupEnd],
                   lower: lines[groupEnd + 1],
                   gridColumns: gridColumns)
         {
+            stripCounts.append(strip)
             groupEnd += 1
         }
 
-        var combined = ""
-        var targetOffset = column
-        for index in groupStart ... groupEnd {
-            let line = lines[index]
-            if index < row {
-                targetOffset += line.count
-            }
-            combined += line
-        }
-
-        return (combined, targetOffset)
+        let group = buildLogicalLineGroup(
+            inViewportLines: lines,
+            startRow: groupStart,
+            endRow: groupEnd,
+            stripCounts: stripCounts)
+        let rowIndexInGroup = row - groupStart
+        let strip = group.rowStripCounts[rowIndexInGroup]
+        let contentCount = group.rowContentCounts[rowIndexInGroup]
+        guard column >= strip, column < strip + contentCount else { return nil }
+        let targetOffset = group.rowStartOffsets[rowIndexInGroup] + (column - strip)
+        return (group.combined, targetOffset)
     }
 
     private static func trimmedMediaCandidate(_ raw: String) -> String {
@@ -191,15 +290,202 @@ enum TerminalLinkPolicy {
         return nil
     }
 
-    private static func canJoinWrappedLines(upper: String, lower: String, gridColumns: Int) -> Bool {
-        guard gridColumns > 0,
-              upper.count >= gridColumns,
-              let upperLast = upper.last,
-              let lowerFirst = lower.first
+    /// Returns the number of leading margin characters to strip from `lower` when
+    /// `upper` and `lower` represent one soft-wrapped logical line, or `nil` if
+    /// they are separate lines.
+    private static func wrapJoinLowerPrefixCount(
+        upper: String,
+        lower: String,
+        gridColumns: Int
+    ) -> Int? {
+        guard gridColumns > 0, !upper.isEmpty, !lower.isEmpty else { return nil }
+
+        // 1. Standard full-width terminal soft wrap with no left margin.
+        if upper.count >= gridColumns,
+           let upperLast = upper.last,
+           let lowerFirst = lower.first,
+           !upperLast.isWhitespace,
+           !lowerFirst.isWhitespace
+        {
+            return 0
+        }
+
+        let upperTrimmed = trimTrailingHorizontalWhitespace(upper)
+        guard let upperLast = upperTrimmed.last, !upperLast.isWhitespace else { return nil }
+
+        let upperMargin = leadingMarginPrefix(of: upperTrimmed)
+        let lowerMargin = leadingMarginPrefix(of: lower)
+        let lowerContent = lower.dropFirst(lowerMargin.count)
+        guard let lowerFirst = lowerContent.first, !lowerFirst.isWhitespace else { return nil }
+
+        // Never glue two separate URLs or filesystem paths stacked on adjacent rows,
+        // unless the upper row explicitly ended with an assignment/delimiter inside a URL.
+        if startsIndependentURLOrPath(lowerContent),
+           !(upperLast == "=" || upperLast == "," || upperLast == ";")
+        {
+            return nil
+        }
+
+        // 2. Padded, indented, quoted, or box-bordered TUI wrap (e.g. OMP, Claude Code).
+        if !lowerMargin.isEmpty,
+           marginsMatchForWrap(upper: upperTrimmed, upperMargin: upperMargin, lowerMargin: lowerMargin)
+        {
+            let upperContent = upperTrimmed.dropFirst(min(upperTrimmed.count, lowerMargin.count))
+            guard !upperContent.isEmpty else { return nil }
+            let rightAllowance = max(6, lowerMargin.count * 2 + 2)
+            let reachesRightEdge = upper.count >= gridColumns
+                || upperTrimmed.count >= max(24, gridColumns - rightAllowance)
+            let isLongUnbrokenRow = !upperContent.contains(where: \.isWhitespace)
+                && upperContent.count >= 60
+            let endsWithLongURLPrefix = trailingToken(in: upperContent).map { token in
+                let lowercased = token.lowercased()
+                return (lowercased.hasPrefix("http://") || lowercased.hasPrefix("https://"))
+                    && token.count >= 40
+            } ?? false
+
+            if reachesRightEdge || isLongUnbrokenRow || endsWithLongURLPrefix {
+                return lowerMargin.count
+            }
+            return nil
+        }
+
+        // 3. Zero-indent right-margined pure-token wrap (e.g. a bare URL padded only on the right).
+        if lowerMargin.isEmpty,
+           upperMargin.isEmpty,
+           !upperTrimmed.contains(where: \.isWhitespace)
+        {
+            let reachesRightEdge = upper.count >= gridColumns
+                || upperTrimmed.count >= max(40, gridColumns - 6)
+            if reachesRightEdge || upperTrimmed.count >= 60 {
+                return 0
+            }
+        }
+
+        return nil
+    }
+
+    private static func trimTrailingHorizontalWhitespace(_ line: String) -> String {
+        var end = line.endIndex
+        while end > line.startIndex {
+            let previous = line.index(before: end)
+            let ch = line[previous]
+            if ch == " " || ch == "\t" {
+                end = previous
+            } else {
+                break
+            }
+        }
+        return String(line[..<end])
+    }
+
+    /// Extracts a consistent TUI left gutter: either `1...8` spaces or optional
+    /// spaces + a single box/quote glyph (`│`, `┃`, `║`, `▏`, `▎`, `▍`, `▌`, `|`, `>`)
+    /// + optional spaces.
+    private static func leadingMarginPrefix(of line: String) -> String {
+        var index = line.startIndex
+        var leadingSpaces = 0
+        while index < line.endIndex, line[index] == " ", leadingSpaces < 8 {
+            index = line.index(after: index)
+            leadingSpaces += 1
+        }
+        if index < line.endIndex, leadingSpaces <= 4, isVerticalGutterCharacter(line[index]) {
+            index = line.index(after: index)
+            var trailingSpaces = 0
+            while index < line.endIndex, line[index] == " ", trailingSpaces < 4 {
+                index = line.index(after: index)
+                trailingSpaces += 1
+            }
+            return String(line[..<index])
+        }
+        return leadingSpaces > 0 ? String(line[..<index]) : ""
+    }
+
+    private static func isVerticalGutterCharacter(_ ch: Character) -> Bool {
+        switch ch {
+        case "│", "┃", "║", "▏", "▎", "▍", "▌", "|", ">":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func marginsMatchForWrap(
+        upper: String,
+        upperMargin: String,
+        lowerMargin: String
+    ) -> Bool {
+        if upperMargin == lowerMargin {
+            return true
+        }
+        // Handle bulleted lines like `"  - https://..."` wrapping onto `"    continuation"`.
+        guard lowerMargin.allSatisfy({ $0 == " " }),
+              upper.count > lowerMargin.count
         else {
             return false
         }
-        return !upperLast.isWhitespace && !lowerFirst.isWhitespace
+        let upperPrefix = upper.prefix(lowerMargin.count)
+        guard upperPrefix.last == " " else { return false }
+        let trimmedPrefix = upperPrefix.trimmingCharacters(in: .whitespaces)
+        return trimmedPrefix == "-" || trimmedPrefix == "*" || trimmedPrefix == "•"
+    }
+
+    private static func trailingToken(in text: Substring) -> Substring? {
+        guard !text.isEmpty else { return nil }
+        if let lastSpace = text.lastIndex(where: \.isWhitespace) {
+            let afterSpace = text.index(after: lastSpace)
+            return afterSpace < text.endIndex ? text[afterSpace...] : nil
+        }
+        return text
+    }
+
+    private static func startsIndependentURLOrPath(_ text: Substring) -> Bool {
+        let lowercased = text.prefix(8).lowercased()
+        if lowercased.hasPrefix("http://")
+            || lowercased.hasPrefix("https://")
+            || lowercased.hasPrefix("file://")
+        {
+            return true
+        }
+        return text.hasPrefix("/") || text.hasPrefix("~/")
+    }
+
+    private static func allWebURLTargets(in text: String) -> [String] {
+        var targets: [String] = []
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex {
+            let httpRange = text.range(
+                of: "http://",
+                options: [.caseInsensitive],
+                range: searchStart ..< text.endIndex)
+            let httpsRange = text.range(
+                of: "https://",
+                options: [.caseInsensitive],
+                range: searchStart ..< text.endIndex)
+            let match: Range<String.Index>? = switch (httpRange, httpsRange) {
+            case let (lhs?, rhs?):
+                lhs.lowerBound <= rhs.lowerBound ? lhs : rhs
+            case let (lhs?, nil):
+                lhs
+            case let (nil, rhs?):
+                rhs
+            case (nil, nil):
+                nil
+            }
+            guard let match else { break }
+            searchStart = match.upperBound
+            guard hasValidSchemeBoundary(in: text, before: match.lowerBound) else { continue }
+            var rawEnd = match.upperBound
+            while rawEnd < text.endIndex, !isCandidateTerminator(text[rawEnd]) {
+                rawEnd = text.index(after: rawEnd)
+            }
+            let trimmedEnd = trimmedCandidateEnd(in: text, start: match.lowerBound, end: rawEnd)
+            guard trimmedEnd > match.upperBound else { continue }
+            let candidate = String(text[match.lowerBound ..< trimmedEnd])
+            if url(for: candidate) != nil {
+                targets.append(candidate)
+            }
+        }
+        return targets
     }
 
     private static func webURL(in text: String, atCharacterOffset targetOffset: Int) -> URL? {
@@ -4168,6 +4454,12 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     private func viewportLinesAndCell(
         at point: CGPoint
     ) -> (lines: [String], row: Int, column: Int, gridColumns: Int)? {
+        if !historyScrollView.isHidden,
+           let historyHit = historyScrollView.visibleLinesAndCell(
+               at: convert(point, to: historyScrollView))
+        {
+            return historyHit
+        }
         guard hasTerminalGridMetrics else { return nil }
         let mapper = gridPointMapper
         let gridFrame = CGRect(

@@ -1262,6 +1262,9 @@ final class BlockedCardStore {
     }
 
     nonisolated static func agyProjectApprovalOrdinal(in dialog: BlockedDialog, for rules: [String]) -> Int? {
+        if let safeProject = AgyProjectPermissionRule.safeProjectPersistOptionOrdinal(in: dialog, for: rules) {
+            return safeProject
+        }
         if let safeInConv = AgyProjectPermissionRule.safeInConversationOptionOrdinal(in: dialog, for: rules) {
             return safeInConv
         }

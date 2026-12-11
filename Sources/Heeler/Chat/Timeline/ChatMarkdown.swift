@@ -486,7 +486,7 @@ enum ChatMarkdown {
     static func blocks(from source: String) -> [ChatMarkdownBlock] {
         if source.allSatisfy(\.isWhitespace) { return [] }
         guard source.utf8.count <= maximumSourceBytes else { return [plainParagraph(source)] }
-        let normalized = normalizingLineEndings(source)
+        let normalized = normalizingEmptyWebLinks(normalizingLineEndings(source))
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible, languageCode: nil,
@@ -519,6 +519,134 @@ enum ChatMarkdown {
         guard source.utf8.contains(UInt8(ascii: "\r")) else { return source }
         return source.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// Foundation's Markdown parser drops empty-label links like `[](https://...)`
+    /// completely. Rewrite them to autolinks `<https://...>` outside code spans
+    /// and fenced code blocks while preserving exact line breaks.
+    private static func normalizingEmptyWebLinks(_ source: String) -> String {
+        guard source.contains("](") else { return source }
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        var result: [String] = []
+        result.reserveCapacity(lines.count)
+        var fenceChar: Character?
+        var fenceLength = 0
+        var changed = false
+
+        for line in lines {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if let activeChar = fenceChar {
+                let runLength = trimmed.prefix(while: { $0 == activeChar }).count
+                if runLength >= fenceLength,
+                   trimmed.dropFirst(runLength).allSatisfy({ $0 == " " || $0 == "\t" })
+                {
+                    fenceChar = nil
+                    fenceLength = 0
+                }
+                result.append(String(line))
+                continue
+            }
+            if let first = trimmed.first, first == "`" || first == "~" {
+                let runLength = trimmed.prefix(while: { $0 == first }).count
+                if runLength >= 3 {
+                    fenceChar = first
+                    fenceLength = runLength
+                    result.append(String(line))
+                    continue
+                }
+            }
+            let rewritten = rewriteEmptyWebLinks(inLine: line)
+            if rewritten != line {
+                changed = true
+            }
+            result.append(rewritten)
+        }
+        return changed ? result.joined(separator: "\n") : source
+    }
+
+    private static func rewriteEmptyWebLinks(inLine line: Substring) -> String {
+        guard line.contains("](") else { return String(line) }
+        var output = ""
+        output.reserveCapacity(line.count)
+        var cursor = line.startIndex
+        var inlineCodeTicks = 0
+
+        while cursor < line.endIndex {
+            let ch = line[cursor]
+            if ch == "`" {
+                var end = cursor
+                while end < line.endIndex, line[end] == "`" {
+                    end = line.index(after: end)
+                }
+                let runCount = line.distance(from: cursor, to: end)
+                if inlineCodeTicks == 0 {
+                    inlineCodeTicks = runCount
+                } else if inlineCodeTicks == runCount {
+                    inlineCodeTicks = 0
+                }
+                output.append(contentsOf: line[cursor ..< end])
+                cursor = end
+                continue
+            }
+
+            if inlineCodeTicks == 0, ch == "[" {
+                let precededByBangOrEscape: Bool = {
+                    guard cursor > line.startIndex else { return false }
+                    let prev = line[line.index(before: cursor)]
+                    return prev == "!" || prev == "\\"
+                }()
+                if !precededByBangOrEscape,
+                   let replacement = matchEmptyWebLink(in: line, from: cursor)
+                {
+                    output.append("<")
+                    output.append(contentsOf: replacement.url)
+                    output.append(">")
+                    cursor = replacement.nextIndex
+                    continue
+                }
+            }
+
+            output.append(ch)
+            cursor = line.index(after: cursor)
+        }
+        return output
+    }
+
+    private static func matchEmptyWebLink(
+        in line: Substring,
+        from openBracket: Substring.Index
+    ) -> (url: Substring, nextIndex: Substring.Index)? {
+        var idx = line.index(after: openBracket)
+        while idx < line.endIndex, line[idx] == " " || line[idx] == "\t" {
+            idx = line.index(after: idx)
+        }
+        guard idx < line.endIndex, line[idx] == "]" else { return nil }
+        idx = line.index(after: idx)
+        guard idx < line.endIndex, line[idx] == "(" else { return nil }
+        let urlStart = line.index(after: idx)
+        let tail = line[urlStart...]
+        let lowerPrefix = tail.prefix(8).lowercased()
+        guard lowerPrefix.hasPrefix("https://") || lowerPrefix.hasPrefix("http://") else {
+            return nil
+        }
+        var scan = urlStart
+        var parenDepth = 0
+        while scan < line.endIndex {
+            let ch = line[scan]
+            if ch.isWhitespace { return nil }
+            if ch == "(" {
+                parenDepth += 1
+            } else if ch == ")" {
+                if parenDepth == 0 {
+                    let urlSlice = line[urlStart ..< scan]
+                    guard !urlSlice.isEmpty else { return nil }
+                    return (urlSlice, line.index(after: scan))
+                }
+                parenDepth -= 1
+            }
+            scan = line.index(after: scan)
+        }
+        return nil
     }
 }
 

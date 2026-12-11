@@ -85,6 +85,33 @@ enum AgyProjectPermissionRule {
         return result
     }
 
+    /// Returns the 1-based option ordinal for `agy`'s project-scoped persist option
+    /// (`Persist to <project>`, never `Persist to settings.json`) ONLY when that
+    /// option's quoted prefix is at least as specific as the single command rule
+    /// being saved. Selecting it triggers `agy`'s own in-process permission reload.
+    static func safeProjectPersistOptionOrdinal(in dialog: BlockedDialog, for rules: [String]) -> Int? {
+        guard dialog.kind == .agyCommand, dialog.subject.toolName == nil else { return nil }
+        guard rules.count == 1, let rule = rules.first, let savedPrefix = unwrapRule(rule, kind: "command") else {
+            return nil
+        }
+        for option in dialog.options where option.role == .approvePersistent {
+            let lowered = option.label.lowercased()
+            guard lowered.contains("persist to "), !lowered.contains("settings.json") else {
+                continue
+            }
+            guard let agyPrefix = extractQuotedPrefix(from: option.label), !agyPrefix.isEmpty else {
+                continue
+            }
+            if agyPrefix == savedPrefix
+                || agyPrefix.hasPrefix(savedPrefix + " ")
+                || agyPrefix.hasPrefix(savedPrefix + "/")
+            {
+                return option.ordinal
+            }
+        }
+        return nil
+    }
+
     /// Returns the 1-based option ordinal for `agy`'s in-conversation persistent approval
     /// ONLY when that option's quoted prefix is at least as specific as the single command
     /// rule being saved (never broader, and never `Persist to settings.json`).

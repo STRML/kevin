@@ -62,6 +62,42 @@ struct PiChatTests {
         #expect(reducer.transcript(.init()).entries.map(\.content) == [.user(ChatUserMessage(text: "new"))])
     }
 
+    @Test func offBranchOMPEntriesWithActiveLeafIdPreserveLatestAssistantLink() {
+        let ssoURL = "https://eu-west-1.signin.aws/platform/authorize?request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3AAAAAADmt"
+        var reducer = PiTranscriptReducer(program: .omp)
+        // Stream linearly first (fast path) and then force a full rebuild (prepend/dirty path).
+        let lines = Self.lines([
+            Self.header,
+            #"{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"sso login"}}"#,
+            #"{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Fresh link:\n\n\#(ssoURL)"}],"stopReason":"stop"}}"#,
+            #"{"type":"custom","id":"c1","parentId":"u1","activeLeafId":"a1","customType":"bg-job","data":{"ok":true}}"#,
+            #"{"type":"sampling_change","id":"s1","parentId":"u1","activeLeafId":"a1","temperature":0.2}"#,
+        ])
+        reducer.append(lines)
+        let fastTranscript = reducer.transcript(.init())
+        #expect(fastTranscript.entries.last?.content == .assistant(ChatAssistantMessage(text: "Fresh link:\n\n\(ssoURL)")))
+        #expect(fastTranscript.diagnostics.unknownRecordTypes.isEmpty)
+
+        // Force full rebuild via out-of-order prepend to verify identical chain resolution.
+        var rebuilt = PiTranscriptReducer(program: .omp)
+        rebuilt.append(Array(lines.suffix(3)))
+        rebuilt.prepend(Array(lines.prefix(2)))
+        let rebuiltTranscript = rebuilt.transcript(.init())
+        #expect(rebuiltTranscript.entries.last?.content == .assistant(ChatAssistantMessage(text: "Fresh link:\n\n\(ssoURL)")))
+
+        // An off-branch activeLeafId pointing outside the loaded tail window falls back
+        // to the newest self-selecting entry instead of blanking Chat.
+        var windowed = PiTranscriptReducer(program: .omp)
+        windowed.append(
+            Self.lines([
+                #"{"type":"message","id":"a1","parentId":"missing-parent","message":{"role":"assistant","content":[{"type":"text","text":"Fresh link:\n\n\#(ssoURL)"}],"stopReason":"stop"}}"#,
+                #"{"type":"model_usage","id":"mu1","parentId":"missing-parent","activeLeafId":"missing-leaf"}"#,
+            ]))
+        let windowedTranscript = windowed.transcript(.init(windowStart: 500))
+        #expect(windowedTranscript.entries.last?.content == .assistant(ChatAssistantMessage(text: "Fresh link:\n\n\(ssoURL)")))
+        #expect(windowedTranscript.needsOlderHistory)
+    }
+
     @Test func prependAndRepeatedReadsConvergeWithoutDuplicateRows() {
         let lines = Self.lines([
             Self.header,

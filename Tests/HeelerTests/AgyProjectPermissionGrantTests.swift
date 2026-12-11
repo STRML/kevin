@@ -193,6 +193,54 @@ struct AgyProjectPermissionGrantTests {
             AgyProjectPermissionRule.safeInConversationOptionOrdinal(
                 in: makeDialog, for: ["command(make kevin-testflight)"]) == nil)
 
+        // When agy offers a project-scoped `(Persist to <project>)` option with a matching
+        // prefix, prefer it over in-conversation so agy reloads permissions in-process;
+        // never select `(Persist to settings.json)` or a broader prefix.
+        let projectPersistDialog = try Self.makeCommandDialog(
+            command: "python3 .tmp/pr-triage/publish-batch.py --force",
+            options: [
+                DialogOption(ordinal: 1, number: 1, label: "Yes, run command", role: .approve, isFocused: true),
+                DialogOption(
+                    ordinal: 2, number: 2,
+                    label: "Always allow 'python3 .tmp/pr-triage/publish-batch.py' in this conversation",
+                    role: .approvePersistent),
+                DialogOption(
+                    ordinal: 3, number: 3,
+                    label: "Always allow 'python3 .tmp/pr-triage/publish-batch.py' (Persist to mlx-serve)",
+                    role: .approvePersistent),
+                DialogOption(ordinal: 4, number: 4, label: "No, cancel", role: .decline),
+            ])
+        #expect(
+            AgyProjectPermissionRule.safeProjectPersistOptionOrdinal(
+                in: projectPersistDialog,
+                for: ["command(python3 .tmp/pr-triage/publish-batch.py)"]) == 3)
+        #expect(
+            BlockedCardStore.agyProjectApprovalOrdinal(
+                in: projectPersistDialog,
+                for: ["command(python3 .tmp/pr-triage/publish-batch.py)"]) == 3)
+
+        let globalSettingsDialog = try Self.makeCommandDialog(
+            command: "python3 .tmp/pr-triage/publish-batch.py --force",
+            options: [
+                DialogOption(ordinal: 1, number: 1, label: "Yes, run command", role: .approve, isFocused: true),
+                DialogOption(
+                    ordinal: 2, number: 2,
+                    label: "Always allow 'python3 .tmp/pr-triage/publish-batch.py' in this conversation",
+                    role: .approvePersistent),
+                DialogOption(
+                    ordinal: 3, number: 3,
+                    label: "Always allow 'python3 .tmp/pr-triage/publish-batch.py' (Persist to settings.json)",
+                    role: .approvePersistent),
+            ])
+        #expect(
+            AgyProjectPermissionRule.safeProjectPersistOptionOrdinal(
+                in: globalSettingsDialog,
+                for: ["command(python3 .tmp/pr-triage/publish-batch.py)"]) == nil)
+        #expect(
+            BlockedCardStore.agyProjectApprovalOrdinal(
+                in: globalSettingsDialog,
+                for: ["command(python3 .tmp/pr-triage/publish-batch.py)"]) == 2)
+
         // MCP tool dialog
         var mcpSubject = DialogSubject()
         mcpSubject.toolName = "call_mcp_tool"

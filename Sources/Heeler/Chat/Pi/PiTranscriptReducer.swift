@@ -4,7 +4,7 @@ import Foundation
 /// leaf's ancestry, including invisible extension/state entries. File order
 /// alone would resurrect messages abandoned by /tree or a branch switch.
 struct PiTranscriptReducer: ChatTranscriptReducer {
-    static let revision = 12
+    static let revision = 13
 
     private struct Record: Sendable {
         let offset: UInt64
@@ -62,7 +62,7 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                     if let cwd = record.value["cwd"]?.stringValue { cachedDirectory = cwd }
                 } else if let id = record.id {
                     byID[id] = record
-                    if record.type == "model_usage", let active = record.value["activeLeafId"] {
+                    if let active = record.value["activeLeafId"] {
                         if active.stringValue != activeLeafID {
                             chainDirty = true
                         }
@@ -147,6 +147,7 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
             var rebuiltByID: [String: Record] = [:]
             rebuiltByID.reserveCapacity(ordered.count)
             var leaf: String?
+            var lastSelfSelectedLeaf: String?
             var rebuiltTitle: String?
             var rebuiltDirectory: String?
             for record in ordered {
@@ -157,17 +158,25 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                 }
                 guard let id = record.id else { continue }
                 rebuiltByID[id] = record
-                if record.type == "model_usage", let active = record.value["activeLeafId"] {
-                    // Late usage belongs to an earlier call and must not
-                    // select that call's branch again.
+                if let active = record.value["activeLeafId"] {
+                    // Off-branch entries (late model_usage, background tool completions,
+                    // custom/sampling metadata) record the active leaf instead of
+                    // selecting their own branch.
                     leaf = active.stringValue
                 } else {
                     leaf = id
+                    lastSelfSelectedLeaf = id
                 }
             }
             var rebuiltChain: [Record] = []
             var seen: Set<String> = []
             var missing = false
+            if let currentLeaf = leaf, rebuiltByID[currentLeaf] == nil {
+                // If an off-branch activeLeafId points outside the loaded tail window,
+                // match OMP's resolveSessionLeafId fallback instead of blanking Chat.
+                missing = true
+                leaf = lastSelfSelectedLeaf
+            }
             while let id = leaf, seen.insert(id).inserted {
                 guard let record = rebuiltByID[id] else {
                     missing = true
@@ -584,7 +593,7 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                 {
                     transcript.effort = level
                 }
-            case "model_usage", "usage", "service_tier_change", "custom",
+            case "model_usage", "usage", "service_tier_change", "sampling_change", "custom",
                 "label",
                 "context_edit", "session_init", "credential_pin", "ttsr_injection", "mode_change":
                 break

@@ -135,6 +135,48 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     var activeTileCountForTesting: Int { activeTiles.count }
 
+    /// Maps a point in this view's coordinate space to the visible history rows
+    /// and 0-based cell indices, including surrounding body rows so wrapped URLs
+    /// and media paths straddling the viewport edge still resolve completely.
+    func visibleLinesAndCell(
+        at point: CGPoint
+    ) -> (lines: [String], row: Int, column: Int, gridColumns: Int)? {
+        guard !store.isEmpty, cellSize.width > 0, cellSize.height > 0 else { return nil }
+        let gridColumns = max(1, store.columns > 0 ? store.columns : localGridSize.columns)
+        let column = Int(floor((point.x - gridOrigin.x) / cellSize.width))
+        guard column >= 0, column < gridColumns else { return nil }
+
+        if !store.pinnedTopRows.isEmpty,
+           point.y >= gridOrigin.y,
+           point.y < pinnedTopHeight
+        {
+            let row = Int(floor((point.y - gridOrigin.y) / cellSize.height))
+            guard row >= 0, row < store.pinnedTopRows.count else { return nil }
+            return (store.pinnedTopRows.map(\.plainText), row, column, gridColumns)
+        }
+
+        if !store.pinnedBottomRows.isEmpty,
+           point.y >= pinnedBottomTop,
+           point.y < bounds.height
+        {
+            let row = Int(floor((point.y - pinnedBottomTop) / cellSize.height))
+            guard row >= 0, row < store.pinnedBottomRows.count else { return nil }
+            return (store.pinnedBottomRows.map(\.plainText), row, column, gridColumns)
+        }
+
+        let body = bodyFrame
+        guard body.contains(point), !store.bodyRows.isEmpty else { return nil }
+        let contentY = (point.y - body.minY) + scrollView.contentOffset.y
+        let bodyRow = Int(floor(contentY / cellSize.height))
+        guard bodyRow >= 0, bodyRow < store.bodyRows.count else { return nil }
+
+        let contextMargin = 16
+        let sliceStart = max(0, bodyRow - contextMargin)
+        let sliceEnd = min(store.bodyRows.count, bodyRow + contextMargin + 1)
+        let lines = store.bodyRows[sliceStart ..< sliceEnd].map(\.plainText)
+        return (lines, bodyRow - sliceStart, column, gridColumns)
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false

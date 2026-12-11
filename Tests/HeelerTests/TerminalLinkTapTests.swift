@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -343,5 +344,137 @@ struct TerminalLinkTapTests {
             ChatBackgroundWorkSpinningArc(size: 13, lineWidth: 2)
                 != ChatBackgroundWorkSpinningArc(size: 15, lineWidth: 2)
         )
+    }
+
+    @Test("Joins OMP-style padded, zero-indent right-margined, and box-bordered multi-line URLs")
+    func ompPaddedMultiLineWrappedURLAndBoxGutter() throws {
+        let part1 = "https://eu-west-1.signin.aws/platform/authorize?request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3AAAAAADmt"
+        let part2 = "leS0xNTY2OTY3OTkzQQpJVy-dtdArhlSxoCjp-NpyS1vn3_pOt1RWDr_y7jhDp3ChqTQy4-lSANdlDzWlC3F8pl5UHPQNFFPvmuxbFLfxHi9kSf"
+        let part3 = "m1SZDJWhqYYiaiRh19VBQashg2RwvxarTbxvC29MvZv3Kxn8jL5VpUDJ4rVBQdlKZNBjeWurajOsA0Eckk1z7u6v8hIeYaho9qVWsPEPLjVMrVT"
+        let part4 = "tailSegment99"
+        let expected = try #require(URL(string: part1 + part2 + part3 + part4))
+
+        // 1. OMP padded layout: 2-space left margin, right margin (< gridColumns).
+        let paddedLines = [
+            "  Fresh tt-dev AWS SSO link:",
+            "",
+            "  " + part1,
+            "  " + part2,
+            "  " + part3,
+            "  " + part4,
+        ]
+        for row in 2 ... 5 {
+            let hit = TerminalLinkPolicy.url(
+                inViewportLines: paddedLines,
+                atRow: row,
+                column: 6,
+                gridColumns: 116)
+            #expect(hit == expected, "Expected full URL when tapping row \(row)")
+        }
+        // Tapping the leading left margin on a continuation row should not trigger the link.
+        #expect(
+            TerminalLinkPolicy.url(inViewportLines: paddedLines, atRow: 3, column: 0, gridColumns: 116) == nil)
+        // Tapping past the end of the final wrapped row should not trigger the link.
+        #expect(
+            TerminalLinkPolicy.url(inViewportLines: paddedLines, atRow: 5, column: 30, gridColumns: 116) == nil)
+
+        // 2. Zero-indent right-margined bare URL (0 left margin, 4 cols right margin).
+        let unindentedLines = [part1, part2, part3, part4]
+        for row in unindentedLines.indices {
+            #expect(
+                TerminalLinkPolicy.url(
+                    inViewportLines: unindentedLines,
+                    atRow: row,
+                    column: 5,
+                    gridColumns: 116) == expected)
+        }
+
+        // 3. Box-bordered TUI lines (`│ ` prefix).
+        let boxedLines = [
+            "│ " + part1,
+            "│ " + part2,
+            "│ " + part3,
+            "│ " + part4,
+        ]
+        #expect(
+            TerminalLinkPolicy.url(inViewportLines: boxedLines, atRow: 2, column: 10, gridColumns: 116) == expected)
+
+        // 4. Two independent indented URLs stacked vertically must never merge.
+        let stackedURLs = [
+            "  https://first.example.com/some/very/long/path/that/nears/margin/item-one",
+            "  https://second.example.com/some/very/long/path/that/nears/margin/item-two",
+        ]
+        #expect(
+            TerminalLinkPolicy.url(inViewportLines: stackedURLs, atRow: 0, column: 10, gridColumns: 76)
+                == URL(string: "https://first.example.com/some/very/long/path/that/nears/margin/item-one"))
+        #expect(
+            TerminalLinkPolicy.url(inViewportLines: stackedURLs, atRow: 1, column: 10, gridColumns: 76)
+                == URL(string: "https://second.example.com/some/very/long/path/that/nears/margin/item-two"))
+
+        // 5. AttachLinkIndex.receiveViewportText replaces the truncated prefix with the full joined URL.
+        let index = AttachLinkIndex()
+        index.receiveViewportText(paddedLines.joined(separator: "\n"))
+        #expect(index.links.map(\.url) == [expected])
+    }
+
+    @Test("Resolves wrapped URLs tapped while scrolled up in TerminalHistoryScrollView")
+    func historyScrollViewLinkTapWhileScrolledUp() throws {
+        let part1 = "https://eu-west-1.signin.aws/platform/authorize?request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3AAAAAADmt"
+        let part2 = "leS0xNTY2OTY3OTkzQQpJVy-dtdArhlSxoCjp-NpyS1vn3_pOt1RWDr_y7jhDp3ChqTQy4-lSANdlDzWlC3F8pl5UHPQNFFPvmuxbFLfxHi9kSf"
+        let part3 = "tail99"
+        let expected = try #require(URL(string: part1 + part2 + part3))
+
+        let scrollback = [
+            "  Fresh AWS SSO link:",
+            "  " + part1,
+            "  " + part2,
+            "  " + part3,
+        ] + (0 ..< 20).map { "  older line \($0)" }
+        let liveRows = (0 ..< 10).map { "  live line \($0)" }
+
+        let sbSpans = scrollback.enumerated().map { idx, text in
+            CmuxGrid.Span(row: idx, column: 0, text: text)
+        }
+        let liveSpans = liveRows.enumerated().map { idx, text in
+            CmuxGrid.Span(row: idx, column: 0, text: text)
+        }
+        let grid = CmuxGrid(
+            surfaceID: "surf-omp",
+            renderEpoch: "epoch-1",
+            columns: 116,
+            rows: liveRows.count,
+            isFull: true,
+            activeScreen: .primary,
+            modes: [],
+            rowSpans: liveSpans,
+            scrollbackSpans: sbSpans,
+            scrollbackRows: scrollback.count,
+            historyRows: UInt64(scrollback.count),
+            rowSpaceRevision: 1,
+            anchor: "screen")
+
+        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 928, height: 160))
+        historyView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 116,
+            rows: 10,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+        historyView.ingest(grid)
+        historyView.layoutIfNeeded()
+        // Scroll to the very top of history where the wrapped AWS SSO URL lives.
+        historyView.isHidden = false
+        historyView.scrollView.contentOffset = .zero
+
+        // Row 2 is `"  " + part2` (y = 2 * 16 + 8 = 40, x = 8 * 8 + 4 = 68 -> col 8).
+        let hit = try #require(historyView.visibleLinesAndCell(at: CGPoint(x: 68, y: 40)))
+        let url = TerminalLinkPolicy.url(
+            inViewportLines: hit.lines,
+            atRow: hit.row,
+            column: hit.column,
+            gridColumns: hit.gridColumns)
+        #expect(url == expected)
     }
 }

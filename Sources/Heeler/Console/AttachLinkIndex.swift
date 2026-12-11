@@ -57,6 +57,9 @@ final class AttachLinkIndex {
         viewportScanner.finishOutput { target in
             recordViewportTarget(target)
         }
+        for target in TerminalLinkPolicy.webURLTargets(inViewportText: text) {
+            recordViewportTarget(target)
+        }
     }
 
     func finishOutput() {

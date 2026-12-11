@@ -1540,10 +1540,20 @@ private struct ChatNoticeRow: View {
                 .font(chatFonts.subheadline)
             }
             if let detail = notice.detail, !detail.isEmpty {
-                Text(verbatim: detail)
-                    .font(chatFonts.caption)
-                    .lineLimit(6)
-                    .padding(.leading, isUserCommand ? 0 : ChatTimelineMetrics.inlineDetailLeadingIndent)
+                let hasWebLink = detail.range(of: "https://", options: .caseInsensitive) != nil
+                    || detail.range(of: "http://", options: .caseInsensitive) != nil
+                if notice.kind == .hook || hasWebLink {
+                    ChatMarkdownView(
+                        blocks: ChatMarkdown.blocks(from: detail),
+                        isMuted: notice.kind != .error,
+                        usesFootnoteScale: true)
+                        .padding(.leading, isUserCommand ? 0 : ChatTimelineMetrics.inlineDetailLeadingIndent)
+                } else {
+                    Text(verbatim: detail)
+                        .font(chatFonts.caption)
+                        .lineLimit(6)
+                        .padding(.leading, isUserCommand ? 0 : ChatTimelineMetrics.inlineDetailLeadingIndent)
+                }
             }
             if !notice.questions.isEmpty {
                 ChatQuestionsView(questions: notice.questions)

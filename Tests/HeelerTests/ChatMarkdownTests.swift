@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -951,6 +952,49 @@ struct ChatMarkdownTests {
         #expect(blocks.count == 1)
         #expect(blocks.first?.kind == .paragraph)
         #expect(blocks.first?.text == overLimit)
+    }
+
+    @Test("OMP AWS SSO link parses, preserves empty-label links, and lays out in ChatMarkdownView")
+    @MainActor
+    func ompAWSSSOLinkParsesAndRendersInChatMarkdownView() throws {
+        let ssoURL =
+            "https://eu-west-1.signin.aws/platform/authorize?request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3AAAAAADmt"
+            + "leS0xNTY2OTY3OTkzQQpJVy-dtdArhlSxoCjp-NpyS1vn3_pOt1RWDr_y7jhDp3ChqTQy4-lSANdlDzWlC3F8pl5UHPQNFFPvmuxbFLfxHi9kSf"
+            + "m1SZDJWhqYYiaiRh19VBQashg2RwvxarTbxvC29MvZv3Kxn8jL5VpUDJ4rVBQdlKZNBjeWurajOsA0Eckk1z7u6v8hIeYaho9qVWsPEPLjVMrVT"
+        let source = """
+            📱 **Fresh `tt-dev` AWS SSO link** (autofills code `VTMG-WTDH`):
+
+            \(ssoURL)
+            """
+        let blocks = ChatMarkdown.blocks(from: source)
+        #expect(blocks.count == 2)
+        #expect(blocks[1].hasAnyLinks)
+        #expect(links(in: blocks[1].content) == [ssoURL: ssoURL])
+
+        // Empty-label links like `[](https://...)` stay visible and clickable outside code.
+        let emptyLabelSource = """
+            Open [](https://example.com/sso?a=1) or `[](https://example.com/inline-code)`.
+
+            ```
+            [](https://example.com/fenced-code)
+            ```
+            """
+        let emptyBlocks = ChatMarkdown.blocks(from: emptyLabelSource)
+        #expect(emptyBlocks.count == 2)
+        #expect(links(in: emptyBlocks[0].content) == ["https://example.com/sso?a=1": "https://example.com/sso?a=1"])
+        #expect(emptyBlocks[0].text.contains("[](https://example.com/inline-code)"))
+        #expect(emptyBlocks[1].text == "[](https://example.com/fenced-code)")
+
+        // Render the exact mixed native + SwiftUI link ChatMarkdownView in a real UIHostingController
+        // at iPhone width and confirm the long URL block produces real multi-line height.
+        let host = UIHostingController(
+            rootView: ChatMarkdownView(blocks: blocks)
+                .frame(width: 360, alignment: .leading))
+        host.view.frame = CGRect(x: 0, y: 0, width: 360, height: 1000)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let fitted = host.sizeThatFits(in: CGSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
+        #expect(fitted.height > 100, "Expected multi-line AWS SSO link to lay out with height > 100pt, got \(fitted.height)")
     }
 
     /// A run's text and inline intent.
