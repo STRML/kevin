@@ -17,6 +17,12 @@ enum OMPDialogParser {
     static func parse(_ screen: ANSIScreen) -> DialogParseResult {
         guard let panel = OMPPanel.bottom(of: screen) else { return .none }
         guard let title = panel.title else {
+            if let prompt = selectPrompt(panel, on: screen) {
+                return prompt
+            }
+            if isApprovalFooter(panel) {
+                return approval(panel, title: approvalPrefix, on: screen)
+            }
             return unrecognized(panel, on: screen, String(localized: "The top of Oh My Pi's panel is off screen."))
         }
         if title.hasPrefix(approvalPrefix) {
@@ -31,10 +37,108 @@ enum OMPDialogParser {
         if let progress = htmlFormProgress(from: title), panel.sections.count == 1 {
             return htmlForm(panel, progress: progress, on: screen)
         }
+        if let prompt = selectPrompt(panel, on: screen) {
+            return prompt
+        }
         return unrecognized(panel, on: screen, String(localized: "Kevin does not know Oh My Pi's \u{201C}\(title)\u{201D} panel."))
     }
 
     private static let approvalPrefix = "Allow tool:"
+
+    private static func isApprovalFooter(_ panel: OMPPanel) -> Bool {
+        guard panel.sections.count > 1, let footer = panel.sections.last else { return false }
+        let keys = footer.map(\.text).joined(separator: " ")
+        return keys.contains(" approve") && keys.contains(" deny")
+    }
+
+    /// OMP extension `ctx.ui.confirm` / `ctx.ui.select` panels (such as
+    /// hook guards): arbitrary body text (which may push the top border off
+    /// screen), 2+ selectable options with a leading pointer (`›`/`❯`/`>`) on
+    /// the focused row, and a navigation footer (`↑/↓ navigate  ⏎ select  ⎋ cancel`).
+    private static func selectPrompt(_ panel: OMPPanel, on screen: ANSIScreen) -> DialogParseResult? {
+        let allLines = panel.sections.flatMap { $0 }
+        guard allLines.count >= 3, let footer = allLines.last else { return nil }
+        let footerText = footer.text.lowercased()
+        guard footerText.contains("select"),
+            footerText.contains("navigate"),
+            !footerText.contains("toggle"),
+            !footerText.contains("←/→")
+        else { return nil }
+
+        let candidates = Array(allLines.dropLast())
+        // Locate the focused option row near the end of `candidates`.
+        guard let focusedIndex = candidates.lastIndex(where: { pointed($0.text)?.isFocused == true }) else {
+            return nil
+        }
+        let focusedLine = candidates[focusedIndex]
+        guard let focusedParsed = pointed(focusedLine.text), !focusedParsed.rest.isEmpty else { return nil }
+
+        // Every row below `focusedIndex` must be an unfocused option aligned to
+        // the focused row's label column (`focused.indent + 2`, allowing +1..+3).
+        let belowIndices = (focusedIndex + 1)..<candidates.count
+        var expectedUnfocusedIndent: Int?
+        for idx in belowIndices {
+            let line = candidates[idx]
+            guard let parsed = pointed(line.text), !parsed.isFocused, !parsed.rest.isEmpty else { return nil }
+            let delta = line.indent - focusedLine.indent
+            guard (1...3).contains(delta) else { return nil }
+            if let existing = expectedUnfocusedIndent, existing != line.indent { return nil }
+            expectedUnfocusedIndent = line.indent
+        }
+
+        // Scan upward from `focusedIndex - 1` collecting sibling unfocused options
+        // at the same label indent.
+        let targetIndent = expectedUnfocusedIndent ?? (focusedLine.indent + 2)
+        var optionStart = focusedIndex
+        var scan = focusedIndex - 1
+        while scan >= 0 {
+            let line = candidates[scan]
+            guard line.indent == targetIndent,
+                let parsed = pointed(line.text), !parsed.isFocused, !parsed.rest.isEmpty,
+                !parsed.rest.hasSuffix("?")
+            else { break }
+            optionStart = scan
+            scan -= 1
+        }
+
+        let optionSlice = Array(candidates[optionStart...])
+        guard optionSlice.count >= 2 else { return nil }
+
+        // Reject multi-select checkbox rows (those need Space toggling, not plain Enter).
+        let checkboxGlyphs: Set<Character> = ["☐", "☑", "\u{F096}", "\u{F14A}"]
+        var options: [DialogOption] = []
+        var optionRows: [[Int]] = []
+        for (offset, line) in optionSlice.enumerated() {
+            guard let parsed = pointed(line.text) else { return nil }
+            let label = displayText(parsed.rest).trimmingCharacters(in: .whitespaces)
+            guard !label.isEmpty, let first = parsed.rest.first, !checkboxGlyphs.contains(first) else { return nil }
+            options.append(
+                DialogOption(
+                    ordinal: offset + 1, number: nil, label: label, role: .answer, isFocused: parsed.isFocused))
+            optionRows.append([line.row.index])
+        }
+        guard options.filter(\.isFocused).count == 1 else { return nil }
+        let focusedOrdinal = (focusedIndex - optionStart) + 1
+
+        let bodyLines = candidates[..<optionStart].map { displayText($0.text) }
+        let questionLine = bodyLines.last(where: { $0.hasSuffix("?") })
+        let title = panel.title.map(displayText) ?? questionLine ?? String(localized: "Confirm")
+        let question = questionLine ?? title
+
+        var subject = DialogSubject()
+        subject.question = question
+        subject.escReleasesFocus = false
+        return .dialog(
+            BlockedDialog(
+                kind: .ompQuestion, title: title, sourceSuffix: nil, positionLabel: nil,
+                body: bodyLines, progress: nil, options: options, rows: panel.rows,
+                fingerprint: DialogFingerprint(
+                    program: .omp, kind: .ompQuestion, title: title, sourceSuffix: nil,
+                    body: bodyLines, progress: nil, options: options),
+                focus: DialogFocusState(focusedOrdinal: focusedOrdinal),
+                subject: subject,
+                terminalChoices: TerminalDialogSpan.options(optionRows)))
+    }
 
     /// `Allow tool: <name>`, its details (`Command:`, `Reason:`, `Origin:`
     /// and per-tool rows), then `ctrl+q approve · esc deny · …`. Typing goes
@@ -54,7 +158,8 @@ enum OMPDialogParser {
         let choices = approvalChoices(details)
         let body = details.dropLast(choices?.rows ?? 0).map(\.text)
         var subject = DialogSubject()
-        subject.toolName = String(title.dropFirst(approvalPrefix.count)).trimmingCharacters(in: .whitespaces)
+        let parsedTool = String(title.dropFirst(approvalPrefix.count)).trimmingCharacters(in: .whitespaces)
+        subject.toolName = parsedTool.isEmpty ? nil : parsedTool
         subject.command = value(of: "Command:", in: body).map { command in
             // A command too long for its row ends in `…`.
             command.hasSuffix("…") ? String(command.dropLast()).trimmingCharacters(in: .whitespaces) : command
@@ -1061,7 +1166,7 @@ enum OMPDialogParser {
         return (rest.trimmingCharacters(in: .whitespaces), true)
     }
 
-    private static let pointers: Set<Character> = ["\u{F054}", "❯", ">"]
+    private static let pointers: Set<Character> = ["\u{F054}", "❯", "›", ">"]
     /// The unchecked radio of OMP's nerd-font symbols.
     private static let radio: Character = "\u{F10C}"
     private static let otherLabel = "Other (type your own)"
@@ -1084,7 +1189,7 @@ enum OMPDialogParser {
         let sections = panel.sections.count > 1 ? Array(panel.sections.dropLast()) : panel.sections
         let content = sections.flatMap { $0 }.map(\.text)
         let unpointed = content.map { row in
-            String(row.drop { $0 == "\u{F054}" || $0 == "❯" || ScreenRow.isBlank($0) })
+            String(row.drop { $0 == "\u{F054}" || $0 == "❯" || $0 == "›" || ScreenRow.isBlank($0) })
         }
         return .unrecognized(
             GenericDialogExcerpt(

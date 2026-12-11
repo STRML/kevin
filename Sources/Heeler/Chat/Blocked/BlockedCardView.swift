@@ -306,6 +306,14 @@ private struct BlockedDialogCard: View {
                         .font(chatFonts.footnote)
                         .foregroundStyle(.secondary)
                 }
+                if dialog.kind == .ompQuestion {
+                    let shownQuestion = subject.question ?? dialog.title
+                    let contextLines = dialog.body.filter { $0 != shownQuestion }
+                    if !contextLines.isEmpty {
+                        BlockedCardText(contextLines.joined(separator: "\n"))
+                            .padding(.bottom, 2)
+                    }
+                }
                 Text(verbatim: subject.question ?? dialog.title)
                     .font(chatFonts.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)

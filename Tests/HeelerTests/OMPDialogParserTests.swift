@@ -711,6 +711,89 @@ struct OMPDialogParserTests {
         #expect(!lines.joined(separator: "\n").contains("╭"))
     }
 
+    @Test("OMP extension confirm/select panel parses natively even when top border scrolled off screen")
+    func offScreenExtensionConfirmSelectPanelParsesAndPlans() throws {
+        func makeScreen(focusNo: Bool) -> ANSIScreen {
+            let opt1 = focusNo ? "│     Yes                                                      │"
+                               : "│   › Yes                                                      │"
+            let opt2 = focusNo ? "│   › No                                                       │"
+                               : "│     No                                                       │"
+            let rows = [
+                "│ EOF                                                          │",
+                "│ )\"                                                           │",
+                "│ git -C /Users/samuelreed/git/forks/sushi worktree remove --  │",
+                "│ force \"$WT\"                                                  │",
+                "│ The command runs git in a directory this guard cannot resolve│",
+                "│ acknowledgement, or prefix the command with                  │",
+                "│ CC_SKIP_HISTORY_GUARD=1.                                     │",
+                "│ Run it anyway?                                               │",
+                opt1,
+                opt2,
+                "│ ↑/↓ navigate  ⏎ select  ⎋ cancel                             │",
+                "╰──────────────────────────────────────────────────────────────╯",
+                Self.band,
+                "╰─ ",
+            ]
+            return ScreenFixture.synthetic(rows)
+        }
+
+        let focusedYes = try #require(OMPDialogParser.parse(makeScreen(focusNo: false)).dialog)
+        #expect(focusedYes.kind == .ompQuestion)
+        #expect(focusedYes.title == "Run it anyway?")
+        #expect(focusedYes.subject.question == "Run it anyway?")
+        #expect(focusedYes.subject.escReleasesFocus == false)
+        #expect(focusedYes.options.map(\.label) == ["Yes", "No"])
+        #expect(focusedYes.focus.focusedOrdinal == 1)
+        #expect(focusedYes.body.contains("CC_SKIP_HISTORY_GUARD=1."))
+
+        let focusedNo = try #require(OMPDialogParser.parse(makeScreen(focusNo: true)).dialog)
+        #expect(focusedNo.fingerprint == focusedYes.fingerprint)
+        #expect(focusedNo.focus.focusedOrdinal == 2)
+
+        let yesPlan = try OMPDialogPlanner(dialog: focusedYes).plan(.choose(ordinal: 1))
+        #expect(yesPlan.steps == [.keys(["enter"])])
+
+        let noPlan = try OMPDialogPlanner(dialog: focusedYes).plan(.choose(ordinal: 2))
+        #expect(noPlan.steps == [.keys(["down"]), .expect(.focus(ordinal: 2)), .keys(["enter"])])
+
+        let dismissPlan = try OMPDialogPlanner(dialog: focusedYes).plan(.dismiss)
+        #expect(dismissPlan.steps == [.keys(["esc"])])
+    }
+
+    @Test("OMP extension confirm/select panel with custom title on screen parses natively")
+    func titledExtensionConfirmSelectPanelParses() throws {
+        let rows = [
+            "╭─ Git History Guard ──────────────────────────────────────────╮",
+            "│ Rewriting main requires explicit confirmation.               │",
+            "│ Run it anyway?                                               │",
+            "│   › Yes                                                      │",
+            "│     No                                                       │",
+            "│ ↑/↓ navigate  ⏎ select  ⎋ cancel                             │",
+            "╰──────────────────────────────────────────────────────────────╯",
+            Self.band,
+            "╰─ ",
+        ]
+        let dialog = try #require(OMPDialogParser.parse(ScreenFixture.synthetic(rows)).dialog)
+        #expect(dialog.kind == .ompQuestion)
+        #expect(dialog.title == "Git History Guard")
+        #expect(dialog.subject.question == "Run it anyway?")
+        #expect(dialog.options.map(\.label) == ["Yes", "No"])
+        #expect(dialog.focus.focusedOrdinal == 1)
+    }
+
+    @Test("Off-screen OMP panel with no recognized choices or footer still reports top off screen")
+    func unrecognizedOffScreenPanelStillFallsBackCleanly() throws {
+        let rows = [
+            "│ Some custom terminal widget content                          │",
+            "│ Still waiting for manual input                               │",
+            "╰──────────────────────────────────────────────────────────────╯",
+            Self.band,
+            "╰─ ",
+        ]
+        let excerpt = try #require(OMPDialogParser.parse(ScreenFixture.synthetic(rows)).excerpt)
+        #expect(excerpt.reason == "The top of Oh My Pi's panel is off screen.")
+    }
+
     // MARK: Helpers
 
     /// An `Ask` panel with these question and option rows, ending the

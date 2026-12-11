@@ -29,6 +29,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ### Fixed
 
+- Fixed Oh My Pi extension `confirm` / `select` dialogs (such as hook guards showing `› Yes` / `No` and `↑/↓ navigate ⏎ select ⎋ cancel`) and tall `Allow tool:` approvals whose top border scrolled off screen falling back to `"The top of Oh My Pi's panel is off screen."` (`OMPDialogParser`, `BlockedCardView`): added `›` pointer recognition, extension select-prompt parsing with native one-tap answer buttons and body context display, and off-screen approval fallback matching.
 - Fixed terminal vertical scroll indicator flickering during history scrolling (`TerminalHistoryScrollView`): guarded `showOverlay()` to fire only on hidden→visible transition, skipped redundant `scrollView.frame` / `indicatorStyle` / `backgroundColor` writes on every frame, and hid the native scroll indicator in `.alternate` mode where top scrollback grows dynamically across upward prefetch batches while keeping it steady in `.primary` scrollback.
 
 - Terminal mode (`AgentTerminalView` and `ShellTerminalView`) now extends edge-to-edge to the top of the screen matching Chat mode, with `AgentUsageStrip` docked cleanly above the bottom composer chrome.
