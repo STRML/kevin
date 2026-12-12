@@ -66,8 +66,13 @@ final class TerminalKeyboardInset {
     private static let toolsDockExitDuration = Duration.milliseconds(800)
     static let dismissalConfirmationDelay = Duration.milliseconds(350)
     @ObservationIgnored private var dismissalConfirmationTask: Task<Void, Never>?
+    @ObservationIgnored private var reconcileTask: Task<Void, Never>?
     /// Whether a will-hide is still waiting on ``dismissalConfirmationDelay``.
     var isConfirmingDismissal: Bool { dismissalConfirmationTask != nil }
+
+    private var hasActiveKeyboardInset: Bool {
+        height > 0 || keyboardRideTarget > 0 || keyboardRideCoverage > 0 || coalesceTask != nil
+    }
     /// Long enough to fold a presentation's follow-up frame into the first,
     /// short enough to stay inside the keyboard's own animation.
     static let coalesceDelay = Duration.milliseconds(60)
@@ -166,6 +171,7 @@ final class TerminalKeyboardInset {
             UIResponder.keyboardWillShowNotification,
             UIResponder.keyboardWillChangeFrameNotification,
         ] {
+            let isFrameChange = name == UIResponder.keyboardWillChangeFrameNotification
             notificationCenter.addObserver(
                 forName: name, object: nil, queue: .main
             ) { [weak self] notification in
@@ -174,7 +180,8 @@ final class TerminalKeyboardInset {
                     UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
                 let animates = Self.keyboardAnimates(notification.userInfo)
                 MainActor.assumeIsolated {
-                    self?.keyboardWillPresent(endFrame: endFrame, animates: animates)
+                    self?.keyboardWillPresent(
+                        endFrame: endFrame, animates: animates, isFrameChange: isFrameChange)
                 }
             }
         }
@@ -206,6 +213,14 @@ final class TerminalKeyboardInset {
             let scene = notification.object.map { ObjectIdentifier($0 as AnyObject) }
             MainActor.assumeIsolated {
                 self?.sceneDidActivate(scene)
+            }
+        }
+        notificationCenter.addObserver(
+            forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            let keyWindow = notification.object.map { ObjectIdentifier($0 as AnyObject) }
+            MainActor.assumeIsolated {
+                self?.windowDidBecomeKey(keyWindow)
             }
         }
     }
@@ -263,14 +278,20 @@ final class TerminalKeyboardInset {
         (userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval) != 0
     }
 
-    private func keyboardWillPresent(endFrame: CGRect?, animates: Bool) {
+    private func keyboardWillPresent(endFrame: CGRect?, animates: Bool, isFrameChange: Bool) {
         guard !isHoldingHandoffHeight else { return }
         guard capturesPresentedHeight else { return }
         guard let endFrame, let height = measure(endFrame) else { return }
         guard height > 0 else {
-            missedPresentationFrame = endFrame.height > 0
+            if isFrameChange, hasActiveKeyboardInset {
+                keyboardWillDismiss(animates: animates)
+            } else {
+                missedPresentationFrame = endFrame.height > 0
+            }
             return
         }
+        reconcileTask?.cancel()
+        reconcileTask = nil
         missedPresentationFrame = false
         dismissalConfirmationTask?.cancel()
         dismissalConfirmationTask = nil
@@ -288,6 +309,8 @@ final class TerminalKeyboardInset {
     }
 
     private func keyboardWillDismiss(animates: Bool) {
+        reconcileTask?.cancel()
+        reconcileTask = nil
         missedPresentationFrame = false
         guard !isHoldingHandoffHeight else {
             owesDismissalAfterResponderHandoff = true
@@ -325,7 +348,7 @@ final class TerminalKeyboardInset {
     /// confirmation timer is still waiting after the keyboard is already gone.
     private func keyboardDidHide() {
         guard !isHoldingHandoffHeight, measureWindowKeyboard() == 0 else { return }
-        if height > 0 || keyboardRideTarget > 0 || coalesceTask != nil {
+        if hasActiveKeyboardInset {
             keyboardWillDismiss(animates: false)
         }
         if height == 0, dismissalConfirmationTask != nil {
@@ -336,13 +359,27 @@ final class TerminalKeyboardInset {
     }
 
     /// Clears any stale keyboard height when the composer transitions to
-    /// `.hidden` and the owning window reports no docked keyboard.
+    /// `.hidden` and the owning window reports no docked keyboard. If UIKit is
+    /// still mid-hide at that instant and later swallows the hide notification,
+    /// a single post-animation check catches it once the keyboard settles.
     func reconcileDismissedIfNeeded() {
-        guard !isHoldingHandoffHeight,
-              height > 0 || keyboardRideTarget > 0 || coalesceTask != nil,
-              measureWindowKeyboard() == 0
-        else { return }
-        keyboardWillDismiss(animates: false)
+        reconcileTask?.cancel()
+        reconcileTask = nil
+        guard !isHoldingHandoffHeight, hasActiveKeyboardInset else { return }
+        if measureWindowKeyboard() == 0 {
+            keyboardWillDismiss(animates: false)
+            return
+        }
+        let sleep = sleep
+        reconcileTask = Task { @MainActor [weak self] in
+            try? await sleep(Self.dismissalConfirmationDelay)
+            guard !Task.isCancelled, let self else { return }
+            self.reconcileTask = nil
+            guard !self.isHoldingHandoffHeight, self.hasActiveKeyboardInset,
+                  self.measureWindowKeyboard() == 0
+            else { return }
+            self.keyboardWillDismiss(animates: false)
+        }
     }
 
     /// A scene coming back to the foreground hears keyboard frames before it
@@ -358,7 +395,22 @@ final class TerminalKeyboardInset {
         if let windowScene = window?.windowScene, scene != ObjectIdentifier(windowScene) {
             return
         }
-        guard !isHoldingHandoffHeight, height > 0 || keyboardRideTarget > 0,
+        guard !isHoldingHandoffHeight, hasActiveKeyboardInset,
+              measureWindowKeyboard() == 0
+        else { return }
+        keyboardWillDismiss(animates: true)
+    }
+
+    /// Dismissing an out-of-window modal (Safari view, photo/file picker, share
+    /// sheet, or system alert) returns key-window status without triggering
+    /// `UIScene.didActivateNotification` or SwiftUI `onAppear`. If the keyboard
+    /// hid while another window was key, `keyboardDidHide` saw `nil` coverage
+    /// and ignored it; reconcile once this window owns keyboard focus again.
+    private func windowDidBecomeKey(_ keyWindow: ObjectIdentifier?) {
+        if let window, let keyWindow, keyWindow != ObjectIdentifier(window) {
+            return
+        }
+        guard !isHoldingHandoffHeight, hasActiveKeyboardInset,
               measureWindowKeyboard() == 0
         else { return }
         keyboardWillDismiss(animates: true)
@@ -376,6 +428,8 @@ final class TerminalKeyboardInset {
     func inheritPresentedKeyboard(in window: UIWindow) {
         attach(to: window)
         guard let measured = measureWindowKeyboard(), measured > 0 else { return }
+        reconcileTask?.cancel()
+        reconcileTask = nil
         dismissalConfirmationTask?.cancel()
         dismissalConfirmationTask = nil
         isSoftwareKeyboardDismissed = false
@@ -672,7 +726,8 @@ final class TerminalKeyboardInset {
             } ?? 0
         let target = height > 0 ? height + contentInset : 0
         if contentInset != keyboardRideContentInset { keyboardRideContentInset = contentInset }
-        guard target != keyboardRideTarget else { return }
+        let needsImmediateSettle = !animates && (keyboardRideCoverage != target || rideMotion != nil)
+        guard target != keyboardRideTarget || needsImmediateSettle else { return }
         keyboardRideTarget = target
         guard animates else {
             stopRideMotion()

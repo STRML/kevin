@@ -389,6 +389,11 @@ struct AgentChatSurfaceView: View {
             guard let statuses else { return }
             composer.settleUnknownOutcomes(recorded: Set(statuses.filter { $0.value == .recorded }.keys))
         }
+        .onChange(of: sharedModals.isPresenting) { _, isPresenting in
+            if !isPresenting, composerKeyboardPresentation == .hidden {
+                keyboardInset.reconcileDismissedIfNeeded()
+            }
+        }
         .onChange(of: showsBlockedCard) { _, isReplaced in
             if isReplaced { composer.voice.cancel() }
             guard isReplaced, composerKeyboardPresentation == .tools else { return }
@@ -2437,6 +2442,7 @@ struct AgentChatSurfaceView: View {
             keyboardInset.pauseHeightCapture()
         case .hidden:
             keyboardInset.resumeHeightCapture()
+            keyboardInset.reconcileDismissedIfNeeded()
         case .system:
             keyboardInset.resumeHeightCapture()
             keyboardInset.expectSoftwareKeyboard()

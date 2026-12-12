@@ -277,6 +277,124 @@ struct TerminalWindowResizeCoalescingTests {
     }
 
     @MainActor
+    @Test func windowBecomingKeyReconcilesStaleKeyboardInsetAfterModalDismissal() async {
+        let center = NotificationCenter()
+        var windowKeyboardHeight: CGFloat? = 300
+        let inset = TerminalKeyboardInset(
+            notificationCenter: center,
+            measure: { frame in frame.height },
+            measureWindowKeyboard: { windowKeyboardHeight },
+            sleep: { _ in })
+
+        center.post(
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 500, width: 390, height: 300),
+                UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval(0),
+            ])
+        await Task.yield()
+        await Task.yield()
+        #expect(inset.height == 300)
+        #expect(inset.keyboardRideCoverage == 300)
+
+        // Keyboard hid while an out-of-window modal/Safari sheet was key, so didHide saw nil.
+        windowKeyboardHeight = nil
+        center.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+        #expect(inset.height == 300)
+
+        // Modal closes and our window becomes key again with no keyboard on screen.
+        windowKeyboardHeight = 0
+        center.post(name: UIWindow.didBecomeKeyNotification, object: nil)
+        #expect(inset.height == 0)
+        #expect(inset.keyboardRideTarget == 0)
+    }
+
+    @MainActor
+    @Test func keyboardWillChangeFrameToZeroDismissesActiveInset() async {
+        let center = NotificationCenter()
+        let inset = TerminalKeyboardInset(
+            notificationCenter: center,
+            measure: { frame in frame.minY >= 800 ? 0 : frame.height },
+            measureWindowKeyboard: { 0 },
+            sleep: { _ in })
+
+        center.post(
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 500, width: 390, height: 300),
+                UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval(0),
+            ])
+        await Task.yield()
+        await Task.yield()
+        #expect(inset.height == 300)
+
+        // Interactive dismissal publishes willChangeFrame moving off-screen without willHide.
+        center.post(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 844, width: 390, height: 300),
+                UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval(0),
+            ])
+        #expect(inset.height == 0)
+        #expect(inset.keyboardRideCoverage == 0)
+    }
+
+    @MainActor
+    @Test func reconcileDismissedIfNeededCatchesDelayedKeyboardHideAndSnapsRideCoverage() async {
+        @MainActor final class ReconcileGate {
+            var continuation: CheckedContinuation<Void, Never>?
+        }
+        let center = NotificationCenter()
+        var windowKeyboardHeight: CGFloat? = 290
+        let gate = ReconcileGate()
+        let reconcileDelay = TerminalKeyboardInset.dismissalConfirmationDelay
+        let inset = TerminalKeyboardInset(
+            notificationCenter: center,
+            measure: { frame in frame.height },
+            measureWindowKeyboard: { windowKeyboardHeight },
+            sleep: { duration in
+                if duration == reconcileDelay {
+                    await withCheckedContinuation { continuation in
+                        Task { @MainActor in
+                            gate.continuation = continuation
+                        }
+                    }
+                }
+            })
+
+        center.post(
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 510, width: 390, height: 290),
+                UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval(0),
+            ])
+        await Task.yield()
+        await Task.yield()
+        #expect(inset.height == 290)
+
+        // Composer transitions to .hidden while UIKit's keyboard is still mid-hide.
+        inset.reconcileDismissedIfNeeded()
+        for _ in 0 ..< 10 where gate.continuation == nil {
+            await Task.yield()
+        }
+        #expect(inset.height == 290)
+
+        // Keyboard finishes hiding without firing a hide notification; post-animation check clears it.
+        windowKeyboardHeight = 0
+        gate.continuation?.resume()
+        gate.continuation = nil
+        for _ in 0 ..< 10 where inset.height != 0 {
+            await Task.yield()
+        }
+        #expect(inset.height == 0)
+        #expect(inset.keyboardRideCoverage == 0)
+    }
+
+    @MainActor
     @Test func pauseOffscreenResourcesDoesNotStrandWindowResizeDeferral() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let appWindow = try #require(scene.keyWindow)
