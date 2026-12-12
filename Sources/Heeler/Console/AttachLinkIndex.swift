@@ -50,16 +50,388 @@ final class AttachLinkIndex {
     func receiveViewportText(_ text: String) {
         guard text != lastViewportText else { return }
         lastViewportText = text
-        var viewportScanner = AttachLinkScanner()
-        viewportScanner.receive(text.utf8) { target in
-            recordViewportTarget(target)
+        scanViewportText(text)
+    }
+
+    private struct ViewportWrapSuspect {
+        let lineStart: Int
+        let rawLineEnd: Int
+        let trimmedEnd: Int
+        let nextLineStart: Int
+    }
+
+    private func scanViewportText(_ text: String) {
+        guard !text.isEmpty else { return }
+        var contiguous = text
+        if contiguous.utf8.withContiguousStorageIfAvailable({ _ in true }) == nil {
+            contiguous.makeContiguousUTF8()
         }
-        viewportScanner.finishOutput { target in
-            recordViewportTarget(target)
+
+        enum FastScanOutcome {
+            case needsFullScanner
+            case completed(targets: [String], needsWrappedScan: Bool)
         }
-        for target in TerminalLinkPolicy.webURLTargets(inViewportText: text) {
-            recordViewportTarget(target)
+
+        let outcome: FastScanOutcome = contiguous.utf8.withContiguousStorageIfAvailable { buf -> FastScanOutcome in
+            guard let base = buf.baseAddress else {
+                return .completed(targets: [], needsWrappedScan: false)
+            }
+            let count = buf.count
+            var ranges: [(Int, Int)] = []
+            var wrapSuspects: [ViewportWrapSuspect] = []
+            var lineStart = 0
+            var lineHasNonASCII = false
+            var maxASCIILineLen = 0
+            var lastURLRawEnd = -1
+            var i = 0
+
+            while i < count {
+                let b = base[i]
+                if b < 0x80 {
+                    if b == 0x0A {
+                        let rawLineEnd = (i > lineStart && base[i - 1] == 0x0D) ? (i - 1) : i
+                        if !lineHasNonASCII {
+                            let len = rawLineEnd - lineStart
+                            if len > maxASCIILineLen {
+                                maxASCIILineLen = len
+                            }
+                        }
+                        var trimmedEnd = rawLineEnd
+                        while trimmedEnd > lineStart {
+                            let tb = base[trimmedEnd - 1]
+                            if tb == 0x20 || tb == 0x09 {
+                                trimmedEnd -= 1
+                            } else {
+                                break
+                            }
+                        }
+                        if trimmedEnd > lineStart,
+                           lastURLRawEnd >= trimmedEnd
+                            || Self.endsWithSchemePrefix(base, lineStart: lineStart, trimmedEnd: trimmedEnd)
+                        {
+                            wrapSuspects.append(ViewportWrapSuspect(
+                                lineStart: lineStart,
+                                rawLineEnd: rawLineEnd,
+                                trimmedEnd: trimmedEnd,
+                                nextLineStart: i + 1))
+                        }
+                        lineStart = i + 1
+                        lineHasNonASCII = false
+                        lastURLRawEnd = -1
+                        i += 1
+                        continue
+                    }
+                    if b == 0x1B {
+                        return .needsFullScanner
+                    }
+                    if b == 0x2F, i >= 6, base[i - 1] == 0x2F, base[i - 2] == 0x3A {
+                        let schemeStart: Int?
+                        if i >= 7,
+                           (base[i - 7] | 0x20) == 0x68,
+                           (base[i - 6] | 0x20) == 0x74,
+                           (base[i - 5] | 0x20) == 0x74,
+                           (base[i - 4] | 0x20) == 0x70,
+                           (base[i - 3] | 0x20) == 0x73
+                        {
+                            schemeStart = i - 7
+                        } else if (base[i - 6] | 0x20) == 0x68,
+                                  (base[i - 5] | 0x20) == 0x74,
+                                  (base[i - 4] | 0x20) == 0x74,
+                                  (base[i - 3] | 0x20) == 0x70
+                        {
+                            schemeStart = i - 6
+                        } else {
+                            schemeStart = nil
+                        }
+
+                        if let start = schemeStart {
+                            var end = i + 1
+                            while end < count {
+                                let cb = base[end]
+                                if cb < 0x80 {
+                                    if cb == 0x1B {
+                                        return .needsFullScanner
+                                    }
+                                    if PlainAttachLinkScanner.isBoundary(cb) {
+                                        break
+                                    }
+                                    end += 1
+                                } else {
+                                    lineHasNonASCII = true
+                                    guard let advance = Self.validUTF8SequenceLength(base, at: end, count: count) else {
+                                        if cb <= 0x9F {
+                                            return .needsFullScanner
+                                        }
+                                        end += 1
+                                        continue
+                                    }
+                                    end += advance
+                                }
+                            }
+                            lastURLRawEnd = end
+                            if end - start <= PlainAttachLinkScanner.maximumTargetBytes {
+                                let trimmedEnd = Self.trimTrailingPunctuationEnd(base, start: start, end: end)
+                                if trimmedEnd > start {
+                                    ranges.append((start, trimmedEnd))
+                                }
+                            }
+                            i = end
+                            continue
+                        }
+                    }
+                    i += 1
+                } else {
+                    lineHasNonASCII = true
+                    guard let advance = Self.validUTF8SequenceLength(base, at: i, count: count) else {
+                        if b <= 0x9F {
+                            return .needsFullScanner
+                        }
+                        i += 1
+                        continue
+                    }
+                    i += advance
+                }
+            }
+
+            if !lineHasNonASCII, count >= lineStart {
+                let rawLineEnd = (count > lineStart && base[count - 1] == 0x0D) ? (count - 1) : count
+                let len = rawLineEnd - lineStart
+                if len > maxASCIILineLen {
+                    maxASCIILineLen = len
+                }
+            }
+
+            var targets: [String] = []
+            if !ranges.isEmpty {
+                targets.reserveCapacity(ranges.count)
+                for (start, end) in ranges {
+                    targets.append(String(decoding: buf[start..<end], as: UTF8.self))
+                }
+            }
+
+            var needsWrappedScan = false
+            if !wrapSuspects.isEmpty {
+                let minEffectiveColumns = max(1, maxASCIILineLen)
+                for suspect in wrapSuspects {
+                    var nextEnd = suspect.nextLineStart
+                    while nextEnd < count, base[nextEnd] != 0x0A {
+                        nextEnd += 1
+                    }
+                    if nextEnd > suspect.nextLineStart, base[nextEnd - 1] == 0x0D {
+                        nextEnd -= 1
+                    }
+                    if Self.canPotentiallyWrapJoin(
+                        base: base,
+                        suspect: suspect,
+                        nextLineEnd: nextEnd,
+                        minEffectiveColumns: minEffectiveColumns)
+                    {
+                        needsWrappedScan = true
+                        break
+                    }
+                }
+            }
+
+            return .completed(targets: targets, needsWrappedScan: needsWrappedScan)
+        } ?? .needsFullScanner
+
+        switch outcome {
+        case .needsFullScanner:
+            var viewportScanner = AttachLinkScanner()
+            viewportScanner.receive(text.utf8) { target in
+                recordViewportTarget(target)
+            }
+            viewportScanner.finishOutput { target in
+                recordViewportTarget(target)
+            }
+            for target in TerminalLinkPolicy.webURLTargets(inViewportText: text) {
+                recordViewportTarget(target)
+            }
+
+        case .completed(let targets, let needsWrappedScan):
+            for target in targets {
+                recordViewportTarget(target)
+            }
+            if needsWrappedScan {
+                for target in TerminalLinkPolicy.webURLTargets(inViewportText: text) {
+                    recordViewportTarget(target)
+                }
+            }
         }
+    }
+
+    private static func validUTF8SequenceLength(
+        _ base: UnsafePointer<UInt8>,
+        at index: Int,
+        count: Int
+    ) -> Int? {
+        let b = base[index]
+        if b >= 0xC2, b <= 0xDF {
+            return (index + 1 < count && (base[index + 1] & 0xC0) == 0x80) ? 2 : nil
+        }
+        if b >= 0xE0, b <= 0xEF {
+            return (index + 2 < count
+                && (base[index + 1] & 0xC0) == 0x80
+                && (base[index + 2] & 0xC0) == 0x80) ? 3 : nil
+        }
+        if b >= 0xF0, b <= 0xF4 {
+            return (index + 3 < count
+                && (base[index + 1] & 0xC0) == 0x80
+                && (base[index + 2] & 0xC0) == 0x80
+                && (base[index + 3] & 0xC0) == 0x80) ? 4 : nil
+        }
+        return nil
+    }
+
+    /// Returns true if `base[lineStart..<trimmedEnd]` ends with a non-empty proper prefix
+    /// of `"http://"` or `"https://"` (case-insensitive), which could complete across a wrap.
+    private static func endsWithSchemePrefix(
+        _ base: UnsafePointer<UInt8>,
+        lineStart: Int,
+        trimmedEnd: Int
+    ) -> Bool {
+        let len = trimmedEnd - lineStart
+        guard len > 0 else { return false }
+        let last = base[trimmedEnd - 1]
+        let lower = last | 0x20
+        switch lower {
+        case 0x68: // 'h'
+            return true
+        case 0x74: // 't' -> "ht" or "htt"
+            if len >= 2, (base[trimmedEnd - 2] | 0x20) == 0x68 { return true }
+            return len >= 3
+                && (base[trimmedEnd - 2] | 0x20) == 0x74
+                && (base[trimmedEnd - 3] | 0x20) == 0x68
+        case 0x70: // 'p' -> "http"
+            return len >= 4
+                && (base[trimmedEnd - 2] | 0x20) == 0x74
+                && (base[trimmedEnd - 3] | 0x20) == 0x74
+                && (base[trimmedEnd - 4] | 0x20) == 0x68
+        case 0x73: // 's' -> "https"
+            return len >= 5
+                && (base[trimmedEnd - 2] | 0x20) == 0x70
+                && (base[trimmedEnd - 3] | 0x20) == 0x74
+                && (base[trimmedEnd - 4] | 0x20) == 0x74
+                && (base[trimmedEnd - 5] | 0x20) == 0x68
+        default:
+            if last == 0x3A { // ':' -> "http:" or "https:"
+                if len >= 5,
+                   (base[trimmedEnd - 2] | 0x20) == 0x70,
+                   (base[trimmedEnd - 3] | 0x20) == 0x74,
+                   (base[trimmedEnd - 4] | 0x20) == 0x74,
+                   (base[trimmedEnd - 5] | 0x20) == 0x68
+                {
+                    return true
+                }
+                return len >= 6
+                    && (base[trimmedEnd - 2] | 0x20) == 0x73
+                    && (base[trimmedEnd - 3] | 0x20) == 0x70
+                    && (base[trimmedEnd - 4] | 0x20) == 0x74
+                    && (base[trimmedEnd - 5] | 0x20) == 0x74
+                    && (base[trimmedEnd - 6] | 0x20) == 0x68
+            }
+            if last == 0x2F { // '/' -> "http:/" or "https:/"
+                guard len >= 6, base[trimmedEnd - 2] == 0x3A else { return false }
+                if (base[trimmedEnd - 3] | 0x20) == 0x70,
+                   (base[trimmedEnd - 4] | 0x20) == 0x74,
+                   (base[trimmedEnd - 5] | 0x20) == 0x74,
+                   (base[trimmedEnd - 6] | 0x20) == 0x68
+                {
+                    return true
+                }
+                return len >= 7
+                    && (base[trimmedEnd - 3] | 0x20) == 0x73
+                    && (base[trimmedEnd - 4] | 0x20) == 0x70
+                    && (base[trimmedEnd - 5] | 0x20) == 0x74
+                    && (base[trimmedEnd - 6] | 0x20) == 0x74
+                    && (base[trimmedEnd - 7] | 0x20) == 0x68
+            }
+            return false
+        }
+    }
+
+    /// Conservative superset of `TerminalLinkPolicy.wrapJoinLowerPrefixCount` so we only
+    /// run full multi-row wrap joining when a URL-bearing line can actually join its next line.
+    private static func canPotentiallyWrapJoin(
+        base: UnsafePointer<UInt8>,
+        suspect: ViewportWrapSuspect,
+        nextLineEnd: Int,
+        minEffectiveColumns: Int
+    ) -> Bool {
+        let upperLen = suspect.rawLineEnd - suspect.lineStart
+        let nextLen = nextLineEnd - suspect.nextLineStart
+        guard upperLen > 0, nextLen > 0 else { return false }
+
+        let upperLast = base[suspect.rawLineEnd - 1]
+        let lowerFirst = base[suspect.nextLineStart]
+
+        // 1. Standard full-width terminal soft wrap.
+        if upperLen >= minEffectiveColumns,
+           upperLast != 0x20, upperLast != 0x09,
+           lowerFirst != 0x20, lowerFirst != 0x09
+        {
+            return true
+        }
+
+        // 2. Padded, indented, quoted, or box-bordered TUI wrap (` `, `|`, `>`, or UTF-8 box gutter `0xE2 ...`).
+        if lowerFirst == 0x20 || lowerFirst == 0x7C || lowerFirst == 0x3E || lowerFirst == 0xE2 {
+            return true
+        }
+
+        // 3. Zero-indent right-margined pure-token wrap.
+        let trimmedLen = suspect.trimmedEnd - suspect.lineStart
+        guard upperLen >= minEffectiveColumns
+            || trimmedLen >= max(40, minEffectiveColumns - 6)
+            || trimmedLen >= 60
+        else {
+            return false
+        }
+        var j = suspect.lineStart
+        while j < suspect.trimmedEnd {
+            let b = base[j]
+            if b == 0x20 || b == 0x09 {
+                return false
+            }
+            j += 1
+        }
+        return true
+    }
+
+    private static func trimTrailingPunctuationEnd(
+        _ base: UnsafePointer<UInt8>,
+        start: Int,
+        end: Int
+    ) -> Int {
+        var curEnd = end
+        while curEnd > start {
+            let last = base[curEnd - 1]
+            switch last {
+            case 0x2E, 0x2C, 0x3B, 0x3A, 0x21: // '.', ',', ';', ':', '!'
+                curEnd -= 1
+            case 0x29, 0x5D, 0x7D: // ')', ']', '}'
+                let openByte: UInt8 = last == 0x29 ? 0x28 : (last == 0x5D ? 0x5B : 0x7B)
+                var openCount = 0
+                var closeCount = 0
+                var j = start
+                while j < curEnd {
+                    let b = base[j]
+                    if b == openByte {
+                        openCount += 1
+                    } else if b == last {
+                        closeCount += 1
+                    }
+                    j += 1
+                }
+                if closeCount > openCount {
+                    curEnd -= 1
+                } else {
+                    return curEnd
+                }
+            default:
+                return curEnd
+            }
+        }
+        return curEnd
     }
 
     func finishOutput() {
@@ -127,10 +499,14 @@ final class AttachLinkIndex {
     }
 
     private func recordViewportTarget(_ target: String) {
+        if streamObservedTargets.contains(target) || viewportOnlyTargets.contains(target) {
+            return
+        }
         guard let url = TerminalLinkPolicy.url(for: target) else { return }
+        let targetLen = target.utf8.count
         guard
             !links.contains(where: {
-                $0.target != target && $0.target.hasPrefix(target)
+                $0.target.utf8.count > targetLen && $0.target.hasPrefix(target)
             })
         else {
             return
@@ -143,10 +519,19 @@ final class AttachLinkIndex {
     }
 
     private func removeViewportOnlyPrefixes(of target: String) {
-        let prefixes = viewportOnlyTargets.filter {
-            $0 != target && target.hasPrefix($0)
+        guard !viewportOnlyTargets.isEmpty else { return }
+        let targetLen = target.utf8.count
+        var hasPrefixMatch = false
+        for existing in viewportOnlyTargets {
+            if existing.utf8.count < targetLen, target.hasPrefix(existing) {
+                hasPrefixMatch = true
+                break
+            }
         }
-        guard !prefixes.isEmpty else { return }
+        guard hasPrefixMatch else { return }
+        let prefixes = viewportOnlyTargets.filter {
+            $0.utf8.count < targetLen && target.hasPrefix($0)
+        }
         links.removeAll { prefixes.contains($0.target) }
         viewportOnlyTargets.subtract(prefixes)
     }
@@ -160,21 +545,22 @@ final class AttachLinkIndex {
         if links.first?.target == target {
             return true
         }
-        let isDistinct = !links.contains(where: { $0.target == target })
-        if !moveExistingToFront, !isDistinct {
+        let isKnown = streamObservedTargets.contains(target) || viewportOnlyTargets.contains(target)
+        if !moveExistingToFront, isKnown {
             return true
         }
         let link = AttachLink(target: target, url: url)
-        if !isDistinct {
+        if isKnown {
             links.removeAll { $0.target == link.target }
         }
         links.insert(link, at: 0)
         if links.count > Self.maximumLinkCount {
+            for evicted in links[Self.maximumLinkCount...] {
+                streamObservedTargets.remove(evicted.target)
+                viewportOnlyTargets.remove(evicted.target)
+            }
             links.removeLast(links.count - Self.maximumLinkCount)
         }
-        let retainedTargets = Set(links.map(\.target))
-        streamObservedTargets.formIntersection(retainedTargets)
-        viewportOnlyTargets.formIntersection(retainedTargets)
         return true
     }
 }
@@ -466,7 +852,7 @@ private struct OSC8Accumulator: Sendable {
 }
 
 private struct PlainAttachLinkScanner: Sendable {
-    private static let maximumTargetBytes = 32 * 1024
+    static let maximumTargetBytes = 32 * 1024
     private static let httpsScheme: UInt64 = 0x6874_7470_733A_2F2F
     private static let httpScheme: UInt64 = 0x0068_7474_703A_2F2F
     private static let httpMask: UInt64 = 0x00FF_FFFF_FFFF_FFFF
@@ -571,33 +957,37 @@ private struct PlainAttachLinkScanner: Sendable {
 
     private static func removingSurroundingPunctuation(from text: String) -> String {
         var target = text
-        var removedCharacter = true
-        while removedCharacter, let last = target.last {
-            removedCharacter = false
+        while let last = target.last {
             if isTrailingSentencePunctuation(last) {
                 target.removeLast()
-                removedCharacter = true
                 continue
             }
-            for (opening, closing) in [("(", ")"), ("[", "]"), ("{", "}")] {
-                guard last == Character(closing) else { continue }
-                let openingCount = target.reduce(into: 0) {
-                    if $1 == Character(opening) { $0 += 1 }
+            let opening: Character
+            switch last {
+            case ")": opening = "("
+            case "]": opening = "["
+            case "}": opening = "{"
+            default: return target
+            }
+            var openingCount = 0
+            var closingCount = 0
+            for ch in target {
+                if ch == opening {
+                    openingCount += 1
+                } else if ch == last {
+                    closingCount += 1
                 }
-                let closingCount = target.reduce(into: 0) {
-                    if $1 == Character(closing) { $0 += 1 }
-                }
-                if closingCount > openingCount {
-                    target.removeLast()
-                    removedCharacter = true
-                }
+            }
+            if closingCount > openingCount {
+                target.removeLast()
+            } else {
                 break
             }
         }
         return target
     }
 
-    private static func isBoundary(_ byte: UInt8) -> Bool {
+    static func isBoundary(_ byte: UInt8) -> Bool {
         byte <= 0x20 || byte == 0x7F
             || byte == 0x22 || byte == 0x27
             || byte == 0x3C || byte == 0x3E

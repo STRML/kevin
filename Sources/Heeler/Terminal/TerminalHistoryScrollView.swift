@@ -1,3 +1,4 @@
+import CoreText
 import GhosttyTerminal
 import QuartzCore
 import UIKit
@@ -285,11 +286,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         fontFamily: String?,
         theme: TerminalTheme
     ) {
-        let visualChanged = self.gridOrigin != gridOrigin
-            || self.cellSize != cellSize
+        let fontChanged = self.cellSize != cellSize
             || self.fontSize != fontSize
             || self.fontFamily != fontFamily
-            || self.fallbackTheme != theme
+        let paletteChanged = self.fallbackTheme != theme
+        let visualChanged = self.gridOrigin != gridOrigin || fontChanged || paletteChanged
         let gridSizeChanged = self.localGridSize.columns != max(1, columns)
             || self.localGridSize.rows != max(1, rows)
         self.gridOrigin = gridOrigin
@@ -300,8 +301,10 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         self.fallbackTheme = theme
 
         if visualChanged || gridSizeChanged {
-            if visualChanged {
+            if fontChanged {
                 cachedFonts = nil
+            }
+            if paletteChanged {
                 cachedPalette = nil
             }
             purgeTiles()
@@ -961,7 +964,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 continue
             }
 
-            let rows = Array(store.bodyRows[startRow..<endRow])
+            let rows = store.bodyRows[startRow..<endRow]
             let image = renderRows(
                 rows, width: width, height: height, topPadding: rowStartOffset,
                 scale: scale, palette: palette, fonts: fonts)
@@ -1028,15 +1031,15 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         max(window?.screen.nativeScale ?? 0, window?.screen.scale ?? 0, traitCollection.displayScale, 2.0)
     }
 
-    private func renderRows(
-        _ rows: [TerminalStyledRow],
+    private func renderRows<Rows: Collection>(
+        _ rows: Rows,
         width: CGFloat,
         height: CGFloat,
         topPadding: CGFloat,
         scale: CGFloat,
         palette: ResolvedPalette,
         fonts: FontSet
-    ) -> UIImage {
+    ) -> UIImage where Rows.Element == TerminalStyledRow {
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
         format.preferredRange = .standard
@@ -1046,6 +1049,13 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let cellH = cellSize.height
         let originX = gridOrigin.x
         let baselineOffset = (cellH - fonts.regular.lineHeight) / 2
+        let flipMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let thinRule = max(1.0 / scale, 1.0)
+        let thickRule = max(1.5, 2.0 / scale)
+        let thinHOffset = floor((cellH - thinRule) * 0.5 * scale) / scale
+        let thickHOffset = floor((cellH - thickRule) * 0.5 * scale) / scale
+        let thinVOffset = floor((cellW - thinRule) * 0.5 * scale) / scale
+        let thickVOffset = floor((cellW - thickRule) * 0.5 * scale) / scale
 
         return renderer.image { ctx in
             let cg = ctx.cgContext
@@ -1056,9 +1066,172 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             cg.setShouldSubpixelPositionFonts(true)
             cg.setAllowsFontSubpixelQuantization(false)
             cg.setShouldSubpixelQuantizeFonts(false)
+            cg.textMatrix = flipMatrix
 
-            palette.background.setFill()
+            cg.setFillColor(palette.background.cgColor)
             cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+            var glyphs: [CGGlyph] = []
+            var positions: [CGPoint] = []
+            glyphs.reserveCapacity(128)
+            positions.reserveCapacity(128)
+
+            func drawTextRun(
+                _ rawText: String,
+                runColumn: Int,
+                rowY: CGFloat,
+                baselineY: CGFloat,
+                table: FontVariantTable,
+                fgCGColor: CGColor,
+                glyphs: inout [CGGlyph],
+                positions: inout [CGPoint]
+            ) {
+                var text = rawText
+                if text.utf8.withContiguousStorageIfAvailable({ _ in true }) == nil {
+                    text.makeContiguousUTF8()
+                }
+                let utf8 = text.utf8
+                let asciiGlyphs = table.asciiGlyphs
+                glyphs.removeAll(keepingCapacity: true)
+                positions.removeAll(keepingCapacity: true)
+
+                utf8.withContiguousStorageIfAvailable { buf in
+                    guard let base = buf.baseAddress else { return }
+                    let count = buf.count
+                    var col = runColumn
+                    var i = 0
+
+                    while i < count {
+                        let b = base[i]
+                        if b == 0x20 {
+                            col += 1
+                            i += 1
+                            continue
+                        }
+                        if b > 0x20, b < 0x7F {
+                            let sliceStart = i
+                            i += 1
+                            while i < count {
+                                let nb = base[i]
+                                guard nb >= 0x20, nb < 0x7F else { break }
+                                i += 1
+                            }
+                            // If the ASCII slice is followed by a combining mark (U+0300...U+036F),
+                            // back off 1 ASCII byte so the base + combining mark draw together.
+                            if i < count, (base[i] == 0xCC || base[i] == 0xCD), i > sliceStart {
+                                i -= 1
+                            }
+                            if i > sliceStart {
+                                var j = sliceStart
+                                while j < i {
+                                    let ab = base[j]
+                                    if ab != 0x20 {
+                                        let g = asciiGlyphs[Int(ab &- 0x20)]
+                                        if g != 0 {
+                                            glyphs.append(g)
+                                            positions.append(CGPoint(x: originX + CGFloat(col) * cellW, y: 0))
+                                        } else {
+                                            let line = table.fallbackLine(for: String(UnicodeScalar(ab)))
+                                            cg.textPosition = CGPoint(x: originX + CGFloat(col) * cellW, y: baselineY)
+                                            CTLineDraw(line, cg)
+                                            cg.setFillColor(fgCGColor)
+                                            cg.textMatrix = flipMatrix
+                                        }
+                                    }
+                                    col += 1
+                                    j += 1
+                                }
+                                continue
+                            }
+                        }
+
+                        // Fast UTF-8 match for box-drawing rules:
+                        // ─ (E2 94 80), ━ (E2 94 81), │ (E2 94 82), ┃ (E2 94 83).
+                        if b == 0xE2, i + 2 < count, base[i + 1] == 0x94 {
+                            let ruleByte = base[i + 2]
+                            if ruleByte == 0x80 || ruleByte == 0x81 {
+                                let startCol = col
+                                while i + 2 < count,
+                                      base[i] == 0xE2,
+                                      base[i + 1] == 0x94,
+                                      base[i + 2] == ruleByte
+                                {
+                                    col += 1
+                                    i += 3
+                                }
+                                let isThick = ruleByte == 0x81
+                                cg.fill(CGRect(
+                                    x: originX + CGFloat(startCol) * cellW,
+                                    y: rowY + (isThick ? thickHOffset : thinHOffset),
+                                    width: CGFloat(col - startCol) * cellW,
+                                    height: isThick ? thickRule : thinRule))
+                                continue
+                            }
+                            if ruleByte == 0x82 || ruleByte == 0x83 {
+                                let isThick = ruleByte == 0x83
+                                cg.fill(CGRect(
+                                    x: originX + CGFloat(col) * cellW + (isThick ? thickVOffset : thinVOffset),
+                                    y: rowY,
+                                    width: isThick ? thickRule : thinRule,
+                                    height: cellH))
+                                col += 1
+                                i += 3
+                                continue
+                            }
+                        }
+
+                        if b < 0x20 || b == 0x7F {
+                            i += 1
+                            continue
+                        }
+
+                        let utf8Idx = utf8.index(utf8.startIndex, offsetBy: i)
+                        let charIndex = utf8Idx.samePosition(in: text)
+                            ?? text.index(before: text.index(after: utf8Idx))
+                        let cluster = text[charIndex]
+                        let nextChar = text.index(after: charIndex)
+                        let nextByteOffset = utf8.distance(from: utf8.startIndex, to: nextChar)
+                        let w = CmuxCellWidth.of(cluster)
+                        let x = originX + CGFloat(col) * cellW
+
+                        let byteLen = nextByteOffset - i
+                        var singleBMPUnit: UInt16?
+                        if byteLen == 2, b >= 0xC2, b <= 0xDF, i + 1 < count {
+                            singleBMPUnit = (UInt16(b & 0x1F) << 6) | UInt16(base[i + 1] & 0x3F)
+                        } else if byteLen == 3, b >= 0xE0, b <= 0xEF, i + 2 < count {
+                            singleBMPUnit = (UInt16(b & 0x0F) << 12)
+                                | (UInt16(base[i + 1] & 0x3F) << 6)
+                                | UInt16(base[i + 2] & 0x3F)
+                        }
+
+                        if let unit = singleBMPUnit, let resolved = table.resolvedGlyph(for: unit) {
+                            if resolved.isPrimary {
+                                glyphs.append(resolved.glyph)
+                                positions.append(CGPoint(x: x, y: 0))
+                            } else {
+                                var g = resolved.glyph
+                                var p = CGPoint(x: x, y: 0)
+                                cg.textPosition = CGPoint(x: 0, y: baselineY)
+                                CTFontDrawGlyphs(resolved.font, &g, &p, 1, cg)
+                            }
+                        } else {
+                            let line = table.fallbackLine(for: String(cluster))
+                            cg.textPosition = CGPoint(x: x, y: baselineY)
+                            CTLineDraw(line, cg)
+                            cg.setFillColor(fgCGColor)
+                            cg.textMatrix = flipMatrix
+                        }
+
+                        col += max(1, w)
+                        i = nextByteOffset > i ? nextByteOffset : i + 1
+                    }
+                }
+
+                if !glyphs.isEmpty {
+                    cg.textPosition = CGPoint(x: 0, y: baselineY)
+                    CTFontDrawGlyphs(table.ctFont, glyphs, positions, glyphs.count, cg)
+                }
+            }
 
             for (rowIndex, row) in rows.enumerated() where !row.runs.isEmpty {
                 let rowY = topPadding + CGFloat(rowIndex) * cellH
@@ -1078,110 +1251,43 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                     let runX = originX + CGFloat(run.column) * cellW
                     let runW = CGFloat(run.width) * cellW
                     if hasExplicitBG || flags.contains(.inverse) {
-                        bg.setFill()
+                        cg.setFillColor(bg.cgColor)
                         cg.fill(CGRect(x: runX, y: rowY, width: runW, height: cellH))
                     }
 
                     let hasDecoration = flags.contains(.underline) || flags.contains(.strikethrough)
-                    if !hasDecoration, run.text.utf8.allSatisfy({ $0 == 0x20 }) {
+                    if !hasDecoration, run.text.isEmpty || run.text.utf8.allSatisfy({ $0 == 0x20 }) {
                         continue
                     }
 
-                    let font = fonts.font(bold: flags.contains(.bold), italic: flags.contains(.italic))
-                    var attrs: [NSAttributedString.Key: Any] = [
-                        .font: font,
-                        .foregroundColor: fg,
-                    ]
-                    if flags.contains(.underline) {
-                        attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    }
-                    if flags.contains(.strikethrough) {
-                        attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                    let table = fonts.table(bold: flags.contains(.bold), italic: flags.contains(.italic))
+                    let fgCGColor = fg.cgColor
+                    cg.setFillColor(fgCGColor)
+
+                    let baselineY = rowY + baselineOffset + table.ascent
+                    if !run.text.isEmpty {
+                        drawTextRun(
+                            run.text,
+                            runColumn: run.column,
+                            rowY: rowY,
+                            baselineY: baselineY,
+                            table: table,
+                            fgCGColor: fgCGColor,
+                            glyphs: &glyphs,
+                            positions: &positions)
                     }
 
-                    let textY = rowY + baselineOffset
-                    if run.text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) {
-                        if abs(fonts.kern) > 0.05 {
-                            attrs[.kern] = fonts.kern
-                        }
-                        (run.text as NSString).draw(at: CGPoint(x: runX, y: textY), withAttributes: attrs)
-                    } else {
-                        var asciiAttrs = attrs
-                        if abs(fonts.kern) > 0.05 {
-                            asciiAttrs[.kern] = fonts.kern
-                        }
-                        let utf8 = run.text.utf8
-                        var col = run.column
-                        var idx = utf8.startIndex
-                        let end = utf8.endIndex
-                        while idx < end {
-                            let b = utf8[idx]
-                            if !hasDecoration, b == 0x20 {
-                                col += 1
-                                idx = utf8.index(after: idx)
-                                continue
-                            }
-                            // Fast UTF-8 match for box-drawing rules: ─ (E2 94 80) and ━ (E2 94 81).
-                            if !hasDecoration, b == 0xE2 {
-                                let i1 = utf8.index(after: idx)
-                                if i1 < end, utf8[i1] == 0x94 {
-                                    let i2 = utf8.index(after: i1)
-                                    if i2 < end, utf8[i2] == 0x80 || utf8[i2] == 0x81 {
-                                        let ruleByte = utf8[i2]
-                                        let startCol = col
-                                        while idx < end, utf8[idx] == 0xE2 {
-                                            let n1 = utf8.index(after: idx)
-                                            guard n1 < end, utf8[n1] == 0x94 else { break }
-                                            let n2 = utf8.index(after: n1)
-                                            guard n2 < end, utf8[n2] == ruleByte else { break }
-                                            col += 1
-                                            idx = utf8.index(after: n2)
-                                        }
-                                        let thickness: CGFloat = ruleByte == 0x81 ? max(1.5, 2.0 / scale) : max(1.0 / scale, 1.0)
-                                        let ruleY = rowY + floor((cellH - thickness) * 0.5 * scale) / scale
-                                        fg.setFill()
-                                        cg.fill(CGRect(
-                                            x: originX + CGFloat(startCol) * cellW,
-                                            y: ruleY,
-                                            width: CGFloat(col - startCol) * cellW,
-                                            height: thickness))
-                                        continue
-                                    }
-                                }
-                            }
-                            if b >= 0x20, b < 0x7F {
-                                let sliceStart = idx
-                                let startCol = col
-                                while idx < end {
-                                    let nextByte = utf8[idx]
-                                    guard nextByte >= 0x20, nextByte < 0x7F else { break }
-                                    col += 1
-                                    idx = utf8.index(after: idx)
-                                }
-                                // If the ASCII slice is followed by a combining mark (non-ASCII),
-                                // back off 1 ASCII byte so the base + combining mark draw together.
-                                if idx < end, (utf8[idx] == 0xCC || utf8[idx] == 0xCD), idx > sliceStart {
-                                    idx = utf8.index(before: idx)
-                                    col -= 1
-                                }
-                                if idx > sliceStart {
-                                    let slice = String(run.text[sliceStart..<idx])
-                                    (slice as NSString).draw(
-                                        at: CGPoint(x: originX + CGFloat(startCol) * cellW, y: textY),
-                                        withAttributes: asciiAttrs)
-                                    continue
-                                }
-                            }
-                            let charIndex = idx.samePosition(in: run.text) ?? run.text.index(before: run.text.index(after: idx))
-                            let cluster = run.text[charIndex]
-                            let nextChar = run.text.index(after: charIndex)
-                            let w = CmuxCellWidth.of(cluster)
-                            let x = originX + CGFloat(col) * cellW
-                            (String(cluster) as NSString).draw(
-                                at: CGPoint(x: x, y: textY), withAttributes: attrs)
-                            col += max(1, w)
-                            idx = nextChar.samePosition(in: utf8) ?? end
-                        }
+                    if flags.contains(.underline) {
+                        let thickness = max(1.0 / scale, round(table.underlineThickness * scale) / scale)
+                        let rawY = baselineY - table.underlinePosition
+                        let underlineY = min(rowY + cellH - thickness, max(rowY, round(rawY * scale) / scale))
+                        cg.fill(CGRect(x: runX, y: underlineY, width: runW, height: thickness))
+                    }
+                    if flags.contains(.strikethrough) {
+                        let thickness = max(1.0 / scale, round(table.underlineThickness * scale) / scale)
+                        let rawY = baselineY - table.xHeight * 0.5
+                        let strikeY = min(rowY + cellH - thickness, max(rowY, round(rawY * scale) / scale))
+                        cg.fill(CGRect(x: runX, y: strikeY, width: runW, height: thickness))
                     }
                 }
             }
@@ -1190,19 +1296,124 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     // MARK: - Font & Palette Resolution
 
+    private final class FontVariantTable {
+        struct ResolvedGlyph {
+            let font: CTFont
+            let glyph: CGGlyph
+            let isPrimary: Bool
+        }
+
+        let ctFont: CTFont
+        let ascent: CGFloat
+        let underlinePosition: CGFloat
+        let underlineThickness: CGFloat
+        let xHeight: CGFloat
+        /// Pre-resolved glyphs for printable ASCII `0x20...0x7E` (95 entries, indexed by `byte - 0x20`).
+        let asciiGlyphs: [CGGlyph]
+        /// Color-independent CoreText attributes using the context's fill color so fallback
+        /// `CTLine`s never need per-run dictionary allocations and can be cached across colors.
+        private let ctAttributes: [NSAttributedString.Key: Any]
+        private var nonASCIIGlyphs: [UInt16: ResolvedGlyph?] = [:]
+        private var fallbackLines: [String: CTLine] = [:]
+
+        private static let maxGlyphCacheEntries = 512
+        private static let maxLineCacheEntries = 256
+
+        init(uiFont: UIFont) {
+            let ctFont = uiFont as CTFont
+            self.ctFont = ctFont
+            self.ascent = CTFontGetAscent(ctFont)
+            self.underlinePosition = CTFontGetUnderlinePosition(ctFont)
+            self.underlineThickness = max(1.0, CTFontGetUnderlineThickness(ctFont))
+            self.xHeight = CTFontGetXHeight(ctFont)
+
+            var chars = [UniChar](repeating: 0, count: 95)
+            for idx in 0..<95 {
+                chars[idx] = UniChar(0x20 + idx)
+            }
+            var glyphs = [CGGlyph](repeating: 0, count: 95)
+            CTFontGetGlyphsForCharacters(ctFont, &chars, &glyphs, 95)
+            self.asciiGlyphs = glyphs
+
+            self.ctAttributes = [
+                NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
+                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+            ]
+        }
+
+        func resolvedGlyph(for utf16Unit: UInt16) -> ResolvedGlyph? {
+            if let cached = nonASCIIGlyphs[utf16Unit] {
+                return cached
+            }
+            var unit = utf16Unit
+            var glyph: CGGlyph = 0
+            let resolved: ResolvedGlyph?
+            if CTFontGetGlyphsForCharacters(ctFont, &unit, &glyph, 1), glyph != 0 {
+                resolved = ResolvedGlyph(font: ctFont, glyph: glyph, isPrimary: true)
+            } else if let cfStr = CFStringCreateWithCharacters(kCFAllocatorDefault, &unit, 1) {
+                let fallback = CTFontCreateForString(ctFont, cfStr, CFRange(location: 0, length: 1))
+                let traits = CTFontGetSymbolicTraits(fallback)
+                if !traits.contains(.traitColorGlyphs),
+                   CTFontGetGlyphsForCharacters(fallback, &unit, &glyph, 1),
+                   glyph != 0
+                {
+                    resolved = ResolvedGlyph(font: fallback, glyph: glyph, isPrimary: false)
+                } else {
+                    resolved = nil
+                }
+            } else {
+                resolved = nil
+            }
+            if nonASCIIGlyphs.count >= Self.maxGlyphCacheEntries {
+                nonASCIIGlyphs.removeAll(keepingCapacity: true)
+            }
+            nonASCIIGlyphs[utf16Unit] = resolved
+            return resolved
+        }
+
+        func fallbackLine(for text: String) -> CTLine {
+            if let cached = fallbackLines[text] {
+                return cached
+            }
+            let attr = NSAttributedString(string: text, attributes: ctAttributes)
+            let line = CTLineCreateWithAttributedString(attr)
+            if fallbackLines.count >= Self.maxLineCacheEntries {
+                fallbackLines.removeAll(keepingCapacity: true)
+            }
+            fallbackLines[text] = line
+            return line
+        }
+    }
+
     private struct FontSet {
         let regular: UIFont
         let bold: UIFont
         let italic: UIFont
         let boldItalic: UIFont
         let kern: CGFloat
+        let regularTable: FontVariantTable
+        let boldTable: FontVariantTable
+        let italicTable: FontVariantTable
+        let boldItalicTable: FontVariantTable
 
-        func font(bold: Bool, italic: Bool) -> UIFont {
+        init(regular: UIFont, bold: UIFont, italic: UIFont, boldItalic: UIFont, kern: CGFloat) {
+            self.regular = regular
+            self.bold = bold
+            self.italic = italic
+            self.boldItalic = boldItalic
+            self.kern = kern
+            self.regularTable = FontVariantTable(uiFont: regular)
+            self.boldTable = FontVariantTable(uiFont: bold)
+            self.italicTable = FontVariantTable(uiFont: italic)
+            self.boldItalicTable = FontVariantTable(uiFont: boldItalic)
+        }
+
+        func table(bold: Bool, italic: Bool) -> FontVariantTable {
             switch (bold, italic) {
-            case (false, false): regular
-            case (true, false): self.bold
-            case (false, true): self.italic
-            case (true, true): boldItalic
+            case (false, false): regularTable
+            case (true, false): boldTable
+            case (false, true): italicTable
+            case (true, true): boldItalicTable
             }
         }
     }

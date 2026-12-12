@@ -46,11 +46,22 @@ enum CmuxHostLoop {
             printf '%s\\n' '{"t":"unavailable","reason":"python_missing"}'
             exit 0
             fi
-            exec "$p" -I -u -c \(quoted(program)) \(mode.rawValue) \(quoted(client))
+            exec "$p" -I -u -c \(quoted(compressedLauncher)) \(mode.rawValue) \(quoted(client))
             }
 
             """
     }
+
+    /// Raw-deflate + base64 launcher built once from `program` so SSH connect/reconnect
+    /// ships a compact payload while `program` remains readable in-process for tests.
+    private static let compressedLauncher: String = {
+        let raw = Data(program.utf8)
+        guard let compressed = try? (raw as NSData).compressed(using: .zlib) as Data else {
+            return program
+        }
+        let b64 = compressed.base64EncodedString()
+        return "import base64,zlib;exec(zlib.decompress(base64.b64decode(\"\(b64)\"),-15))"
+    }()
 
     private static func quoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"

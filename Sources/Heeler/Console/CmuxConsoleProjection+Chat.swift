@@ -190,8 +190,10 @@ extension CmuxConsoleProjection {
                 try await self.settleChat(surface, user: user)
             }
         }, close: {
-            _ = try? await AsyncDeadline.run(for: self.chatDeadline) {
-                await self.release(surface, user: user)
+            if !self.lingerChat(surface, user: user) {
+                _ = try? await AsyncDeadline.run(for: self.chatDeadline) {
+                    await self.release(surface, user: user)
+                }
             }
         })
     }

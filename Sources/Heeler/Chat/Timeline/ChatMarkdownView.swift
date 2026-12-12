@@ -3347,8 +3347,178 @@ private struct ChatMarkdownNativeCodeBlockView: UIViewRepresentable {
     }
 }
 
+private final class ChatMarkdownBlockLayer: CALayer {
+    enum LocalGeometry: Equatable {
+        case text(CGRect)
+        case listItem(marker: CGRect, body: CGRect)
+        case inlineTable(origin: CGPoint, totalWidth: CGFloat, rowHeights: [CGFloat])
+        case thematicBreak(CGRect)
+        case quoteBarsOnly
+    }
+
+    struct RenderKey: Equatable {
+        let blockID: UInt64
+        let widthHalfPt: Int
+        let styleKey: ChatMarkdownNativeStyleKey
+        let colorScheme: ColorScheme
+        let themeColors: ThemeColors
+        let contentsScale: CGFloat
+        let stripIndex: Int
+        let stripOffsetY: CGFloat
+        let localSize: CGSize
+        let localQuoteBars: [CGRect]
+        let localGeometry: LocalGeometry
+    }
+
+    enum PayloadKind {
+        case text(NSAttributedString, CGRect)
+        case listItem(marker: NSAttributedString, markerFrame: CGRect, body: NSAttributedString, bodyFrame: CGRect)
+        case inlineTable(
+            prepared: ChatMarkdownNativePreparedTable,
+            totalWidth: CGFloat,
+            rowHeights: [CGFloat],
+            origin: CGPoint,
+            raisedColor: UIColor,
+            backgroundColor: UIColor)
+        case thematicBreak(CGRect)
+        case quoteBarsOnly
+    }
+
+    struct Payload {
+        let colorScheme: ColorScheme
+        let stripOffsetY: CGFloat
+        let localQuoteBars: [CGRect]
+        let kind: PayloadKind
+    }
+
+    // Accessed exclusively on @MainActor (`ChatMarkdownDocumentUIView` and `drawOnMainActor`).
+    private nonisolated(unsafe) var renderKey: RenderKey?
+    private nonisolated(unsafe) var payload: Payload?
+
+    override init() {
+        super.init()
+        isOpaque = false
+        needsDisplayOnBoundsChange = false
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    override func action(forKey event: String) -> (any CAAction)? {
+        NSNull()
+    }
+
+    override func draw(in ctx: CGContext) {
+        nonisolated(unsafe) let layer = self
+        nonisolated(unsafe) let context = ctx
+        MainActor.assumeIsolated {
+            layer.drawOnMainActor(in: context)
+        }
+    }
+
+    @MainActor
+    func configure(renderKey: RenderKey, payload: Payload, frame: CGRect, contentsScale: CGFloat) {
+        if self.contentsScale != contentsScale {
+            self.contentsScale = contentsScale
+        }
+        if self.frame != frame {
+            self.frame = frame
+        }
+        if isHidden {
+            isHidden = false
+        }
+        if self.renderKey == renderKey {
+            return
+        }
+        self.renderKey = renderKey
+        self.payload = payload
+        setNeedsDisplay()
+    }
+
+    @MainActor
+    func invalidateRenderedContent() {
+        renderKey = nil
+        setNeedsDisplay()
+    }
+
+    @MainActor
+    func resetForPool() {
+        renderKey = nil
+        payload = nil
+        isHidden = true
+        contents = nil
+    }
+
+    @MainActor
+    private func drawOnMainActor(in ctx: CGContext) {
+        guard let payload else { return }
+        let styleTraits = UITraitCollection(
+            userInterfaceStyle: payload.colorScheme == .dark ? .dark : .light)
+        styleTraits.performAsCurrent {
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            UIGraphicsPushContext(ctx)
+            defer { UIGraphicsPopContext() }
+
+            if payload.stripOffsetY != 0 {
+                ctx.translateBy(x: 0, y: -payload.stripOffsetY)
+            }
+
+            if !payload.localQuoteBars.isEmpty {
+                UIColor.tertiaryLabel.setFill()
+                for bar in payload.localQuoteBars {
+                    UIBezierPath(roundedRect: bar, cornerRadius: 1.5).fill()
+                }
+            }
+
+            switch payload.kind {
+            case .text(let attr, let frame):
+                attr.draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+
+            case .listItem(let marker, let markerFrame, let body, let bodyFrame):
+                marker.draw(with: markerFrame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                body.draw(with: bodyFrame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+
+            case .inlineTable(let prepared, let totalWidth, let rowHeights, let origin, let raisedColor, let bgColor):
+                ChatMarkdownNativeTableRenderer.draw(
+                    prepared,
+                    totalWidth: totalWidth,
+                    rowHeights: rowHeights,
+                    in: ctx,
+                    origin: origin,
+                    raisedColor: raisedColor,
+                    backgroundColor: bgColor,
+                    clipsRoundedBorder: true)
+
+            case .thematicBreak(let frame):
+                UIColor.separator.setFill()
+                ctx.fill(frame)
+
+            case .quoteBarsOnly:
+                break
+            }
+        }
+    }
+}
+
 @MainActor
 private final class ChatMarkdownDocumentUIView: UIView {
+    private static let maxUnslicedBlockHeight: CGFloat = 1_024
+    private static let blockStripHeight: CGFloat = 512
+    private static let maxPooledBlockLayers = 96
+
+    private struct BlockLayerSlotKey: Hashable {
+        let blockID: UInt64
+        let stripIndex: Int
+        let occurrence: Int
+    }
+
     private struct LayoutItem {
         enum Kind {
             case text(NSAttributedString, CGRect)
@@ -3375,6 +3545,7 @@ private final class ChatMarkdownDocumentUIView: UIView {
             case thematicBreak(CGRect)
         }
 
+        let blockID: UInt64
         let blockFrame: CGRect
         let quoteBars: [CGRect]
         let kind: Kind
@@ -3390,16 +3561,19 @@ private final class ChatMarkdownDocumentUIView: UIView {
     private var currentBlocks: [ChatMarkdownBlock] = []
     private var currentRenderIDs: [UInt64] = []
     private var currentTypography: ChatMarkdownNativeTypography?
+    private var currentStyleKey: ChatMarkdownNativeStyleKey?
     private var currentFonts: ChatMarkdownNativeFontPack?
     private var preparedBlocks: [ChatMarkdownNativePreparedBlock] = []
     private var cachedLayout: LayoutSnapshot?
-    private var lastDrawnGeneration: UInt64 = 0
-    private var lastDrawnWidthHalfPt: Int = -1
-    private var configGeneration: UInt64 = 0
 
     // Per-block width->height caches kept across streaming tail edits when typography is unchanged.
     private var blockHeightCache: [UInt64: (widthHalfPt: Int, height: CGFloat)] = [:]
     private var tableLayoutCache: [UInt64: (widthHalfPt: Int, totalWidth: CGFloat, rowHeights: [CGFloat], totalHeight: CGFloat)] = [:]
+
+    // Pooled block layers live under a backing-free container behind interactive subviews.
+    private let blockContentLayer = CALayer()
+    private var activeBlockLayers: [BlockLayerSlotKey: ChatMarkdownBlockLayer] = [:]
+    private var blockLayerPool: [ChatMarkdownBlockLayer] = []
 
     // Pooled child views reused across cell recycling with zero allocations on steady-state scroll.
     private var codeCardPool: [ChatMarkdownCodeCardUIView] = []
@@ -3410,14 +3584,49 @@ private final class ChatMarkdownDocumentUIView: UIView {
         isOpaque = false
         backgroundColor = .clear
         contentMode = .topLeft
+        blockContentLayer.masksToBounds = false
+        blockContentLayer.actions = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "sublayers": NSNull(),
+        ]
+        layer.insertSublayer(blockContentLayer, at: 0)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in
-            self.setNeedsDisplay()
+            self.markActiveBlockLayersDirty()
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is unavailable")
+    }
+
+    private var resolvedContentsScale: CGFloat {
+        max(window?.screen.scale ?? 0, traitCollection.displayScale, 2.0)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard !activeBlockLayers.isEmpty else { return }
+        let scale = resolvedContentsScale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for blockLayer in activeBlockLayers.values where blockLayer.contentsScale != scale {
+            blockLayer.contentsScale = scale
+            blockLayer.invalidateRenderedContent()
+        }
+    }
+
+    private func markActiveBlockLayersDirty() {
+        guard !activeBlockLayers.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for blockLayer in activeBlockLayers.values {
+            blockLayer.invalidateRenderedContent()
+        }
     }
 
     func apply(blocks: [ChatMarkdownBlock], typography: ChatMarkdownNativeTypography) {
@@ -3430,6 +3639,7 @@ private final class ChatMarkdownDocumentUIView: UIView {
 
         if typographyChanged {
             currentTypography = typography
+            currentStyleKey = typography.styleKey
             overrideUserInterfaceStyle = typography.colorScheme == .dark ? .dark : .light
             blockHeightCache.removeAll(keepingCapacity: true)
             tableLayoutCache.removeAll(keepingCapacity: true)
@@ -3438,7 +3648,8 @@ private final class ChatMarkdownDocumentUIView: UIView {
         currentBlocks = blocks
         currentRenderIDs = blocks.map(\.renderID)
 
-        let styleKey = typography.styleKey
+        let styleKey = currentStyleKey ?? typography.styleKey
+        currentStyleKey = styleKey
         let fonts = ChatMarkdownRenderCache.shared.nativeFontPack(for: styleKey) {
             ChatMarkdownNativeFontPack(typography: typography)
         }
@@ -3457,18 +3668,16 @@ private final class ChatMarkdownDocumentUIView: UIView {
         }
         preparedBlocks = prepared
 
-        if blockHeightCache.count > 128 {
+        if blockHeightCache.count > 512 {
             blockHeightCache.removeAll(keepingCapacity: true)
         }
-        if tableLayoutCache.count > 64 {
+        if tableLayoutCache.count > 128 {
             tableLayoutCache.removeAll(keepingCapacity: true)
         }
 
         cachedLayout = nil
-        configGeneration &+= 1
         invalidateIntrinsicContentSize()
         setNeedsLayout()
-        setNeedsDisplay()
     }
 
     func resolveLayout(forWidth rawWidth: CGFloat) -> CGSize {
@@ -3623,6 +3832,7 @@ private final class ChatMarkdownDocumentUIView: UIView {
             }
 
             items.append(LayoutItem(
+                blockID: block.renderID,
                 blockFrame: CGRect(x: leadingIndent, y: y, width: max(1, width - leadingIndent), height: blockHeight),
                 quoteBars: quoteBars,
                 kind: itemKind))
@@ -3638,11 +3848,105 @@ private final class ChatMarkdownDocumentUIView: UIView {
         super.layoutSubviews()
         guard bounds.width > 0, let typography = currentTypography, let fonts = currentFonts else { return }
         let snapshot = buildOrReuseSnapshot(forWidth: bounds.width)
+        let styleKey = currentStyleKey ?? typography.styleKey
+        currentStyleKey = styleKey
+        let scale = resolvedContentsScale
+        let raisedColor = UIColor(typography.themeColors.raised)
+        let bgColor = UIColor(typography.themeColors.background)
 
         var usedCodeCards = 0
         var usedTableScrolls = 0
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        if blockContentLayer.frame != bounds {
+            blockContentLayer.frame = bounds
+        }
+
+        var previousActive = activeBlockLayers
+        var nextActive: [BlockLayerSlotKey: ChatMarkdownBlockLayer] = [:]
+        nextActive.reserveCapacity(snapshot.items.count)
+
+        func placeBlockLayers(
+            blockID: UInt64,
+            origin: CGPoint,
+            layerWidth: CGFloat,
+            totalHeight: CGFloat,
+            localQuoteBars: [CGRect],
+            localGeometry: ChatMarkdownBlockLayer.LocalGeometry,
+            payloadKind: ChatMarkdownBlockLayer.PayloadKind
+        ) {
+            guard layerWidth > 0, totalHeight > 0 else { return }
+            let stripCount: Int
+            if totalHeight > Self.maxUnslicedBlockHeight {
+                stripCount = Int(ceil(totalHeight / Self.blockStripHeight))
+            } else {
+                stripCount = 1
+            }
+
+            for stripIndex in 0..<stripCount {
+                let stripOffsetY = stripCount == 1 ? 0 : CGFloat(stripIndex) * Self.blockStripHeight
+                let stripHeight = stripCount == 1
+                    ? totalHeight
+                    : min(Self.blockStripHeight, totalHeight - stripOffsetY)
+                guard stripHeight > 0 else { continue }
+
+                var occurrence = 0
+                var slotKey = BlockLayerSlotKey(blockID: blockID, stripIndex: stripIndex, occurrence: occurrence)
+                while nextActive[slotKey] != nil {
+                    occurrence += 1
+                    slotKey = BlockLayerSlotKey(blockID: blockID, stripIndex: stripIndex, occurrence: occurrence)
+                }
+
+                let blockLayer: ChatMarkdownBlockLayer
+                if let reused = previousActive.removeValue(forKey: slotKey) {
+                    blockLayer = reused
+                } else if let pooled = blockLayerPool.popLast() {
+                    blockLayer = pooled
+                } else {
+                    blockLayer = ChatMarkdownBlockLayer()
+                    blockContentLayer.addSublayer(blockLayer)
+                }
+
+                let stripFrame = CGRect(
+                    x: origin.x,
+                    y: origin.y + stripOffsetY,
+                    width: layerWidth,
+                    height: stripHeight)
+                let renderKey = ChatMarkdownBlockLayer.RenderKey(
+                    blockID: blockID,
+                    widthHalfPt: snapshot.widthHalfPt,
+                    styleKey: styleKey,
+                    colorScheme: typography.colorScheme,
+                    themeColors: typography.themeColors,
+                    contentsScale: scale,
+                    stripIndex: stripIndex,
+                    stripOffsetY: stripOffsetY,
+                    localSize: CGSize(width: layerWidth, height: stripHeight),
+                    localQuoteBars: localQuoteBars,
+                    localGeometry: localGeometry)
+                let payload = ChatMarkdownBlockLayer.Payload(
+                    colorScheme: typography.colorScheme,
+                    stripOffsetY: stripOffsetY,
+                    localQuoteBars: localQuoteBars,
+                    kind: payloadKind)
+                blockLayer.configure(
+                    renderKey: renderKey,
+                    payload: payload,
+                    frame: stripFrame,
+                    contentsScale: scale)
+                nextActive[slotKey] = blockLayer
+            }
+        }
+
         for item in snapshot.items {
+            let origin = item.blockFrame.origin
+            let localQuoteBars: [CGRect] = item.quoteBars.isEmpty
+                ? []
+                : item.quoteBars.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
+
             switch item.kind {
             case .code(let blockID, let rawCode, let highlighted, let codeSize, let headerLanguage, let frame):
                 let card: ChatMarkdownCodeCardUIView
@@ -3666,6 +3970,16 @@ private final class ChatMarkdownDocumentUIView: UIView {
                 if card.frame != frame {
                     card.frame = frame
                 }
+                if !localQuoteBars.isEmpty, let lastBar = localQuoteBars.last {
+                    placeBlockLayers(
+                        blockID: item.blockID,
+                        origin: origin,
+                        layerWidth: max(3, lastBar.maxX),
+                        totalHeight: item.blockFrame.height,
+                        localQuoteBars: localQuoteBars,
+                        localGeometry: .quoteBarsOnly,
+                        payloadKind: .quoteBarsOnly)
+                }
 
             case .scrollingTable(let blockID, let prepared, let totalWidth, let rowHeights, let totalHeight, let frame):
                 let tableScroll: ChatMarkdownTableScrollUIView
@@ -3688,11 +4002,83 @@ private final class ChatMarkdownDocumentUIView: UIView {
                 if tableScroll.frame != frame {
                     tableScroll.frame = frame
                 }
+                if !localQuoteBars.isEmpty, let lastBar = localQuoteBars.last {
+                    placeBlockLayers(
+                        blockID: item.blockID,
+                        origin: origin,
+                        layerWidth: max(3, lastBar.maxX),
+                        totalHeight: item.blockFrame.height,
+                        localQuoteBars: localQuoteBars,
+                        localGeometry: .quoteBarsOnly,
+                        payloadKind: .quoteBarsOnly)
+                }
 
-            case .text, .listItem, .inlineTable, .thematicBreak:
-                break
+            case .text(let attr, let frame):
+                let localFrame = frame.offsetBy(dx: -origin.x, dy: -origin.y)
+                let layerWidth = max(item.blockFrame.width, localFrame.maxX)
+                placeBlockLayers(
+                    blockID: item.blockID,
+                    origin: origin,
+                    layerWidth: layerWidth,
+                    totalHeight: item.blockFrame.height,
+                    localQuoteBars: localQuoteBars,
+                    localGeometry: .text(localFrame),
+                    payloadKind: .text(attr, localFrame))
+
+            case .listItem(let marker, let markerFrame, let body, let bodyFrame):
+                let localMarker = markerFrame.offsetBy(dx: -origin.x, dy: -origin.y)
+                let localBody = bodyFrame.offsetBy(dx: -origin.x, dy: -origin.y)
+                let layerWidth = max(item.blockFrame.width, max(localMarker.maxX, localBody.maxX))
+                placeBlockLayers(
+                    blockID: item.blockID,
+                    origin: origin,
+                    layerWidth: layerWidth,
+                    totalHeight: item.blockFrame.height,
+                    localQuoteBars: localQuoteBars,
+                    localGeometry: .listItem(marker: localMarker, body: localBody),
+                    payloadKind: .listItem(marker: marker, markerFrame: localMarker, body: body, bodyFrame: localBody))
+
+            case .inlineTable(let prepared, let totalWidth, let rowHeights, let frame):
+                let localOrigin = CGPoint(x: frame.minX - origin.x, y: frame.minY - origin.y)
+                let layerWidth = ceil(max(item.blockFrame.width, localOrigin.x + totalWidth))
+                placeBlockLayers(
+                    blockID: item.blockID,
+                    origin: origin,
+                    layerWidth: layerWidth,
+                    totalHeight: item.blockFrame.height,
+                    localQuoteBars: localQuoteBars,
+                    localGeometry: .inlineTable(origin: localOrigin, totalWidth: totalWidth, rowHeights: rowHeights),
+                    payloadKind: .inlineTable(
+                        prepared: prepared,
+                        totalWidth: totalWidth,
+                        rowHeights: rowHeights,
+                        origin: localOrigin,
+                        raisedColor: raisedColor,
+                        backgroundColor: bgColor))
+
+            case .thematicBreak(let frame):
+                let localFrame = frame.offsetBy(dx: -origin.x, dy: -origin.y)
+                let layerWidth = max(item.blockFrame.width, localFrame.maxX)
+                placeBlockLayers(
+                    blockID: item.blockID,
+                    origin: origin,
+                    layerWidth: layerWidth,
+                    totalHeight: item.blockFrame.height,
+                    localQuoteBars: localQuoteBars,
+                    localGeometry: .thematicBreak(localFrame),
+                    payloadKind: .thematicBreak(localFrame))
             }
         }
+
+        for unused in previousActive.values {
+            unused.resetForPool()
+            if blockLayerPool.count < Self.maxPooledBlockLayers {
+                blockLayerPool.append(unused)
+            } else {
+                unused.removeFromSuperlayer()
+            }
+        }
+        activeBlockLayers = nextActive
 
         for index in usedCodeCards..<codeCardPool.count {
             codeCardPool[index].isHidden = true
@@ -3712,59 +4098,6 @@ private final class ChatMarkdownDocumentUIView: UIView {
                 extra.removeFromSuperview()
             }
             tableScrollPool.removeSubrange(max(4, usedTableScrolls)...)
-        }
-
-        if lastDrawnGeneration != configGeneration || lastDrawnWidthHalfPt != snapshot.widthHalfPt {
-            lastDrawnGeneration = configGeneration
-            lastDrawnWidthHalfPt = snapshot.widthHalfPt
-            setNeedsDisplay()
-        }
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard bounds.width > 0, let context = UIGraphicsGetCurrentContext(), let typography = currentTypography else {
-            return
-        }
-        let snapshot = buildOrReuseSnapshot(forWidth: bounds.width)
-        let raisedColor = UIColor(typography.themeColors.raised)
-        let bgColor = UIColor(typography.themeColors.background)
-
-        for item in snapshot.items {
-            guard item.blockFrame.intersects(rect) else { continue }
-
-            if !item.quoteBars.isEmpty {
-                UIColor.tertiaryLabel.setFill()
-                for bar in item.quoteBars {
-                    UIBezierPath(roundedRect: bar, cornerRadius: 1.5).fill()
-                }
-            }
-
-            switch item.kind {
-            case .text(let attr, let frame):
-                attr.draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-
-            case .listItem(let marker, let markerFrame, let body, let bodyFrame):
-                marker.draw(with: markerFrame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                body.draw(with: bodyFrame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-
-            case .inlineTable(let prepared, let totalWidth, let rowHeights, let frame):
-                ChatMarkdownNativeTableRenderer.draw(
-                    prepared,
-                    totalWidth: totalWidth,
-                    rowHeights: rowHeights,
-                    in: context,
-                    origin: frame.origin,
-                    raisedColor: raisedColor,
-                    backgroundColor: bgColor,
-                    clipsRoundedBorder: true)
-
-            case .thematicBreak(let frame):
-                UIColor.separator.setFill()
-                context.fill(frame)
-
-            case .code, .scrollingTable:
-                break
-            }
         }
     }
 

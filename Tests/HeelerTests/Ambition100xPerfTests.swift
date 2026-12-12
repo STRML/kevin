@@ -149,6 +149,10 @@ struct Ambition100xPerfTests {
 
     // MARK: - 2. Claude Streaming Polls on 2,000-Record Session
 
+    static func makeClaudeSessionLinesForV3(turns: Int) -> [ChatLine] {
+        makeClaudeSessionLines(turns: turns)
+    }
+
     private static func makeClaudeSessionLines(turns: Int) -> [ChatLine] {
         var lines: [ChatLine] = []
         lines.reserveCapacity(turns * 5)
@@ -965,5 +969,486 @@ struct AmbitionV2PerfTests {
         #expect(spuriousInvalidations == 0, "Regression: UnreadAgentsStore triggered \(spuriousInvalidations) spurious invalidations")
         #expect(effectChanges == 40, "Regression: ListRowFocusHaloView reallocated \(effectChanges) focus effects (expected 40)")
         #expect(presMs < 60, "Regression: 8,000 cached AgentCardPresentation builds exceeded 60 ms (\(presMs) ms)")
+    }
+}
+
+/// Production-sized /ambition 10x Wave 3 profiling suite targeting the 6 highest-leverage
+/// remaining structural bottlenecks across Chat Markdown streaming, CmuxGrid wire decoding,
+/// Terminal Retina rasterization & link scanning, Agents list O(1) caches & Unread observe,
+/// ChatConversationEngine update & tool-row truncation probe, and cmux chat-lease RTT + bootstrap.
+@MainActor
+@Suite("Ambition V3 10x perf", .serialized)
+struct AmbitionV3PerfTests {
+    private static func elapsedMs(_ start: ContinuousClock.Instant) -> Double {
+        let d = ContinuousClock.now - start
+        return Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000
+    }
+
+    // MARK: - Bucket 1: ChatMarkdownView 60-Block Streaming (40 Token Updates)
+
+    @Test func chatMarkdownStreaming60Blocks40Ticks() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        defer { window.isHidden = true }
+
+        // Build a realistic 60-block (~5,000pt) assistant message: headings, paragraphs, bullets, blockquotes, inline table.
+        var baseSections: [String] = []
+        for i in 0..<15 {
+            baseSections.append("""
+            ## Section \(i + 1): Performance Audit
+
+            Analyzed subsystem `module_\(i)` under production load across 3,000 rows and 60 active panes. The main-thread frame budget at 120 Hz is 8.33 ms, leaving zero headroom for full-document redraws during token streaming.
+
+            - Measured hot path latency on arm64 simulator and confirmed `O(N)` scaling in the render pass.
+            - Verified memory allocation behavior with Retina 3x backing stores on tall assistant responses.
+            > Note: preserving exact typography, quote bars, and inline tables ensures zero visual regression.
+            """)
+        }
+        let baseMarkdown = baseSections.joined(separator: "\n\n") + "\n\nFinal streaming paragraph: "
+        var incState: ChatMarkdown.IncrementalState? = nil
+        let initialParsed = ChatMarkdown.blocksIncremental(from: baseMarkdown + "start", previousState: nil)
+        let initialBlocks = initialParsed.blocks
+        incState = initialParsed.state
+        #expect(initialBlocks.count >= 60)
+
+        let host = UIHostingController(rootView: ChatMarkdownView(blocks: initialBlocks))
+        host.view.frame = CGRect(x: 0, y: 0, width: 374, height: 6_000)
+        window.rootViewController = host
+        window.isHidden = false
+        window.layoutIfNeeded()
+
+        // Measure 40 streaming token updates modifying only the last block + rasterizing dirty layers.
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 374, height: 844))
+        _ = renderer.image { ctx in
+            host.view.layer.render(in: ctx.cgContext)
+        }
+
+        var tailText = "start"
+        let start = ContinuousClock.now
+        for tick in 1...40 {
+            tailText += " token_\(tick) streaming_update"
+            let parsed = ChatMarkdown.blocksIncremental(from: baseMarkdown + tailText, previousState: incState)
+            incState = parsed.state
+            let blocks = parsed.blocks
+            host.rootView = ChatMarkdownView(blocks: blocks)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            // Force CoreAnimation layer display commit (real draw(_:) execution on dirty layers).
+            CATransaction.flush()
+        }
+        let ms = Self.elapsedMs(start)
+        let rootLayerHasBackingStore = host.view.subviews.first(where: { String(describing: type(of: $0)).contains("ChatMarkdownDocumentUIView") })?.layer.contents != nil
+        print("TIMING ambition3.markdownStream60x40 ms=\(String(format: "%.2f", ms)) blocks=\(initialBlocks.count) rootHasBacking=\(rootLayerHasBackingStore)")
+        #expect(!rootLayerHasBackingStore, "Regression: ChatMarkdownDocumentUIView allocated a monolithic root backing store")
+        #expect(ms < 400.0, "Regression: 60-block streaming markdown exceeded 400 ms (\(ms) ms)")
+    }
+
+    // MARK: - Bucket 2: CmuxGrid Wire Decode (3,000-Row Scrollback + 100 Delta Frames) + Alt-Screen rowMatchKey
+
+    @Test func cmuxGridWireDecode100DeltasAndRowMatchKey() throws {
+        let scrollbackCount = 3_000
+        let viewportRows = 40
+        let cols = 100
+
+        // Build 1 full wire envelope (3,000 scrollback rows = 6,000 spans + 40 viewport rows = 80 spans).
+        var sbParts: [String] = []
+        sbParts.reserveCapacity(scrollbackCount * 2)
+        for r in 0..<scrollbackCount {
+            sbParts.append(#"{"row":\#(r),"column":0,"text":"[\#(String(format: "%05d", r))] INFO ","style_id":1}"#)
+            sbParts.append(#"{"row":\#(r),"column":14,"text":"compiled module_\#(r % 97).swift in 14.2ms (0 warnings)","style_id":2}"#)
+        }
+        var vpParts: [String] = []
+        vpParts.reserveCapacity(viewportRows * 2)
+        for r in 0..<viewportRows {
+            vpParts.append(#"{"row":\#(r),"column":0,"text":"live[000] ","style_id":1}"#)
+            vpParts.append(#"{"row":\#(r),"column":10,"text":"output line \#(r) status ok","style_id":2}"#)
+        }
+        let fullJSON = Data(
+            #"{"t":"grid","gen":1,"surface_id":"11111111-1111-4111-8111-111111111111","attachment":"att1","seq":1,"grid":{"format":"cmux.render-grid.v1","surface_id":"11111111-1111-4111-8111-111111111111","render_epoch":"ep-1","columns":\#(cols),"rows":\#(viewportRows),"full":true,"active_screen":"primary","cursor":{"row":39,"column":12,"visible":true},"modes":[{"code":2004,"ansi":false,"on":true}],"styles":[{"id":1,"fg":{"kind":"palette","value":2},"bold":true},{"id":2,"fg":{"kind":"palette","value":7}}],"row_spans":[\#(vpParts.joined(separator: ","))],"scrollback_rows":\#(scrollbackCount),"max_scrollback_rows":\#(scrollbackCount),"scrollback_spans":[\#(sbParts.joined(separator: ","))],"history_rows":\#(scrollbackCount),"row_space_revision":1,"anchor":"screen"}}"#
+                .utf8
+        )
+
+        var deltaPayloads: [Data] = []
+        deltaPayloads.reserveCapacity(100)
+        for tick in 1...100 {
+            let line = Data(
+                #"{"t":"grid","gen":1,"surface_id":"11111111-1111-4111-8111-111111111111","attachment":"att1","seq":\#(tick + 1),"grid":{"format":"cmux.render-grid.v1","surface_id":"11111111-1111-4111-8111-111111111111","render_epoch":"ep-1","columns":\#(cols),"rows":\#(viewportRows),"full":true,"active_screen":"primary","cursor":{"row":39,"column":\#(12 + (tick % 20)),"visible":true},"styles":[{"id":1,"fg":{"kind":"palette","value":2},"bold":true},{"id":2,"fg":{"kind":"palette","value":7}}],"row_spans":[{"row":0,"column":0,"text":"live[\#(String(format: "%03d", tick))] ","style_id":1},{"row":0,"column":10,"text":"header tick \#(tick)","style_id":2},{"row":39,"column":0,"text":"live[\#(String(format: "%03d", tick))] ","style_id":1},{"row":39,"column":10,"text":"tail line \#(tick) ok","style_id":2}],"row_spans_delta":true,"dirty_rows":[0,39],"scrollback_rows":\#(scrollbackCount),"max_scrollback_rows":\#(scrollbackCount),"scrollback_spans_delta":true,"scrollback_pushed":1,"scrollback_spans":[{"row":\#(scrollbackCount - 1),"column":0,"text":"[\#(String(format: "%05d", scrollbackCount + tick))] INFO ","style_id":1},{"row":\#(scrollbackCount - 1),"column":14,"text":"streamed line \#(tick) appended","style_id":2}],"history_rows":\#(scrollbackCount + tick),"row_space_revision":1,"anchor":"screen","theme_unchanged":true,"modes_unchanged":true}}"#
+                    .utf8
+            )
+            deltaPayloads.append(line)
+        }
+
+        let tFull = ContinuousClock.now
+        var current = try CmuxGrid.decodeWireEnvelope(from: fullJSON, previous: nil)
+        let fullMs = Self.elapsedMs(tFull)
+
+        let tDelta = ContinuousClock.now
+        for payload in deltaPayloads {
+            current = try CmuxGrid.decodeWireEnvelope(from: payload, previous: current)
+        }
+        let deltaMs = Self.elapsedMs(tDelta)
+        #expect(current.scrollbackRows == scrollbackCount)
+        #expect(current.scrollbackSpans.count == scrollbackCount * 2)
+        #expect(current.rowSpans.count == viewportRows * 2)
+
+        // 2b: Alt-screen rowMatchKey across 200 frames × 40 rows with right-edge scrollbar glyphs.
+        let style = CmuxGrid.Style(foreground: .palette(7), background: .default, flags: [])
+        let altRows: [TerminalStyledRow] = (0..<40).map { r in
+            TerminalStyledRow(runs: [
+                TerminalStyledRun(column: 0, width: 12, text: "  Step \(String(format: "%04d", r)) ", style: style),
+                TerminalStyledRun(column: 12, width: 42, text: "Ran swift test --filter AmbitionV3PerfTests", style: style),
+                TerminalStyledRun(column: cols - 1, width: 1, text: r < 10 ? "█" : "│", style: style),
+            ])
+        }
+        let tKey = ContinuousClock.now
+        var keyBytes = 0
+        for _ in 0..<200 {
+            for row in altRows {
+                keyBytes += TerminalRowStore.rowMatchKey(row, columns: cols).utf8.count
+            }
+        }
+        let rowKeyMs = Self.elapsedMs(tKey)
+        print("TIMING ambition3.cmuxWireAndRowKey fullMs=\(String(format: "%.2f", fullMs)) delta100Ms=\(String(format: "%.2f", deltaMs)) rowKeyMs=\(String(format: "%.2f", rowKeyMs)) keyBytes=\(keyBytes)")
+        #expect(keyBytes > 0)
+        #expect(fullMs < 15.0, "Regression: 3,000-row CmuxGrid full wire decode exceeded 15 ms (\(fullMs) ms)")
+        #expect(deltaMs < 100.0, "Regression: 100 CmuxGrid delta wire decodes exceeded 100 ms (\(deltaMs) ms)")
+        #expect(rowKeyMs < 15.0, "Regression: 200x40 alt-screen rowMatchKey exceeded 15 ms (\(rowKeyMs) ms)")
+    }
+
+    // MARK: - Bucket 3: TerminalHistoryScrollView Rasterizer + AttachLinkIndex Viewport Scan
+
+    @Test func terminalRasterizerAndAttachLinkIndex() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let hostVC = UIViewController()
+        let historyView = TerminalHistoryScrollView(frame: window.bounds)
+        historyView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hostVC.view.addSubview(historyView)
+        window.rootViewController = hostVC
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let cols = 90
+        let rows = 36
+        let style = CmuxGrid.Style(foreground: .palette(7), background: .default, flags: [])
+        let accent = CmuxGrid.Style(foreground: .palette(6), background: .default, flags: .bold)
+        let rule = String(repeating: "─", count: 84)
+
+        func altFrame(offset: Int) -> CmuxGrid {
+            var spans: [CmuxGrid.Span] = []
+            spans.reserveCapacity(rows * 2)
+            for r in 0..<rows {
+                if r == 0 {
+                    spans.append(.init(row: r, column: 0, text: "⠋ Working · session #\(offset) • main", style: accent))
+                } else if r == rows - 2 {
+                    spans.append(.init(row: r, column: 0, text: rule, style: style))
+                } else if r == rows - 1 {
+                    spans.append(.init(row: r, column: 0, text: "❯ Type a message…       ", style: accent))
+                } else {
+                    let lineNo = offset + r
+                    spans.append(.init(row: r, column: 0, text: "• Step \(String(format: "%04d", lineNo)) ──▶ Ran swift test ✓ (12 passed) ── \(String(repeating: "─", count: 16))", style: style))
+                }
+            }
+            return CmuxGrid(
+                surfaceID: "surf-alt-v3",
+                renderEpoch: "ep-alt-v3",
+                columns: cols,
+                rows: rows,
+                isFull: true,
+                activeScreen: .alternate,
+                cursor: .init(row: rows - 1, column: 2, visible: true, shape: .block, blinking: false),
+                modes: [],
+                rowSpans: spans,
+                scrollbackSpans: [],
+                scrollbackRows: 0,
+                theme: nil,
+                historyRows: 0,
+                rowSpaceRevision: 1,
+                anchor: "screen")
+        }
+
+        historyView.ingest(altFrame(offset: 120))
+        window.layoutIfNeeded()
+
+        let tRaster = ContinuousClock.now
+        for step in 1...25 {
+            historyView.ingest(altFrame(offset: 120 - step * 3))
+            window.layoutIfNeeded()
+        }
+        let rasterMs = Self.elapsedMs(tRaster)
+
+        // 3b: AttachLinkIndex.receiveViewportText 100 ticks on @MainActor.
+        let linkIndex = AttachLinkIndex()
+        let viewports: [String] = (0..<100).map { tick in
+            var lines: [String] = []
+            lines.reserveCapacity(40)
+            for r in 0..<40 {
+                if r == 12 {
+                    lines.append("Open PR: https://github.com/ZingerLittleBee/kevin/pull/\(1000 + tick)")
+                } else if r == 28 {
+                    lines.append("Preview: http://localhost:3000/dashboard?tick=\(tick)&mode=live")
+                } else {
+                    lines.append("[\(tick):\(r)] Compiling Sources/Heeler/Console/AgentChatSurfaceView.swift (0.12s)")
+                }
+            }
+            return lines.joined(separator: "\n")
+        }
+        let tLinks = ContinuousClock.now
+        for vp in viewports {
+            linkIndex.receiveViewportText(vp)
+        }
+        let linkMainMs = Self.elapsedMs(tLinks)
+        print("TIMING ambition3.rasterAndLinks raster25Ms=\(String(format: "%.2f", rasterMs)) linkMain100Ms=\(String(format: "%.2f", linkMainMs)) links=\(linkIndex.links.count)")
+        #expect(historyView.store.bodyRows.count > rows)
+        #expect(rasterMs < 120.0, "Regression: 25 Unicode prepends rasterize exceeded 120 ms (\(rasterMs) ms)")
+        #expect(linkMainMs < 25.0, "Regression: 100 AttachLinkIndex viewport scans exceeded 25 ms (\(linkMainMs) ms; was 107.82 ms)")
+    }
+
+    // MARK: - Bucket 4: Agents List O(1) Cache Hits + UnreadAgentsStore Observe
+
+    @Test func agentsListCacheHitsAndUnreadMutations() async throws {
+        let hosts: [Host] = (0..<4).map { i in
+            Host(id: UUID(), name: "Studio-\(i)", address: "studio\(i).local", username: "dev", serverKind: .cmux)
+        }
+        let linksByHost: [Host.ID: RecordingCmuxTransport] = Dictionary(
+            uniqueKeysWithValues: hosts.map { ($0.id, RecordingCmuxTransport()) })
+        let console = ConsoleStore(
+            prefetchesProcessBoundChats: false,
+            connectCmux: { host, _ in linksByHost[host.id]! })
+        console.setHosts(hosts)
+        defer { console.setHosts([]) }
+
+        // Seed 15 agents per host (60 total across 4 hosts) via real CmuxInventory events.
+        for (hIdx, host) in hosts.enumerated() {
+            guard let link = linksByHost[host.id] else { continue }
+            link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture-\(hIdx)"))
+            var workspaces: [[String: Any]] = []
+            for w in 0..<3 {
+                var terminals: [[String: Any]] = []
+                for t in 0..<5 {
+                    let idx = hIdx * 15 + w * 5 + t
+                    let kind = ["claude", "agy", "omp", "codex"][idx % 4]
+                    let state = idx % 5 == 0 ? "working" : (idx % 7 == 0 ? "blocked" : "idle")
+                    terminals.append([
+                        "id": UUID().uuidString,
+                        "title": "Agent Task #\(idx) implementing optimization pass",
+                        "is_ready": true,
+                        "agent_source": kind,
+                        "agent_state": state,
+                        "foreground_pid": 1000 + idx,
+                        "cwd": "/work/repo-\(idx % 12)",
+                    ])
+                }
+                workspaces.append([
+                    "id": UUID().uuidString,
+                    "title": "Repo \(hIdx * 3 + w)",
+                    "terminals": terminals,
+                ])
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["workspaces": workspaces, "groups": []])
+            let inventory = try JSONDecoder().decode(CmuxInventory.self, from: data)
+            link.eventsPipe.continuation.yield(.inventory(generation: 1, inventory))
+        }
+        await console.reactivate()
+        for _ in 0..<100 where console.switcherAgents.count < 60 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(console.switcherAgents.count == 60)
+        let allAgents = console.switcherAgents
+
+        let suiteName = "ambition3-list-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let presentation = ConsoleListPresentationStore(defaults: defaults)
+
+        // Warm caches once.
+        _ = presentation.filteredAgentSlice(in: console)
+        _ = presentation.sectionsWithVisibleIDs(hosts: hosts, console: console)
+        _ = presentation.workspaceCardsWithVisibleIDs(hosts: hosts, console: console)
+
+        let tCache = ContinuousClock.now
+        var totalHits = 0
+        for _ in 0..<200 {
+            totalHits += presentation.filteredAgentSlice(in: console).filtered.count
+            totalHits += presentation.sectionsWithVisibleIDs(hosts: hosts, console: console).sections.count
+            totalHits += presentation.workspaceCardsWithVisibleIDs(hosts: hosts, console: console).cards.count
+        }
+        let cacheHitMs = Self.elapsedMs(tCache)
+
+        // 4b: UnreadAgentsStore 200 observe() calls on 60 agents (alternating working/idle + viewed watermark updates).
+        let unreadSuite = "ambition3-unread-\(UUID().uuidString)"
+        let unreadDefaults = try #require(UserDefaults(suiteName: unreadSuite))
+        defer { unreadDefaults.removePersistentDomain(forName: unreadSuite) }
+        let unread = UnreadAgentsStore(defaults: unreadDefaults)
+        var obs: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = Dictionary(
+            uniqueKeysWithValues: allAgents.map {
+                ($0.id, UnreadAgentsStore.AgentObservation(status: $0.agent.status, activityAt: 1_800_000_000_000, hasAssistantSummary: true))
+            })
+        unread.observe(observations: obs)
+
+        let viewedID = allAgents[1].id
+        let tUnread = ContinuousClock.now
+        for tick in 1...200 {
+            let ts = 1_800_000_000_000 + Int64(tick * 1_000)
+            // Tick 10 agents' timestamps (mix of unchanged and viewed watermark advances).
+            obs[allAgents[0].id] = .init(status: .working, activityAt: ts, hasAssistantSummary: true)
+            if tick.isMultiple(of: 10) {
+                obs[viewedID] = .init(status: .idle, activityAt: ts, hasAssistantSummary: true)
+            }
+            unread.observe(observations: obs, viewed: [viewedID])
+        }
+        let unreadMs = Self.elapsedMs(tUnread)
+        print("TIMING ambition3.agentsCacheAndUnread cache600Ms=\(String(format: "%.2f", cacheHitMs)) unread200Ms=\(String(format: "%.2f", unreadMs)) hits=\(totalHits)")
+        #expect(totalHits > 0)
+        #expect(cacheHitMs < 10.0, "Regression: 600 ConsoleListPresentationStore cache hits exceeded 10 ms (\(cacheHitMs) ms)")
+        #expect(unreadMs < 60.0, "Regression: 200 UnreadAgentsStore observe ticks exceeded 60 ms (\(unreadMs) ms)")
+    }
+
+    // MARK: - Bucket 5: ChatConversationEngine Reproject (2,000 Entries) + ChatTextTruncationProbe
+
+    @Test func chatEngineReproject2000EntriesAndTruncationProbe() async throws {
+        // Build 2,000-line Claude session in VirtualHostFiles.
+        let sessionID = "ambition3-engine"
+        let cwd = "/tmp/ambition3/proj"
+        let path = "/tmp/ambition3/.claude/projects/\(ClaudeProjectKey.key(forDirectory: cwd))/\(sessionID).jsonl"
+        let lines = Ambition100xPerfTests.makeClaudeSessionLinesForV3(turns: 340) // 2,040 records
+        var raw = Data()
+        for line in lines {
+            raw.append(line.data)
+            raw.append(0x0A)
+        }
+        let files = VirtualHostFiles(home: "/tmp/ambition3")
+        await files.write(raw, at: path)
+        let adapter = try #require(ChatTranscriptAdapter.standard(for: .claude))
+        let engine = ChatConversationEngine(
+            reference: ConversationReference(program: .claude, sessionID: sessionID),
+            cacheKey: ChatCacheKey(hostID: UUID(), herdrSession: "", program: .claude, conversationID: sessionID),
+            files: files.hostFiles(),
+            cache: VolatileChatTranscriptCache(),
+            adapter: adapter,
+            now: { Date() })
+        let opened = await engine.open(directories: [cwd], context: ChatProjectionContext(activity: .working))
+        #expect(opened.transcript.entries.count > 1_000)
+
+        let working = ChatProjectionContext(activity: .working)
+        let idle = ChatProjectionContext(activity: .idle)
+        let tReproj = ContinuousClock.now
+        var rev = opened.revision
+        for i in 0..<200 {
+            let snap = await engine.reproject(context: i.isMultiple(of: 2) ? idle : working)
+            rev = snap.revision
+        }
+        let reprojectMs = Self.elapsedMs(tReproj)
+
+        // 5b: ChatTextTruncationProbe across 100 tool rows in a live UIWindow.
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        defer { window.isHidden = true }
+
+        struct ProbeHarness: View {
+            let titles: [String]
+            @State private var flags: [Bool]
+            init(titles: [String]) {
+                self.titles = titles
+                self._flags = State(initialValue: Array(repeating: false, count: titles.count))
+            }
+            var body: some View {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(titles.indices, id: \.self) { idx in
+                        Text(verbatim: titles[idx])
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .modifier(ChatTextTruncationProbe(
+                                text: titles[idx],
+                                font: .subheadline,
+                                isCode: idx.isMultiple(of: 2),
+                                lineLimit: 1,
+                                trailingAllowance: flags[idx] ? 16 : 0,
+                                isTruncated: $flags[idx]))
+                    }
+                }
+                .frame(width: 340, alignment: .leading)
+            }
+        }
+
+        let titles = (0..<100).map { i in
+            i.isMultiple(of: 2)
+                ? "swift test --filter HeelerTests/AmbitionV3PerfTests --parallel-workers 8 --case-\(i)"
+                : "Read Sources/Heeler/Chat/Timeline/ChatMarkdownView.swift lines \(i * 10)-\(i * 10 + 50)"
+        }
+        let tProbe = ContinuousClock.now
+        let vc = UIHostingController(rootView: ProbeHarness(titles: titles))
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2_600)
+        window.rootViewController = vc
+        window.isHidden = false
+        window.layoutIfNeeded()
+        CATransaction.flush()
+        let probeMs = Self.elapsedMs(tProbe)
+
+        print("TIMING ambition3.engineAndProbe reproject200Ms=\(String(format: "%.2f", reprojectMs)) probe100Ms=\(String(format: "%.2f", probeMs)) rev=\(rev)")
+        #expect(rev >= 0)
+        #expect(reprojectMs < 50.0, "Regression: 200 Claude reproject flips at 2,000 entries exceeded 50 ms (\(reprojectMs) ms; was 10,328.95 ms)")
+        #expect(probeMs < 100.0, "Regression: 100 ChatTextTruncationProbe rows exceeded 100 ms (\(probeMs) ms)")
+    }
+
+    // MARK: - Bucket 6: cmux Prompt Read->Write->Read RTTs + CmuxHostLoop Bootstrap Payload Size
+
+    @Test func cmuxPromptCycleRTTsAndBootstrapSize() async throws {
+        // 6a: Simulate a 25 ms SSH RTT cmux host and run readScreen -> type(.keys(["1"])) -> readScreen.
+        let rttMs: UInt64 = 25
+        let pane = UUID().uuidString
+        let workspace = UUID().uuidString
+        let link = RecordingCmuxTransport()
+        let rpcCount = Mutex(0)
+        await link.script { command in
+            rpcCount.withLock { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(rttMs))
+            switch command {
+            case .attach, .settle:
+                break
+            default:
+                break
+            }
+        }
+        await link.paint { seq in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(seq),"grid":{"format":"cmux.render-grid.v1","surface_id":"\#(pane)","columns":80,"rows":24,"full":true,"active_screen":"primary","anchor":"screen","row_spans":[{"row":0,"column":0,"text":"Do you want to proceed?"},{"row":1,"column":0,"text":"❯ 1. Yes"},{"row":2,"column":0,"text":"  2. No"}]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        defer { project.end() }
+        project.start(isActive: true)
+
+        let invLine = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(workspace)","title":"work","terminals":[{"id":"\#(pane)","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"blocked","foreground_pid":4242,"foreground_start":"2026-12-12T10:00:00Z"}]}]}"#
+        link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture"))
+        if let inv = CmuxEvent(line: Data(invLine.utf8)) {
+            link.eventsPipe.continuation.yield(inv)
+        }
+        while project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+
+        // Pre-populate verified holder so we isolate pure cmux attach/read/write/detach RTTs.
+        let holderKey = CmuxConsoleProjection.ChatHolderKey(
+            connectionID: project.connectionID, paneID: pane, pid: 4242, program: .claude, start: "2026-12-12T10:00:00Z")
+        project.verifiedChatHolders[holderKey] = CmuxChatHolder(
+            surfaceID: pane, connectionID: project.connectionID, pid: 4242, program: .claude, start: "2026-12-12T10:00:00Z")
+
+        rpcCount.withLock { $0 = 0 }
+        let start = ContinuousClock.now
+        _ = try await project.readAgentScreen(pane)
+        try await project.sendAgentKeys(["1"], to: pane)
+        _ = try await project.readAgentScreen(pane)
+        let cycleMs = Self.elapsedMs(start)
+        let rpcs = rpcCount.withLock { $0 }
+
+        // 6b: CmuxHostLoop.script wire payload bytes.
+        let scriptBytes = CmuxHostLoop.script(.loop, client: "phone").utf8.count
+        print("TIMING ambition3.cmuxPromptAndBootstrap cycleMs=\(String(format: "%.1f", cycleMs)) rpcs=\(rpcs) bootstrapBytes=\(scriptBytes)")
+        #expect(rpcs <= 5, "Regression: cmux read->key->read prompt cycle used \(rpcs) RPCs (was 9 before warm chat lease)")
+        #expect(scriptBytes < 60_000, "Regression: CmuxHostLoop compressed bootstrap exceeded 60 KB (\(scriptBytes) B; was 124,938 B)")
     }
 }

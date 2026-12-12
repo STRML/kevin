@@ -2126,10 +2126,13 @@ actor ChatConversationEngine {
     private static let keptFinishedWork = 16
 
     private func pruneDroppedWork(windowStart: UInt64) {
-        droppedWork = droppedWork.filter { $0.value.launchOffset < windowStart }
-        let finished = droppedWork.values.filter { $0.state != .running }
+        var next = droppedWork.filter { $0.value.launchOffset < windowStart }
+        let finished = next.values.filter { $0.state != .running }
             .sorted { ($0.endOffset ?? 0) > ($1.endOffset ?? 0) }
-        for item in finished.dropFirst(Self.keptFinishedWork) { droppedWork[item.id] = nil }
+        for item in finished.dropFirst(Self.keptFinishedWork) { next[item.id] = nil }
+        if next != droppedWork {
+            droppedWork = next
+        }
     }
 
     /// Lets go of the top of a window nobody is looking at: the timeline
@@ -2141,7 +2144,12 @@ actor ChatConversationEngine {
     /// itself and the browsed window keeps its top.
     private func trimWindowIfNeeded() {
         guard olderSearch == nil else { return }
-        if var live = tail {
+        if let existing = tail {
+            let trigger = (count: Self.quarterOver(windowLimit.count), bytes: Self.quarterOver(windowLimit.bytes))
+            guard existing.source.windowStart != nil,
+                existing.reducer.trimOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil
+            else { return }
+            var live = existing
             tail = nil
             defer { tail = live }
             _ = trimTop(of: &live.source, reducer: &live.reducer)
@@ -2155,6 +2163,10 @@ actor ChatConversationEngine {
     /// oldest end once it is a quarter over its cap, far above where the
     /// reader is.
     private func trimBrowsed() {
+        let trigger = (count: Self.quarterOver(windowLimit.count), bytes: Self.quarterOver(windowLimit.bytes))
+        guard let existingSource = source, existingSource.windowStart != nil,
+            reducer?.trimOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil
+        else { return }
         guard var current = source, var held = reducer else { return }
         // The only reference to the reducer while it drops, so its index is not copied.
         reducer = nil
@@ -2345,6 +2357,23 @@ actor ChatConversationEngine {
             content: .divider(ChatDivider(kind: .skippedHistory)))
     }
 
+    private func projectedOlder(reachedStart: Bool) -> ChatOlderHistory {
+        switch (reachedStart, snapshot.older) {
+        case (true, _): .reachedStart
+        case (false, .failed(let message)): .failed(message)
+        case (false, .loading) where olderSearch != nil: .loading
+        case (false, _): .available
+        }
+    }
+
+    private func projectedNewer(hasLiveTail: Bool) -> ChatNewerHistory {
+        switch (hasLiveTail, snapshot.newer) {
+        case (false, _): .none
+        case (true, .failed(let message)): .failed(message)
+        case (true, _): .available
+        }
+    }
+
     /// Rebuilds the transcript from the reducer, after the saved entries the
     /// live window has not reached yet, or with the window the reader browses
     /// above the live tail.
@@ -2385,23 +2414,14 @@ actor ChatConversationEngine {
         if !droppedWork.isEmpty {
             transcript.carryBackgroundWork(
                 droppedWork.values.sorted { $0.id < $1.id }, launchedBefore: windowStart, latestPromptOffset: nil)
-            for item in transcript.backgroundWork where droppedWork[item.id] != nil { droppedWork[item.id] = item }
+            for item in transcript.backgroundWork where droppedWork[item.id] != nil && droppedWork[item.id] != item {
+                droppedWork[item.id] = item
+            }
             pruneDroppedWork(windowStart: windowStart)
         }
         if let directory = transcript.links.relocatedCwd { relocatedDirectory = directory }
-        let older: ChatOlderHistory =
-            switch (reachedStart, snapshot.older) {
-            case (true, _): .reachedStart
-            case (false, .failed(let message)): .failed(message)
-            case (false, .loading) where olderSearch != nil: .loading
-            case (false, _): .available
-            }
-        let newer: ChatNewerHistory =
-            switch (live != nil, snapshot.newer) {
-            case (false, _): .none
-            case (true, .failed(let message)): .failed(message)
-            case (true, _): .available
-            }
+        let older = projectedOlder(reachedStart: reachedStart)
+        let newer = projectedNewer(hasLiveTail: live != nil)
         update(mayChangeEntries: true) {
             $0.transcript = transcript
             $0.older = older
@@ -2432,17 +2452,58 @@ actor ChatConversationEngine {
         error is CancellationError || error as? TransportError == .cancelled
     }
 
+    /// O(1) fast-path equality for `[ChatEntry]`: short-circuits on count mismatch,
+    /// shared COW buffer identity (`ChatEntry` has no floating-point fields), and
+    /// tail mutation before scanning the prefix.
+    private static func entriesEqual(_ lhs: [ChatEntry], _ rhs: [ChatEntry]) -> Bool {
+        let count = lhs.count
+        guard count == rhs.count else { return false }
+        if count == 0 { return true }
+        let sameBuffer = lhs.withUnsafeBufferPointer { lb in
+            rhs.withUnsafeBufferPointer { rb in
+                lb.baseAddress == rb.baseAddress
+            }
+        }
+        if sameBuffer { return true }
+        if lhs[count - 1] != rhs[count - 1] { return false }
+        for index in 0..<(count - 1) {
+            if lhs[index] != rhs[index] { return false }
+        }
+        return true
+    }
+
+    /// Compares two snapshots without re-scanning `transcript.entries` when already
+    /// proven equal or sharing a COW buffer.
+    private static func snapshotsEqual(
+        _ lhs: ChatConversationSnapshot,
+        _ rhs: ChatConversationSnapshot,
+        entriesKnownEqual: Bool
+    ) -> Bool {
+        if !entriesKnownEqual && !entriesEqual(lhs.transcript.entries, rhs.transcript.entries) {
+            return false
+        }
+        var a = lhs
+        var b = rhs
+        a.transcript.entries = []
+        b.transcript.entries = []
+        return a == b
+    }
+
     private func update(mayChangeEntries: Bool = false, _ change: (inout ChatConversationSnapshot) -> Void) {
         var next = snapshot
         change(&next)
         if mayChangeEntries {
-            if next.transcript.entries != snapshot.transcript.entries {
+            if !Self.entriesEqual(next.transcript.entries, snapshot.transcript.entries) {
                 nextEntriesVersion &+= 1
                 next.entriesVersion = nextEntriesVersion
-            } else if next == snapshot {
-                return
+            } else {
+                // Share the existing COW buffer so subsequent equality checks hit O(1) pointer identity.
+                next.transcript.entries = snapshot.transcript.entries
+                if Self.snapshotsEqual(next, snapshot, entriesKnownEqual: true) {
+                    return
+                }
             }
-        } else if next == snapshot {
+        } else if Self.snapshotsEqual(next, snapshot, entriesKnownEqual: false) {
             return
         }
         next.revision = snapshot.revision + 1

@@ -1283,47 +1283,100 @@ struct TerminalRowStore: Sendable {
         return row
     }
 
-    private static let rightEdgeScrollbarScalars: Set<Unicode.Scalar> = [
-        "│", "┃", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█", "▐", "▕", "░", "▒", "▓",
-    ]
+    @inline(__always)
+    private static func isRightEdgeScrollbarScalar(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x2502, 0x2503, 0x2588...0x2593, 0x2595:
+            return true
+        default:
+            return false
+        }
+    }
 
-    private static let boxBorderLeadingScalars: Set<Unicode.Scalar> = [
-        "│", "┃", "║", "┌", "└", "├", "╭", "╰", "╔", "╚", "╠", "┏", "┗", "┣",
-    ]
+    @inline(__always)
+    private static func isBoxBorderLeadingScalar(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x2502, 0x2503, 0x250C, 0x250F, 0x2514, 0x2517, 0x251C, 0x2523,
+             0x2551, 0x2554, 0x255A, 0x2560, 0x256D, 0x2570:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func startsWithBoxBorder(_ text: String, end: String.Index) -> Bool {
+        let utf8 = text.utf8
+        var idx = utf8.startIndex
+        while idx < end {
+            let b = utf8[idx]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C {
+                idx = utf8.index(after: idx)
+                continue
+            }
+            if b < 0x80 {
+                return false
+            }
+            guard let firstNonSpace = text[idx..<end].first(where: { !$0.isWhitespace }),
+                  let scalar = firstNonSpace.unicodeScalars.first
+            else { return false }
+            return isBoxBorderLeadingScalar(scalar.value)
+        }
+        return false
+    }
 
     private static func stripTrailingScrollbarGlyph(_ text: String) -> String {
-        var end = text.endIndex
-        while end > text.startIndex {
-            let prev = text.index(before: end)
-            if text[prev] == " " || text[prev] == "\t" {
+        stripTrailingScrollbarGlyph(text, upTo: text.endIndex)
+    }
+
+    private static func stripTrailingScrollbarGlyph(_ text: String, upTo limit: String.Index) -> String {
+        let utf8 = text.utf8
+        let start = utf8.startIndex
+        var end = limit
+        while end > start {
+            let prev = utf8.index(before: end)
+            let b = utf8[prev]
+            if b == 0x20 || b == 0x09 {
                 end = prev
             } else {
                 break
             }
         }
-        guard end > text.startIndex else { return "" }
-        let lastIdx = text.index(before: end)
-        let lastChar = text[lastIdx]
-        if lastChar.unicodeScalars.count == 1,
-           let scalar = lastChar.unicodeScalars.first,
-           rightEdgeScrollbarScalars.contains(scalar)
-        {
-            let firstNonSpace = text[..<lastIdx].first { !$0.isWhitespace }
-            let startsWithBoxBorder = firstNonSpace?.unicodeScalars.first.map {
-                boxBorderLeadingScalars.contains($0)
-            } ?? false
-            let precededBySpace = lastIdx == text.startIndex || text[text.index(before: lastIdx)].isWhitespace
-            if !startsWithBoxBorder, precededBySpace {
-                end = lastIdx
-                while end > text.startIndex {
-                    let prev = text.index(before: end)
-                    if text[prev] == " " || text[prev] == "\t" {
-                        end = prev
+        guard end > start else { return "" }
+        let lastByte = utf8[utf8.index(before: end)]
+        if lastByte >= 0x80 {
+            let scalars = text.unicodeScalars
+            let lastScalarIdx = scalars.index(before: end)
+            let scalar = scalars[lastScalarIdx]
+            if isRightEdgeScrollbarScalar(scalar.value) {
+                let precededBySpace: Bool
+                if lastScalarIdx == start {
+                    precededBySpace = true
+                } else {
+                    let prevByte = utf8[utf8.index(before: lastScalarIdx)]
+                    if prevByte == 0x20 || prevByte == 0x09 || prevByte == 0x0A || prevByte == 0x0D || prevByte == 0x0B || prevByte == 0x0C {
+                        precededBySpace = true
+                    } else if prevByte < 0x80 {
+                        precededBySpace = false
                     } else {
-                        break
+                        precededBySpace = text[text.index(before: lastScalarIdx)].isWhitespace
+                    }
+                }
+                if precededBySpace, !startsWithBoxBorder(text, end: lastScalarIdx) {
+                    end = lastScalarIdx
+                    while end > start {
+                        let prev = utf8.index(before: end)
+                        let b = utf8[prev]
+                        if b == 0x20 || b == 0x09 {
+                            end = prev
+                        } else {
+                            break
+                        }
                     }
                 }
             }
+        }
+        if end == text.endIndex {
+            return text
         }
         return String(text[..<end])
     }
@@ -1333,24 +1386,28 @@ struct TerminalRowStore: Sendable {
     /// so moving scrollbar thumbs never break row equality across frames.
     static func rowMatchKey(_ row: TerminalStyledRow, columns: Int) -> String {
         guard !row.runs.isEmpty else { return "" }
+        let plain = row.plainText
+        var limit = plain.endIndex
         if columns >= 8,
            let lastRun = row.runs.last,
            lastRun.column + lastRun.width == columns,
            lastRun.width == 1,
-           lastRun.text.unicodeScalars.count == 1,
-           let scalar = lastRun.text.unicodeScalars.first,
-           rightEdgeScrollbarScalars.contains(scalar) || scalar == " "
+           let firstScalar = lastRun.text.unicodeScalars.first,
+           lastRun.text.unicodeScalars.index(after: lastRun.text.unicodeScalars.startIndex) == lastRun.text.unicodeScalars.endIndex,
+           isRightEdgeScrollbarScalar(firstScalar.value) || firstScalar.value == 0x20
         {
-            let firstNonSpace = row.plainText.first { !$0.isWhitespace }
-            let startsWithBoxBorder = firstNonSpace?.unicodeScalars.first.map {
-                boxBorderLeadingScalars.contains($0)
-            } ?? false
-            if !startsWithBoxBorder {
-                let withoutLast = TerminalStyledRow(runs: Array(row.runs.dropLast())).plainText
-                return stripTrailingScrollbarGlyph(withoutLast)
+            if !startsWithBoxBorder(plain, end: limit) {
+                let utf8 = plain.utf8
+                let lastUTF8 = lastRun.text.utf8
+                if utf8.count >= lastUTF8.count {
+                    let candidate = utf8.index(limit, offsetBy: -lastUTF8.count)
+                    if utf8[candidate..<limit].elementsEqual(lastUTF8) {
+                        limit = candidate
+                    }
+                }
             }
         }
-        return stripTrailingScrollbarGlyph(row.plainText)
+        return stripTrailingScrollbarGlyph(plain, upTo: limit)
     }
 
     private static func isPromptPrefixLine(_ text: String) -> Bool {

@@ -120,38 +120,58 @@ struct ClaudeTranscriptReducer: ChatTranscriptReducer {
     }
 
     func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
-        // Move any matching state out of the lock so refcount stays 1 during
-        // in-place O(k) mutations (avoiding O(N) Swift COW copies on every poll).
-        let taken: ClaudeTranscriptProjection.IncrementalState? = projectionCache.storage.withLock { slot in
+        enum CacheAction: Sendable {
+            case hit(ChatTranscript)
+            case mutate(ClaudeTranscriptProjection.IncrementalState)
+            case miss
+        }
+        // Return exact hits and no-op activity flips in O(1) without detaching or
+        // copying arrays; detach (`slot = nil`) only when mutating so refcount stays 1.
+        let action: CacheAction = projectionCache.storage.withLock { slot in
             guard let state = slot,
                 state.lineage == index.lineage,
-                state.windowStart == context.windowStart,
-                state.activity == context.activity
-            else { return nil }
+                state.windowStart == context.windowStart
+            else { return .miss }
             if state.version == index.version {
-                return state
+                if state.canReuseTranscriptUnchanged(for: context.activity) {
+                    if state.activity != context.activity {
+                        slot?.activity = context.activity
+                    }
+                    return .hit(state.cachedTranscript)
+                }
+                slot = nil
+                return .mutate(state)
             }
             slot = nil
-            return state
+            return .mutate(state)
         }
-        if var state = taken {
-            if state.version == index.version {
-                return state.cachedTranscript
+        switch action {
+        case .hit(let transcript):
+            return transcript
+        case .mutate(var state):
+            if state.applyActivityChange(to: context.activity) {
+                if state.version == index.version {
+                    let updated = state
+                    projectionCache.storage.withLock { $0 = updated }
+                    return updated.cachedTranscript
+                }
+                if state.recordCount == index.recordsByPosition.count {
+                    state.refreshMetadata(from: index, role: role)
+                    let updated = state
+                    projectionCache.storage.withLock { $0 = updated }
+                    return updated.cachedTranscript
+                }
+                // Drop cachedTranscript's duplicate references to entries/turns/prompts
+                // before mutating so Swift arrays stay uniquely referenced.
+                state.cachedTranscript = ChatTranscript()
+                if ClaudeTranscriptProjection.tryExtend(&state, index: index, role: role) {
+                    let updated = state
+                    projectionCache.storage.withLock { $0 = updated }
+                    return updated.cachedTranscript
+                }
             }
-            if state.recordCount == index.recordsByPosition.count {
-                state.refreshMetadata(from: index, role: role)
-                let updated = state
-                projectionCache.storage.withLock { $0 = updated }
-                return updated.cachedTranscript
-            }
-            // Drop cachedTranscript's duplicate references to entries/turns/prompts
-            // before mutating so Swift arrays stay uniquely referenced.
-            state.cachedTranscript = ChatTranscript()
-            if ClaudeTranscriptProjection.tryExtend(&state, index: index, role: role) {
-                let updated = state
-                projectionCache.storage.withLock { $0 = updated }
-                return updated.cachedTranscript
-            }
+        case .miss:
+            break
         }
         let resolvedChain = ClaudeChainResolver.resolve(
             index, role: role, bridgesMissingParents: context.windowStart == 0)

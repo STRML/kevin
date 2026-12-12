@@ -213,21 +213,59 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
     }
 
     func projection(_ context: ChatProjectionContext) -> CodexProjection {
-        var (built, firstDirtyTurnIndex) = resolvedState()
+        let canUseIncrementalProjection = !(context.windowStart > 0 && !bases.isEmpty)
         let combinedDiagnostics = ChatTranscriptDiagnostics(
             invalidLines: liveDiagnostics.invalidLines + baseDiagnostics.invalidLines,
             oversizedLines: liveDiagnostics.oversizedLines + baseDiagnostics.oversizedLines,
             unknownRecordTypes: liveDiagnostics.unknownRecordTypes.union(baseDiagnostics.unknownRecordTypes))
 
+        struct FastHit: Sendable {
+            let output: CodexTimelineProjector.Output
+            let model: String?
+            let effort: String?
+            let ordinals: CodexOrdinalDiagnostics
+        }
+        let expectedLineage = lineage
+        let expectedLineCount = lines.count
+        if canUseIncrementalProjection,
+            let fast = rebuildCache.storage.withLock({ slot -> FastHit? in
+                guard let existing = slot,
+                    existing.lineage == expectedLineage,
+                    existing.liveLineCount == expectedLineCount,
+                    let projection = existing.projection,
+                    projection.canReuseUnchanged(timeline: existing.timeline, context: context)
+                else { return nil }
+                if projection.activity != context.activity {
+                    slot?.projection?.activity = context.activity
+                }
+                return FastHit(
+                    output: projection.output, model: existing.timeline.model, effort: existing.timeline.effort,
+                    ordinals: existing.ordinals)
+            })
+        {
+            var transcript = ChatTranscript(
+                entries: fast.output.entries,
+                needsOlderHistory: context.windowStart > 0 || pendingHistoryBase != nil,
+                pendingRequests: fast.output.pendingRequests,
+                recordedPrompts: fast.output.recordedPrompts,
+                diagnostics: combinedDiagnostics,
+                turns: fast.output.chatTurns,
+                precedingTurnEnd: fast.output.precedingTurnEnd)
+            transcript.model = fast.model
+            transcript.effort = fast.effort
+            return CodexProjection(
+                transcript: transcript, turns: fast.output.turns, echoCandidates: fast.output.echoCandidates,
+                ordinals: fast.ordinals)
+        }
+
+        var (built, firstDirtyTurnIndex) = resolvedState()
+
         let timeline: CodexTimeline
-        let canUseIncrementalProjection: Bool
-        if context.windowStart > 0 && !bases.isEmpty {
+        if !canUseIncrementalProjection {
             // Older history sits above lines the window has not loaded yet.
             timeline = Self.liveOnly(built.timeline, rolloutID: rolloutID)
-            canUseIncrementalProjection = false
         } else {
             timeline = built.timeline
-            canUseIncrementalProjection = true
         }
 
         let nextProjection: CodexTimelineProjector.IncrementalProjection

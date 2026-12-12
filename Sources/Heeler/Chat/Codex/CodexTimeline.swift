@@ -144,8 +144,29 @@ enum CodexTimelineProjector {
         var requiresIndependentInputSession: Bool
         var hasLeading: Bool
         var hasAsyncQuestionsOrReplies: Bool
+        var liveTurnHasActivitySensitiveItems: Bool
         var turnOffsets: [TurnOffsets]
         var output: Output
+
+        func canReuseUnchanged(timeline: CodexTimeline, context: ChatProjectionContext) -> Bool {
+            guard windowStart == context.windowStart,
+                skillNames == context.skillNames,
+                requiresIndependentInputSession == context.requiresIndependentInputSession,
+                hasLeading == !timeline.leading.isEmpty,
+                turnOffsets.count == timeline.turns.count
+            else { return false }
+            if activity == context.activity {
+                return true
+            }
+            guard let liveTurn = CodexTimelineProjector.liveTurnIndex(in: timeline.turns) else {
+                return true
+            }
+            let oldOpen = CodexTimelineProjector.openStatus(
+                timeline.turns[liveTurn], isLive: true, activity: activity)
+            let newOpen = CodexTimelineProjector.openStatus(
+                timeline.turns[liveTurn], isLive: true, activity: context.activity)
+            return oldOpen == newOpen || !liveTurnHasActivitySensitiveItems
+        }
     }
 
     static func project(
@@ -160,17 +181,21 @@ enum CodexTimelineProjector {
         let answers = Answers(timeline)
         var output = Output()
         var hasAsync = false
+        var unusedActivitySensitive = false
         for entry in timeline.leading {
             output.entries.append(
                 project(
                     entry, delivery: .direct, open: .noResult, answers: answers, context: context,
-                    liveRolloutID: liveRolloutID, output: &output, hasAsyncQuestionsOrReplies: &hasAsync))
+                    liveRolloutID: liveRolloutID, output: &output, hasAsyncQuestionsOrReplies: &hasAsync,
+                    isActivitySensitive: &unusedActivitySensitive))
         }
         var turnOffsets: [IncrementalProjection.TurnOffsets] = []
         turnOffsets.reserveCapacity(timeline.turns.count)
+        var liveTurnHasActivitySensitiveItems = false
         projectTurns(
             timeline.turns, from: 0, answers: answers, context: context, liveRolloutID: liveRolloutID,
-            turnOffsets: &turnOffsets, output: &output, hasAsyncQuestionsOrReplies: &hasAsync)
+            turnOffsets: &turnOffsets, output: &output, hasAsyncQuestionsOrReplies: &hasAsync,
+            liveTurnHasActivitySensitiveItems: &liveTurnHasActivitySensitiveItems)
         return IncrementalProjection(
             windowStart: context.windowStart,
             activity: context.activity,
@@ -178,14 +203,17 @@ enum CodexTimelineProjector {
             requiresIndependentInputSession: context.requiresIndependentInputSession,
             hasLeading: !timeline.leading.isEmpty,
             hasAsyncQuestionsOrReplies: hasAsync,
+            liveTurnHasActivitySensitiveItems: liveTurnHasActivitySensitiveItems,
             turnOffsets: turnOffsets,
             output: output)
     }
 
     /// Re-projects only the dirty tail turns starting at `firstDirtyTurnIndex`
     /// (and the prior last turn if a new turn was appended so its `isLive`
-    /// status updates). Returns `false` if any cross-turn async question/reply
-    /// or context change requires a full projection.
+    /// status updates), and handles `activity` flips in O(1) when settled or
+    /// O(lastTurn) when the newest open turn has activity-sensitive items.
+    /// Returns `false` if any cross-turn async question/reply or context change
+    /// requires a full projection.
     static func tryExtend(
         _ state: inout IncrementalProjection,
         timeline: CodexTimeline,
@@ -193,30 +221,79 @@ enum CodexTimelineProjector {
         context: ChatProjectionContext,
         liveRolloutID: String
     ) -> Bool {
-        guard !state.hasAsyncQuestionsOrReplies,
-            !state.hasLeading,
-            timeline.leading.isEmpty,
-            state.windowStart == context.windowStart,
-            state.activity == context.activity,
+        guard state.windowStart == context.windowStart,
             state.skillNames == context.skillNames,
-            state.requiresIndependentInputSession == context.requiresIndependentInputSession
+            state.requiresIndependentInputSession == context.requiresIndependentInputSession,
+            state.hasLeading == !timeline.leading.isEmpty
         else { return false }
 
         let oldCount = state.turnOffsets.count
         let newCount = timeline.turns.count
+        let activityChanged = state.activity != context.activity
+
         if firstDirtyTurnIndex >= oldCount && oldCount == newCount {
+            if !activityChanged {
+                return true
+            }
+            guard let liveTurn = liveTurnIndex(in: timeline.turns) else {
+                state.activity = context.activity
+                return true
+            }
+            let oldOpen = openStatus(timeline.turns[liveTurn], isLive: true, activity: state.activity)
+            let newOpen = openStatus(timeline.turns[liveTurn], isLive: true, activity: context.activity)
+            if oldOpen == newOpen || !state.liveTurnHasActivitySensitiveItems {
+                state.activity = context.activity
+                return true
+            }
+            guard !state.hasAsyncQuestionsOrReplies,
+                !state.hasLeading,
+                timeline.leading.isEmpty,
+                liveTurn > 0
+            else { return false }
+            let cut = state.turnOffsets[liveTurn]
+            state.turnOffsets.removeSubrange(liveTurn...)
+            state.output.entries.removeSubrange(cut.entries...)
+            state.output.pendingRequests.removeSubrange(cut.pendingRequests...)
+            state.output.recordedPrompts.removeSubrange(cut.recordedPrompts...)
+            state.output.turns.removeSubrange(cut.turns...)
+            state.output.chatTurns.removeSubrange(cut.chatTurns...)
+            state.output.echoCandidates.removeSubrange(cut.echoCandidates...)
+
+            var hasAsync = false
+            var liveSensitive = false
+            let emptyAnswers = Answers()
+            projectTurns(
+                timeline.turns, from: liveTurn, answers: emptyAnswers, context: context,
+                liveRolloutID: liveRolloutID, turnOffsets: &state.turnOffsets, output: &state.output,
+                hasAsyncQuestionsOrReplies: &hasAsync,
+                liveTurnHasActivitySensitiveItems: &liveSensitive)
+            if hasAsync {
+                state.hasAsyncQuestionsOrReplies = true
+                return false
+            }
+            state.liveTurnHasActivitySensitiveItems = liveSensitive
+            state.activity = context.activity
             return true
         }
+
+        guard !state.hasAsyncQuestionsOrReplies,
+            !state.hasLeading,
+            timeline.leading.isEmpty
+        else { return false }
+
         // If a new turn arrived (or turns shrank), also re-project the prior
         // last turn because its `isLive` status may have flipped.
         var rebuildFrom = min(firstDirtyTurnIndex, oldCount)
-        if newCount != oldCount && oldCount > 0 {
-            rebuildFrom = min(rebuildFrom, oldCount - 1)
+        if newCount != oldCount {
+            let lastCommon = min(oldCount, newCount)
+            if lastCommon > 0 {
+                rebuildFrom = min(rebuildFrom, lastCommon - 1)
+            }
         }
-        guard rebuildFrom >= 0, rebuildFrom <= oldCount else { return false }
-        if rebuildFrom == 0 {
-            return false
+        if activityChanged, let liveTurn = liveTurnIndex(in: timeline.turns) {
+            rebuildFrom = min(rebuildFrom, liveTurn)
         }
+        guard rebuildFrom > 0, rebuildFrom < oldCount, newCount > 0 else { return false }
 
         let cut = state.turnOffsets[rebuildFrom]
         state.turnOffsets.removeSubrange(rebuildFrom...)
@@ -228,16 +305,27 @@ enum CodexTimelineProjector {
         state.output.echoCandidates.removeSubrange(cut.echoCandidates...)
 
         var hasAsync = false
+        var liveSensitive = false
         let emptyAnswers = Answers()
         projectTurns(
             timeline.turns, from: rebuildFrom, answers: emptyAnswers, context: context,
             liveRolloutID: liveRolloutID, turnOffsets: &state.turnOffsets, output: &state.output,
-            hasAsyncQuestionsOrReplies: &hasAsync)
+            hasAsyncQuestionsOrReplies: &hasAsync,
+            liveTurnHasActivitySensitiveItems: &liveSensitive)
         if hasAsync {
             state.hasAsyncQuestionsOrReplies = true
             return false
         }
+        state.liveTurnHasActivitySensitiveItems = liveSensitive
+        state.activity = context.activity
         return true
+    }
+
+    private static func liveTurnIndex(in turns: [CodexTimelineTurn]) -> Int? {
+        turns.indices.last.flatMap { index in
+            let status = turns[index].status
+            return status == nil || status == .inProgress ? index : nil
+        }
     }
 
     private static func projectTurns(
@@ -248,14 +336,12 @@ enum CodexTimelineProjector {
         liveRolloutID: String,
         turnOffsets: inout [IncrementalProjection.TurnOffsets],
         output: inout Output,
-        hasAsyncQuestionsOrReplies: inout Bool
+        hasAsyncQuestionsOrReplies: inout Bool,
+        liveTurnHasActivitySensitiveItems: inout Bool
     ) {
         // Only the newest turn can still be running: Codex runs one turn at
         // a time, so an older turn left open was cut off.
-        let liveTurn = turns.indices.last.flatMap { index in
-            let status = turns[index].status
-            return status == nil || status == .inProgress ? index : nil
-        }
+        let liveTurn = liveTurnIndex(in: turns)
         for index in startIndex..<turns.count {
             turnOffsets.append(
                 IncrementalProjection.TurnOffsets(
@@ -266,8 +352,13 @@ enum CodexTimelineProjector {
                     chatTurns: output.chatTurns.count,
                     echoCandidates: output.echoCandidates.count))
             let turn = turns[index]
-            let open = openStatus(turn, isLive: index == liveTurn, activity: context.activity)
-            if context.requiresIndependentInputSession, index == liveTurn, open == .awaitingApproval {
+            let isLive = index == liveTurn
+            let open = openStatus(turn, isLive: isLive, activity: context.activity)
+            var turnActivitySensitive = false
+            if isLive, context.requiresIndependentInputSession, !turn.execApprovals.isEmpty {
+                turnActivitySensitive = true
+            }
+            if context.requiresIndependentInputSession, isLive, open == .awaitingApproval {
                 output.pendingRequests.append(contentsOf: turn.execApprovals)
             }
             var entryIDs: [ChatEntryID] = []
@@ -276,7 +367,8 @@ enum CodexTimelineProjector {
                 let chatEntry = project(
                     entry, delivery: position > 0 ? .steered : .direct, open: open, answers: answers, context: context,
                     liveRolloutID: liveRolloutID, output: &output,
-                    hasAsyncQuestionsOrReplies: &hasAsyncQuestionsOrReplies)
+                    hasAsyncQuestionsOrReplies: &hasAsyncQuestionsOrReplies,
+                    isActivitySensitive: &turnActivitySensitive)
                 output.entries.append(chatEntry)
                 entryIDs.append(chatEntry.id)
             }
@@ -284,9 +376,13 @@ enum CodexTimelineProjector {
                 let chatEntry = project(
                     ending, delivery: .direct, open: open, answers: answers, context: context,
                     liveRolloutID: liveRolloutID, output: &output,
-                    hasAsyncQuestionsOrReplies: &hasAsyncQuestionsOrReplies)
+                    hasAsyncQuestionsOrReplies: &hasAsyncQuestionsOrReplies,
+                    isActivitySensitive: &turnActivitySensitive)
                 output.entries.append(chatEntry)
                 entryIDs.append(chatEntry.id)
+            }
+            if isLive {
+                liveTurnHasActivitySensitiveItems = turnActivitySensitive
             }
             output.turns.append(CodexTurnSummary(id: turn.id, status: turn.status, entryIDs: entryIDs))
             let ending: ChatTurn.Ending? =
@@ -331,7 +427,8 @@ enum CodexTimelineProjector {
     private static func project(
         _ entry: CodexTimelineEntry, delivery: ChatUserMessage.Delivery, open: ChatToolActivity.Status, answers: Answers,
         context: ChatProjectionContext, liveRolloutID: String, output: inout Output,
-        hasAsyncQuestionsOrReplies: inout Bool
+        hasAsyncQuestionsOrReplies: inout Bool,
+        isActivitySensitive: inout Bool
     ) -> ChatEntry {
         let isLive = entry.rolloutID == liveRolloutID
         let content: ChatEntry.Content
@@ -388,6 +485,9 @@ enum CodexTimelineProjector {
             // A set without an id cannot be answered from Chat, so it never
             // feeds the question card. Codex drops a turn's open questions
             // when the turn ends, so only a running turn's can be on screen.
+            if entry.itemID != nil, !unanswered.isEmpty {
+                isActivitySensitive = true
+            }
             if open == .running || open == .awaitingApproval, let itemID = entry.itemID, let first = unanswered.first {
                 output.pendingRequests.append(
                     ChatPendingRequest(
@@ -410,6 +510,9 @@ enum CodexTimelineProjector {
         case .item(.review(let title, let detail)):
             content = .notice(ChatNotice(kind: .review, title: title, detail: detail))
         case .item(.tool(let snapshot)):
+            if snapshot.status == nil {
+                isActivitySensitive = true
+            }
             let status = snapshot.status ?? open
             var reference = snapshot.output
             if entry.path != nil {
@@ -435,6 +538,8 @@ enum CodexTimelineProjector {
             } else if state.isClosed {
                 status = .notCompleted
                 note = String(localized: "Question closed")
+            } else {
+                isActivitySensitive = true
             }
             let title = state.questions.first?.text ?? String(localized: "Question")
             content = .tool(

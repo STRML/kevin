@@ -484,54 +484,83 @@ final class ConsoleListPresentationStore {
         let filteredIDs: [ConsoleAgent.ID]
     }
 
+    /// O(1) equality fast path for `[Host]` values sharing the same Swift COW
+    /// backing buffer, falling back to element-wise equality only when buffers
+    /// differ. Retaining `hosts` inside the key guarantees any subsequent
+    /// mutation by a caller copies to a new buffer before mutating.
+    private struct HostsCacheKey: Equatable {
+        let baseAddress: UInt
+        let count: Int
+        let hosts: [Host]
+
+        init(_ hosts: [Host]) {
+            self.hosts = hosts
+            self.count = hosts.count
+            self.baseAddress = hosts.withUnsafeBufferPointer { buffer in
+                buffer.baseAddress.map { UInt(bitPattern: $0) } ?? 0
+            }
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            if lhs.count != rhs.count { return false }
+            if lhs.count == 0 { return true }
+            if lhs.baseAddress != 0, lhs.baseAddress == rhs.baseAddress { return true }
+            return lhs.hosts == rhs.hosts
+        }
+    }
+
     private struct FilteredAgentSliceKey: Equatable {
         let consoleID: ObjectIdentifier
         let pinsID: ObjectIdentifier
         let pinsRevision: UInt64
+        let unreadID: ObjectIdentifier
+        let unreadRevision: UInt64
         let orderFreezeGeneration: UInt64
         let isOrderFrozen: Bool
-        let rawAgents: [ConsoleAgent]
+        let switcherOrder: AgentSwitcherOrder
+        let switcherAgentsRevision: UInt64
         let filteredHostIDs: Set<Host.ID>
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
         let showsUnreadOnly: Bool
-        let unreadAgentIDs: Set<ConsoleAgent.ID>
     }
 
     private struct ConsoleSectionsCacheKey: Equatable {
         let consoleID: ObjectIdentifier
         let pinsID: ObjectIdentifier
         let pinsRevision: UInt64
+        let unreadID: ObjectIdentifier
+        let unreadRevision: UInt64
         let orderFreezeGeneration: UInt64
         let isOrderFrozen: Bool
-        let hosts: [Host]
-        let rawAgents: [ConsoleAgent]
-        let hostStatuses: [Host.ID: EventsSessionStatus]
-        let awaitingSnapshot: Set<Host.ID>
-        let issues: [ConsoleHostStatusPresentation]
+        let switcherOrder: AgentSwitcherOrder
+        let switcherAgentsRevision: UInt64
+        let hostListStateRevision: UInt64
+        let hosts: HostsCacheKey
         let filteredHostIDs: Set<Host.ID>
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
         let showsUnreadOnly: Bool
-        let unreadAgentIDs: Set<ConsoleAgent.ID>
-        let collapsedHostIDs: Set<Host.ID>
+        let collapsedHostsRevision: UInt64
     }
 
     private struct ConsoleWorkspaceCardsCacheKey: Equatable {
         let consoleID: ObjectIdentifier
         let pinsID: ObjectIdentifier
         let pinsRevision: UInt64
+        let unreadID: ObjectIdentifier
+        let unreadRevision: UInt64
         let orderFreezeGeneration: UInt64
         let isOrderFrozen: Bool
-        let hosts: [Host]
-        let rawAgents: [ConsoleAgent]
-        let savedStructures: [Host.ID: [ChatCachedWorkspace]]
+        let switcherOrder: AgentSwitcherOrder
+        let switcherAgentsRevision: UInt64
+        let savedWorkspaceStructuresRevision: UInt64
+        let hosts: HostsCacheKey
         let filteredHostIDs: Set<Host.ID>
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
         let showsUnreadOnly: Bool
-        let unreadAgentIDs: Set<ConsoleAgent.ID>
-        let collapsedWorkspaceIDs: Set<ConsoleWorkspaceSection.ID>
+        let collapsedWorkspacesRevision: UInt64
     }
 
     private struct QualifierAgentKey: Equatable {
@@ -570,11 +599,17 @@ final class ConsoleListPresentationStore {
     /// positions while the user reads away from the top.
     var isOrderFrozen: Bool { isScrollActive || (isScrolledFromTop && listOrder != .recentActivity) }
 
-    private func rows(in console: ConsoleStore) -> [ConsoleAgent] {
-        if listOrder != console.switcherOrder {
-            listOrder = console.switcherOrder
+    private func syncListOrder(with console: ConsoleStore) -> AgentSwitcherOrder {
+        let order = console.switcherOrder
+        if listOrder != order {
+            listOrder = order
             clearFrozenRanks()
         }
+        return order
+    }
+
+    private func rows(in console: ConsoleStore) -> [ConsoleAgent] {
+        _ = syncListOrder(with: console)
         return console.switcherAgents
     }
 
@@ -751,29 +786,33 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let showsUnreadOnly = self.showsUnreadOnly
-        let rawAgents = rows(in: console)
-        let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
-            ? Set(rawAgents.lazy.map(\.id).filter { console.unread.isUnread($0) })
-            : []
+        let switcherOrder = syncListOrder(with: console)
+        let agentsRevision = console.switcherAgentsRevision
+        let unreadRevision: UInt64 = showsUnreadOnly ? console.unread.revision : 0
         let pinsRevision = console.pins.revision
-        let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSearch = searchQuery.isEmpty ? "" : searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = FilteredAgentSliceKey(
             consoleID: ObjectIdentifier(console),
             pinsID: ObjectIdentifier(console.pins),
             pinsRevision: pinsRevision,
+            unreadID: ObjectIdentifier(console.unread),
+            unreadRevision: unreadRevision,
             orderFreezeGeneration: freezeGen,
             isOrderFrozen: isOrderFrozen,
-            rawAgents: rawAgents,
+            switcherOrder: switcherOrder,
+            switcherAgentsRevision: agentsRevision,
             filteredHostIDs: filteredHostIDs,
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
-            showsUnreadOnly: showsUnreadOnly,
-            unreadAgentIDs: unreadAgentIDs)
+            showsUnreadOnly: showsUnreadOnly)
         if let cached = cachedFilteredSlice, cached.key == key {
             return cached.value
         }
         return PerfTrace.span("console.list.filtered-agents") {
             let ordered = orderedAgents(in: console, searchQuery: trimmedSearch)
+            let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
+                ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
+                : []
             let hostFiltered =
                 filteredHostIDs.isEmpty
                 ? ordered
@@ -1108,6 +1147,7 @@ final class ConsoleListPresentationStore {
         if !collapsedWorkspaceIDs.insert(id).inserted {
             collapsedWorkspaceIDs.remove(id)
         }
+        collapsedWorkspacesRevision &+= 1
         let sorted = collapsedWorkspaceIDs.sorted {
             ($0.hostID.uuidString, $0.workspaceID) < ($1.hostID.uuidString, $1.workspaceID)
         }
@@ -1267,7 +1307,9 @@ final class ConsoleListPresentationStore {
 
     private(set) var mode: ConsoleListPresentationMode
     private var collapsedHostIDs: Set<Host.ID>
+    private var collapsedHostsRevision: UInt64 = 0
     private var collapsedWorkspaceIDs: Set<ConsoleWorkspaceSection.ID>
+    private var collapsedWorkspacesRevision: UInt64 = 0
     // UserDefaults is documented thread-safe; Sendable modulo that promise.
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
 
@@ -1316,6 +1358,7 @@ final class ConsoleListPresentationStore {
             changed = collapsedHostIDs.remove(hostID) != nil
         }
         guard changed else { return }
+        collapsedHostsRevision &+= 1
         persistCollapsedHostIDs()
     }
 
@@ -1328,6 +1371,7 @@ final class ConsoleListPresentationStore {
         } else {
             collapsedHostIDs.formUnion(hostIDs)
         }
+        collapsedHostsRevision &+= 1
         persistCollapsedHostIDs()
     }
 
@@ -1357,43 +1401,47 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let showsUnreadOnly = self.showsUnreadOnly
-        let collapsedHosts = self.collapsedHostIDs
-        let rawAgents = rows(in: console)
-        let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
-            ? Set(rawAgents.lazy.map(\.id).filter { console.unread.isUnread($0) })
-            : []
+        let collapsedHostsRev = self.collapsedHostsRevision
+        let switcherOrder = syncListOrder(with: console)
+        let agentsRevision = console.switcherAgentsRevision
+        let hostListStateRev = console.hostListStateRevision
+        let unreadRevision: UInt64 = showsUnreadOnly ? console.unread.revision : 0
         let pinsRevision = console.pins.revision
-        let hostStatuses = console.hostStatuses
-        let awaitingSnapshot = console.hostsAwaitingSnapshot
-        let issues = console.hostIssues(for: hosts)
-        let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSearch = searchQuery.isEmpty ? "" : searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = ConsoleSectionsCacheKey(
             consoleID: ObjectIdentifier(console),
             pinsID: ObjectIdentifier(console.pins),
             pinsRevision: pinsRevision,
+            unreadID: ObjectIdentifier(console.unread),
+            unreadRevision: unreadRevision,
             orderFreezeGeneration: freezeGen,
             isOrderFrozen: isOrderFrozen,
-            hosts: hosts,
-            rawAgents: rawAgents,
-            hostStatuses: hostStatuses,
-            awaitingSnapshot: awaitingSnapshot,
-            issues: issues,
+            switcherOrder: switcherOrder,
+            switcherAgentsRevision: agentsRevision,
+            hostListStateRevision: hostListStateRev,
+            hosts: HostsCacheKey(hosts),
             filteredHostIDs: filteredHostIDs,
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
             showsUnreadOnly: showsUnreadOnly,
-            unreadAgentIDs: unreadAgentIDs,
-            collapsedHostIDs: collapsedHosts)
+            collapsedHostsRevision: collapsedHostsRev)
         if let cached = cachedConsoleSections, cached.key == key {
             return (cached.sections, cached.visibleAgentIDs)
         }
         return PerfTrace.span("console.list.host-sections") {
+            let hostStatuses = console.hostStatuses
+            let awaitingSnapshot = console.hostsAwaitingSnapshot
+            let issues = console.hostIssues(for: hosts)
+            let ordered = orderedAgents(in: console, searchQuery: trimmedSearch)
+            let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
+                ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
+                : []
             let issuesByHost = Dictionary(
                 issues.map { ($0.hostID, $0) },
                 uniquingKeysWith: { first, _ in first })
             let built = sections(
                 hosts: hosts,
-                agents: orderedAgents(in: console, searchQuery: trimmedSearch),
+                agents: ordered,
                 hostStatuses: hostStatuses,
                 hostsAwaitingSnapshot: awaitingSnapshot,
                 statusPresentations: issuesByHost,
@@ -1435,37 +1483,43 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let showsUnreadOnly = self.showsUnreadOnly
-        let collapsedWorkspaces = self.collapsedWorkspaceIDs
-        let rawAgents = rows(in: console)
-        let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
-            ? Set(rawAgents.lazy.map(\.id).filter { console.unread.isUnread($0) })
-            : []
+        let collapsedWorkspacesRev = self.collapsedWorkspacesRevision
+        let switcherOrder = syncListOrder(with: console)
+        let agentsRevision = console.switcherAgentsRevision
+        let savedStructuresRev = console.savedWorkspaceStructuresRevision
+        let unreadRevision: UInt64 = showsUnreadOnly ? console.unread.revision : 0
         let pinsRevision = console.pins.revision
-        let savedStructures = console.savedWorkspaceStructures
-        let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSearch = searchQuery.isEmpty ? "" : searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = ConsoleWorkspaceCardsCacheKey(
             consoleID: ObjectIdentifier(console),
             pinsID: ObjectIdentifier(console.pins),
             pinsRevision: pinsRevision,
+            unreadID: ObjectIdentifier(console.unread),
+            unreadRevision: unreadRevision,
             orderFreezeGeneration: freezeGen,
             isOrderFrozen: isOrderFrozen,
-            hosts: hosts,
-            rawAgents: rawAgents,
-            savedStructures: savedStructures,
+            switcherOrder: switcherOrder,
+            switcherAgentsRevision: agentsRevision,
+            savedWorkspaceStructuresRevision: savedStructuresRev,
+            hosts: HostsCacheKey(hosts),
             filteredHostIDs: filteredHostIDs,
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
             showsUnreadOnly: showsUnreadOnly,
-            unreadAgentIDs: unreadAgentIDs,
-            collapsedWorkspaceIDs: collapsedWorkspaces)
+            collapsedWorkspacesRevision: collapsedWorkspacesRev)
         if let cached = cachedConsoleWorkspaceCards, cached.key == key {
             return (cached.cards, cached.visibleAgentIDs)
         }
         return PerfTrace.span("console.list.workspace-cards") {
+            let savedStructures = console.savedWorkspaceStructures
+            let ordered = orderedAgents(in: console, searchQuery: trimmedSearch)
+            let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
+                ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
+                : []
             let cards = ConsoleWorkspaceCard.cards(
                 workspaceSections(
                     hosts: hosts,
-                    agents: orderedAgents(in: console, searchQuery: trimmedSearch),
+                    agents: ordered,
                     savedStructures: savedStructures,
                     filteredHostIDs: filteredHostIDs,
                     searchQuery: trimmedSearch,

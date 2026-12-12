@@ -983,7 +983,8 @@ private struct ChatToolRow: View {
         if needsTitleTruncationProbe {
             base.modifier(
                 ChatTextTruncationProbe(
-                    text: tool.title, font: chatFonts.subheadline, isCode: titleIsCode, lineLimit: 1,
+                    text: tool.title, font: chatFonts.subheadline, textStyle: .subheadline,
+                    isCode: titleIsCode, usesChatFonts: true, lineLimit: 1,
                     trailingAllowance: titleIsTruncated ? 16 : 0,
                     isTruncated: $titleIsTruncated))
         } else {

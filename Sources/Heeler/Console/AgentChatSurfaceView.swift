@@ -354,17 +354,13 @@ struct AgentChatSurfaceView: View {
             let earlier = Set(previous.map(\.id))
             if messages.contains(where: { !earlier.contains($0.id) }) { followRequest += 1 }
         }
-        .onChange(of: composer.composedDraft) { _, draft in
-            chat?.draftDidChange(to: draft)
-        }
-        .onChange(of: composer.draft) { oldDraft, newDraft in
-            guard oldDraft != newDraft else { return }
-            if newDraft.isEmpty {
-                typingPromptPause.cancel()
-            } else {
-                typingPromptPause.noteTyping()
-                noteUserTyping?()
-            }
+        .background {
+            ChatComposerDraftObserver(
+                composer: composer,
+                chat: chat,
+                skills: skills,
+                typingPromptPause: typingPromptPause,
+                noteUserTyping: noteUserTyping)
         }
         .onChange(of: chat.map(ObjectIdentifier.init)) {
             ChatStageEntry.chatDidChange(to: chat, viewer: viewerID, isOnStage: isOnStage())
@@ -399,10 +395,6 @@ struct AgentChatSurfaceView: View {
             guard isReplaced, composerKeyboardPresentation == .tools else { return }
             prepareComposerKeyboardPresentation(.hidden)
             composerKeyboardPresentation = .hidden
-        }
-        .onChange(of: composer.draft.hasPrefix("/"), initial: true) { _, opensMenu in
-            guard opensMenu, let skills else { return }
-            Task { await skills.loadIfNeeded() }
         }
         .task(id: "\(agent.hostID)-\(console.hostConnectionGenerations[agent.hostID] ?? 0)-\(isHostConnected)") {
             guard isHostConnected, let skills else { return }
@@ -3429,6 +3421,38 @@ private struct ComposerFollowWatch: ViewModifier {
             guard let generation else { return }
             composer.conversationDidChange(to: generation)
         }
+    }
+}
+
+/// Observes `composer.draft` and `composer.composedDraft` in a leaf view so
+/// keystrokes never invalidate `AgentChatSurfaceView.body` or update the timeline.
+private struct ChatComposerDraftObserver: View {
+    let composer: AgentComposerStore
+    let chat: AgentChatStore?
+    let skills: SkillsPaneStore?
+    let typingPromptPause: TypingPromptPause
+    let noteUserTyping: (@MainActor () -> Void)?
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: composer.composedDraft) { _, draft in
+                chat?.draftDidChange(to: draft)
+            }
+            .onChange(of: composer.draft) { oldDraft, newDraft in
+                guard oldDraft != newDraft else { return }
+                if newDraft.isEmpty {
+                    typingPromptPause.cancel()
+                } else {
+                    typingPromptPause.noteTyping()
+                    noteUserTyping?()
+                }
+            }
+            .onChange(of: composer.draft.hasPrefix("/"), initial: true) { _, opensMenu in
+                guard opensMenu, let skills else { return }
+                Task { await skills.loadIfNeeded() }
+            }
     }
 }
 

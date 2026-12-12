@@ -29,6 +29,11 @@ enum ClaudeTranscriptProjection {
             var record: ClaudeRecord
         }
 
+        struct ActivitySensitiveEntry: Sendable, Equatable {
+            var entryIndex: Int
+            var isAskUserQuestion: Bool
+        }
+
         struct TurnDraftState: Sendable {
             var firstEntryID: ChatEntryID?
             var startedAt: Date?
@@ -63,6 +68,7 @@ enum ClaudeTranscriptProjection {
         var unrecordedEntryIDs: Set<ChatEntryID>
         var teammateEvents: [ChatTeammateEvent]
         var openCalls: [String: OpenToolCall]
+        var activitySensitiveEntries: [ActivitySensitiveEntry]
         var notificationCallIDs: Set<String>
         var unwalkedMessageIDs: Set<String>
         var unwalkedToolResultIDs: Set<String>
@@ -81,6 +87,88 @@ enum ClaudeTranscriptProjection {
                 cachedTranscript.contextTokens = index.contextTokens
             }
             version = index.version
+        }
+
+        func canReuseTranscriptUnchanged(for newActivity: ChatAgentActivity) -> Bool {
+            if activity == newActivity { return true }
+            if hasWaitingEnqueues, turnBoundaries.isEmpty {
+                let wasActive = activity == .working || activity == .blocked
+                let isActive = newActivity == .working || newActivity == .blocked
+                if wasActive != isActive { return false }
+            }
+            for item in activitySensitiveEntries {
+                let nextStatus = ClaudeTranscriptProjection.unansweredStatus(
+                    isAskUserQuestion: item.isAskUserQuestion, activity: newActivity)
+                switch entries[item.entryIndex].content {
+                case .tool(let tool):
+                    if tool.status != nextStatus { return false }
+                case .plan(let plan):
+                    if plan.status != nextStatus { return false }
+                default:
+                    return false
+                }
+            }
+            return true
+        }
+
+        mutating func applyActivityChange(to newActivity: ChatAgentActivity) -> Bool {
+            guard activity != newActivity else { return true }
+            if hasWaitingEnqueues, turnBoundaries.isEmpty {
+                let wasActive = activity == .working || activity == .blocked
+                let isActive = newActivity == .working || newActivity == .blocked
+                if wasActive != isActive { return false }
+            }
+            if !activitySensitiveEntries.isEmpty {
+                var anyChanged = false
+                for item in activitySensitiveEntries {
+                    let nextStatus = ClaudeTranscriptProjection.unansweredStatus(
+                        isAskUserQuestion: item.isAskUserQuestion, activity: newActivity)
+                    switch entries[item.entryIndex].content {
+                    case .tool(let tool):
+                        if tool.status != nextStatus { anyChanged = true }
+                    case .plan(let plan):
+                        if plan.status != nextStatus { anyChanged = true }
+                    default:
+                        return false
+                    }
+                }
+                if anyChanged {
+                    // Release cachedTranscript's shared reference before mutating entries so
+                    // Swift keeps refcount == 1 when no external caller holds the prior snapshot.
+                    cachedTranscript.entries = []
+                    for item in activitySensitiveEntries {
+                        let nextStatus = ClaudeTranscriptProjection.unansweredStatus(
+                            isAskUserQuestion: item.isAskUserQuestion, activity: newActivity)
+                        switch entries[item.entryIndex].content {
+                        case .tool(var tool):
+                            if tool.status != nextStatus {
+                                tool.status = nextStatus
+                                entries[item.entryIndex].content = .tool(tool)
+                            }
+                        case .plan(var plan):
+                            if plan.status != nextStatus {
+                                plan.status = nextStatus
+                                entries[item.entryIndex].content = .plan(plan)
+                            }
+                        default:
+                            return false
+                        }
+                    }
+                    cachedTranscript.entries = entries
+                }
+            }
+            activity = newActivity
+            return true
+        }
+    }
+
+    static func unansweredStatus(
+        isAskUserQuestion: Bool, activity: ChatAgentActivity
+    ) -> ChatToolActivity.Status {
+        switch activity {
+        case .blocked: .awaitingApproval
+        case .idle: isAskUserQuestion ? .awaitingApproval : .noResult
+        case .working, .unknown: .running
         }
     }
 
@@ -177,6 +265,7 @@ enum ClaudeTranscriptProjection {
             unrecordedEntryIDs: unrecordedEntryIDs,
             teammateEvents: teammateEvents,
             openCalls: builder.openToolCalls,
+            activitySensitiveEntries: builder.activitySensitiveEntries,
             notificationCallIDs: builder.notificationCallIDs,
             unwalkedMessageIDs: unwalkedMessageIDs,
             unwalkedToolResultIDs: unwalkedToolResultIDs,
@@ -293,12 +382,20 @@ enum ClaudeTranscriptProjection {
         }
 
         func closeOpenCallsForTurnBoundary() {
-            guard !state.openCalls.isEmpty else { return }
-            for (_, open) in state.openCalls {
-                if case .tool(var activity) = state.entries[open.entryIndex].content {
-                    activity.status = .noResult
-                    state.entries[open.entryIndex].content = .tool(activity)
+            if !state.activitySensitiveEntries.isEmpty {
+                for item in state.activitySensitiveEntries {
+                    switch state.entries[item.entryIndex].content {
+                    case .tool(var activity):
+                        activity.status = .noResult
+                        state.entries[item.entryIndex].content = .tool(activity)
+                    case .plan(var plan):
+                        plan.status = .noResult
+                        state.entries[item.entryIndex].content = .plan(plan)
+                    default:
+                        break
+                    }
                 }
+                state.activitySensitiveEntries.removeAll(keepingCapacity: true)
             }
             state.openCalls.removeAll(keepingCapacity: true)
             state.pendingRequests.removeAll(keepingCapacity: true)
@@ -366,17 +463,16 @@ enum ClaudeTranscriptProjection {
                         "think:\(record.uuid)\(suffix)", at: record,
                         .reasoning(ChatReasoning(text: "", durationMilliseconds: record.thinkingDurationMilliseconds)))
                 case .toolUse(let use):
-                    let status: ChatToolActivity.Status =
-                        switch state.activity {
-                        case .blocked: .awaitingApproval
-                        case .idle: use.name == "AskUserQuestion" ? .awaitingApproval : .noResult
-                        case .working, .unknown: .running
-                        }
+                    let status = unansweredStatus(
+                        isAskUserQuestion: use.name == "AskUserQuestion", activity: state.activity)
                     let row = Builder.makeSimpleToolRow(for: use, in: record, status: status, answer: nil)
                     let rawEntryID = "tool:\(use.id)"
                     if let entryIdx = addEntry(rawEntryID, at: record, .tool(row)) {
                         state.openCalls[use.id] = IncrementalState.OpenToolCall(
                             entryIndex: entryIdx, use: use, record: record)
+                        state.activitySensitiveEntries.append(
+                            IncrementalState.ActivitySensitiveEntry(
+                                entryIndex: entryIdx, isAskUserQuestion: use.name == "AskUserQuestion"))
                         let summary = ClaudeToolSummary(use)
                         state.pendingRequests.append(
                             ChatPendingRequest(
@@ -424,6 +520,7 @@ enum ClaudeTranscriptProjection {
                 for answer in answers {
                     let callID = answer.result.toolUseID
                     guard let open = state.openCalls.removeValue(forKey: callID) else { continue }
+                    state.activitySensitiveEntries.removeAll { $0.entryIndex == open.entryIndex }
                     let outcome = answer.outcome
                     let updated = Builder.makeSimpleToolRow(
                         for: open.use, in: open.record, status: outcome.status, answer: answer)
@@ -986,6 +1083,9 @@ private struct Builder {
     /// Open (unanswered) simple tool calls in the active tail turn, tracked for
     /// O(1) incremental completion when their `tool_result` arrives.
     private(set) var openToolCalls: [String: ClaudeTranscriptProjection.IncrementalState.OpenToolCall] = [:]
+    /// All placed unanswered tool/plan entries whose rendered `status` depends on
+    /// `ChatAgentActivity`, tracked for O(openCalls)/O(1) activity flips.
+    private(set) var activitySensitiveEntries: [ClaudeTranscriptProjection.IncrementalState.ActivitySensitiveEntry] = []
     private(set) var hasNoPendingBackgroundCounts = true
     /// The latest notification for each background call, a Monitor's events
     /// aside.
@@ -1574,6 +1674,9 @@ private struct Builder {
             backgroundWork.append(item)
         }
         guard placed, answer == nil, !turnEnded(after: record.byteOffset) else { return }
+        activitySensitiveEntries.append(
+            ClaudeTranscriptProjection.IncrementalState.ActivitySensitiveEntry(
+                entryIndex: entries.count - 1, isAskUserQuestion: use.name == "AskUserQuestion"))
         if !use.id.isEmpty,
             use.name != "ExitPlanMode", use.name != "EnterPlanMode", use.name != "Poll",
             use.name != "TaskStop", use.name != "KillShell", use.name != "SendMessage",
@@ -1699,11 +1802,8 @@ private struct Builder {
     /// (`BlockedCardStore.readsIdleQuestion`).
     private func unansweredStatus(of use: ClaudeToolUse, after offset: UInt64) -> ChatToolActivity.Status {
         if turnEnded(after: offset) { return .noResult }
-        switch activity {
-        case .blocked: return .awaitingApproval
-        case .idle: return use.name == "AskUserQuestion" ? .awaitingApproval : .noResult
-        case .working, .unknown: return .running
-        }
+        return ClaudeTranscriptProjection.unansweredStatus(
+            isAskUserQuestion: use.name == "AskUserQuestion", activity: activity)
     }
 
     /// A background agent runs until its task notification arrives, or until

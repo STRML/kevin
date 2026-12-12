@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 import UIKit
 
@@ -236,7 +237,8 @@ struct ChatBackgroundWorkActivityCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(
                         ChatTextTruncationProbe(
-                            text: headline, font: .callout, lineLimit: 3, isTruncated: $headlineIsTruncated))
+                            text: headline, font: .callout, textStyle: .callout, lineLimit: 3,
+                            isTruncated: $headlineIsTruncated))
                 if let meta {
                     Text(meta)
                         .font(.footnote)
@@ -300,8 +302,8 @@ struct ChatBackgroundWorkActivityCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(
                         ChatTextTruncationProbe(
-                            text: Self.unprompted(preview), font: .caption, isCode: true, lineLimit: 2,
-                            isTruncated: $terminalIsTruncated))
+                            text: Self.unprompted(preview), font: .caption, textStyle: .caption1, isCode: true,
+                            lineLimit: 2, isTruncated: $terminalIsTruncated))
             }
             .font(.system(.caption, design: .monospaced))
             .padding(.horizontal, 10)
@@ -391,68 +393,193 @@ private struct ChatBackgroundWorkAgentRow: View {
     }
 }
 
+@MainActor
+private enum ChatTextTruncationMeasurementCache {
+    struct FontKey: Hashable {
+        let textStyleRaw: String
+        let contentSizeRaw: String
+        let percent: Int
+        let reading: ChatReadingStyle
+        let chatFont: ChatFontOption
+        let isCode: Bool
+        let usesChatFonts: Bool
+    }
+
+    struct WidthKey: Hashable {
+        let text: String
+        let fontKey: FontKey
+    }
+
+    private static var fontCache: [FontKey: UIFont] = [:]
+    private static var singleLineWidthCache: [WidthKey: CGFloat] = [:]
+
+    static func resolveFont(
+        textStyle: UIFont.TextStyle,
+        dynamicTypeSize: DynamicTypeSize,
+        chatFonts: ChatSemanticFonts,
+        chatFont: ChatFontOption,
+        isCode: Bool,
+        usesChatFonts: Bool
+    ) -> (font: UIFont, key: FontKey) {
+        let contentSize = UIContentSizeCategory(dynamicTypeSize)
+        let key = FontKey(
+            textStyleRaw: textStyle.rawValue,
+            contentSizeRaw: contentSize.rawValue,
+            percent: usesChatFonts ? chatFonts.percent : 100,
+            reading: usesChatFonts ? chatFonts.reading : .inherited,
+            chatFont: usesChatFonts ? chatFont : .system,
+            isCode: isCode,
+            usesChatFonts: usesChatFonts)
+        if let hit = fontCache[key] {
+            return (hit, key)
+        }
+        if fontCache.count >= 32 {
+            fontCache.removeAll(keepingCapacity: true)
+        }
+        let traits = UITraitCollection(preferredContentSizeCategory: contentSize)
+        let built: UIFont
+        if usesChatFonts, case .terminal = chatFonts.reading {
+            built = chatFonts.reading.uiFont(for: textStyle, traits: traits, percent: chatFonts.percent)
+        } else {
+            let preferred = UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traits)
+            let pointSize = usesChatFonts ? preferred.pointSize * CGFloat(chatFonts.percent) / 100 : preferred.pointSize
+            let design: UIFontDescriptor.SystemDesign
+            if isCode {
+                design = .monospaced
+            } else if usesChatFonts {
+                switch chatFont {
+                case .system: design = .default
+                case .rounded: design = .rounded
+                case .serif: design = .serif
+                case .monospaced: design = .monospaced
+                }
+            } else {
+                design = .default
+            }
+            let descriptor = preferred.fontDescriptor.withDesign(design) ?? preferred.fontDescriptor
+            built = UIFont(descriptor: descriptor, size: pointSize)
+        }
+        fontCache[key] = built
+        return (built, key)
+    }
+
+    static func singleLineWidth(of text: String, font: UIFont, fontKey: FontKey) -> CGFloat {
+        if text.utf8.count <= 512 {
+            let key = WidthKey(text: text, fontKey: fontKey)
+            if let hit = singleLineWidthCache[key] {
+                return hit
+            }
+            let measured = (text as NSString).size(withAttributes: [.font: font]).width
+            if singleLineWidthCache.count >= 512 {
+                singleLineWidthCache.removeAll(keepingCapacity: true)
+            }
+            singleLineWidthCache[key] = measured
+            return measured
+        }
+        return (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    static func isTruncated(
+        text: String,
+        probeWidth: CGFloat,
+        lineLimit: Int,
+        font: UIFont,
+        fontKey: FontKey
+    ) -> Bool {
+        guard !text.isEmpty, lineLimit > 0 else { return false }
+        let hasNewline = text.contains("\n")
+        if lineLimit == 1 {
+            if hasNewline { return true }
+            return singleLineWidth(of: text, font: font, fontKey: fontKey) > probeWidth
+        }
+        if !hasNewline, singleLineWidth(of: text, font: font, fontKey: fontKey) <= probeWidth {
+            return false
+        }
+        let attr = NSAttributedString(string: text, attributes: [.font: font])
+        let framesetter = CTFramesetterCreateWithAttributedString(attr)
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: probeWidth, height: 100_000), transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), path, nil)
+        let visibleRange = CTFrameGetVisibleStringRange(frame)
+        let lines = CTFrameGetLines(frame) as NSArray
+        let lineCount = lines.count + (text.hasSuffix("\n") ? 1 : 0)
+        return lineCount > lineLimit || visibleRange.length < attr.length
+    }
+}
+
 /// Measures whether `text` truncates at `lineLimit` inside the modified view's
 /// resolved width, keeping the answer stable even while the visible text is
 /// expanded (`lineLimit(nil)`).
 struct ChatTextTruncationProbe: ViewModifier {
     let text: String
     let font: Font
+    var textStyle: UIFont.TextStyle? = nil
     var isCode = false
+    var usesChatFonts = false
     let lineLimit: Int
     /// Extra width an inline trailing chevron took once truncation became true,
     /// added back to the probe width so showing the chevron cannot oscillate.
     var trailingAllowance: CGFloat = 0
     @Binding var isTruncated: Bool
 
-    @State private var limitedHeight: CGFloat = 0
-    @State private var fullHeight: CGFloat = 0
+    @State private var measuredWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.chatFonts) private var chatFonts
+    @Environment(\.chatFont) private var chatFont
 
     func body(content: Content) -> some View {
         content
-            .background {
-                GeometryReader { proxy in
-                    let probeWidth = max(1, proxy.size.width + trailingAllowance + 1)
-                    ZStack(alignment: .topLeading) {
-                        probeText
-                            .lineLimit(lineLimit)
-                            .frame(width: probeWidth, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                limitedHeight = height
-                                recompute()
-                            }
-                        probeText
-                            .lineLimit(nil)
-                            .frame(width: probeWidth, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                fullHeight = height
-                                recompute()
-                            }
-                    }
-                }
-                .hidden()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                measuredWidth = width
+                recompute(width: width)
             }
             .onChange(of: text) { _, _ in
-                limitedHeight = 0
-                fullHeight = 0
-                if isTruncated {
+                if measuredWidth > 0 {
+                    recompute(width: measuredWidth)
+                } else if isTruncated {
                     isTruncated = false
                 }
             }
+            .onChange(of: dynamicTypeSize) { _, _ in
+                recompute(width: measuredWidth)
+            }
+            .onChange(of: chatFonts.percent) { _, _ in
+                if usesChatFonts { recompute(width: measuredWidth) }
+            }
+            .onChange(of: chatFonts.reading) { _, _ in
+                if usesChatFonts { recompute(width: measuredWidth) }
+            }
+            .onChange(of: chatFont) { _, _ in
+                if usesChatFonts { recompute(width: measuredWidth) }
+            }
     }
 
-    private var probeText: some View {
-        Text(verbatim: text)
-            .font(font)
-            .fontDesign(isCode ? .monospaced : nil)
+    private func resolvedTextStyle() -> UIFont.TextStyle {
+        if let textStyle { return textStyle }
+        if font == .subheadline || font == chatFonts.subheadline { return .subheadline }
+        if font == .callout || font == chatFonts.callout { return .callout }
+        if font == .caption || font == chatFonts.caption { return .caption1 }
+        if font == .caption2 || font == chatFonts.caption2 { return .caption2 }
+        if font == .footnote || font == chatFonts.footnote { return .footnote }
+        if font == .headline || font == chatFonts.headline { return .headline }
+        return .body
     }
 
-    private func recompute() {
-        guard limitedHeight > 0, fullHeight > 0 else { return }
-        let truncated = fullHeight > limitedHeight + 1
+    private func recompute(width: CGFloat) {
+        guard width > 0 else { return }
+        let probeWidth = max(1, width + trailingAllowance + 1)
+        let (uiFont, fontKey) = ChatTextTruncationMeasurementCache.resolveFont(
+            textStyle: resolvedTextStyle(),
+            dynamicTypeSize: dynamicTypeSize,
+            chatFonts: chatFonts,
+            chatFont: chatFont,
+            isCode: isCode,
+            usesChatFonts: usesChatFonts)
+        let truncated = ChatTextTruncationMeasurementCache.isTruncated(
+            text: text,
+            probeWidth: probeWidth,
+            lineLimit: lineLimit,
+            font: uiFont,
+            fontKey: fontKey)
         if isTruncated != truncated {
             isTruncated = truncated
         }

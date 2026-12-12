@@ -529,12 +529,12 @@ struct AgentDetailView: View {
     }
 
     private var focusViewingState: AgentFocusCoordinator.ViewingState {
-        let current = console.agents.first { $0.id == agent.id }
+        let cell = console.focusCell(for: agent.id)
         return .init(
             agentID: agent.id,
-            terminalID: current?.agent.terminalID ?? agent.agent.terminalID,
+            terminalID: cell.terminalID ?? agent.agent.terminalID,
             transportGeneration: console.hostConnectionGenerations[agent.hostID],
-            status: current?.agent.status,
+            status: cell.status,
             isHostReady: console.hostStatuses[agent.hostID] == .connected
                 && !console.hostsAwaitingSnapshot.contains(agent.hostID),
             isSceneActive: scenePhase == .active,

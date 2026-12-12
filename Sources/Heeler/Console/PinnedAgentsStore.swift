@@ -150,9 +150,11 @@ final class PinnedAgentsStore {
         ranksByAgent = next
     }
 
+    private static let encoder = JSONEncoder()
+
     private func persist() {
         let blob = PersistedBlob(version: Self.blobVersion, entries: entries)
-        guard let data = try? JSONEncoder().encode(blob) else { return }
+        guard let data = try? Self.encoder.encode(blob) else { return }
         defaults.set(data, forKey: Self.defaultsKey)
     }
 }
@@ -188,7 +190,15 @@ final class UnreadAgentsStore {
     private static let defaultsKey = "unread-agents"
     private static let legacyBlobVersion = 1
     private static let blobVersion = 2
-    private static let attention: Set<String> = ["blocked", "done", "error"]
+    private static let encoder = JSONEncoder()
+
+    @inline(__always)
+    private static func isAttentionStatus(_ rawStatus: String) -> Bool {
+        switch rawStatus {
+        case "blocked", "done", "error": true
+        default: false
+        }
+    }
 
     private struct PersistedBlob: Codable {
         let version: Int
@@ -265,14 +275,40 @@ final class UnreadAgentsStore {
         return cachedUnreadIDs.contains(id)
     }
 
+    private func isAgentUnread(id: ConsoleAgent.ID, obs: AgentObservation) -> Bool {
+        if (!manualUnread.isEmpty && manualUnread.contains(id))
+            || (!transitionUnread.isEmpty && transitionUnread.contains(id))
+        {
+            return true
+        }
+        if obs.status == .working {
+            return false
+        }
+        let rawStatus = obs.status.rawValue
+        let watermark = readWatermark(for: id)
+        if Self.isAttentionStatus(rawStatus) {
+            if acknowledged[id] == rawStatus {
+                if let at = obs.activityAt, at > watermark {
+                    return true
+                }
+                return false
+            }
+            return true
+        } else if obs.hasAssistantSummary, let at = obs.activityAt, at > watermark {
+            return true
+        }
+        return false
+    }
+
     private func computeUnreadIDs() -> Set<ConsoleAgent.ID> {
         var result = manualUnread
         result.formUnion(transitionUnread)
         for (id, obs) in observations {
             if result.contains(id) { continue }
+            if obs.status == .working { continue }
             let rawStatus = obs.status.rawValue
             let watermark = readWatermark(for: id)
-            if Self.attention.contains(rawStatus) {
+            if Self.isAttentionStatus(rawStatus) {
                 if acknowledged[id] == rawStatus {
                     if let at = obs.activityAt, at > watermark {
                         result.insert(id)
@@ -280,7 +316,7 @@ final class UnreadAgentsStore {
                 } else {
                     result.insert(id)
                 }
-            } else if obs.hasAssistantSummary, obs.status != .working, let at = obs.activityAt, at > watermark {
+            } else if obs.hasAssistantSummary, let at = obs.activityAt, at > watermark {
                 result.insert(id)
             }
         }
@@ -304,89 +340,143 @@ final class UnreadAgentsStore {
     /// from `now` keep their persisted watermarks, manual flags, and
     /// unread transitions.
     func observe(observations now: [ConsoleAgent.ID: AgentObservation], viewed: Set<ConsoleAgent.ID> = []) {
-        var nextAcknowledged = acknowledged
-        var nextTransitionUnread = transitionUnread
-        var nextLastReadAt = lastReadAt
-        var persistedChanged = false
+        var observationsChanged = false
+        var acknowledgedChanged = false
+        var transitionChanged = false
+        var watermarksChanged = false
+        var unreadSetChanged = false
+        var matchedExistingKeys = 0
+
+        let hasViewed = !viewed.isEmpty
 
         for (id, obs) in now {
-            let rawStatus = obs.status.rawValue
             let priorObs = observations[id]
-            let isViewed = viewed.contains(id)
-            let watermark = max(nextLastReadAt[id] ?? 0, markAllReadAt)
+            let obsChanged: Bool
+            if let priorObs {
+                matchedExistingKeys += 1
+                obsChanged = priorObs != obs
+            } else {
+                obsChanged = true
+            }
+            if obsChanged {
+                observationsChanged = true
+            }
+
+            let rawStatus = obs.status.rawValue
+            let isAttention = Self.isAttentionStatus(rawStatus)
+            let isViewed = hasViewed && viewed.contains(id)
+            let priorLastRead = lastReadAt.isEmpty ? nil : lastReadAt[id]
+            let watermark = max(priorLastRead ?? 0, markAllReadAt)
+
+            let priorAck = acknowledged.isEmpty ? nil : acknowledged[id]
+            var nextAck = priorAck
+            var transitionChangedForID = false
+            var watermarkChangedForID = false
 
             // Another status than the one opened is another entry, a return to
             // the opened one later is a new entry, and newer activity at the
             // same attention status also invalidates prior acknowledgment.
-            if !Self.attention.contains(rawStatus) || nextAcknowledged[id] != rawStatus {
-                if nextAcknowledged[id] != nil {
-                    nextAcknowledged[id] = nil
+            if !isAttention || nextAck != rawStatus {
+                if nextAck != nil {
+                    nextAck = nil
                 }
             } else if let at = obs.activityAt, at > watermark, at != priorObs?.activityAt {
-                nextAcknowledged[id] = nil
+                nextAck = nil
             }
 
             if isViewed {
-                if nextTransitionUnread.remove(id) != nil {
-                    persistedChanged = true
+                if !transitionUnread.isEmpty, transitionUnread.remove(id) != nil {
+                    transitionChanged = true
+                    transitionChangedForID = true
                 }
-                if Self.attention.contains(rawStatus), nextAcknowledged[id] != rawStatus {
-                    nextAcknowledged[id] = rawStatus
+                if isAttention, nextAck != rawStatus {
+                    nextAck = rawStatus
                 }
                 if obs.status != .working, let at = obs.activityAt, at > watermark {
-                    nextLastReadAt[id] = max(nextLastReadAt[id] ?? 0, at)
-                    persistedChanged = true
+                    lastReadAt[id] = at
+                    watermarksChanged = true
+                    watermarkChangedForID = true
                 }
-                continue
-            }
-
-            if obs.status == .working {
-                if nextTransitionUnread.remove(id) != nil {
-                    persistedChanged = true
+            } else if obs.status == .working {
+                if !transitionUnread.isEmpty, transitionUnread.remove(id) != nil {
+                    transitionChanged = true
+                    transitionChangedForID = true
                 }
-                continue
-            }
-
-            if priorObs?.status == .working {
-                if Self.attention.contains(rawStatus) {
-                    nextTransitionUnread.insert(id)
+            } else if priorObs?.status == .working {
+                if isAttention {
+                    if transitionUnread.insert(id).inserted {
+                        transitionChanged = true
+                        transitionChangedForID = true
+                    }
                 } else if obs.status == .idle {
                     let previousAt = priorObs?.activityAt ?? 0
                     if let at = obs.activityAt, at > watermark || at > previousAt {
-                        nextTransitionUnread.insert(id)
+                        if transitionUnread.insert(id).inserted {
+                            transitionChanged = true
+                            transitionChangedForID = true
+                        }
                     } else if obs.hasAssistantSummary {
-                        nextTransitionUnread.insert(id)
+                        if transitionUnread.insert(id).inserted {
+                            transitionChanged = true
+                            transitionChangedForID = true
+                        }
                     }
                 }
-            } else if Self.attention.contains(rawStatus) {
+            } else if isAttention {
                 // On initial connect or reconnect when not viewed/acknowledged,
                 // keep unread unless an explicit timestamp predates markRead /
                 // markAllRead.
-                if nextAcknowledged[id] == nil,
+                if nextAck == nil,
                    let at = obs.activityAt,
                    watermark > 0,
                    at <= watermark
                 {
-                    nextAcknowledged[id] = rawStatus
+                    nextAck = rawStatus
                 }
             } else if obs.hasAssistantSummary, let at = obs.activityAt, at > watermark {
-                nextTransitionUnread.insert(id)
+                if transitionUnread.insert(id).inserted {
+                    transitionChanged = true
+                    transitionChangedForID = true
+                }
+            }
+
+            let ackChangedForID = nextAck != priorAck
+            if ackChangedForID {
+                acknowledged[id] = nextAck
+                acknowledgedChanged = true
+            }
+
+            if obsChanged || ackChangedForID || transitionChangedForID || watermarkChangedForID {
+                let shouldBeUnread = isAgentUnread(id: id, obs: obs)
+                if shouldBeUnread {
+                    if cachedUnreadIDs.insert(id).inserted {
+                        unreadSetChanged = true
+                    }
+                } else if !cachedUnreadIDs.isEmpty, cachedUnreadIDs.remove(id) != nil {
+                    unreadSetChanged = true
+                }
             }
         }
 
-        let observationsChanged = now != observations
-        let acknowledgedChanged = nextAcknowledged != acknowledged
-        let transitionChanged = nextTransitionUnread != transitionUnread
-        let watermarksChanged = nextLastReadAt != lastReadAt
-        if observationsChanged { observations = now }
-        if acknowledgedChanged { acknowledged = nextAcknowledged }
-        if transitionChanged { transitionUnread = nextTransitionUnread }
-        if watermarksChanged { lastReadAt = nextLastReadAt }
-        if acknowledgedChanged || transitionChanged || watermarksChanged || persistedChanged {
+        if matchedExistingKeys < observations.count {
+            observationsChanged = true
+            for oldID in observations.keys where now[oldID] == nil {
+                if !manualUnread.contains(oldID), !transitionUnread.contains(oldID),
+                   cachedUnreadIDs.remove(oldID) != nil
+                {
+                    unreadSetChanged = true
+                }
+            }
+        }
+
+        if observationsChanged {
+            observations = now
+        }
+        if acknowledgedChanged || transitionChanged || watermarksChanged {
             persist()
         }
-        if observationsChanged || acknowledgedChanged || transitionChanged || watermarksChanged || persistedChanged {
-            refreshUnreadCacheAndBumpIfNeeded()
+        if unreadSetChanged {
+            revision += 1
         }
     }
 
@@ -442,7 +532,7 @@ final class UnreadAgentsStore {
         }
         for (id, obs) in observations {
             let status = obs.status.rawValue
-            if Self.attention.contains(status), acknowledged[id] != status {
+            if Self.isAttentionStatus(status), acknowledged[id] != status {
                 acknowledged[id] = status
                 changed = true
             }
@@ -460,7 +550,7 @@ final class UnreadAgentsStore {
     }
 
     private func readWatermark(for id: ConsoleAgent.ID) -> Int64 {
-        max(lastReadAt[id] ?? 0, markAllReadAt)
+        lastReadAt.isEmpty ? markAllReadAt : max(lastReadAt[id] ?? 0, markAllReadAt)
     }
 
     private func advanceReadWatermarkIfNeeded(for id: ConsoleAgent.ID, includeClock: Bool = false) -> Bool {
@@ -474,7 +564,7 @@ final class UnreadAgentsStore {
 
     private func acknowledgeAttentionStatus(_ id: ConsoleAgent.ID) -> Bool {
         guard let status = observations[id]?.status.rawValue,
-              Self.attention.contains(status),
+              Self.isAttentionStatus(status),
               acknowledged[id] != status
         else {
             return false
@@ -484,19 +574,51 @@ final class UnreadAgentsStore {
     }
 
     private func persist() {
-        let entries = acknowledged.map { Entry(hostID: $0.key.hostID, paneID: $0.key.paneID, status: $0.value) }
-        let manual = manualUnread.map { ManualEntry(hostID: $0.hostID, paneID: $0.paneID) }
-        let transition = transitionUnread.map { ManualEntry(hostID: $0.hostID, paneID: $0.paneID) }
-        let watermarks = lastReadAt.map {
-            ReadWatermarkEntry(hostID: $0.key.hostID, paneID: $0.key.paneID, timestamp: $0.value)
+        var entries: [Entry] = []
+        entries.reserveCapacity(acknowledged.count)
+        for (id, status) in acknowledged {
+            entries.append(Entry(hostID: id.hostID, paneID: id.paneID, status: status))
         }
-        guard let data = try? JSONEncoder().encode(
+        let manual: [ManualEntry]?
+        if manualUnread.isEmpty {
+            manual = nil
+        } else {
+            var list: [ManualEntry] = []
+            list.reserveCapacity(manualUnread.count)
+            for id in manualUnread {
+                list.append(ManualEntry(hostID: id.hostID, paneID: id.paneID))
+            }
+            manual = list
+        }
+        let transition: [ManualEntry]?
+        if transitionUnread.isEmpty {
+            transition = nil
+        } else {
+            var list: [ManualEntry] = []
+            list.reserveCapacity(transitionUnread.count)
+            for id in transitionUnread {
+                list.append(ManualEntry(hostID: id.hostID, paneID: id.paneID))
+            }
+            transition = list
+        }
+        let watermarks: [ReadWatermarkEntry]?
+        if lastReadAt.isEmpty {
+            watermarks = nil
+        } else {
+            var list: [ReadWatermarkEntry] = []
+            list.reserveCapacity(lastReadAt.count)
+            for (id, timestamp) in lastReadAt {
+                list.append(ReadWatermarkEntry(hostID: id.hostID, paneID: id.paneID, timestamp: timestamp))
+            }
+            watermarks = list
+        }
+        guard let data = try? Self.encoder.encode(
             PersistedBlob(
                 version: Self.blobVersion,
                 entries: entries,
-                manualUnread: manual.isEmpty ? nil : manual,
-                transitionUnread: transition.isEmpty ? nil : transition,
-                lastReadAt: watermarks.isEmpty ? nil : watermarks,
+                manualUnread: manual,
+                transitionUnread: transition,
+                lastReadAt: watermarks,
                 markAllReadAt: markAllReadAt > 0 ? markAllReadAt : nil))
         else { return }
         defaults.set(data, forKey: Self.defaultsKey)

@@ -143,6 +143,7 @@ extension CmuxGridEncoder {
         var historyHead = 0
         var sourceColumns: Int
         var historySpans: [CmuxGrid.Span]
+        var historyScrollbackID: UInt64 = 0
         var reusedHistory = false
         /// Non-nil when `init` already proved `next.history` is `previous.history`
         /// grown by exactly this many pushed rows (same rowSpace and verified span prefix).
@@ -189,6 +190,7 @@ extension CmuxGridEncoder {
                 + Array(repeating: [], count: max(0, size.rows - grid.rows))
             sourceColumns = grid.columns
             historySpans = grid.scrollbackSpans
+            historyScrollbackID = grid.scrollbackProvenance.id
             // The wire flag is relative to the decoded predecessor. A slow viewer
             // may have skipped it, so verify both grids share the same retained spans.
             if grid.scrollbackUnchanged, let prev = previous,
@@ -196,9 +198,10 @@ extension CmuxGridEncoder {
                prev.sourceColumns == grid.columns, prev.columns == size.columns,
                prev.historyCount == grid.scrollbackRows, prev.historyTotal == grid.historyRows,
                prev.rowSpace == grid.rowSpaceRevision,
-               grid.scrollbackSpans.withUnsafeBufferPointer({ current in
-                   prev.historySpans.withUnsafeBufferPointer { $0.baseAddress == current.baseAddress && $0.count == current.count }
-               }) {
+               (grid.scrollbackProvenance.id == prev.historyScrollbackID
+                || grid.scrollbackSpans.withUnsafeBufferPointer({ current in
+                    prev.historySpans.withUnsafeBufferPointer { $0.baseAddress == current.baseAddress && $0.count == current.count }
+                })) {
                 historyStorage = prev.historyStorage
                 historyHead = prev.historyHead
                 reusedHistory = true
@@ -215,9 +218,15 @@ extension CmuxGridEncoder {
                 let kept = grid.scrollbackRows - pushed
                 let prevCount = prev.historyCount
                 let dropped = prevCount - kept
+                let provenanceMatches =
+                    grid.scrollbackProvenance.parentID != 0
+                    && grid.scrollbackProvenance.parentID == prev.historyScrollbackID
+                    && grid.scrollbackProvenance.parentRows == prevCount
+                    && grid.scrollbackProvenance.dropped == dropped
+                    && grid.scrollbackProvenance.kept == kept
                 if kept > 0, dropped >= 0, (pushed > 0 || dropped == 0),
                    (prev.screen == .primary || (pushed == 0 && dropped == 0)),
-                   Self.spanShiftMatches(
+                   provenanceMatches || Self.spanShiftMatches(
                        previous: prev.historySpans, previousRowCount: prevCount,
                        current: grid.scrollbackSpans, dropped: dropped, kept: kept)
                 {
@@ -232,7 +241,8 @@ extension CmuxGridEncoder {
                         let added = Self.lines(
                             grid.scrollbackSpans,
                             rowRange: kept..<grid.scrollbackRows,
-                            columns: grid.columns
+                            columns: grid.columns,
+                            sortedByRow: grid.scrollbackProvenance.isSortedInBounds
                         ).map { Self.clip($0, to: size.columns) }
                         reused.append(contentsOf: added)
                     }
@@ -369,16 +379,39 @@ extension CmuxGridEncoder {
             lines(spans, rowRange: 0..<max(0, count), columns: columns)
         }
 
-        private static func lines(_ spans: [CmuxGrid.Span], rowRange: Range<Int>, columns: Int) -> [Line] {
+        private static func lines(
+            _ spans: [CmuxGrid.Span],
+            rowRange: Range<Int>,
+            columns: Int,
+            sortedByRow: Bool = false
+        ) -> [Line] {
             let count = rowRange.count
             guard count > 0, columns > 0 else { return [] }
             let lower = rowRange.lowerBound
             let upper = rowRange.upperBound
             var lines = [Line](repeating: [], count: count)
             spans.withUnsafeBufferPointer { buf in
-                for idx in 0..<buf.count {
+                var startIdx = 0
+                if sortedByRow && lower > 0 {
+                    var lo = 0
+                    var hi = buf.count
+                    while lo < hi {
+                        let mid = lo &+ ((hi &- lo) &>> 1)
+                        if buf[mid].row < lower {
+                            lo = mid &+ 1
+                        } else {
+                            hi = mid
+                        }
+                    }
+                    startIdx = lo
+                }
+                for idx in startIdx..<buf.count {
                     let row = buf[idx].row
-                    guard row >= lower, row < upper else { continue }
+                    if row < lower { continue }
+                    if row >= upper {
+                        if sortedByRow { break }
+                        continue
+                    }
                     let col = buf[idx].column
                     guard col >= 0, col < columns else { continue }
                     let spanText = buf[idx].text

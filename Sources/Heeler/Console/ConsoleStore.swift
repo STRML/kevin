@@ -23,7 +23,23 @@ final class ConsoleStore {
         var isWorkingInBackgroundOnly = false
     }
 
+    /// Per-Agent focus metadata observed by an open `AgentDetailView` so
+    /// status or title ticks on sibling Agents do not invalidate it.
+    @MainActor
+    @Observable
+    final class AgentFocusCell {
+        var terminalID: String?
+        var status: AgentStatus?
+
+        init(terminalID: String? = nil, status: AgentStatus? = nil) {
+            self.terminalID = terminalID
+            self.status = status
+        }
+    }
+
     private(set) var agents: [ConsoleAgent] = []
+    @ObservationIgnored private var liveFocusByAgent: [ConsoleAgent.ID: (terminalID: String, status: AgentStatus)] = [:]
+    @ObservationIgnored private var agentFocusCells: [ConsoleAgent.ID: AgentFocusCell] = [:]
     /// Who `agents` lists. A view that only asks whether an Agent is there
     /// reads this, and is left alone by every change to what an Agent is doing.
     private(set) var listedAgentIDs: Set<ConsoleAgent.ID> = []
@@ -117,6 +133,15 @@ final class ConsoleStore {
     private(set) var chatDisplayAgents: [ConsoleAgent] = []
     /// Shared order for the Agents list and switcher, with global pins first.
     private(set) var switcherAgents: [ConsoleAgent] = []
+    /// Monotonic revision bumped on every change to `switcherAgents` or `switcherOrder`
+    /// so list presentation caches can validate in O(1) without scanning every Agent.
+    private(set) var switcherAgentsRevision: UInt64 = 0
+    /// Monotonic revision bumped on every change to `catalog`, `hostStatuses`,
+    /// `hostStandingFailures`, `hostsAwaitingSnapshot`, `hostSyncErrors`,
+    /// `hostIssues`, or `machineIssues`.
+    private(set) var hostListStateRevision: UInt64 = 0
+    /// Monotonic revision bumped on every change to `savedWorkspaceStructures`.
+    private(set) var savedWorkspaceStructuresRevision: UInt64 = 0
     private(set) var switcherOrder: AgentSwitcherOrder
     @ObservationIgnored private let switcherDefaults: UserDefaults
     private(set) var attentionAgentIDs: Set<ConsoleAgent.ID> = []
@@ -720,7 +745,11 @@ final class ConsoleStore {
     func setHosts(_ catalogHosts: [Host], hostsOutOfSight: Set<Host.ID>? = []) {
         let hosts = catalogHosts.filter(\.serverKind.isConfirmed)
         let incoming = Dictionary(hosts.map { ($0.id, $0) }) { _, last in last }
+        let catalogChanged = catalog != hosts
         catalog = hosts
+        if catalogChanged {
+            hostListStateRevision &+= 1
+        }
         updateSwarmTab()
         applyUsageChoices()
         // A tmux Host's stored paths are what a connection last resolved (ADR
@@ -4034,12 +4063,16 @@ final class ConsoleStore {
         // activation, not gone. Publish that pending connection to every
         // surface, including the list and saved Chat banners. Removed Hosts
         // have no projection; explicit ended and suspended states stay intact.
+        var hostListStateChanged = false
         let previousStatuses = hostStatuses
         let nextStatuses = Dictionary(
             uniqueKeysWithValues: current.map { projection in
                 (projection.host.id, projection.status ?? .connecting)
             })
-        if hostStatuses != nextStatuses { hostStatuses = nextStatuses }
+        if hostStatuses != nextStatuses {
+            hostStatuses = nextStatuses
+            hostListStateChanged = true
+        }
         revalidateHostsLosingAServer(from: previousStatuses, to: nextStatuses, among: current)
         for (id, store) in agentUsageStores
         where nextStatuses[id] == .connected && previousStatuses[id] != .connected {
@@ -4062,6 +4095,7 @@ final class ConsoleStore {
             })
         if hostStandingFailures != nextStandingFailures {
             hostStandingFailures = nextStandingFailures
+            hostListStateChanged = true
         }
         let nextLatencies = Dictionary(
             uniqueKeysWithValues: current.compactMap { projection in
@@ -4081,7 +4115,10 @@ final class ConsoleStore {
             uniqueKeysWithValues: current.compactMap { projection in
                 projection.syncError.map { (projection.host.id, $0) }
             })
-        if hostSyncErrors != nextSyncErrors { hostSyncErrors = nextSyncErrors }
+        if hostSyncErrors != nextSyncErrors {
+            hostSyncErrors = nextSyncErrors
+            hostListStateChanged = true
+        }
         let nextEnvironmentNotices = Dictionary(
             uniqueKeysWithValues: current.compactMap { projection in
                 HerdrCoreEnvironmentNotice(names: projection.leakedEnvironmentNames)
@@ -4118,6 +4155,7 @@ final class ConsoleStore {
             current.lazy.filter(\.isAwaitingSnapshot).map(\.host.id))
         if hostsAwaitingSnapshot != nextAwaitingSnapshot {
             hostsAwaitingSnapshot = nextAwaitingSnapshot
+            hostListStateChanged = true
         }
         if !dismissedLaunchNotices.isEmpty {
             for projection in targetProjections {
@@ -4143,7 +4181,12 @@ final class ConsoleStore {
             hostsAwaitingFreshSnapshot = nextAwaitingFreshSnapshot
         }
         rebuildCapabilities()
-        rebuildHostIssues()
+        if rebuildHostIssues() {
+            hostListStateChanged = true
+        }
+        if hostListStateChanged {
+            hostListStateRevision &+= 1
+        }
         for (id, session) in composerSessions where scopedHostIDs == nil || scopedHostIDs?.contains(id.hostID) == true {
             let ready = isHostReadyForInput(id.hostID)
             if session.composer.isConnectionAvailable != ready {
@@ -4769,10 +4812,51 @@ final class ConsoleStore {
                 .map { (agent.id, $0) }
         })
         let nextAgents = unsorted.consoleSorted(serverOrder: serverOrder) { pinRanks[$0.id] }
-        if agents != nextAgents { agents = nextAgents }
+        if agents != nextAgents {
+            agents = nextAgents
+            updateAgentFocusCells(for: nextAgents)
+        }
         let listed = Set(unsorted.map(\.id))
         if listedAgentIDs != listed { listedAgentIDs = listed }
         rebuildChatDisplayAgents()
+    }
+
+    /// Per-Agent focus metadata cell for `AgentDetailView.focusViewingState`.
+    /// Reading this subscribes only to this Agent's `terminalID` and `status`,
+    /// leaving the detail untouched by sibling Agent updates.
+    func focusCell(for id: ConsoleAgent.ID) -> AgentFocusCell {
+        if let existing = agentFocusCells[id] {
+            return existing
+        }
+        let live = liveFocusByAgent[id]
+        let cell = AgentFocusCell(terminalID: live?.terminalID, status: live?.status)
+        agentFocusCells[id] = cell
+        return cell
+    }
+
+    private func updateAgentFocusCells(for nextAgents: [ConsoleAgent]) {
+        var nextLiveFocus: [ConsoleAgent.ID: (terminalID: String, status: AgentStatus)] = [:]
+        nextLiveFocus.reserveCapacity(nextAgents.count)
+        for row in nextAgents {
+            nextLiveFocus[row.id] = (row.agent.terminalID, row.agent.status)
+        }
+        liveFocusByAgent = nextLiveFocus
+        guard !agentFocusCells.isEmpty else { return }
+        for (id, cell) in agentFocusCells {
+            if let live = nextLiveFocus[id] {
+                if cell.terminalID != live.terminalID { cell.terminalID = live.terminalID }
+                if cell.status != live.status { cell.status = live.status }
+            } else {
+                if cell.terminalID != nil { cell.terminalID = nil }
+                if cell.status != nil { cell.status = nil }
+            }
+        }
+        if agentFocusCells.count > 128 {
+            let shownIDs = Set(agentViewers.values.map(\.agent))
+            agentFocusCells = agentFocusCells.filter { id, _ in
+                nextLiveFocus[id] != nil || shownIDs.contains(id)
+            }
+        }
     }
 
     private func rebuildCapabilities() {
@@ -4803,7 +4887,9 @@ final class ConsoleStore {
         }
     }
 
-    private func rebuildHostIssues() {
+    @discardableResult
+    private func rebuildHostIssues() -> Bool {
+        var changed = false
         let next = PerfTrace.span("console.host-issues") {
             catalog.compactMap { host in
                 ConsoleHostStatusPresentation(
@@ -4816,17 +4902,31 @@ final class ConsoleStore {
         }
         if hostIssues != next {
             hostIssues = next
+            changed = true
         }
         let nextMachines = perHostIssues(for: catalog)
         if machineIssues != nextMachines {
             machineIssues = nextMachines
+            changed = true
+        }
+        return changed
+    }
+
+    private static func sameHostBuffer(_ lhs: [Host], _ rhs: [Host]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        if lhs.isEmpty { return true }
+        return lhs.withUnsafeBufferPointer { lBuf in
+            rhs.withUnsafeBufferPointer { rBuf in
+                guard let lBase = lBuf.baseAddress, let rBase = rBuf.baseAddress else { return false }
+                return lBase == rBase
+            }
         }
     }
 
     /// One condition for each Host among `hosts`, reusing `machineIssues`
     /// when `hosts` matches the synced `catalog`.
     func machineIssues(for hosts: [Host]) -> [ConsoleHostStatusPresentation] {
-        hosts == catalog ? machineIssues : perHostIssues(for: hosts)
+        (Self.sameHostBuffer(hosts, catalog) || hosts == catalog) ? machineIssues : perHostIssues(for: hosts)
     }
 
     private func perHostIssues(for hosts: [Host]) -> [ConsoleHostStatusPresentation] {
@@ -4840,7 +4940,7 @@ final class ConsoleStore {
     /// Actionable status presentations for `hosts`, reusing `hostIssues` when
     /// `hosts` matches the synced `catalog`.
     func hostIssues(for hosts: [Host]) -> [ConsoleHostStatusPresentation] {
-        if hosts == catalog {
+        if Self.sameHostBuffer(hosts, catalog) || hosts == catalog {
             return hostIssues
         }
         return PerfTrace.span("console.host-issues") {
@@ -4945,6 +5045,7 @@ final class ConsoleStore {
         }
         if savedWorkspaceStructures != nextStructures {
             savedWorkspaceStructures = nextStructures
+            savedWorkspaceStructuresRevision &+= 1
         }
         let line = cachedOrOrderedSwitcherAgents(nextDisplay, savedStructures: nextStructures)
         let nextObservations = Dictionary(
@@ -4979,7 +5080,10 @@ final class ConsoleStore {
                     chatDisplayPublicationCount += 1
                 #endif
             }
-            if switcherChanged { switcherAgents = line }
+            if switcherChanged {
+                switcherAgents = line
+                switcherAgentsRevision &+= 1
+            }
             if attentionAgentIDs != attention {
                 let cleared = attentionAgentIDs.subtracting(attention)
                 attentionAgentIDs = attention
@@ -5031,6 +5135,7 @@ final class ConsoleStore {
     func setSwitcherOrder(_ order: AgentSwitcherOrder) {
         guard switcherOrder != order else { return }
         switcherOrder = order
+        switcherAgentsRevision &+= 1
         ConsoleListPresentationStore.saveSwitcherOrder(order, in: switcherDefaults)
         nextChatDisplayPublication = nil
         rebuildChatDisplayAgents()

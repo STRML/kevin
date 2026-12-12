@@ -101,6 +101,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     let host: Host
     let chatDeadline: Duration
+    let chatLeaseLinger: Duration
     private let connect: Connect
     private let onChange: @MainActor @Sendable () -> Void
     private let onActivityChange: @MainActor @Sendable () -> Void
@@ -327,17 +328,20 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     /// until an attach says the user asked again.
     private var revoked: Set<String> = []
     private var detaching: [String: (UUID, Task<Void, Never>)] = [:]
+    private var chatLingers: [String: (user: UUID, task: Task<Void, Never>)] = [:]
     var chatTypings: [String: CmuxChatTyping] = [:]
     var chatInputStates: [String: CmuxChatTyping.InputState] = [:]
     private var paneInputs: [String: CmuxPaneInput] = [:]
 
     init(host: Host, connect: @escaping Connect, chatDeadline: Duration = .seconds(10),
          revalidationProbeTimeout: Duration = CmuxConsoleProjection.defaultRevalidationProbeTimeout,
+         chatLeaseLinger: Duration = .seconds(5),
          onActivityChange: @escaping @MainActor @Sendable () -> Void = {},
          onChange: @escaping @MainActor @Sendable () -> Void) {
         self.host = host
         self.chatDeadline = chatDeadline
         self.revalidationProbeTimeout = revalidationProbeTimeout
+        self.chatLeaseLinger = chatLeaseLinger
         self.connect = connect
         self.onChange = onChange
         self.onActivityChange = onActivityChange
@@ -714,6 +718,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             paneSessionRevisions[pane] = (paneSessionRevisions[pane] ?? paneSessionEpoch) &+ 1
         }
         for id in Array(surfaces.keys) { drop(id, reason: reason) }
+        for linger in chatLingers.values { linger.task.cancel() }
+        chatLingers.removeAll()
         detaching.removeAll()
         chatTypings.removeAll()
         pendingLaunchedAgents.removeAll()
@@ -742,6 +748,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     private func drop(_ id: String, reason: any Error) {
+        chatLingers.removeValue(forKey: id)?.task.cancel()
         guard let surface = surfaces.removeValue(forKey: id) else { return }
         // `opening` is left to finish: cancelling a command mid-line ends the
         // whole exec, and the loop or the new connection has dropped the pane.
@@ -849,6 +856,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func openSurface(_ id: String, user: UUID, reopen: Bool = false, viewport: CmuxGrid.Size? = nil) async throws -> Surface {
         guard let transport, let generation, status == .connected else { throw CmuxFailure.notConnected }
         guard terminalsByPane[id] != nil else { throw TerminalProgramEnd.finished }
+        cancelChatLinger(for: id)
         let input = paneInputs[id] ?? CmuxPaneInput()
         paneInputs[id] = input
         let surface = surfaces[id] ?? Surface(id: id, generation: generation, connectionID: connectionID,
@@ -927,6 +935,51 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         detaching[surface.id] = (user, task)
         await task.value
         if detaching[surface.id]?.0 == user { detaching[surface.id] = nil }
+    }
+
+    private func cancelChatLinger(for id: String) {
+        guard let linger = chatLingers.removeValue(forKey: id) else { return }
+        linger.task.cancel()
+        surfaces[id]?.users.remove(linger.user)
+    }
+
+    /// Transfers a sole, size-less chat user onto a short-lived linger token so
+    /// follow-up reads and writes reuse the live attach without detach+attach RTTs.
+    /// Returns `true` when ownership moved to the linger timer; otherwise the caller
+    /// releases `user` normally.
+    func lingerChat(_ surface: Surface, user: UUID) -> Bool {
+        guard chatLeaseLinger > .zero,
+              status == .connected,
+              generation == surface.generation,
+              surfaces[surface.id] === surface,
+              surface.attachment != nil,
+              surface.grid != nil,
+              !surface.sizeWasSet,
+              surface.sizeClaims.owner == nil,
+              surface.viewers.isEmpty,
+              surface.users.count == 1,
+              surface.users.contains(user)
+        else { return false }
+
+        surface.users.remove(user)
+        let lingerUser = UUID()
+        surface.users.insert(lingerUser)
+        let paneID = surface.id
+        chatLingers.removeValue(forKey: paneID)?.task.cancel()
+        let delay = chatLeaseLinger
+        let task = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self,
+                  self.chatLingers[paneID]?.user == lingerUser else { return }
+            self.chatLingers.removeValue(forKey: paneID)
+            await self.release(surface, user: lingerUser)
+        }
+        chatLingers[paneID] = (user: lingerUser, task: task)
+        return true
     }
 
     /// Asks again while the Host refuses only for being late or busy: giving
