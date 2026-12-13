@@ -3970,8 +3970,21 @@ final class AgentChatStore {
             {
                 statuses[send.id] = .awaiting
             } else if send.generation == conversationGeneration {
-                statuses[send.id] = .overdue
-                becameOverdue = becameOverdue || sendStatuses[send.id] != .overdue
+                // Once a later prompt has been recorded in this conversation, an
+                // ordinary send that never appeared will not arrive retroactively:
+                // retire it instead of pinning "Sent. It hasn't appeared..." at the
+                // bottom of Chat indefinitely. Keep `/compact` on Claude/Codex (no
+                // guaranteed compaction marker) and very recent `mayNotHaveGone`
+                // sends visible until they age out.
+                let overtakenElapsed = date.timeIntervalSince(deliveredAt)
+                if send.key != "/compact", isOvertaken,
+                    !send.mayNotHaveGone || overtakenElapsed >= timing.echoTimeout * 6
+                {
+                    statuses[send.id] = .abandoned
+                } else {
+                    statuses[send.id] = .overdue
+                    becameOverdue = becameOverdue || sendStatuses[send.id] != .overdue
+                }
             } else {
                 statuses[send.id] = .abandoned
             }

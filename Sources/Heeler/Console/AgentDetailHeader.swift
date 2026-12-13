@@ -2087,20 +2087,34 @@ extension EnvironmentValues {
 }
 
 /// Computes the top inset for `AgentTerminalView` so compact notched phones and
-/// windowed iPads keep full status/control clearance while Duo Large Portrait
-/// reclaims the ~82 pt dead band above line 1 (matching Chat mode).
+/// windowed iPads keep full status/control clearance while Duo portrait and
+/// outer cover panels reclaim the dead band above line 1 (matching Chat mode).
 enum AgentTerminalTopInset {
     static let duoInnerPortraitInset: CGFloat = 4
 
     static func resolve(
         statusBarInset: CGFloat,
         windowControlsHeight: CGFloat,
-        isDuoInnerPortrait: Bool
+        isDuoInnerPortrait: Bool,
+        isDuoOuterDisplay: Bool = false
     ) -> CGFloat {
-        if isDuoInnerPortrait {
+        if isDuoInnerPortrait || isDuoOuterDisplay {
             return max(windowControlsHeight, duoInnerPortraitInset)
         }
         return max(statusBarInset, windowControlsHeight)
+    }
+}
+
+/// Resolves the compact context meter text for Chat so it stays in sync with
+/// Terminal: prefers live terminal-scraped context percentages (e.g. `87%`)
+/// over raw unnormalized transcript token counts (e.g. `454K`), which also
+/// go stale on projected transcripts where only gated tool calls hydrate.
+enum AgentSessionContextText {
+    static func resolve(terminalStatusText: String?, transcriptContextTokens: Int?) -> String? {
+        if let terminalStatusText, !terminalStatusText.isEmpty {
+            return terminalStatusText
+        }
+        return transcriptContextTokens.map(AgentSessionUsage.compactTokens)
     }
 }
 

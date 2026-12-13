@@ -3317,6 +3317,47 @@ struct AgentChatStoreTests {
         #expect(fixture.store.sendStatuses[id] == .overdue)
     }
 
+    /// An ordinary overdue send that a later recorded prompt has overtaken is
+    /// retired to `.abandoned` rather than staying pinned at the bottom of Chat
+    /// forever as "Sent. It hasn't appeared in the conversation yet."
+    @Test(arguments: [ChatProgram.claude, .codex])
+    func anOvertakenOrdinarySendIsAbandoned(program: ChatProgram) async throws {
+        let (fixture, _, path) = await Self.followed(program, screen: .unavailable)
+        let id = UUID()
+        fixture.store.updateSends([Self.sent(id, "Yes, go ahead and open a PR.", delivered: false)])
+        fixture.store.updateSends([Self.sent(id, "Yes, go ahead and open a PR.")])
+        fixture.advance(10)
+        await fixture.store.step()
+        #expect(fixture.store.sendStatuses[id] == .overdue)
+
+        await fixture.files.append(NumberedChatReducer.prompt("Open PR"), to: path)
+        await fixture.store.step()
+
+        #expect(fixture.store.sendStatuses[id] == .abandoned)
+    }
+
+    /// A `mayNotHaveGone` send stays `.overdue` right at `echoTimeout` when
+    /// overtaken (so a message left in the input box does not vanish instantly),
+    /// then retires once the conversation has moved on past the extended grace
+    /// window (`echoTimeout * 6`).
+    @Test func anOvertakenMayNotHaveGoneSendRetiresAfterExtendedGraceWindow() async throws {
+        let (fixture, _, path) = await Self.followed(.claude, screen: .unavailable)
+        let id = UUID()
+        fixture.store.updateSends([Self.sent(id, "Draft left behind", delivered: false)])
+        fixture.store.updateSends([
+            AgentChatStore.SentMessage(id: id, text: "Draft left behind", isDelivered: true, mayNotHaveGone: true),
+        ])
+        await fixture.files.append(NumberedChatReducer.prompt("Newer prompt"), to: path)
+
+        fixture.advance(10)
+        await fixture.store.step()
+        #expect(fixture.store.sendStatuses[id] == .overdue)
+
+        fixture.advance(50)
+        await fixture.store.step()
+        #expect(fixture.store.sendStatuses[id] == .abandoned)
+    }
+
     // MARK: Oh My Pi rewrites
 
     private static func ompMessage(_ id: String, parent: String?, role: String, _ text: String) -> String {

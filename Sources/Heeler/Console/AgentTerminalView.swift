@@ -324,6 +324,7 @@ struct AgentTerminalView: View {
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
     @Environment(\.isDuoInnerPortrait) private var isDuoInnerPortrait
+    @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
     @State private var nextPillMaxX: CGFloat? = nil
     @Environment(\.noteUserTyping) private var noteUserTyping
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
@@ -1223,14 +1224,14 @@ struct AgentTerminalView: View {
         }
         .padding(.top, terminalTopInset)
         .overlay(alignment: .top) {
-            if isDuoInnerPortrait {
+            if isDuoInnerPortrait || fitsAgentDetailToWindow {
                 AgentStatusBarScrim(
                     color: terminal.themes.selection(for: themeAppearance)
                         .surfaceBackground(for: themeAppearance),
                     style: AgentStatusBarScrimStyle.resolve(
                         statusBarInset: statusBarInset,
-                        isDuoInnerPortrait: true,
-                        isDuoOuterDisplay: false))
+                        isDuoInnerPortrait: isDuoInnerPortrait,
+                        isDuoOuterDisplay: fitsAgentDetailToWindow))
             }
         }
         .agentDetailNavigationChrome(
@@ -1268,7 +1269,8 @@ struct AgentTerminalView: View {
         AgentTerminalTopInset.resolve(
             statusBarInset: statusBarInset,
             windowControlsHeight: windowControlsHeight,
-            isDuoInnerPortrait: isDuoInnerPortrait)
+            isDuoInnerPortrait: isDuoInnerPortrait,
+            isDuoOuterDisplay: fitsAgentDetailToWindow)
     }
 
     private var bottomBarModel: AgentBottomControlBarModel {

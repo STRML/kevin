@@ -1762,18 +1762,26 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         for row: ProjectedTranscriptRow,
         resolvedType: String
     ) -> Data {
+        var contentText = row.text ?? ""
+        if resolvedType == "GENERIC", contentText.isEmpty, let firstSummary = row.tools?.first?.summary {
+            contentText = firstSummary
+        }
+        let status: String
+        if resolvedType == "GENERIC", AgyTranscriptReducer.backgroundTaskID(in: contentText) != nil {
+            status = "RUNNING"
+        } else if resolvedType == "ERROR_MESSAGE" {
+            status = "ERROR"
+        } else {
+            status = "DONE"
+        }
         var payload: [String: Any] = [
             "step_index": row.seq,
             "source": resolvedType == "USER_INPUT" ? "USER" : "MODEL",
             "type": resolvedType,
-            "status": "DONE",
+            "status": status,
         ]
         if let ts = row.ts, !ts.isEmpty {
             payload["created_at"] = ts
-        }
-        var contentText = row.text ?? ""
-        if resolvedType == "GENERIC", contentText.isEmpty, let firstSummary = row.tools?.first?.summary {
-            contentText = firstSummary
         }
         if resolvedType == "ERROR_MESSAGE" {
             payload["error"] = contentText

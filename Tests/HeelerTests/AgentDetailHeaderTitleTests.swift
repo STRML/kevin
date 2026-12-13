@@ -1065,6 +1065,19 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentTerminalTopInset.resolve(statusBarInset: 59, windowControlsHeight: 0, isDuoInnerPortrait: false) == 59)
         #expect(AgentTerminalTopInset.resolve(statusBarInset: 82, windowControlsHeight: 0, isDuoInnerPortrait: true) == 4)
         #expect(AgentTerminalTopInset.resolve(statusBarInset: 82, windowControlsHeight: 38, isDuoInnerPortrait: true) == 38)
+        #expect(
+            AgentTerminalTopInset.resolve(
+                statusBarInset: 64, windowControlsHeight: 0, isDuoInnerPortrait: false, isDuoOuterDisplay: true) == 4)
+        #expect(
+            AgentTerminalTopInset.resolve(
+                statusBarInset: 64, windowControlsHeight: 38, isDuoInnerPortrait: false, isDuoOuterDisplay: true) == 38)
+    }
+
+    @MainActor @Test func sessionContextTextPrefersTerminalPercentageOverRawTokenCount() {
+        #expect(AgentSessionContextText.resolve(terminalStatusText: "87%", transcriptContextTokens: 454_334) == "87%")
+        #expect(AgentSessionContextText.resolve(terminalStatusText: nil, transcriptContextTokens: 454_334) == "454K")
+        #expect(AgentSessionContextText.resolve(terminalStatusText: "", transcriptContextTokens: 454_334) == "454K")
+        #expect(AgentSessionContextText.resolve(terminalStatusText: nil, transcriptContextTokens: nil) == nil)
     }
 
     @MainActor @Test func statusBarScrimStyleAdaptsBetweenRegularPhoneAndDuo() {

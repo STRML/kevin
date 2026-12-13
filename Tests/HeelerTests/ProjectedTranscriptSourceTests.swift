@@ -1096,6 +1096,93 @@ struct ProjectedTranscriptSourceTests {
         #expect(assistantTexts == ["Brief ready for accounting."])
     }
 
+    @Test func projectedAgyBackgroundedToolResultPreservesRunningStatusAndBackgroundWork() async throws {
+        let sftp = FakeSFTPFiles()
+        let files = await sftp.hostFiles()
+        let taskID = "\(Self.agyCoordinatorID)/task-2087"
+        let pollPhase = Mutex(0)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9025}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.agyPath)",
+                      "fileSize": 1800,
+                      "totalRows": 3,
+                      "nextSeq": 3,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 80, "type": "USER_INPUT", "role": "user", "ts": "2026-12-13T18:27:24Z", "text": "Run benchmark"},
+                        {"seq": 1, "byteOff": 100, "byteLen": 180, "type": "PLANNER_RESPONSE", "role": "assistant", "ts": "2026-12-13T18:29:40Z", "tools": [{"name": "run_command", "summary": "zig build -Doptimize=ReleaseFast"}]},
+                        {"seq": 2, "byteOff": 300, "byteLen": 220, "type": "GENERIC", "role": "tool", "ts": "2026-12-13T18:29:51Z", "text": "Created At: 2026-12-13T13:29:51-05:00\\nTool is running as a background task with task id: \(taskID)\\nYou will be notified when it finishes."}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let step = pollPhase.withLock { v -> Int in v += 1; return v }
+                    if step == 1 {
+                        let json = """
+                        {
+                          "path": "\(Self.agyPath)",
+                          "fileSize": 2200,
+                          "totalRows": 4,
+                          "nextSeq": 4,
+                          "reset": false,
+                          "rows": [
+                            {"seq": 3, "byteOff": 600, "byteLen": 240, "type": "SYSTEM_MESSAGE", "role": "system", "ts": "2026-12-13T18:33:28Z", "text": "Task id \\"\(taskID)\\" finished with result:\\nCommand exited with status 0."}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
+                    return .init(
+                        statusCode: 200,
+                        body: Data(#"{"path":"\#(Self.agyPath)","fileSize":2200,"totalRows":4,"nextSeq":4,"reset":false,"rows":[]}"#.utf8)
+                    )
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .agy,
+            sessionID: Self.agyCoordinatorID,
+            explicitPath: Self.agyPath,
+            client: client
+        )
+        let initial = try #require(try await source.open(files))
+        var reducer = AgyTranscriptReducer()
+        reducer.append(initial)
+        let whileRunning = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .working))
+
+        #expect(whileRunning.backgroundWork.count == 1)
+        #expect(whileRunning.backgroundWork.first?.state == .running)
+        let runningToolStatus = whileRunning.entries.compactMap { entry -> ChatToolActivity.Status? in
+            if case .tool(let tool) = entry.content { return tool.status }
+            return nil
+        }
+        #expect(runningToolStatus == [.started])
+
+        let change = try await source.poll(files)
+        guard case .appended(let appended) = change else {
+            Issue.record("Expected task completion system message, got \(change)")
+            return
+        }
+        reducer.append(appended)
+        let afterFinish = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .idle))
+        #expect(afterFinish.backgroundWork.first?.state == .completed)
+        let finishedToolStatus = afterFinish.entries.compactMap { entry -> ChatToolActivity.Status? in
+            if case .tool(let tool) = entry.content { return tool.status }
+            return nil
+        }
+        #expect(finishedToolStatus == [.succeeded])
+    }
+
     @Test func returningToFollowedProcessBoundChatPollsTranscriptBeforeSlowProcessEvidenceCheck() async throws {
         let sftp = FakeSFTPFiles()
         let events = Mutex<[String]>([])

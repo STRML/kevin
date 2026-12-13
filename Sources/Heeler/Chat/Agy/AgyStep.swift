@@ -568,9 +568,17 @@ struct AgyStep: Sendable, Equatable {
                 contentText
             }
         let error = errorText.map { capUTF8($0, bytes: noticeContentCap) }
+        let projectedStatus: Status
+        if kind == .toolResult, let content, AgyTranscriptReducer.backgroundTaskID(in: content) != nil {
+            projectedStatus = .running
+        } else if kind == .errorMessage || error != nil {
+            projectedStatus = .error
+        } else {
+            projectedStatus = .done
+        }
         return AgyStep(
             offset: offset, length: length, isTruncated: false,
-            stepIndex: stepIndex, kind: kind, status: .done,
+            stepIndex: stepIndex, kind: kind, status: projectedStatus,
             createdAt: createdAtText.flatMap(Self.date), model: nil,
             contextTokens: nil, content: content, thinking: nil,
             calls: compactedCalls, error: error, media: media)

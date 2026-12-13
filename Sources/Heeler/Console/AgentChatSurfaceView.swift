@@ -2570,8 +2570,9 @@ struct AgentChatSurfaceView: View {
             usageSummary: headerUsageSummary,
             onRefreshUsage: refreshHeaderUsage,
             onOpenFiles: onOpenFilesAction,
-            sessionContextText: chat?.conversation.transcript.contextTokens.map(AgentSessionUsage.compactTokens)
-                ?? console.terminalStatusContextText(for: agent.id))
+            sessionContextText: AgentSessionContextText.resolve(
+                terminalStatusText: console.terminalStatusContextText(for: agent.id),
+                transcriptContextTokens: chat?.conversation.transcript.contextTokens))
     }
 
     /// At the same height as the terminal's, so swapping surfaces leaves
