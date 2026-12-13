@@ -24,7 +24,7 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 | App group | `group.com.samuelreed.kevin.shared` |
 | Home-screen name | Kevin |
 | Record name | Kevin Console (app ID `<APP_ID>`). Plain "Kevin" was not used; the home-screen name stays Kevin. |
-| Exported file | `build/export/Heeler.ipa` (the target and product keep Heeler's internal name) |
+| Exported file | `build/export/Kevin.ipa` |
 
 ## Before you start
 
@@ -88,28 +88,45 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 
 ## Each build
 
-1. Get the next build number.
+0. Check that `MARKETING_VERSION` in `project.yml` is strictly higher than the latest approved/released App Store version. Once Apple approves a version (for example `1.0.1` reaching `READY_FOR_DISTRIBUTION`), that pre-release train is closed permanently for **all** new uploads — including internal TestFlight builds. `asc builds next-build-number` does not warn you; Apple accepts the upload and later rejects it by email with `ITMS-90186` and `ITMS-90062`.
 
    ```sh
-   asc builds next-build-number --app ASC_APP_ID --version 0.1.18 --platform IOS
+   make kevin-check-version-train ASC_APP_ID=ASC_APP_ID
    ```
 
-2. Archive, export and upload. `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_PATH` (all three, a leading `~/` is expanded) let `xcodebuild` sign with the API key. `make kevin-testflight` checks `ASC_APP_ID` first and then runs the three steps one after another. `BUILD` is the number from step 1.
+   If the check fails, bump `MARKETING_VERSION` across all targets in `project.yml`, regenerate `Heeler.xcodeproj`, and commit before archiving.
+
+1. Get the next build number for the open version.
 
    ```sh
-   export ASC_KEY_ID=KEY_ID ASC_ISSUER_ID=ISSUER_ID ASC_PRIVATE_KEY_PATH=/path/to/AuthKey_KEY_ID.p8
-   make kevin-testflight BUILD=N ASC_APP_ID=ASC_APP_ID
+   asc builds next-build-number --app ASC_APP_ID --version X.Y.Z --platform IOS
    ```
 
-   The target runs these three, which you can also run one at a time:
+2. Archive, export and upload. `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_PATH` (all three, a leading `~/` is expanded) let `xcodebuild` sign with the API key. Both `make kevin-testflight` and `make kevin-appstore` run `kevin-check-version-train` before archiving and re-check the exported IPA before uploading. `BUILD` is the number from step 1.
+
+   - **Internal TestFlight** (`Release` configuration, keeps Background Location keepalive):
+
+     ```sh
+     export ASC_KEY_ID=KEY_ID ASC_ISSUER_ID=ISSUER_ID ASC_PRIVATE_KEY_PATH=/path/to/AuthKey_KEY_ID.p8
+     make kevin-testflight BUILD=N ASC_APP_ID=ASC_APP_ID
+     ```
+
+   - **App Store submission build** (`AppStore` configuration, strips `CoreLocation` and `UIBackgroundModes=location`, verified by `scripts/verify-appstore-ipa.sh`):
+
+     ```sh
+     make kevin-appstore VERSION=X.Y.Z BUILD=N ASC_APP_ID=ASC_APP_ID
+     ```
+
+   The TestFlight target runs these steps, which you can also run one at a time:
 
    ```sh
+   make kevin-check-version-train ASC_APP_ID=ASC_APP_ID
    make archive BUILD=N
    make kevin-export
    make kevin-upload ASC_APP_ID=ASC_APP_ID
    ```
 
-   `make kevin-upload` runs `asc publish testflight --app ASC_APP_ID --ipa build/export/Heeler.ipa --group "Internal Testers" --wait`. Internal groups need no Beta App Review. To upload without adding a group, run `asc builds upload --app ASC_APP_ID --ipa build/export/Heeler.ipa` instead.
+   `make kevin-upload` verifies the IPA's `CFBundleShortVersionString` against closed trains, then runs `asc publish testflight --app ASC_APP_ID --ipa build/export/Kevin.ipa --group "Internal Testers" --wait`. Internal groups need no Beta App Review. To upload without adding a group, run `asc builds upload --app ASC_APP_ID --ipa build/export/Kevin.ipa --wait` instead.
 
 3. Confirm Apple finished processing. A build can take 20 to 30 minutes to appear.
 
@@ -127,6 +144,7 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 | `MISSING_EXPORT_COMPLIANCE` | `INFOPLIST_KEY_ITSAppUsesNonExemptEncryption` in `project.yml` must be `NO` |
 | Upload hangs on `context deadline exceeded` | `asc system-status --service "App Store Connect"`, then retry once |
 | `exportArchive Copy failed`; `IDEDistributionPipeline.log` says `rsync: on remote machine: --extended-attributes: unknown option` | Homebrew's rsync 3.5.2 is first on `PATH`. `make kevin-export` puts `/usr/bin` first. If you run `xcodebuild -exportArchive` yourself, prefix it with `PATH=/usr/bin:$PATH` |
+| `ITMS-90186` / `ITMS-90062` (Invalid Pre-Release Train / `CFBundleShortVersionString` must be higher) | The `MARKETING_VERSION` train is already approved/released on App Store Connect. Run `make kevin-check-version-train ASC_APP_ID=...`, bump `MARKETING_VERSION` across all targets in `project.yml`, regenerate `Heeler.xcodeproj`, and archive with a fresh build number |
 | `No Accounts` while signing | Add your Apple account in Xcode, Settings, Accounts |
 | Too many certificates | Revoke old "Created via API" development certificates with `asc certificates revoke --id ID --confirm` |
 

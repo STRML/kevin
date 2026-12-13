@@ -228,13 +228,17 @@ archive: generate ## Archive Release (VERSION=X.Y.Z BUILD=N; ASC_KEY_ID, ASC_ISS
 		$(if $(VERSION),MARKETING_VERSION=$(VERSION)) $(if $(BUILD),CURRENT_PROJECT_VERSION=$(BUILD)) \
 		HEELER_SOURCE_REVISION=$$(scripts/source-revision.sh) archive
 
-.PHONY: kevin-export kevin-upload kevin-testflight archive-appstore kevin-appstore-verify kevin-appstore
+.PHONY: kevin-export kevin-upload kevin-testflight kevin-check-version-train archive-appstore kevin-appstore-verify kevin-appstore
 archive-appstore: generate ## Archive App Store build (strips background location; VERSION=X.Y.Z BUILD=N)
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration AppStore \
 		-destination 'generic/platform=iOS' -archivePath $(ARCHIVE) \
 		-allowProvisioningUpdates $(ASC_XCODE_AUTH) \
 		$(if $(VERSION),MARKETING_VERSION=$(VERSION)) $(if $(BUILD),CURRENT_PROJECT_VERSION=$(BUILD)) \
 		HEELER_SOURCE_REVISION=$$(scripts/source-revision.sh) archive
+
+kevin-check-version-train: ## Fail fast if MARKETING_VERSION targets a closed App Store Connect train (ASC_APP_ID=<id>)
+	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
+	python3 scripts/check-asc-version-train.py --app '$(ASC_APP_ID)' $(if $(VERSION),--version '$(VERSION)')
 
 kevin-appstore-verify: ## Verify the exported App Store IPA has zero CoreLocation or location background mode
 	bash scripts/verify-appstore-ipa.sh '$(IPA)'
@@ -246,19 +250,23 @@ kevin-export: ## Export the archive to build/export/Kevin.ipa for App Store Conn
 
 kevin-upload: ## Upload the IPA with asc, attach changelog notes, and add it to ASC_GROUP (ASC_APP_ID=<numeric id>)
 	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
+	python3 scripts/check-asc-version-train.py --app '$(ASC_APP_ID)' --ipa '$(IPA)'
 	asc publish testflight --app '$(ASC_APP_ID)' --ipa '$(IPA)' --group '$(ASC_GROUP)' --test-notes "$$(python3 scripts/testflight-changelog.py)" --locale 'en-US' --wait
 
 kevin-testflight: ## Archive, export, upload to internal testers, in that order (BUILD=N ASC_APP_ID=<id>)
 	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
+	$(MAKE) kevin-check-version-train
 	$(MAKE) archive
 	$(MAKE) kevin-export
 	$(MAKE) kevin-upload
 
 kevin-appstore: ## Archive AppStore config, export, verify purity, and upload build (VERSION=X.Y.Z BUILD=N ASC_APP_ID=<id>)
 	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
+	$(MAKE) kevin-check-version-train
 	$(MAKE) archive-appstore
 	$(MAKE) kevin-export
 	$(MAKE) kevin-appstore-verify
+	python3 scripts/check-asc-version-train.py --app '$(ASC_APP_ID)' --ipa '$(IPA)'
 	asc builds upload --app '$(ASC_APP_ID)' --ipa '$(IPA)' --wait
 
 # Options are make variables, not flags: make eats `--dry-run` as its own -n and

@@ -48,6 +48,7 @@ COMMANDS: list[tuple[str, list[str]]] = [
     ("test-source-revision", ["sh", "scripts/test-source-revision.sh"]),
     ("test-adhoc", [PY, "scripts/test-adhoc.py"]),
     ("test-check-agent-docs", [PY, "scripts/test-check-agent-docs.py"]),
+    ("test-check-asc-version-train", [PY, "scripts/test-check-asc-version-train.py"]),
     ("test-check-localizations", [PY, "scripts/test-check-localizations.py"]),
     ("check-localizations", [PY, "scripts/check-localizations.py"]),
     ("adhoc-host", ["sh", "-c", "node --test adhoc-host/test/*.test.mjs"]),
