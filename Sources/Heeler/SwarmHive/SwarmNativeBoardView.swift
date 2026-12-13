@@ -7,8 +7,6 @@ struct SwarmNativeBoardView: View {
     /// Whether the tab is on screen: the board reads its room only while it is.
     let isActive: Bool
 
-    private static let refreshEvery: Duration = .seconds(4)
-
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
@@ -44,10 +42,7 @@ struct SwarmNativeBoardView: View {
     }
 
     private func keepFresh() async {
-        while !Task.isCancelled {
-            await store.refreshBoard()
-            try? await Task.sleep(for: Self.refreshEvery)
-        }
+        await store.watchPosts()
     }
 }
 

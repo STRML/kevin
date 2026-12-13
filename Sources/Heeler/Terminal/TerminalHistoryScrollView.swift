@@ -1,5 +1,6 @@
 import CoreText
 import GhosttyTerminal
+import os
 import QuartzCore
 import UIKit
 
@@ -50,10 +51,22 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let virtualStart: Int
         let virtualEnd: Int
         let rowStartOffset: CGFloat
+        let bitmapContext: OwnedBitmapContext?
+        let bitmapKey: TerminalBitmapContextKey
     }
+
+    private static let maxReusableContextsPerSize = 6
 
     private var activeTiles: [Int: ActiveTile] = [:]
     private var tilePool: [UIImageView] = []
+    private var reusableContexts: [TerminalBitmapContextKey: [OwnedBitmapContext]] = [:]
+    private var pinnedTopContext: (key: TerminalBitmapContextKey, context: OwnedBitmapContext)?
+    private var pinnedBottomContext: (key: TerminalBitmapContextKey, context: OwnedBitmapContext)?
+    private var tileRenderGeneration: UInt64 = 0
+    private var pendingMarginSpecs: [Int: TerminalTileRenderSpec] = [:]
+    private var inFlightMarginKeys: [Int: TerminalMarginPrefetchKey] = [:]
+    private var marginPrefetchTask: Task<Void, Never>?
+    private var marginPrefetchTaskID: UInt64 = 0
     /// Monotonic virtual row index corresponding to `store.bodyRows[0]`.
     /// Decrements on top prepend and increments on top trim so interior tiles
     /// stay cached and only shift their `frame.origin.y` instead of re-rasterizing.
@@ -69,8 +82,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private var fontFamily: String?
     private var fallbackTheme: TerminalTheme = .default
 
-    private var cachedFonts: FontSet?
-    private var cachedPalette: ResolvedPalette?
+    private var cachedFonts: TerminalFontSet?
+    private var cachedPalette: TerminalResolvedPalette?
     private var pendingLiveGrid: CmuxGrid?
     private var lastRenderScale: CGFloat = 0
     private var isAdjustingOffset = false
@@ -237,6 +250,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     deinit {
         remoteSyncTask?.cancel()
+        marginPrefetchTask?.cancel()
         if let memoryWarningObserver {
             NotificationCenter.default.removeObserver(memoryWarningObserver)
         }
@@ -476,6 +490,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         pinnedTopView.isHidden = true
         pinnedBottomView.image = nil
         pinnedBottomView.isHidden = true
+        pinnedTopContext = nil
+        pinnedBottomContext = nil
         isHidden = true
         setContentOffsetSilently(.zero)
         notifyViewingHistoryIfChanged()
@@ -494,12 +510,18 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func purgeTiles() {
+        tileRenderGeneration &+= 1
+        pendingMarginSpecs.removeAll(keepingCapacity: true)
+        inFlightMarginKeys.removeAll(keepingCapacity: true)
+        marginPrefetchTask?.cancel()
+        marginPrefetchTask = nil
         for (_, tile) in activeTiles {
-            tile.view.image = nil
-            tile.view.isHidden = true
-            tilePool.append(tile.view)
+            recycleTile(tile, keepBitmapContext: false)
         }
         activeTiles.removeAll(keepingCapacity: true)
+        reusableContexts.removeAll(keepingCapacity: false)
+        pinnedTopContext = nil
+        pinnedBottomContext = nil
         tileRowOrigin = 0
     }
 
@@ -890,42 +912,115 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         return r < 0 ? q - 1 : q
     }
 
-    private func invalidateTiles(forBodyRows rowRange: Range<Int>) {
-        guard !rowRange.isEmpty else { return }
-        let firstTile = Self.floorDiv(rowRange.lowerBound + tileRowOrigin, Self.rowsPerTile)
-        let lastTile = Self.floorDiv(rowRange.upperBound - 1 + tileRowOrigin, Self.rowsPerTile)
-        for index in firstTile...lastTile {
-            if let tile = activeTiles.removeValue(forKey: index) {
-                tile.view.image = nil
-                tile.view.isHidden = true
-                tilePool.append(tile.view)
-            }
+    private func dequeueTileView() -> UIImageView {
+        if let pooled = tilePool.popLast() {
+            return pooled
+        }
+        let iv = UIImageView()
+        iv.isUserInteractionEnabled = false
+        iv.contentMode = .topLeft
+        tileContainer.addSubview(iv)
+        return iv
+    }
+
+    private func borrowReusableContext(for key: TerminalBitmapContextKey) -> OwnedBitmapContext? {
+        guard var bucket = reusableContexts[key], !bucket.isEmpty else {
+            return nil
+        }
+        let ctx = bucket.removeLast()
+        if bucket.isEmpty {
+            reusableContexts.removeValue(forKey: key)
+        } else {
+            reusableContexts[key] = bucket
+        }
+        return ctx
+    }
+
+    private func returnReusableContext(_ context: OwnedBitmapContext, for key: TerminalBitmapContextKey) {
+        if reusableContexts[key] == nil, reusableContexts.count >= 4 {
+            reusableContexts.removeAll(keepingCapacity: true)
+        }
+        var bucket = reusableContexts[key] ?? []
+        guard bucket.count < Self.maxReusableContextsPerSize else { return }
+        bucket.append(context)
+        reusableContexts[key] = bucket
+    }
+
+    private func recycleTile(_ tile: ActiveTile, keepBitmapContext: Bool) {
+        tile.view.image = nil
+        tile.view.isHidden = true
+        tilePool.append(tile.view)
+        if keepBitmapContext, let bitmapContext = tile.bitmapContext {
+            returnReusableContext(bitmapContext, for: tile.bitmapKey)
         }
     }
 
-    private func renderVisibleTiles() {
+    private func currentTileWindows() -> (strict: ClosedRange<Int>, needed: ClosedRange<Int>)? {
         let rowCount = store.bodyRows.count
         guard rowCount > 0, scrollView.bounds.width > 0, cellSize.height > 0 else {
-            purgeTiles()
-            return
+            return nil
         }
         let visibleTop = max(0, scrollView.contentOffset.y)
         let visibleBottom = max(visibleTop, scrollView.contentOffset.y + scrollView.bounds.height)
-        let firstVisibleBodyRow = max(0, Int(floor(visibleTop / cellSize.height)) - Self.rowsPerTile)
+
+        let strictFirstBodyRow = max(0, min(rowCount - 1, Int(floor(visibleTop / cellSize.height))))
+        let strictLastBodyRow = max(
+            strictFirstBodyRow,
+            min(rowCount - 1, Int(floor(max(visibleTop, visibleBottom - 0.5) / cellSize.height))))
+        let strictFirstTile = Self.floorDiv(strictFirstBodyRow + tileRowOrigin, Self.rowsPerTile)
+        let strictLastTile = Self.floorDiv(strictLastBodyRow + tileRowOrigin, Self.rowsPerTile)
+
+        let firstVisibleBodyRow = max(
+            0,
+            min(rowCount - 1, Int(floor(visibleTop / cellSize.height)) - Self.rowsPerTile))
         let lastVisibleBodyRow = min(
             rowCount - 1,
             max(firstVisibleBodyRow, Int(floor(visibleBottom / cellSize.height)) + Self.rowsPerTile))
         let firstTile = Self.floorDiv(firstVisibleBodyRow + tileRowOrigin, Self.rowsPerTile)
         let lastTile = Self.floorDiv(lastVisibleBodyRow + tileRowOrigin, Self.rowsPerTile)
-        let needed = firstTile...lastTile
+
+        return (strict: strictFirstTile...strictLastTile, needed: firstTile...lastTile)
+    }
+
+    private func invalidateTiles(forBodyRows rowRange: Range<Int>) {
+        guard !rowRange.isEmpty else { return }
+        let firstTile = Self.floorDiv(rowRange.lowerBound + tileRowOrigin, Self.rowsPerTile)
+        let lastTile = Self.floorDiv(rowRange.upperBound - 1 + tileRowOrigin, Self.rowsPerTile)
+        for index in firstTile...lastTile {
+            pendingMarginSpecs.removeValue(forKey: index)
+            inFlightMarginKeys.removeValue(forKey: index)
+            if let tile = activeTiles.removeValue(forKey: index) {
+                recycleTile(tile, keepBitmapContext: true)
+            }
+        }
+    }
+
+    private func renderVisibleTiles() {
+        guard let windows = currentTileWindows() else {
+            purgeTiles()
+            return
+        }
+        let rowCount = store.bodyRows.count
+        let strictNeeded = windows.strict
+        let needed = windows.needed
 
         // Recycle tiles outside the visible + 1-tile margin window.
         let staleKeys = activeTiles.keys.filter { !needed.contains($0) }
         for key in staleKeys {
             if let tile = activeTiles.removeValue(forKey: key) {
-                tile.view.image = nil
-                tile.view.isHidden = true
-                tilePool.append(tile.view)
+                recycleTile(tile, keepBitmapContext: true)
+            }
+        }
+        if !pendingMarginSpecs.isEmpty {
+            let stalePending = pendingMarginSpecs.keys.filter { !needed.contains($0) }
+            for key in stalePending {
+                pendingMarginSpecs.removeValue(forKey: key)
+            }
+        }
+        if !inFlightMarginKeys.isEmpty {
+            let staleInFlight = inFlightMarginKeys.keys.filter { !needed.contains($0) }
+            for key in staleInFlight {
+                inFlightMarginKeys.removeValue(forKey: key)
             }
         }
 
@@ -934,6 +1029,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let scale = renderScale
         lastRenderScale = scale
         let width = ceil(scrollView.bounds.width * scale) / scale
+        let widthHalfPt = Int((width * 2).rounded())
+        var enqueuedMargin = false
 
         for tileIndex in needed {
             let tileVirtualStart = tileIndex * Self.rowsPerTile
@@ -961,28 +1058,195 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 if abs(existing.view.frame.origin.y - snappedTop) > 0.01 {
                     existing.view.frame = CGRect(x: 0, y: snappedTop, width: width, height: height)
                 }
+                pendingMarginSpecs.removeValue(forKey: tileIndex)
                 continue
             }
 
-            let rows = store.bodyRows[startRow..<endRow]
-            let image = renderRows(
-                rows, width: width, height: height, topPadding: rowStartOffset,
-                scale: scale, palette: palette, fonts: fonts)
-            let view = activeTiles.removeValue(forKey: tileIndex)?.view ?? tilePool.popLast() ?? {
-                let iv = UIImageView()
-                iv.isUserInteractionEnabled = false
-                iv.contentMode = .topLeft
-                tileContainer.addSubview(iv)
-                return iv
-            }()
-            view.image = image
-            view.frame = CGRect(x: 0, y: snappedTop, width: width, height: height)
+            let bitmapKey = TerminalBitmapContextKey(
+                width: max(1, Int((width * scale).rounded())),
+                height: max(1, Int((height * scale).rounded())))
+
+            if strictNeeded.contains(tileIndex) {
+                pendingMarginSpecs.removeValue(forKey: tileIndex)
+                inFlightMarginKeys.removeValue(forKey: tileIndex)
+                if let replaced = activeTiles.removeValue(forKey: tileIndex) {
+                    recycleTile(replaced, keepBitmapContext: true)
+                }
+
+                let borrowed = borrowReusableContext(for: bitmapKey)
+                let rows = store.bodyRows[startRow..<endRow]
+                let rendered = TerminalTileRasterizer.rasterizeRows(
+                    rows,
+                    width: width,
+                    height: height,
+                    topPadding: rowStartOffset,
+                    scale: scale,
+                    cellSize: cellSize,
+                    gridOrigin: gridOrigin,
+                    palette: palette,
+                    fonts: fonts,
+                    reusing: borrowed)
+                let image = rendered.map { UIImage(cgImage: $0.cgImage, scale: scale, orientation: .up) } ?? UIImage()
+                let view = dequeueTileView()
+                view.image = image
+                view.frame = CGRect(x: 0, y: snappedTop, width: width, height: height)
+                view.isHidden = false
+                activeTiles[tileIndex] = ActiveTile(
+                    view: view,
+                    virtualStart: virtualStart,
+                    virtualEnd: virtualEnd,
+                    rowStartOffset: rowStartOffset,
+                    bitmapContext: rendered?.context,
+                    bitmapKey: bitmapKey)
+            } else {
+                let prefetchKey = TerminalMarginPrefetchKey(
+                    generation: tileRenderGeneration,
+                    tileIndex: tileIndex,
+                    virtualStart: virtualStart,
+                    virtualEnd: virtualEnd,
+                    widthHalfPt: widthHalfPt,
+                    heightHalfPt: Int((height * 2).rounded()),
+                    topPaddingHalfPx: Int((rowStartOffset * scale * 2).rounded()))
+                if inFlightMarginKeys[tileIndex] == prefetchKey {
+                    continue
+                }
+                if pendingMarginSpecs[tileIndex]?.prefetchKey == prefetchKey {
+                    continue
+                }
+                pendingMarginSpecs[tileIndex] = TerminalTileRenderSpec(
+                    generation: tileRenderGeneration,
+                    tileIndex: tileIndex,
+                    virtualStart: virtualStart,
+                    virtualEnd: virtualEnd,
+                    width: width,
+                    height: height,
+                    topPadding: rowStartOffset,
+                    scale: scale,
+                    cellSize: cellSize,
+                    gridOrigin: gridOrigin,
+                    rows: Array(store.bodyRows[startRow..<endRow]),
+                    palette: palette,
+                    fonts: fonts,
+                    bitmapKey: bitmapKey,
+                    prefetchKey: prefetchKey)
+                enqueuedMargin = true
+            }
+        }
+
+        if enqueuedMargin {
+            scheduleMarginPrefetchDrainIfNeeded()
+        }
+    }
+
+    private func scheduleMarginPrefetchDrainIfNeeded() {
+        guard marginPrefetchTask == nil, !pendingMarginSpecs.isEmpty, !isHidden else { return }
+        marginPrefetchTaskID &+= 1
+        let taskID = marginPrefetchTaskID
+        marginPrefetchTask = Task { @MainActor [weak self] in
+            await self?.drainMarginPrefetches(taskID: taskID)
+        }
+    }
+
+    private func drainMarginPrefetches(taskID: UInt64) async {
+        defer {
+            if marginPrefetchTaskID == taskID {
+                marginPrefetchTask = nil
+            }
+        }
+        while !Task.isCancelled, !isHidden, !pendingMarginSpecs.isEmpty {
+            guard let nextTileIndex = pendingMarginSpecs.keys.min(),
+                  let spec = pendingMarginSpecs.removeValue(forKey: nextTileIndex)
+            else { break }
+
+            guard spec.generation == tileRenderGeneration else { continue }
+            guard let windows = currentTileWindows(), windows.needed.contains(spec.tileIndex) else { continue }
+
+            if let existing = activeTiles[spec.tileIndex],
+               existing.virtualStart == spec.virtualStart,
+               existing.virtualEnd == spec.virtualEnd,
+               abs(existing.rowStartOffset - spec.topPadding) < (0.5 / spec.scale),
+               abs(existing.view.frame.width - spec.width) < 0.01,
+               abs(existing.view.frame.height - spec.height) < 0.01
+            {
+                continue
+            }
+
+            inFlightMarginKeys[spec.tileIndex] = spec.prefetchKey
+            let borrowed = borrowReusableContext(for: spec.bitmapKey)
+
+            let rendered = await Task.detached(priority: .userInitiated) { () -> TerminalTileRenderResult? in
+                guard !Task.isCancelled else { return nil }
+                guard let out = TerminalTileRasterizer.rasterizeRows(
+                    spec.rows,
+                    width: spec.width,
+                    height: spec.height,
+                    topPadding: spec.topPadding,
+                    scale: spec.scale,
+                    cellSize: spec.cellSize,
+                    gridOrigin: spec.gridOrigin,
+                    palette: spec.palette,
+                    fonts: spec.fonts,
+                    reusing: borrowed)
+                else { return nil }
+                return TerminalTileRenderResult(spec: spec, cgImage: out.cgImage, bitmapContext: out.context)
+            }.value
+
+            let stillValid = (inFlightMarginKeys[spec.tileIndex] == spec.prefetchKey)
+            if stillValid {
+                inFlightMarginKeys.removeValue(forKey: spec.tileIndex)
+            }
+
+            guard let rendered else { continue }
+
+            guard stillValid,
+                  !Task.isCancelled,
+                  !isHidden,
+                  tileRenderGeneration == spec.generation,
+                  let currentWindows = currentTileWindows(),
+                  currentWindows.needed.contains(spec.tileIndex),
+                  spec.virtualStart >= tileRowOrigin,
+                  spec.virtualEnd <= tileRowOrigin + store.bodyRows.count
+            else {
+                if !isHidden, tileRenderGeneration == spec.generation {
+                    returnReusableContext(rendered.bitmapContext, for: spec.bitmapKey)
+                }
+                continue
+            }
+
+            let startRow = spec.virtualStart - tileRowOrigin
+            let exactTop = CGFloat(startRow) * cellSize.height
+            let snappedTop = floor(exactTop * spec.scale) / spec.scale
+            let currentRowStartOffset = exactTop - snappedTop
+            guard abs(currentRowStartOffset - spec.topPadding) < (0.5 / spec.scale) else {
+                returnReusableContext(rendered.bitmapContext, for: spec.bitmapKey)
+                continue
+            }
+
+            if let existing = activeTiles[spec.tileIndex],
+               existing.virtualStart == spec.virtualStart,
+               existing.virtualEnd == spec.virtualEnd,
+               abs(existing.rowStartOffset - currentRowStartOffset) < (0.5 / spec.scale),
+               abs(existing.view.frame.width - spec.width) < 0.01,
+               abs(existing.view.frame.height - spec.height) < 0.01
+            {
+                returnReusableContext(rendered.bitmapContext, for: spec.bitmapKey)
+                continue
+            }
+
+            if let replaced = activeTiles.removeValue(forKey: spec.tileIndex) {
+                recycleTile(replaced, keepBitmapContext: true)
+            }
+            let view = dequeueTileView()
+            view.image = UIImage(cgImage: rendered.cgImage, scale: spec.scale, orientation: .up)
+            view.frame = CGRect(x: 0, y: snappedTop, width: spec.width, height: spec.height)
             view.isHidden = false
-            activeTiles[tileIndex] = ActiveTile(
+            activeTiles[spec.tileIndex] = ActiveTile(
                 view: view,
-                virtualStart: virtualStart,
-                virtualEnd: virtualEnd,
-                rowStartOffset: rowStartOffset)
+                virtualStart: spec.virtualStart,
+                virtualEnd: spec.virtualEnd,
+                rowStartOffset: currentRowStartOffset,
+                bitmapContext: rendered.bitmapContext,
+                bitmapKey: spec.bitmapKey)
         }
     }
 
@@ -995,13 +1259,29 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         if store.pinnedTopRows.isEmpty {
             pinnedTopView.isHidden = true
             pinnedTopView.image = nil
+            pinnedTopContext = nil
             renderedPinnedTop = []
         } else if force || store.pinnedTopRows != renderedPinnedTop {
             let height = ceil(pinnedTopHeight * scale) / scale
             if snappedWidth > 0, height > 0 {
-                pinnedTopView.image = renderRows(
-                    store.pinnedTopRows, width: snappedWidth, height: height,
-                    topPadding: gridOrigin.y, scale: scale, palette: palette, fonts: fonts)
+                let key = TerminalBitmapContextKey(
+                    width: max(1, Int((snappedWidth * scale).rounded())),
+                    height: max(1, Int((height * scale).rounded())))
+                pinnedTopView.image = nil
+                let reused = pinnedTopContext?.key == key ? pinnedTopContext?.context : nil
+                let rendered = TerminalTileRasterizer.rasterizeRows(
+                    store.pinnedTopRows,
+                    width: snappedWidth,
+                    height: height,
+                    topPadding: gridOrigin.y,
+                    scale: scale,
+                    cellSize: cellSize,
+                    gridOrigin: gridOrigin,
+                    palette: palette,
+                    fonts: fonts,
+                    reusing: reused)
+                pinnedTopContext = rendered.map { (key, $0.context) }
+                pinnedTopView.image = rendered.map { UIImage(cgImage: $0.cgImage, scale: scale, orientation: .up) }
                 pinnedTopView.frame = CGRect(x: 0, y: 0, width: snappedWidth, height: height)
                 pinnedTopView.isHidden = false
                 renderedPinnedTop = store.pinnedTopRows
@@ -1011,14 +1291,30 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         if store.pinnedBottomRows.isEmpty {
             pinnedBottomView.isHidden = true
             pinnedBottomView.image = nil
+            pinnedBottomContext = nil
             renderedPinnedBottom = []
         } else if force || store.pinnedBottomRows != renderedPinnedBottom {
             let snappedTop = floor(pinnedBottomTop * scale) / scale
             let height = ceil((bounds.height - snappedTop) * scale) / scale
             if snappedWidth > 0, height > 0 {
-                pinnedBottomView.image = renderRows(
-                    store.pinnedBottomRows, width: snappedWidth, height: height,
-                    topPadding: pinnedBottomTop - snappedTop, scale: scale, palette: palette, fonts: fonts)
+                let key = TerminalBitmapContextKey(
+                    width: max(1, Int((snappedWidth * scale).rounded())),
+                    height: max(1, Int((height * scale).rounded())))
+                pinnedBottomView.image = nil
+                let reused = pinnedBottomContext?.key == key ? pinnedBottomContext?.context : nil
+                let rendered = TerminalTileRasterizer.rasterizeRows(
+                    store.pinnedBottomRows,
+                    width: snappedWidth,
+                    height: height,
+                    topPadding: pinnedBottomTop - snappedTop,
+                    scale: scale,
+                    cellSize: cellSize,
+                    gridOrigin: gridOrigin,
+                    palette: palette,
+                    fonts: fonts,
+                    reusing: reused)
+                pinnedBottomContext = rendered.map { (key, $0.context) }
+                pinnedBottomView.image = rendered.map { UIImage(cgImage: $0.cgImage, scale: scale, orientation: .up) }
                 pinnedBottomView.frame = CGRect(
                     x: 0, y: snappedTop, width: snappedWidth, height: height)
                 pinnedBottomView.isHidden = false
@@ -1031,394 +1327,9 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         max(window?.screen.nativeScale ?? 0, window?.screen.scale ?? 0, traitCollection.displayScale, 2.0)
     }
 
-    private func renderRows<Rows: Collection>(
-        _ rows: Rows,
-        width: CGFloat,
-        height: CGFloat,
-        topPadding: CGFloat,
-        scale: CGFloat,
-        palette: ResolvedPalette,
-        fonts: FontSet
-    ) -> UIImage where Rows.Element == TerminalStyledRow {
-        let format = UIGraphicsImageRendererFormat()
-        format.opaque = true
-        format.preferredRange = .standard
-        format.scale = scale
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
-        let cellW = cellSize.width
-        let cellH = cellSize.height
-        let originX = gridOrigin.x
-        let baselineOffset = (cellH - fonts.regular.lineHeight) / 2
-        let flipMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        let thinRule = max(1.0 / scale, 1.0)
-        let thickRule = max(1.5, 2.0 / scale)
-        let thinHOffset = floor((cellH - thinRule) * 0.5 * scale) / scale
-        let thickHOffset = floor((cellH - thickRule) * 0.5 * scale) / scale
-        let thinVOffset = floor((cellW - thinRule) * 0.5 * scale) / scale
-        let thickVOffset = floor((cellW - thickRule) * 0.5 * scale) / scale
-
-        return renderer.image { ctx in
-            let cg = ctx.cgContext
-            cg.setAllowsAntialiasing(true)
-            cg.setShouldAntialias(true)
-            cg.setShouldSmoothFonts(false)
-            cg.setAllowsFontSubpixelPositioning(true)
-            cg.setShouldSubpixelPositionFonts(true)
-            cg.setAllowsFontSubpixelQuantization(false)
-            cg.setShouldSubpixelQuantizeFonts(false)
-            cg.textMatrix = flipMatrix
-
-            cg.setFillColor(palette.background.cgColor)
-            cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
-
-            var glyphs: [CGGlyph] = []
-            var positions: [CGPoint] = []
-            glyphs.reserveCapacity(128)
-            positions.reserveCapacity(128)
-
-            func drawTextRun(
-                _ rawText: String,
-                runColumn: Int,
-                rowY: CGFloat,
-                baselineY: CGFloat,
-                table: FontVariantTable,
-                fgCGColor: CGColor,
-                glyphs: inout [CGGlyph],
-                positions: inout [CGPoint]
-            ) {
-                var text = rawText
-                if text.utf8.withContiguousStorageIfAvailable({ _ in true }) == nil {
-                    text.makeContiguousUTF8()
-                }
-                let utf8 = text.utf8
-                let asciiGlyphs = table.asciiGlyphs
-                glyphs.removeAll(keepingCapacity: true)
-                positions.removeAll(keepingCapacity: true)
-
-                utf8.withContiguousStorageIfAvailable { buf in
-                    guard let base = buf.baseAddress else { return }
-                    let count = buf.count
-                    var col = runColumn
-                    var i = 0
-
-                    while i < count {
-                        let b = base[i]
-                        if b == 0x20 {
-                            col += 1
-                            i += 1
-                            continue
-                        }
-                        if b > 0x20, b < 0x7F {
-                            let sliceStart = i
-                            i += 1
-                            while i < count {
-                                let nb = base[i]
-                                guard nb >= 0x20, nb < 0x7F else { break }
-                                i += 1
-                            }
-                            // If the ASCII slice is followed by a combining mark (U+0300...U+036F),
-                            // back off 1 ASCII byte so the base + combining mark draw together.
-                            if i < count, (base[i] == 0xCC || base[i] == 0xCD), i > sliceStart {
-                                i -= 1
-                            }
-                            if i > sliceStart {
-                                var j = sliceStart
-                                while j < i {
-                                    let ab = base[j]
-                                    if ab != 0x20 {
-                                        let g = asciiGlyphs[Int(ab &- 0x20)]
-                                        if g != 0 {
-                                            glyphs.append(g)
-                                            positions.append(CGPoint(x: originX + CGFloat(col) * cellW, y: 0))
-                                        } else {
-                                            let line = table.fallbackLine(for: String(UnicodeScalar(ab)))
-                                            cg.textPosition = CGPoint(x: originX + CGFloat(col) * cellW, y: baselineY)
-                                            CTLineDraw(line, cg)
-                                            cg.setFillColor(fgCGColor)
-                                            cg.textMatrix = flipMatrix
-                                        }
-                                    }
-                                    col += 1
-                                    j += 1
-                                }
-                                continue
-                            }
-                        }
-
-                        // Fast UTF-8 match for box-drawing rules:
-                        // ─ (E2 94 80), ━ (E2 94 81), │ (E2 94 82), ┃ (E2 94 83).
-                        if b == 0xE2, i + 2 < count, base[i + 1] == 0x94 {
-                            let ruleByte = base[i + 2]
-                            if ruleByte == 0x80 || ruleByte == 0x81 {
-                                let startCol = col
-                                while i + 2 < count,
-                                      base[i] == 0xE2,
-                                      base[i + 1] == 0x94,
-                                      base[i + 2] == ruleByte
-                                {
-                                    col += 1
-                                    i += 3
-                                }
-                                let isThick = ruleByte == 0x81
-                                cg.fill(CGRect(
-                                    x: originX + CGFloat(startCol) * cellW,
-                                    y: rowY + (isThick ? thickHOffset : thinHOffset),
-                                    width: CGFloat(col - startCol) * cellW,
-                                    height: isThick ? thickRule : thinRule))
-                                continue
-                            }
-                            if ruleByte == 0x82 || ruleByte == 0x83 {
-                                let isThick = ruleByte == 0x83
-                                cg.fill(CGRect(
-                                    x: originX + CGFloat(col) * cellW + (isThick ? thickVOffset : thinVOffset),
-                                    y: rowY,
-                                    width: isThick ? thickRule : thinRule,
-                                    height: cellH))
-                                col += 1
-                                i += 3
-                                continue
-                            }
-                        }
-
-                        if b < 0x20 || b == 0x7F {
-                            i += 1
-                            continue
-                        }
-
-                        let utf8Idx = utf8.index(utf8.startIndex, offsetBy: i)
-                        let charIndex = utf8Idx.samePosition(in: text)
-                            ?? text.index(before: text.index(after: utf8Idx))
-                        let cluster = text[charIndex]
-                        let nextChar = text.index(after: charIndex)
-                        let nextByteOffset = utf8.distance(from: utf8.startIndex, to: nextChar)
-                        let w = CmuxCellWidth.of(cluster)
-                        let x = originX + CGFloat(col) * cellW
-
-                        let byteLen = nextByteOffset - i
-                        var singleBMPUnit: UInt16?
-                        if byteLen == 2, b >= 0xC2, b <= 0xDF, i + 1 < count {
-                            singleBMPUnit = (UInt16(b & 0x1F) << 6) | UInt16(base[i + 1] & 0x3F)
-                        } else if byteLen == 3, b >= 0xE0, b <= 0xEF, i + 2 < count {
-                            singleBMPUnit = (UInt16(b & 0x0F) << 12)
-                                | (UInt16(base[i + 1] & 0x3F) << 6)
-                                | UInt16(base[i + 2] & 0x3F)
-                        }
-
-                        if let unit = singleBMPUnit, let resolved = table.resolvedGlyph(for: unit) {
-                            if resolved.isPrimary {
-                                glyphs.append(resolved.glyph)
-                                positions.append(CGPoint(x: x, y: 0))
-                            } else {
-                                var g = resolved.glyph
-                                var p = CGPoint(x: x, y: 0)
-                                cg.textPosition = CGPoint(x: 0, y: baselineY)
-                                CTFontDrawGlyphs(resolved.font, &g, &p, 1, cg)
-                            }
-                        } else {
-                            let line = table.fallbackLine(for: String(cluster))
-                            cg.textPosition = CGPoint(x: x, y: baselineY)
-                            CTLineDraw(line, cg)
-                            cg.setFillColor(fgCGColor)
-                            cg.textMatrix = flipMatrix
-                        }
-
-                        col += max(1, w)
-                        i = nextByteOffset > i ? nextByteOffset : i + 1
-                    }
-                }
-
-                if !glyphs.isEmpty {
-                    cg.textPosition = CGPoint(x: 0, y: baselineY)
-                    CTFontDrawGlyphs(table.ctFont, glyphs, positions, glyphs.count, cg)
-                }
-            }
-
-            for (rowIndex, row) in rows.enumerated() where !row.runs.isEmpty {
-                let rowY = topPadding + CGFloat(rowIndex) * cellH
-                for run in row.runs {
-                    let flags = run.style.flags
-                    guard !flags.contains(.invisible) else { continue }
-                    var fg = palette.resolve(run.style.foreground, defaultColor: palette.foreground)
-                    var bg = palette.resolve(run.style.background, defaultColor: palette.background)
-                    let hasExplicitBG = run.style.background != .default
-                    if flags.contains(.inverse) {
-                        swap(&fg, &bg)
-                    }
-                    if flags.contains(.faint) {
-                        fg = fg.withAlphaComponent(0.6)
-                    }
-
-                    let runX = originX + CGFloat(run.column) * cellW
-                    let runW = CGFloat(run.width) * cellW
-                    if hasExplicitBG || flags.contains(.inverse) {
-                        cg.setFillColor(bg.cgColor)
-                        cg.fill(CGRect(x: runX, y: rowY, width: runW, height: cellH))
-                    }
-
-                    let hasDecoration = flags.contains(.underline) || flags.contains(.strikethrough)
-                    if !hasDecoration, run.text.isEmpty || run.text.utf8.allSatisfy({ $0 == 0x20 }) {
-                        continue
-                    }
-
-                    let table = fonts.table(bold: flags.contains(.bold), italic: flags.contains(.italic))
-                    let fgCGColor = fg.cgColor
-                    cg.setFillColor(fgCGColor)
-
-                    let baselineY = rowY + baselineOffset + table.ascent
-                    if !run.text.isEmpty {
-                        drawTextRun(
-                            run.text,
-                            runColumn: run.column,
-                            rowY: rowY,
-                            baselineY: baselineY,
-                            table: table,
-                            fgCGColor: fgCGColor,
-                            glyphs: &glyphs,
-                            positions: &positions)
-                    }
-
-                    if flags.contains(.underline) {
-                        let thickness = max(1.0 / scale, round(table.underlineThickness * scale) / scale)
-                        let rawY = baselineY - table.underlinePosition
-                        let underlineY = min(rowY + cellH - thickness, max(rowY, round(rawY * scale) / scale))
-                        cg.fill(CGRect(x: runX, y: underlineY, width: runW, height: thickness))
-                    }
-                    if flags.contains(.strikethrough) {
-                        let thickness = max(1.0 / scale, round(table.underlineThickness * scale) / scale)
-                        let rawY = baselineY - table.xHeight * 0.5
-                        let strikeY = min(rowY + cellH - thickness, max(rowY, round(rawY * scale) / scale))
-                        cg.fill(CGRect(x: runX, y: strikeY, width: runW, height: thickness))
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: - Font & Palette Resolution
 
-    private final class FontVariantTable {
-        struct ResolvedGlyph {
-            let font: CTFont
-            let glyph: CGGlyph
-            let isPrimary: Bool
-        }
-
-        let ctFont: CTFont
-        let ascent: CGFloat
-        let underlinePosition: CGFloat
-        let underlineThickness: CGFloat
-        let xHeight: CGFloat
-        /// Pre-resolved glyphs for printable ASCII `0x20...0x7E` (95 entries, indexed by `byte - 0x20`).
-        let asciiGlyphs: [CGGlyph]
-        /// Color-independent CoreText attributes using the context's fill color so fallback
-        /// `CTLine`s never need per-run dictionary allocations and can be cached across colors.
-        private let ctAttributes: [NSAttributedString.Key: Any]
-        private var nonASCIIGlyphs: [UInt16: ResolvedGlyph?] = [:]
-        private var fallbackLines: [String: CTLine] = [:]
-
-        private static let maxGlyphCacheEntries = 512
-        private static let maxLineCacheEntries = 256
-
-        init(uiFont: UIFont) {
-            let ctFont = uiFont as CTFont
-            self.ctFont = ctFont
-            self.ascent = CTFontGetAscent(ctFont)
-            self.underlinePosition = CTFontGetUnderlinePosition(ctFont)
-            self.underlineThickness = max(1.0, CTFontGetUnderlineThickness(ctFont))
-            self.xHeight = CTFontGetXHeight(ctFont)
-
-            var chars = [UniChar](repeating: 0, count: 95)
-            for idx in 0..<95 {
-                chars[idx] = UniChar(0x20 + idx)
-            }
-            var glyphs = [CGGlyph](repeating: 0, count: 95)
-            CTFontGetGlyphsForCharacters(ctFont, &chars, &glyphs, 95)
-            self.asciiGlyphs = glyphs
-
-            self.ctAttributes = [
-                NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
-                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
-            ]
-        }
-
-        func resolvedGlyph(for utf16Unit: UInt16) -> ResolvedGlyph? {
-            if let cached = nonASCIIGlyphs[utf16Unit] {
-                return cached
-            }
-            var unit = utf16Unit
-            var glyph: CGGlyph = 0
-            let resolved: ResolvedGlyph?
-            if CTFontGetGlyphsForCharacters(ctFont, &unit, &glyph, 1), glyph != 0 {
-                resolved = ResolvedGlyph(font: ctFont, glyph: glyph, isPrimary: true)
-            } else if let cfStr = CFStringCreateWithCharacters(kCFAllocatorDefault, &unit, 1) {
-                let fallback = CTFontCreateForString(ctFont, cfStr, CFRange(location: 0, length: 1))
-                let traits = CTFontGetSymbolicTraits(fallback)
-                if !traits.contains(.traitColorGlyphs),
-                   CTFontGetGlyphsForCharacters(fallback, &unit, &glyph, 1),
-                   glyph != 0
-                {
-                    resolved = ResolvedGlyph(font: fallback, glyph: glyph, isPrimary: false)
-                } else {
-                    resolved = nil
-                }
-            } else {
-                resolved = nil
-            }
-            if nonASCIIGlyphs.count >= Self.maxGlyphCacheEntries {
-                nonASCIIGlyphs.removeAll(keepingCapacity: true)
-            }
-            nonASCIIGlyphs[utf16Unit] = resolved
-            return resolved
-        }
-
-        func fallbackLine(for text: String) -> CTLine {
-            if let cached = fallbackLines[text] {
-                return cached
-            }
-            let attr = NSAttributedString(string: text, attributes: ctAttributes)
-            let line = CTLineCreateWithAttributedString(attr)
-            if fallbackLines.count >= Self.maxLineCacheEntries {
-                fallbackLines.removeAll(keepingCapacity: true)
-            }
-            fallbackLines[text] = line
-            return line
-        }
-    }
-
-    private struct FontSet {
-        let regular: UIFont
-        let bold: UIFont
-        let italic: UIFont
-        let boldItalic: UIFont
-        let kern: CGFloat
-        let regularTable: FontVariantTable
-        let boldTable: FontVariantTable
-        let italicTable: FontVariantTable
-        let boldItalicTable: FontVariantTable
-
-        init(regular: UIFont, bold: UIFont, italic: UIFont, boldItalic: UIFont, kern: CGFloat) {
-            self.regular = regular
-            self.bold = bold
-            self.italic = italic
-            self.boldItalic = boldItalic
-            self.kern = kern
-            self.regularTable = FontVariantTable(uiFont: regular)
-            self.boldTable = FontVariantTable(uiFont: bold)
-            self.italicTable = FontVariantTable(uiFont: italic)
-            self.boldItalicTable = FontVariantTable(uiFont: boldItalic)
-        }
-
-        func table(bold: Bool, italic: Bool) -> FontVariantTable {
-            switch (bold, italic) {
-            case (false, false): regularTable
-            case (true, false): boldTable
-            case (false, true): italicTable
-            case (true, true): boldItalicTable
-            }
-        }
-    }
-
-    private func resolvedFonts() -> FontSet {
+    private func resolvedFonts() -> TerminalFontSet {
         if let cachedFonts { return cachedFonts }
         // libghostty evaluates `font-size` at 96 DPI (vs UIKit's 72 DPI), and defaults to
         // embedded JetBrains Mono when `fontFamily` is nil. Match Ghostty's exact rasterized
@@ -1443,7 +1354,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
         let sampleWidth = ("M" as NSString).size(withAttributes: [.font: base]).width
         let kern = cellSize.width - sampleWidth
-        let set = FontSet(regular: base, bold: bold, italic: italic, boldItalic: boldItalic, kern: kern)
+        let set = TerminalFontSet(regular: base, bold: bold, italic: italic, boldItalic: boldItalic, kern: kern)
         cachedFonts = set
         return set
     }
@@ -1480,48 +1391,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             ?? .monospacedSystemFont(ofSize: pt, weight: .bold)
     }
 
-    private struct ResolvedPalette {
-        let background: UIColor
-        let foreground: UIColor
-        let ansi16: [UIColor]
-        let isDark: Bool
-
-        func resolve(_ color: CmuxGrid.Style.Color, defaultColor: UIColor) -> UIColor {
-            switch color {
-            case .default:
-                return defaultColor
-            case .rgb(let rgb):
-                return UIColor(
-                    red: CGFloat(rgb.red) / 255,
-                    green: CGFloat(rgb.green) / 255,
-                    blue: CGFloat(rgb.blue) / 255,
-                    alpha: 1)
-            case .palette(let index):
-                return paletteColor(index)
-            }
-        }
-
-        private func paletteColor(_ index: Int) -> UIColor {
-            if (0..<ansi16.count).contains(index) {
-                return ansi16[index]
-            }
-            if (16...231).contains(index) {
-                let n = index - 16
-                let r = n / 36
-                let g = (n / 6) % 6
-                let b = n % 6
-                let levels: [CGFloat] = [0, 95, 135, 175, 215, 255]
-                return UIColor(red: levels[r] / 255, green: levels[g] / 255, blue: levels[b] / 255, alpha: 1)
-            }
-            if (232...255).contains(index) {
-                let gray = CGFloat(8 + (index - 232) * 10) / 255
-                return UIColor(red: gray, green: gray, blue: gray, alpha: 1)
-            }
-            return foreground
-        }
-    }
-
-    private func resolvedPalette() -> ResolvedPalette {
+    private func resolvedPalette() -> TerminalResolvedPalette {
         if let cachedPalette { return cachedPalette }
         let isDark = traitCollection.userInterfaceStyle != .light
         var bg: UIColor = isDark ? UIColor(white: 0.08, alpha: 1) : .white
@@ -1563,7 +1433,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
         var white: CGFloat = 0
         let bgDark = bg.getWhite(&white, alpha: nil) ? white < 0.5 : isDark
-        let resolved = ResolvedPalette(background: bg, foreground: fg, ansi16: ansi, isDark: bgDark)
+        let resolved = TerminalResolvedPalette(background: bg, foreground: fg, ansi16: ansi, isDark: bgDark)
         cachedPalette = resolved
         return resolved
     }
@@ -1595,4 +1465,603 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         UIColor(red: 0.40, green: 0.88, blue: 0.92, alpha: 1),
         UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1),
     ]
+}
+
+// MARK: - Thread-Safe Off-Main Tile Rasterization
+
+private struct TerminalBitmapContextKey: Hashable, Sendable {
+    let width: Int
+    let height: Int
+}
+
+private final class OwnedBitmapContext: @unchecked Sendable {
+    let context: CGContext
+
+    init(_ context: CGContext) {
+        self.context = context
+    }
+}
+
+private struct TerminalMarginPrefetchKey: Equatable, Sendable {
+    let generation: UInt64
+    let tileIndex: Int
+    let virtualStart: Int
+    let virtualEnd: Int
+    let widthHalfPt: Int
+    let heightHalfPt: Int
+    let topPaddingHalfPx: Int
+}
+
+private struct TerminalTileRenderSpec: Sendable {
+    let generation: UInt64
+    let tileIndex: Int
+    let virtualStart: Int
+    let virtualEnd: Int
+    let width: CGFloat
+    let height: CGFloat
+    let topPadding: CGFloat
+    let scale: CGFloat
+    let cellSize: CGSize
+    let gridOrigin: CGPoint
+    let rows: [TerminalStyledRow]
+    let palette: TerminalResolvedPalette
+    let fonts: TerminalFontSet
+    let bitmapKey: TerminalBitmapContextKey
+    let prefetchKey: TerminalMarginPrefetchKey
+}
+
+private struct TerminalTileRenderResult: @unchecked Sendable {
+    let spec: TerminalTileRenderSpec
+    let cgImage: CGImage
+    let bitmapContext: OwnedBitmapContext
+}
+
+private final class TerminalFontVariantTable: @unchecked Sendable {
+    struct ResolvedGlyph: @unchecked Sendable {
+        let font: CTFont
+        let glyph: CGGlyph
+        let isPrimary: Bool
+        let cellWidth: Int
+    }
+
+    private struct CachedLine: @unchecked Sendable {
+        let line: CTLine
+    }
+
+    private struct CacheState: @unchecked Sendable {
+        var nonASCIIGlyphs: [UInt16: ResolvedGlyph?] = [:]
+        var fallbackLines: [String: CachedLine] = [:]
+    }
+
+    let ctFont: CTFont
+    let ascent: CGFloat
+    let underlinePosition: CGFloat
+    let underlineThickness: CGFloat
+    let xHeight: CGFloat
+    /// Pre-resolved glyphs for printable ASCII `0x20...0x7E` (95 entries, indexed by `byte - 0x20`).
+    let asciiGlyphs: [CGGlyph]
+    /// Color-independent CoreText attributes using the context's fill color so fallback
+    /// `CTLine`s never need per-run dictionary allocations and can be cached across colors.
+    private let ctAttributes: [NSAttributedString.Key: Any]
+    private let cache = OSAllocatedUnfairLock(initialState: CacheState())
+
+    private static let maxGlyphCacheEntries = 512
+    private static let maxLineCacheEntries = 256
+
+    init(uiFont: UIFont) {
+        let ctFont = uiFont as CTFont
+        self.ctFont = ctFont
+        self.ascent = CTFontGetAscent(ctFont)
+        self.underlinePosition = CTFontGetUnderlinePosition(ctFont)
+        self.underlineThickness = max(1.0, CTFontGetUnderlineThickness(ctFont))
+        self.xHeight = CTFontGetXHeight(ctFont)
+
+        var chars = [UniChar](repeating: 0, count: 95)
+        for idx in 0..<95 {
+            chars[idx] = UniChar(0x20 + idx)
+        }
+        var glyphs = [CGGlyph](repeating: 0, count: 95)
+        CTFontGetGlyphsForCharacters(ctFont, &chars, &glyphs, 95)
+        self.asciiGlyphs = glyphs
+
+        self.ctAttributes = [
+            NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+        ]
+    }
+
+    func resolvedGlyph(for utf16Unit: UInt16) -> ResolvedGlyph? {
+        if let cached = cache.withLock({ $0.nonASCIIGlyphs[utf16Unit] }) {
+            return cached
+        }
+        var unit = utf16Unit
+        var glyph: CGGlyph = 0
+        let resolved: ResolvedGlyph?
+        if CTFontGetGlyphsForCharacters(ctFont, &unit, &glyph, 1), glyph != 0 {
+            let width = Unicode.Scalar(utf16Unit).map { CmuxCellWidth.of(Character($0)) } ?? 1
+            resolved = ResolvedGlyph(font: ctFont, glyph: glyph, isPrimary: true, cellWidth: width)
+        } else if let cfStr = CFStringCreateWithCharacters(kCFAllocatorDefault, &unit, 1) {
+            let fallback = CTFontCreateForString(ctFont, cfStr, CFRange(location: 0, length: 1))
+            let traits = CTFontGetSymbolicTraits(fallback)
+            if !traits.contains(.traitColorGlyphs),
+               CTFontGetGlyphsForCharacters(fallback, &unit, &glyph, 1),
+               glyph != 0
+            {
+                let width = Unicode.Scalar(utf16Unit).map { CmuxCellWidth.of(Character($0)) } ?? 1
+                resolved = ResolvedGlyph(font: fallback, glyph: glyph, isPrimary: false, cellWidth: width)
+            } else {
+                resolved = nil
+            }
+        } else {
+            resolved = nil
+        }
+        cache.withLock { state in
+            if state.nonASCIIGlyphs.count >= Self.maxGlyphCacheEntries {
+                state.nonASCIIGlyphs.removeAll(keepingCapacity: true)
+            }
+            state.nonASCIIGlyphs[utf16Unit] = resolved
+        }
+        return resolved
+    }
+
+    func fallbackLine(for text: String) -> CTLine {
+        if let cached = cache.withLock({ $0.fallbackLines[text] }) {
+            return cached.line
+        }
+        let attr = NSAttributedString(string: text, attributes: ctAttributes)
+        let line = CTLineCreateWithAttributedString(attr)
+        let wrapped = CachedLine(line: line)
+        cache.withLock { state in
+            if state.fallbackLines.count >= Self.maxLineCacheEntries {
+                state.fallbackLines.removeAll(keepingCapacity: true)
+            }
+            state.fallbackLines[text] = wrapped
+        }
+        return line
+    }
+}
+
+private struct TerminalFontSet: Sendable {
+    let regularLineHeight: CGFloat
+    let kern: CGFloat
+    let regularTable: TerminalFontVariantTable
+    let boldTable: TerminalFontVariantTable
+    let italicTable: TerminalFontVariantTable
+    let boldItalicTable: TerminalFontVariantTable
+
+    init(regular: UIFont, bold: UIFont, italic: UIFont, boldItalic: UIFont, kern: CGFloat) {
+        self.regularLineHeight = regular.lineHeight
+        self.kern = kern
+        self.regularTable = TerminalFontVariantTable(uiFont: regular)
+        self.boldTable = TerminalFontVariantTable(uiFont: bold)
+        self.italicTable = TerminalFontVariantTable(uiFont: italic)
+        self.boldItalicTable = TerminalFontVariantTable(uiFont: boldItalic)
+    }
+
+    func table(bold: Bool, italic: Bool) -> TerminalFontVariantTable {
+        switch (bold, italic) {
+        case (false, false): regularTable
+        case (true, false): boldTable
+        case (false, true): italicTable
+        case (true, true): boldItalicTable
+        }
+    }
+}
+
+private struct TerminalResolvedPalette: @unchecked Sendable {
+    let background: UIColor
+    let backgroundCG: CGColor
+    let foregroundCG: CGColor
+    let ansi16CG: [CGColor]
+    let isDark: Bool
+
+    init(background: UIColor, foreground: UIColor, ansi16: [UIColor], isDark: Bool) {
+        self.background = background
+        self.backgroundCG = background.cgColor
+        self.foregroundCG = foreground.cgColor
+        self.ansi16CG = ansi16.map(\.cgColor)
+        self.isDark = isDark
+    }
+
+    func resolve(_ color: CmuxGrid.Style.Color, defaultColor: CGColor) -> CGColor {
+        switch color {
+        case .default:
+            return defaultColor
+        case .rgb(let rgb):
+            let components: [CGFloat] = [
+                CGFloat(rgb.red) / 255,
+                CGFloat(rgb.green) / 255,
+                CGFloat(rgb.blue) / 255,
+                1,
+            ]
+            return CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: components) ?? defaultColor
+        case .palette(let index):
+            if (0..<ansi16CG.count).contains(index) {
+                return ansi16CG[index]
+            }
+            if (16...255).contains(index) {
+                return Self.ansi256ExtraCG[index - 16]
+            }
+            return foregroundCG
+        }
+    }
+
+    private static let ansi256ExtraCG: [CGColor] = {
+        let space = CGColorSpaceCreateDeviceRGB()
+        let levels: [CGFloat] = [0, 95, 135, 175, 215, 255]
+        var colors: [CGColor] = []
+        colors.reserveCapacity(240)
+        for index in 16...231 {
+            let n = index - 16
+            let r = n / 36
+            let g = (n / 6) % 6
+            let b = n % 6
+            let comps: [CGFloat] = [levels[r] / 255, levels[g] / 255, levels[b] / 255, 1]
+            if let cg = CGColor(colorSpace: space, components: comps) {
+                colors.append(cg)
+            } else {
+                colors.append(UIColor(red: comps[0], green: comps[1], blue: comps[2], alpha: 1).cgColor)
+            }
+        }
+        for index in 232...255 {
+            let gray = CGFloat(8 + (index - 232) * 10) / 255
+            let comps: [CGFloat] = [gray, gray, gray, 1]
+            if let cg = CGColor(colorSpace: space, components: comps) {
+                colors.append(cg)
+            } else {
+                colors.append(UIColor(red: gray, green: gray, blue: gray, alpha: 1).cgColor)
+            }
+        }
+        return colors
+    }()
+}
+
+private enum TerminalTileRasterizer {
+    private static let bitmapInfo: UInt32 =
+        CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+    static func rasterizeRows<Rows: Collection>(
+        _ rows: Rows,
+        width: CGFloat,
+        height: CGFloat,
+        topPadding: CGFloat,
+        scale: CGFloat,
+        cellSize: CGSize,
+        gridOrigin: CGPoint,
+        palette: TerminalResolvedPalette,
+        fonts: TerminalFontSet,
+        reusing reusableContext: OwnedBitmapContext?
+    ) -> (cgImage: CGImage, context: OwnedBitmapContext)? where Rows.Element == TerminalStyledRow {
+        let pxW = max(1, Int((width * scale).rounded()))
+        let pxH = max(1, Int((height * scale).rounded()))
+        let ownedContext: OwnedBitmapContext
+        if let reusableContext,
+           reusableContext.context.width == pxW,
+           reusableContext.context.height == pxH
+        {
+            ownedContext = reusableContext
+        } else if let created = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: Self.bitmapInfo)
+        {
+            ownedContext = OwnedBitmapContext(created)
+        } else {
+            return nil
+        }
+
+        let cg = ownedContext.context
+        let cellW = cellSize.width
+        let cellH = cellSize.height
+        let originX = gridOrigin.x
+        let baselineOffset = (cellH - fonts.regularLineHeight) / 2
+        let flipMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let thinRule = max(1.0 / scale, 1.0)
+        let thickRule = max(1.5, 2.0 / scale)
+        let thinHOffset = floor((cellH - thinRule) * 0.5 * scale) / scale
+        let thickHOffset = floor((cellH - thickRule) * 0.5 * scale) / scale
+        let thinVOffset = floor((cellW - thinRule) * 0.5 * scale) / scale
+        let thickVOffset = floor((cellW - thickRule) * 0.5 * scale) / scale
+
+        cg.saveGState()
+        cg.translateBy(x: 0, y: CGFloat(pxH))
+        cg.scaleBy(x: scale, y: -scale)
+
+        cg.setAllowsAntialiasing(true)
+        cg.setShouldAntialias(true)
+        cg.setShouldSmoothFonts(false)
+        cg.setAllowsFontSubpixelPositioning(true)
+        cg.setShouldSubpixelPositionFonts(true)
+        cg.setAllowsFontSubpixelQuantization(false)
+        cg.setShouldSubpixelQuantizeFonts(false)
+        cg.textMatrix = flipMatrix
+
+        cg.setFillColor(palette.backgroundCG)
+        cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        var glyphs: [CGGlyph] = []
+        var positions: [CGPoint] = []
+        glyphs.reserveCapacity(128)
+        positions.reserveCapacity(128)
+
+        func drawTextRun(
+            _ rawText: String,
+            runColumn: Int,
+            rowY: CGFloat,
+            baselineY: CGFloat,
+            table: TerminalFontVariantTable,
+            fgCGColor: CGColor,
+            glyphs: inout [CGGlyph],
+            positions: inout [CGPoint]
+        ) {
+            var text = rawText
+            if text.utf8.withContiguousStorageIfAvailable({ _ in true }) == nil {
+                text.makeContiguousUTF8()
+            }
+            let utf8 = text.utf8
+            let asciiGlyphs = table.asciiGlyphs
+            glyphs.removeAll(keepingCapacity: true)
+            positions.removeAll(keepingCapacity: true)
+
+            utf8.withContiguousStorageIfAvailable { buf in
+                guard let base = buf.baseAddress else { return }
+                let count = buf.count
+                var col = runColumn
+                var i = 0
+
+                while i < count {
+                    let b = base[i]
+                    if b == 0x20 {
+                        col += 1
+                        i += 1
+                        continue
+                    }
+                    if b > 0x20, b < 0x7F {
+                        let sliceStart = i
+                        i += 1
+                        while i < count {
+                            let nb = base[i]
+                            guard nb >= 0x20, nb < 0x7F else { break }
+                            i += 1
+                        }
+                        // If the ASCII slice is followed by a combining mark (U+0300...U+036F),
+                        // back off 1 ASCII byte so the base + combining mark draw together.
+                        if i < count, (base[i] == 0xCC || base[i] == 0xCD), i > sliceStart {
+                            i -= 1
+                        }
+                        if i > sliceStart {
+                            var j = sliceStart
+                            while j < i {
+                                let ab = base[j]
+                                if ab != 0x20 {
+                                    let g = asciiGlyphs[Int(ab &- 0x20)]
+                                    if g != 0 {
+                                        glyphs.append(g)
+                                        positions.append(CGPoint(x: originX + CGFloat(col) * cellW, y: 0))
+                                    } else {
+                                        let line = table.fallbackLine(for: String(UnicodeScalar(ab)))
+                                        cg.textPosition = CGPoint(x: originX + CGFloat(col) * cellW, y: baselineY)
+                                        CTLineDraw(line, cg)
+                                        cg.setFillColor(fgCGColor)
+                                        cg.textMatrix = flipMatrix
+                                    }
+                                }
+                                col += 1
+                                j += 1
+                            }
+                            continue
+                        }
+                    }
+
+                    // Fast UTF-8 match for box-drawing rules:
+                    // ─ (E2 94 80), ━ (E2 94 81), │ (E2 94 82), ┃ (E2 94 83).
+                    if b == 0xE2, i + 2 < count, base[i + 1] == 0x94 {
+                        let ruleByte = base[i + 2]
+                        if ruleByte == 0x80 || ruleByte == 0x81 {
+                            let startCol = col
+                            while i + 2 < count,
+                                  base[i] == 0xE2,
+                                  base[i + 1] == 0x94,
+                                  base[i + 2] == ruleByte
+                            {
+                                col += 1
+                                i += 3
+                            }
+                            let isThick = ruleByte == 0x81
+                            cg.fill(CGRect(
+                                x: originX + CGFloat(startCol) * cellW,
+                                y: rowY + (isThick ? thickHOffset : thinHOffset),
+                                width: CGFloat(col - startCol) * cellW,
+                                height: isThick ? thickRule : thinRule))
+                            continue
+                        }
+                        if ruleByte == 0x82 || ruleByte == 0x83 {
+                            let isThick = ruleByte == 0x83
+                            cg.fill(CGRect(
+                                x: originX + CGFloat(col) * cellW + (isThick ? thickVOffset : thinVOffset),
+                                y: rowY,
+                                width: isThick ? thickRule : thinRule,
+                                height: cellH))
+                            col += 1
+                            i += 3
+                            continue
+                        }
+                    }
+
+                    if b < 0x20 || b == 0x7F {
+                        i += 1
+                        continue
+                    }
+
+                    // Fast path for single-scalar 2- or 3-byte BMP UTF-8 sequences followed by ASCII
+                    // or end-of-string (avoids ICU grapheme cluster breaking for •, ✓, ❯, ⠋, etc.).
+                    if b >= 0xE0, b <= 0xEF, i + 2 < count,
+                       (i + 3 == count || base[i + 3] < 0x80),
+                       (base[i + 1] & 0xC0) == 0x80,
+                       (base[i + 2] & 0xC0) == 0x80
+                    {
+                        let unit = (UInt16(b & 0x0F) << 12)
+                            | (UInt16(base[i + 1] & 0x3F) << 6)
+                            | UInt16(base[i + 2] & 0x3F)
+                        if let resolved = table.resolvedGlyph(for: unit) {
+                            let x = originX + CGFloat(col) * cellW
+                            if resolved.isPrimary {
+                                glyphs.append(resolved.glyph)
+                                positions.append(CGPoint(x: x, y: 0))
+                            } else {
+                                var g = resolved.glyph
+                                var p = CGPoint(x: x, y: 0)
+                                cg.textPosition = CGPoint(x: 0, y: baselineY)
+                                CTFontDrawGlyphs(resolved.font, &g, &p, 1, cg)
+                            }
+                            col += max(1, resolved.cellWidth)
+                            i += 3
+                            continue
+                        }
+                    } else if b >= 0xC2, b <= 0xDF, i + 1 < count,
+                              (i + 2 == count || base[i + 2] < 0x80),
+                              (base[i + 1] & 0xC0) == 0x80
+                    {
+                        let unit = (UInt16(b & 0x1F) << 6) | UInt16(base[i + 1] & 0x3F)
+                        if let resolved = table.resolvedGlyph(for: unit) {
+                            let x = originX + CGFloat(col) * cellW
+                            if resolved.isPrimary {
+                                glyphs.append(resolved.glyph)
+                                positions.append(CGPoint(x: x, y: 0))
+                            } else {
+                                var g = resolved.glyph
+                                var p = CGPoint(x: x, y: 0)
+                                cg.textPosition = CGPoint(x: 0, y: baselineY)
+                                CTFontDrawGlyphs(resolved.font, &g, &p, 1, cg)
+                            }
+                            col += max(1, resolved.cellWidth)
+                            i += 2
+                            continue
+                        }
+                    }
+
+                    let utf8Idx = utf8.index(utf8.startIndex, offsetBy: i)
+                    let charIndex = utf8Idx.samePosition(in: text)
+                        ?? text.index(before: text.index(after: utf8Idx))
+                    let cluster = text[charIndex]
+                    let nextChar = text.index(after: charIndex)
+                    let nextByteOffset = utf8.distance(from: utf8.startIndex, to: nextChar)
+                    let w = CmuxCellWidth.of(cluster)
+                    let x = originX + CGFloat(col) * cellW
+
+                    let byteLen = nextByteOffset - i
+                    var singleBMPUnit: UInt16?
+                    if byteLen == 2, b >= 0xC2, b <= 0xDF, i + 1 < count {
+                        singleBMPUnit = (UInt16(b & 0x1F) << 6) | UInt16(base[i + 1] & 0x3F)
+                    } else if byteLen == 3, b >= 0xE0, b <= 0xEF, i + 2 < count {
+                        singleBMPUnit = (UInt16(b & 0x0F) << 12)
+                            | (UInt16(base[i + 1] & 0x3F) << 6)
+                            | UInt16(base[i + 2] & 0x3F)
+                    }
+
+                    if let unit = singleBMPUnit, let resolved = table.resolvedGlyph(for: unit) {
+                        if resolved.isPrimary {
+                            glyphs.append(resolved.glyph)
+                            positions.append(CGPoint(x: x, y: 0))
+                        } else {
+                            var g = resolved.glyph
+                            var p = CGPoint(x: x, y: 0)
+                            cg.textPosition = CGPoint(x: 0, y: baselineY)
+                            CTFontDrawGlyphs(resolved.font, &g, &p, 1, cg)
+                        }
+                    } else {
+                        let line = table.fallbackLine(for: String(cluster))
+                        cg.textPosition = CGPoint(x: x, y: baselineY)
+                        CTLineDraw(line, cg)
+                        cg.setFillColor(fgCGColor)
+                        cg.textMatrix = flipMatrix
+                    }
+
+                    col += max(1, w)
+                    i = nextByteOffset > i ? nextByteOffset : i + 1
+                }
+            }
+
+            if !glyphs.isEmpty {
+                cg.textPosition = CGPoint(x: 0, y: baselineY)
+                CTFontDrawGlyphs(table.ctFont, glyphs, positions, glyphs.count, cg)
+            }
+        }
+
+        var currentFillColor: CGColor = palette.backgroundCG
+
+        for (rowIndex, row) in rows.enumerated() where !row.runs.isEmpty {
+            let rowY = topPadding + CGFloat(rowIndex) * cellH
+            for run in row.runs {
+                let flags = run.style.flags
+                guard !flags.contains(.invisible) else { continue }
+                var fg = palette.resolve(run.style.foreground, defaultColor: palette.foregroundCG)
+                var bg = palette.resolve(run.style.background, defaultColor: palette.backgroundCG)
+                let hasExplicitBG = run.style.background != .default
+                if flags.contains(.inverse) {
+                    swap(&fg, &bg)
+                }
+                if flags.contains(.faint) {
+                    fg = fg.copy(alpha: fg.alpha * 0.6) ?? fg
+                }
+
+                let runX = originX + CGFloat(run.column) * cellW
+                let runW = CGFloat(run.width) * cellW
+                if hasExplicitBG || flags.contains(.inverse) {
+                    if bg !== currentFillColor {
+                        cg.setFillColor(bg)
+                        currentFillColor = bg
+                    }
+                    cg.fill(CGRect(x: runX, y: rowY, width: runW, height: cellH))
+                }
+
+                let hasDecoration = flags.contains(.underline) || flags.contains(.strikethrough)
+                if !hasDecoration, run.text.isEmpty || run.text.utf8.allSatisfy({ $0 == 0x20 }) {
+                    continue
+                }
+
+                let table = fonts.table(bold: flags.contains(.bold), italic: flags.contains(.italic))
+                if fg !== currentFillColor {
+                    cg.setFillColor(fg)
+                    currentFillColor = fg
+                }
+
+                let baselineY = rowY + baselineOffset + table.ascent
+                if !run.text.isEmpty {
+                    drawTextRun(
+                        run.text,
+                        runColumn: run.column,
+                        rowY: rowY,
+                        baselineY: baselineY,
+                        table: table,
+                        fgCGColor: fg,
+                        glyphs: &glyphs,
+                        positions: &positions)
+                }
+
+                if flags.contains(.underline) {
+                    let thickness = max(1.0 / scale, round(table.underlineThickness * scale) / scale)
+                    let rawY = baselineY - table.underlinePosition
+                    let underlineY = min(rowY + cellH - thickness, max(rowY, round(rawY * scale) / scale))
+                    cg.fill(CGRect(x: runX, y: underlineY, width: runW, height: thickness))
+                }
+                if flags.contains(.strikethrough) {
+                    let thickness = max(1.0 / scale, round(table.underlineThickness * scale) / scale)
+                    let rawY = baselineY - table.xHeight * 0.5
+                    let strikeY = min(rowY + cellH - thickness, max(rowY, round(rawY * scale) / scale))
+                    cg.fill(CGRect(x: runX, y: strikeY, width: runW, height: thickness))
+                }
+            }
+        }
+
+        cg.restoreGState()
+        guard let cgImage = cg.makeImage() else {
+            return nil
+        }
+        return (cgImage, ownedContext)
+    }
 }

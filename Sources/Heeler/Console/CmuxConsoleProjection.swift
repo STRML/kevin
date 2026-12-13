@@ -206,6 +206,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var earlyEnds: [CmuxAttachment: CmuxDetachReason] = [:]
         var users: Set<UUID> = []
         var viewers: [UUID: CmuxPaneAttach] = [:]
+        /// Viewers that have left the screen while staying retained.
+        var hiddenViewers: Set<UUID> = []
+        var hasVisibleViewer: Bool {
+            viewers.keys.contains { !hiddenViewers.contains($0) }
+        }
         let openingOwner: UUID?
         var openingViewportApplied = false
         var earlyViewportLosses: Set<CmuxAttachment> = []
@@ -755,6 +760,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         surface.resumeAllGridWaiters()
         for viewer in surface.viewers.values { viewer.finish(throwing: reason) }
         surface.viewers.removeAll()
+        surface.hiddenViewers.removeAll()
         surface.users.removeAll()
     }
 
@@ -913,11 +919,18 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     func release(_ surface: Surface, user: UUID) async {
         guard surfaces[surface.id] === surface, surface.users.remove(user) != nil else { return }
-        surface.viewers[user] = nil
+        let wasViewer = surface.viewers.removeValue(forKey: user) != nil
+        surface.hiddenViewers.remove(user)
         if !surface.users.isEmpty {
             if surface.sizeClaims.owner == user {
                 surface.sizeClaims.giveUp(user)
                 await clearUnclaimedSize(of: surface)
+            } else if !wasViewer, surface.users.count == surface.viewers.count, !surface.viewers.isEmpty,
+                      !surface.hasVisibleViewer, surface.sizeClaims.owner == nil,
+                      let attachment = surface.attachment {
+                // Re-pause the host loop after a Chat user finishes on a surface
+                // whose only remaining users are retained hidden terminal viewers.
+                _ = try? await surface.transport.send(.clearViewport(attachment), generation: surface.generation)
             }
             return
         }
@@ -1131,9 +1144,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let owner = surface.sizeClaims.owner
         switch input {
         case .clearViewport:
+            surface.hiddenViewers.insert(user)
             // While another viewer may hold the size, this one's stays unanswered.
             guard owner == nil || owner == user else { throw TerminalAttachInputError.notSent }
         case .viewport(_, _, take: true):
+            surface.hiddenViewers.remove(user)
             surface.sizeWasSet = true
         case .viewport:
             // The Host sees one attachment for every view here, so another
@@ -1197,7 +1212,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if let take, surface.sizeClaims.confirm(take) == .unclaimed { await clearUnclaimedSize(of: surface) }
             throw attachFailure(error, of: surface.id)
         }
-        if input == .clearViewport { surface.sizeClaims.giveUp(user) }
+        if input == .clearViewport {
+            surface.sizeClaims.giveUp(user)
+            if surface.hasVisibleViewer, surfaces[surface.id] === surface, let attachment = surface.attachment {
+                _ = try? await surface.transport.send(.settle(attachment), generation: surface.generation)
+            }
+        }
         guard let take else { return answer }
         switch surface.sizeClaims.confirm(take) {
         // The earlier viewer's size is gone only once the Host has answered.
@@ -1213,6 +1233,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func clearUnclaimedSize(of surface: Surface) async {
         guard let attachment = surface.attachment else { return }
         _ = try? await surface.transport.send(.clearViewport(attachment), generation: surface.generation)
+        if surface.hasVisibleViewer, surfaces[surface.id] === surface {
+            _ = try? await surface.transport.send(.settle(attachment), generation: surface.generation)
+        }
     }
 
     @discardableResult

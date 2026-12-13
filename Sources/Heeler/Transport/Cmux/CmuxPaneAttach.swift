@@ -116,6 +116,7 @@ final class CmuxPaneAttach {
     private var sizeMayBeHeld = false
     private var sizesAsked = 0
     private var clearing: Task<Void, Never>?
+    private static let maxClearRetries = 5
     private let now: @MainActor () -> ContinuousClock.Instant
     private var wheel: CmuxWheel
     private var lastNativeScrollOlder: Bool?
@@ -620,6 +621,7 @@ final class CmuxPaneAttach {
         if holdsSize { releaseSizeClaim() }
         guard sizeMayBeHeld else { return }
         if await clearsSize() { return }
+        guard !closed else { return }
         // Off the input queue, so that coming back can take the size meanwhile.
         clearing = Task { [weak self] in await self?.keepClearing() }
     }
@@ -632,7 +634,9 @@ final class CmuxPaneAttach {
         } catch TerminalAttachInputError.notSent {
             return false
         } catch {
-            // The attachment is gone; releasing it gives the size back.
+            // A lost reply could leave the Mac holding phone width; end the
+            // retained attach so teardown detaches and restores the viewport.
+            finish(throwing: error)
             return true
         }
         if asked == sizesAsked { sizeMayBeHeld = false }
@@ -641,8 +645,18 @@ final class CmuxPaneAttach {
 
     private func keepClearing() async {
         var delay = Duration.milliseconds(100)
+        var attempts = 0
         while (try? await Task.sleep(for: delay)) != nil, !closed, !holdsSize, sizeMayBeHeld {
             if await clearsSize() { return }
+            attempts += 1
+            if attempts >= Self.maxClearRetries {
+                // Bounded retry cap: force teardown/detach so the Host restores
+                // desktop width atomically instead of retrying indefinitely.
+                if !closed, !holdsSize, sizeMayBeHeld {
+                    finish(throwing: TransportError.timedOut)
+                }
+                return
+            }
             delay = min(delay * 2, .seconds(5))
         }
     }

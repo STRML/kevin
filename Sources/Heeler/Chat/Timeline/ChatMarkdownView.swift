@@ -3558,6 +3558,20 @@ private final class ChatMarkdownDocumentUIView: UIView {
         let items: [LayoutItem]
     }
 
+    private struct LayoutEnvironmentKey: Equatable {
+        let widthHalfPt: Int
+        let styleKey: ChatMarkdownNativeStyleKey
+        let colorScheme: ColorScheme
+        let themeColors: ThemeColors
+        let contentsScale: CGFloat
+    }
+
+    private struct LaidOutItemPrefixState {
+        let slotKeyEnd: Int
+        let codeCardsEnd: Int
+        let tableScrollsEnd: Int
+    }
+
     private var currentBlocks: [ChatMarkdownBlock] = []
     private var currentRenderIDs: [UInt64] = []
     private var currentTypography: ChatMarkdownNativeTypography?
@@ -3565,6 +3579,8 @@ private final class ChatMarkdownDocumentUIView: UIView {
     private var currentFonts: ChatMarkdownNativeFontPack?
     private var preparedBlocks: [ChatMarkdownNativePreparedBlock] = []
     private var cachedLayout: LayoutSnapshot?
+    private var previousLayout: LayoutSnapshot?
+    private var previousLayoutValidPrefixCount = 0
 
     // Per-block width->height caches kept across streaming tail edits when typography is unchanged.
     private var blockHeightCache: [UInt64: (widthHalfPt: Int, height: CGFloat)] = [:]
@@ -3574,6 +3590,10 @@ private final class ChatMarkdownDocumentUIView: UIView {
     private let blockContentLayer = CALayer()
     private var activeBlockLayers: [BlockLayerSlotKey: ChatMarkdownBlockLayer] = [:]
     private var blockLayerPool: [ChatMarkdownBlockLayer] = []
+    private var lastLayoutEnv: LayoutEnvironmentKey?
+    private var laidOutPrefixLimit = 0
+    private var laidOutItems: [LaidOutItemPrefixState] = []
+    private var laidOutSlotKeys: [BlockLayerSlotKey] = []
 
     // Pooled child views reused across cell recycling with zero allocations on steady-state scroll.
     private var codeCardPool: [ChatMarkdownCodeCardUIView] = []
@@ -3610,16 +3630,24 @@ private final class ChatMarkdownDocumentUIView: UIView {
         super.didMoveToWindow()
         guard !activeBlockLayers.isEmpty else { return }
         let scale = resolvedContentsScale
+        var invalidatedAny = false
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         for blockLayer in activeBlockLayers.values where blockLayer.contentsScale != scale {
             blockLayer.contentsScale = scale
             blockLayer.invalidateRenderedContent()
+            invalidatedAny = true
+        }
+        if invalidatedAny {
+            lastLayoutEnv = nil
+            laidOutPrefixLimit = 0
         }
     }
 
     private func markActiveBlockLayersDirty() {
+        lastLayoutEnv = nil
+        laidOutPrefixLimit = 0
         guard !activeBlockLayers.isEmpty else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -3631,11 +3659,21 @@ private final class ChatMarkdownDocumentUIView: UIView {
 
     func apply(blocks: [ChatMarkdownBlock], typography: ChatMarkdownNativeTypography) {
         let typographyChanged = currentTypography != typography
-        let blocksUnchanged =
-            !typographyChanged
-            && blocks.count == currentRenderIDs.count
-            && zip(blocks, currentRenderIDs).allSatisfy { $0.renderID == $1 }
-        if blocksUnchanged { return }
+        var commonPrefix = 0
+        if !typographyChanged {
+            let limit = min(blocks.count, currentBlocks.count, currentRenderIDs.count, preparedBlocks.count)
+            while commonPrefix < limit,
+                  blocks[commonPrefix].renderID == currentRenderIDs[commonPrefix],
+                  blocks[commonPrefix].quoteDepth == currentBlocks[commonPrefix].quoteDepth,
+                  blocks[commonPrefix].listDepth == currentBlocks[commonPrefix].listDepth,
+                  blocks[commonPrefix].blankLineBefore == currentBlocks[commonPrefix].blankLineBefore
+            {
+                commonPrefix += 1
+            }
+            if commonPrefix == blocks.count && blocks.count == currentBlocks.count {
+                return
+            }
+        }
 
         if typographyChanged {
             currentTypography = typography
@@ -3643,30 +3681,57 @@ private final class ChatMarkdownDocumentUIView: UIView {
             overrideUserInterfaceStyle = typography.colorScheme == .dark ? .dark : .light
             blockHeightCache.removeAll(keepingCapacity: true)
             tableLayoutCache.removeAll(keepingCapacity: true)
+            previousLayout = nil
+            previousLayoutValidPrefixCount = 0
+            lastLayoutEnv = nil
+            laidOutPrefixLimit = 0
+        } else {
+            laidOutPrefixLimit = min(laidOutPrefixLimit, commonPrefix)
+        }
+
+        let styleKey: ChatMarkdownNativeStyleKey
+        let fonts: ChatMarkdownNativeFontPack
+        if !typographyChanged, let existingStyleKey = currentStyleKey, let existingFonts = currentFonts {
+            styleKey = existingStyleKey
+            fonts = existingFonts
+        } else {
+            let resolvedStyleKey = currentStyleKey ?? typography.styleKey
+            currentStyleKey = resolvedStyleKey
+            let resolvedFonts = ChatMarkdownRenderCache.shared.nativeFontPack(for: resolvedStyleKey) {
+                ChatMarkdownNativeFontPack(typography: typography)
+            }
+            currentFonts = resolvedFonts
+            styleKey = resolvedStyleKey
+            fonts = resolvedFonts
         }
 
         currentBlocks = blocks
-        currentRenderIDs = blocks.map(\.renderID)
 
-        let styleKey = currentStyleKey ?? typography.styleKey
-        currentStyleKey = styleKey
-        let fonts = ChatMarkdownRenderCache.shared.nativeFontPack(for: styleKey) {
-            ChatMarkdownNativeFontPack(typography: typography)
+        if commonPrefix == 0 {
+            currentRenderIDs.removeAll(keepingCapacity: true)
+            preparedBlocks.removeAll(keepingCapacity: true)
+        } else {
+            if currentRenderIDs.count > commonPrefix {
+                currentRenderIDs.removeLast(currentRenderIDs.count - commonPrefix)
+            }
+            if preparedBlocks.count > commonPrefix {
+                preparedBlocks.removeLast(preparedBlocks.count - commonPrefix)
+            }
         }
-        currentFonts = fonts
+        currentRenderIDs.reserveCapacity(blocks.count)
+        preparedBlocks.reserveCapacity(blocks.count)
 
-        var prepared: [ChatMarkdownNativePreparedBlock] = []
-        prepared.reserveCapacity(blocks.count)
-        for block in blocks {
+        for index in commonPrefix..<blocks.count {
+            let block = blocks[index]
+            currentRenderIDs.append(block.renderID)
             let key = ChatMarkdownRenderCache.NativeBlockKey(
                 blockID: block.renderID,
                 styleKey: styleKey,
                 isQuoted: block.quoteDepth > 0)
-            prepared.append(ChatMarkdownRenderCache.shared.nativePreparedBlock(for: key) {
+            preparedBlocks.append(ChatMarkdownRenderCache.shared.nativePreparedBlock(for: key) {
                 ChatMarkdownNativePreparedBlock.build(from: block, fonts: fonts)
             })
         }
-        preparedBlocks = prepared
 
         if blockHeightCache.count > 512 {
             blockHeightCache.removeAll(keepingCapacity: true)
@@ -3675,7 +3740,16 @@ private final class ChatMarkdownDocumentUIView: UIView {
             tableLayoutCache.removeAll(keepingCapacity: true)
         }
 
-        cachedLayout = nil
+        if typographyChanged {
+            cachedLayout = nil
+        } else if let existingLayout = cachedLayout {
+            previousLayout = existingLayout
+            previousLayoutValidPrefixCount = min(commonPrefix, existingLayout.items.count)
+            cachedLayout = nil
+        } else if previousLayout != nil {
+            previousLayoutValidPrefixCount = min(previousLayoutValidPrefixCount, commonPrefix)
+        }
+
         invalidateIntrinsicContentSize()
         setNeedsLayout()
     }
@@ -3702,7 +3776,24 @@ private final class ChatMarkdownDocumentUIView: UIView {
         let hairline = typography.hairline
         var y: CGFloat = 0
 
-        for index in currentBlocks.indices {
+        let reuseCount: Int
+        let consumedPreviousLayout: Bool
+        if let prev = previousLayout,
+           prev.widthHalfPt == widthHalfPt,
+           previousLayoutValidPrefixCount > 0,
+           previousLayoutValidPrefixCount <= prev.items.count,
+           previousLayoutValidPrefixCount <= currentBlocks.count
+        {
+            reuseCount = previousLayoutValidPrefixCount
+            items.append(contentsOf: prev.items[0..<reuseCount])
+            y = prev.items[reuseCount - 1].blockFrame.maxY
+            consumedPreviousLayout = true
+        } else {
+            reuseCount = 0
+            consumedPreviousLayout = false
+        }
+
+        for index in reuseCount..<currentBlocks.count {
             let block = currentBlocks[index]
             let prepared = preparedBlocks[index]
             if index > 0 {
@@ -3841,6 +3932,10 @@ private final class ChatMarkdownDocumentUIView: UIView {
 
         let snapshot = LayoutSnapshot(widthHalfPt: widthHalfPt, width: width, totalHeight: y, items: items)
         cachedLayout = snapshot
+        if consumedPreviousLayout {
+            previousLayout = nil
+            previousLayoutValidPrefixCount = 0
+        }
         return snapshot
     }
 
@@ -3851,11 +3946,18 @@ private final class ChatMarkdownDocumentUIView: UIView {
         let styleKey = currentStyleKey ?? typography.styleKey
         currentStyleKey = styleKey
         let scale = resolvedContentsScale
-        let raisedColor = UIColor(typography.themeColors.raised)
-        let bgColor = UIColor(typography.themeColors.background)
+        let currentEnv = LayoutEnvironmentKey(
+            widthHalfPt: snapshot.widthHalfPt,
+            styleKey: styleKey,
+            colorScheme: typography.colorScheme,
+            themeColors: typography.themeColors,
+            contentsScale: scale)
 
-        var usedCodeCards = 0
-        var usedTableScrolls = 0
+        let itemCount = snapshot.items.count
+        let envUnchanged = (lastLayoutEnv == currentEnv)
+        let prefixCount = envUnchanged
+            ? min(laidOutPrefixLimit, laidOutItems.count, itemCount)
+            : 0
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -3865,9 +3967,60 @@ private final class ChatMarkdownDocumentUIView: UIView {
             blockContentLayer.frame = bounds
         }
 
-        var previousActive = activeBlockLayers
-        var nextActive: [BlockLayerSlotKey: ChatMarkdownBlockLayer] = [:]
-        nextActive.reserveCapacity(snapshot.items.count)
+        if envUnchanged && prefixCount == itemCount && prefixCount == laidOutItems.count {
+            return
+        }
+
+        var usedCodeCards: Int
+        var usedTableScrolls: Int
+        var tailPreviousActive: [BlockLayerSlotKey: ChatMarkdownBlockLayer]
+
+        if prefixCount > 0 {
+            let prefixState = laidOutItems[prefixCount - 1]
+            let slotStart = prefixState.slotKeyEnd
+            usedCodeCards = prefixState.codeCardsEnd
+            usedTableScrolls = prefixState.tableScrollsEnd
+
+            let tailSlotCount = laidOutSlotKeys.count - slotStart
+            tailPreviousActive = Dictionary(minimumCapacity: tailSlotCount)
+            if tailSlotCount > 0 {
+                for slotIndex in slotStart..<laidOutSlotKeys.count {
+                    let key = laidOutSlotKeys[slotIndex]
+                    if let layer = activeBlockLayers.removeValue(forKey: key) {
+                        tailPreviousActive[key] = layer
+                    }
+                }
+                laidOutSlotKeys.removeLast(tailSlotCount)
+            }
+            if laidOutItems.count > prefixCount {
+                laidOutItems.removeLast(laidOutItems.count - prefixCount)
+            }
+        } else {
+            usedCodeCards = 0
+            usedTableScrolls = 0
+            tailPreviousActive = activeBlockLayers
+            activeBlockLayers.removeAll(keepingCapacity: true)
+            laidOutSlotKeys.removeAll(keepingCapacity: true)
+            laidOutItems.removeAll(keepingCapacity: true)
+        }
+
+        laidOutItems.reserveCapacity(itemCount)
+
+        var cachedRaisedColor: UIColor?
+        var cachedBgColor: UIColor?
+        func resolvedTableColors() -> (raised: UIColor, bg: UIColor) {
+            let raised = cachedRaisedColor ?? {
+                let c = UIColor(typography.themeColors.raised)
+                cachedRaisedColor = c
+                return c
+            }()
+            let bg = cachedBgColor ?? {
+                let c = UIColor(typography.themeColors.background)
+                cachedBgColor = c
+                return c
+            }()
+            return (raised, bg)
+        }
 
         func placeBlockLayers(
             blockID: UInt64,
@@ -3876,7 +4029,8 @@ private final class ChatMarkdownDocumentUIView: UIView {
             totalHeight: CGFloat,
             localQuoteBars: [CGRect],
             localGeometry: ChatMarkdownBlockLayer.LocalGeometry,
-            payloadKind: ChatMarkdownBlockLayer.PayloadKind
+            payloadKind: ChatMarkdownBlockLayer.PayloadKind,
+            isLastItem: Bool
         ) {
             guard layerWidth > 0, totalHeight > 0 else { return }
             let stripCount: Int
@@ -3895,14 +4049,21 @@ private final class ChatMarkdownDocumentUIView: UIView {
 
                 var occurrence = 0
                 var slotKey = BlockLayerSlotKey(blockID: blockID, stripIndex: stripIndex, occurrence: occurrence)
-                while nextActive[slotKey] != nil {
+                while activeBlockLayers[slotKey] != nil {
                     occurrence += 1
                     slotKey = BlockLayerSlotKey(blockID: blockID, stripIndex: stripIndex, occurrence: occurrence)
                 }
 
                 let blockLayer: ChatMarkdownBlockLayer
-                if let reused = previousActive.removeValue(forKey: slotKey) {
+                if let reused = tailPreviousActive.removeValue(forKey: slotKey) {
                     blockLayer = reused
+                } else if isLastItem,
+                          stripIndex == stripCount - 1,
+                          tailPreviousActive.count == 1,
+                          let orphanKey = tailPreviousActive.keys.first,
+                          let orphan = tailPreviousActive.removeValue(forKey: orphanKey)
+                {
+                    blockLayer = orphan
                 } else if let pooled = blockLayerPool.popLast() {
                     blockLayer = pooled
                 } else {
@@ -3937,11 +4098,14 @@ private final class ChatMarkdownDocumentUIView: UIView {
                     payload: payload,
                     frame: stripFrame,
                     contentsScale: scale)
-                nextActive[slotKey] = blockLayer
+                activeBlockLayers[slotKey] = blockLayer
+                laidOutSlotKeys.append(slotKey)
             }
         }
 
-        for item in snapshot.items {
+        for itemIndex in prefixCount..<itemCount {
+            let item = snapshot.items[itemIndex]
+            let isLastItem = (itemIndex == itemCount - 1)
             let origin = item.blockFrame.origin
             let localQuoteBars: [CGRect] = item.quoteBars.isEmpty
                 ? []
@@ -3978,7 +4142,8 @@ private final class ChatMarkdownDocumentUIView: UIView {
                         totalHeight: item.blockFrame.height,
                         localQuoteBars: localQuoteBars,
                         localGeometry: .quoteBarsOnly,
-                        payloadKind: .quoteBarsOnly)
+                        payloadKind: .quoteBarsOnly,
+                        isLastItem: isLastItem)
                 }
 
             case .scrollingTable(let blockID, let prepared, let totalWidth, let rowHeights, let totalHeight, let frame):
@@ -4010,7 +4175,8 @@ private final class ChatMarkdownDocumentUIView: UIView {
                         totalHeight: item.blockFrame.height,
                         localQuoteBars: localQuoteBars,
                         localGeometry: .quoteBarsOnly,
-                        payloadKind: .quoteBarsOnly)
+                        payloadKind: .quoteBarsOnly,
+                        isLastItem: isLastItem)
                 }
 
             case .text(let attr, let frame):
@@ -4023,7 +4189,8 @@ private final class ChatMarkdownDocumentUIView: UIView {
                     totalHeight: item.blockFrame.height,
                     localQuoteBars: localQuoteBars,
                     localGeometry: .text(localFrame),
-                    payloadKind: .text(attr, localFrame))
+                    payloadKind: .text(attr, localFrame),
+                    isLastItem: isLastItem)
 
             case .listItem(let marker, let markerFrame, let body, let bodyFrame):
                 let localMarker = markerFrame.offsetBy(dx: -origin.x, dy: -origin.y)
@@ -4036,11 +4203,13 @@ private final class ChatMarkdownDocumentUIView: UIView {
                     totalHeight: item.blockFrame.height,
                     localQuoteBars: localQuoteBars,
                     localGeometry: .listItem(marker: localMarker, body: localBody),
-                    payloadKind: .listItem(marker: marker, markerFrame: localMarker, body: body, bodyFrame: localBody))
+                    payloadKind: .listItem(marker: marker, markerFrame: localMarker, body: body, bodyFrame: localBody),
+                    isLastItem: isLastItem)
 
             case .inlineTable(let prepared, let totalWidth, let rowHeights, let frame):
                 let localOrigin = CGPoint(x: frame.minX - origin.x, y: frame.minY - origin.y)
                 let layerWidth = ceil(max(item.blockFrame.width, localOrigin.x + totalWidth))
+                let colors = resolvedTableColors()
                 placeBlockLayers(
                     blockID: item.blockID,
                     origin: origin,
@@ -4053,8 +4222,9 @@ private final class ChatMarkdownDocumentUIView: UIView {
                         totalWidth: totalWidth,
                         rowHeights: rowHeights,
                         origin: localOrigin,
-                        raisedColor: raisedColor,
-                        backgroundColor: bgColor))
+                        raisedColor: colors.raised,
+                        backgroundColor: colors.bg),
+                    isLastItem: isLastItem)
 
             case .thematicBreak(let frame):
                 let localFrame = frame.offsetBy(dx: -origin.x, dy: -origin.y)
@@ -4066,11 +4236,17 @@ private final class ChatMarkdownDocumentUIView: UIView {
                     totalHeight: item.blockFrame.height,
                     localQuoteBars: localQuoteBars,
                     localGeometry: .thematicBreak(localFrame),
-                    payloadKind: .thematicBreak(localFrame))
+                    payloadKind: .thematicBreak(localFrame),
+                    isLastItem: isLastItem)
             }
+
+            laidOutItems.append(LaidOutItemPrefixState(
+                slotKeyEnd: laidOutSlotKeys.count,
+                codeCardsEnd: usedCodeCards,
+                tableScrollsEnd: usedTableScrolls))
         }
 
-        for unused in previousActive.values {
+        for unused in tailPreviousActive.values {
             unused.resetForPool()
             if blockLayerPool.count < Self.maxPooledBlockLayers {
                 blockLayerPool.append(unused)
@@ -4078,7 +4254,6 @@ private final class ChatMarkdownDocumentUIView: UIView {
                 unused.removeFromSuperlayer()
             }
         }
-        activeBlockLayers = nextActive
 
         for index in usedCodeCards..<codeCardPool.count {
             codeCardPool[index].isHidden = true
@@ -4099,6 +4274,9 @@ private final class ChatMarkdownDocumentUIView: UIView {
             }
             tableScrollPool.removeSubrange(max(4, usedTableScrolls)...)
         }
+
+        lastLayoutEnv = currentEnv
+        laidOutPrefixLimit = itemCount
     }
 
     /// Lazily exposes plain text and code-block copy controls only when

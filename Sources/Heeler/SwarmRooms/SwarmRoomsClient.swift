@@ -220,7 +220,7 @@ struct SwarmRoomStats: Decodable, Equatable, Sendable {
     }
 }
 
-struct SwarmRoomMessage: Decodable, Identifiable, Sendable {
+struct SwarmRoomMessage: Decodable, Identifiable, Sendable, Equatable {
     let id: String
     let sender: String
     let recipients: String
@@ -300,6 +300,11 @@ enum SwarmRoomsError: LocalizedError, Equatable {
 }
 
 struct SwarmRoomsClient: Sendable {
+    enum CachedFetch<Value: Sendable>: Sendable {
+        case unchanged
+        case updated(Value, stdout: Data)
+    }
+
     private let execute: @Sendable (String, Data, Bool) async throws -> SSHExecResult
     private let openWatch: @Sendable (String) async throws -> any WindowsTerminalExecChannel
 
@@ -358,13 +363,35 @@ struct SwarmRoomsClient: Sendable {
         return try Self.decode([SwarmRoomMember].self, result: result)
     }
 
+    /// Fetches the roster, skipping JSON decoding when raw stdout matches `previousStdout`.
+    func roster(room: String, ifChangedFrom previousStdout: Data?) async throws -> CachedFetch<[SwarmRoomMember]> {
+        guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
+        let result = try await execute(SwarmRoomsCommand.roster(room: room), Data(), true)
+        guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
+        if let previousStdout, result.stdout == previousStdout { return .unchanged }
+        guard let decoded = try? JSONDecoder().decode([SwarmRoomMember].self, from: result.stdout) else {
+            throw SwarmRoomsError.invalidResponse
+        }
+        return .updated(decoded, stdout: result.stdout)
+    }
+
     /// The room's latest posts, oldest first, in one exec.
     func recent(room: String, count: Int = SwarmRoomsClient.timelineLimit) async throws -> [SwarmRoomMessage] {
         guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
         let result = try await execute(SwarmRoomsCommand.tail(room: room, count: count), Data(), true)
         guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
-        let decoder = JSONDecoder()
-        return result.stdout.split(separator: 0x0A).compactMap { try? decoder.decode(SwarmRoomMessage.self, from: Data($0)) }
+        return Self.decodeLines(result.stdout)
+    }
+
+    /// Fetches the room's latest posts, skipping line scanning and JSON decoding when stdout matches `previousStdout`.
+    func recent(
+        room: String, count: Int = SwarmRoomsClient.timelineLimit, ifChangedFrom previousStdout: Data?
+    ) async throws -> CachedFetch<[SwarmRoomMessage]> {
+        guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
+        let result = try await execute(SwarmRoomsCommand.tail(room: room, count: count), Data(), true)
+        guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
+        if let previousStdout, result.stdout == previousStdout { return .unchanged }
+        return .updated(Self.decodeLines(result.stdout), stdout: result.stdout)
     }
 
     func stats(room: String, hours: Int = 24) async throws -> SwarmRoomStats {
@@ -390,6 +417,26 @@ struct SwarmRoomsClient: Sendable {
         let channel = try await openWatch(SwarmRoomsCommand.watch(room: room, count: Self.timelineLimit))
         do {
             try await Self.readMessages(channel, receive: receive)
+        } catch {
+            try? await channel.close(timeout: .seconds(2))
+            throw error
+        }
+        try? await channel.close(timeout: .seconds(2))
+        throw SwarmRoomsError.watchEnded
+    }
+
+    /// Streams posts over a persistent `swarm watch` channel, delivering each read chunk's decoded posts
+    /// as one batch so initial replay does not trigger per-message actor hops or invalidations.
+    func watchBatched(
+        room: String,
+        onOpen: (@Sendable () async -> Void)? = nil,
+        receiveBatch: @Sendable ([SwarmRoomMessage]) async -> Void
+    ) async throws {
+        guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
+        let channel = try await openWatch(SwarmRoomsCommand.watch(room: room, count: Self.timelineLimit))
+        if let onOpen { await onOpen() }
+        do {
+            try await Self.readMessageBatches(channel, receiveBatch: receiveBatch)
         } catch {
             try? await channel.close(timeout: .seconds(2))
             throw error
@@ -447,6 +494,24 @@ struct SwarmRoomsClient: Sendable {
         }
     }
 
+    private static func decodeLines(_ data: Data) -> [SwarmRoomMessage] {
+        guard !data.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        var messages: [SwarmRoomMessage] = []
+        var start = data.startIndex
+        let end = data.endIndex
+        while start < end {
+            let lineEnd = data[start..<end].firstIndex(of: 0x0A) ?? end
+            if start < lineEnd {
+                if let message = try? decoder.decode(SwarmRoomMessage.self, from: data[start..<lineEnd]) {
+                    messages.append(message)
+                }
+            }
+            start = lineEnd < end ? data.index(after: lineEnd) : end
+        }
+        return messages
+    }
+
     private static func decode<T: Decodable>(_ type: T.Type, result: SSHExecResult) throws -> T {
         guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
         guard let decoded = try? JSONDecoder().decode(type, from: result.stdout) else {
@@ -475,8 +540,14 @@ struct SwarmRoomsClient: Sendable {
             while let newline = remaining.firstIndex(of: 0x0A) {
                 let tail = remaining[..<newline]
                 if !discardingRecord, pending.count + tail.count <= maximumRecordBytes {
-                    pending.append(tail)
-                    if let message = try? decoder.decode(SwarmRoomMessage.self, from: pending) {
+                    let record: Data
+                    if pending.isEmpty {
+                        record = tail
+                    } else {
+                        pending.append(tail)
+                        record = pending
+                    }
+                    if let message = try? decoder.decode(SwarmRoomMessage.self, from: record) {
                         try Task.checkCancellation()
                         await receive(message)
                     }
@@ -484,6 +555,57 @@ struct SwarmRoomsClient: Sendable {
                 pending.removeAll(keepingCapacity: true)
                 discardingRecord = false
                 remaining = remaining[remaining.index(after: newline)...]
+            }
+            guard !discardingRecord else { continue }
+            if pending.count + remaining.count > maximumRecordBytes {
+                pending.removeAll(keepingCapacity: true)
+                discardingRecord = true
+            } else {
+                pending.append(remaining)
+            }
+        }
+    }
+
+    private static func readMessageBatches(
+        _ channel: any WindowsTerminalExecChannel,
+        receiveBatch: @Sendable ([SwarmRoomMessage]) async -> Void
+    ) async throws {
+        var pending = Data()
+        var discardingRecord = false
+        let decoder = JSONDecoder()
+        var batch: [SwarmRoomMessage] = []
+        while true {
+            try Task.checkCancellation()
+            let bytes: Data?
+            do {
+                bytes = try await channel.read(maximumBytes: 16_384, timeout: .seconds(30))
+            } catch SSHError.timedOut {
+                continue
+            }
+            guard let bytes else { return }
+            batch.removeAll(keepingCapacity: true)
+            var remaining = bytes[...]
+            while let newline = remaining.firstIndex(of: 0x0A) {
+                let tail = remaining[..<newline]
+                if !discardingRecord, pending.count + tail.count <= maximumRecordBytes {
+                    let record: Data
+                    if pending.isEmpty {
+                        record = tail
+                    } else {
+                        pending.append(tail)
+                        record = pending
+                    }
+                    if let message = try? decoder.decode(SwarmRoomMessage.self, from: record) {
+                        batch.append(message)
+                    }
+                }
+                pending.removeAll(keepingCapacity: true)
+                discardingRecord = false
+                remaining = remaining[remaining.index(after: newline)...]
+            }
+            if !batch.isEmpty {
+                try Task.checkCancellation()
+                await receiveBatch(batch)
             }
             guard !discardingRecord else { continue }
             if pending.count + remaining.count > maximumRecordBytes {

@@ -979,6 +979,8 @@ class Attachment:
         self.emitted_at = -math.inf
         # A settle's screen is sent whatever else says.
         self.forced = False
+        # Paused while hidden so retained attachments send zero background polls.
+        self.paused = False
         # Wire delta caches (reset per attachment).
         self.wire_theme = None
         self.wire_modes = None
@@ -1232,6 +1234,7 @@ class Loop:
             "wheel": self.wheel,
             "viewport": self.viewport,
             "clear_viewport": self.clear_viewport,
+            "set_paused": self.set_paused,
             "create_terminal": self.create_terminal,
             "create_workspace": self.create_workspace,
             "close": self.close_target,
@@ -1819,9 +1822,15 @@ class Loop:
 
     def poll(self, surface):
         attachment = self.attached[surface]
+        if attachment.paused and not attachment.forced:
+            attachment.poll_at = math.inf
+            return
         now = time.monotonic()
-        boosted = now < attachment.boost_until
-        attachment.poll_at = now + (self.timing["boost_gap"] if boosted else self.timing["poll"])
+        if attachment.paused:
+            attachment.poll_at = math.inf
+        else:
+            boosted = now < attachment.boost_until
+            attachment.poll_at = now + (self.timing["boost_gap"] if boosted else self.timing["poll"])
         checked = now >= attachment.check_at
         if checked:
             if self.superseded():
@@ -1903,7 +1912,8 @@ class Loop:
         if self.paint(surface, attachment, grid, params["max_scrollback_rows"]):
             if first:
                 # Yield to command input and drain the viewport before asking for history.
-                attachment.poll_at = 0.0
+                if not attachment.paused:
+                    attachment.poll_at = 0.0
             else:
                 attachment.backfill = False
 
@@ -1970,8 +1980,8 @@ class Loop:
             if not was_policy_set:
                 attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
                 attachment.forced = True
-                attachment.poll_at = min(attachment.poll_at, now + 0.04)
-                attachment.renew_at = min(attachment.renew_at, now + 0.04)
+                attachment.poll_at = 0.0
+                attachment.renew_at = 0.0
             elif (attachment.nudge_target is None
                   and attachment.mismatch_nudges < 2
                   and now - attachment.size_changed_at >= 1.2
@@ -2017,8 +2027,8 @@ class Loop:
         self.tell_guard({"hold_policy": list(key)})
         attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
         attachment.forced = True
-        attachment.poll_at = min(attachment.poll_at, now + 0.04)
-        attachment.renew_at = min(attachment.renew_at, now + 0.04)
+        attachment.poll_at = 0.0
+        attachment.renew_at = 0.0
 
     def paint(self, surface, attachment, grid, scrollback_limit):
         if not isinstance(grid, dict):
@@ -2379,7 +2389,13 @@ class Loop:
             self.list_at = min(self.list_at, now_mono + 0.08)
             self.summaries_checked_at = -math.inf
             self.statuses_checked_at = -math.inf
-        if boost:
+        if attachment.paused:
+            attachment.paused = False
+            attachment.forced = True
+            if boost:
+                self.boost(attachment)
+            attachment.poll_at = 0.0
+        elif boost:
             self.boost(attachment)
         else:
             attachment.poll_at = 0.0
@@ -2493,6 +2509,7 @@ class Loop:
         attachment.wire_scrollback = None
         attachment.wire_meta = None
         attachment.wire_rows = None
+        attachment.paused = False
         attachment.forced = True
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
@@ -2524,7 +2541,9 @@ class Loop:
             # Another may have taken it while cmux answered.
             self.require_owner(attachment)
         now = time.monotonic()
+        attachment.paused = False
         if attachment.nudge_target == target and now < attachment.nudge_deadline:
+            attachment.forced = True
             attachment.poll_at = 0.0
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface}
@@ -2566,6 +2585,10 @@ class Loop:
             attachment.nudge_restore_at = None
             attachment.nudge_deadline = 0.0
             attachment.mismatch_nudges = 0
+            if command.get("pause", True) is not False:
+                attachment.paused = True
+                attachment.boost_until = 0.0
+                attachment.poll_at = math.inf
         key = (surface, participant_of(self.client, identifier))
         if key not in self.held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
@@ -2581,6 +2604,21 @@ class Loop:
             raise
         self.unhold(key)
         return {"surface_id": surface}
+
+    def set_paused(self, command):
+        """Pauses or resumes grid polling on a retained attachment without detaching."""
+        attachment = self.attachment(command)
+        paused = command.get("paused")
+        if type(paused) is not bool:
+            raise Failure("invalid", "paused must be a boolean")
+        attachment.paused = paused
+        if paused:
+            attachment.boost_until = 0.0
+            attachment.poll_at = math.inf
+        else:
+            attachment.forced = True
+            attachment.poll_at = 0.0
+        return {"surface_id": attachment.surface, "paused": paused}
 
     def create_terminal(self, command):
         workspace = None if command.get("workspace_id") is None else uuid_of(command, "workspace_id")
@@ -2782,7 +2820,9 @@ class Loop:
                 self.emit("alive", now=host_now())
             return None
         now = time.monotonic()
-        first_paint = [item for item in self.attached.values() if item.screens == 0 and now >= item.poll_at]
+        first_paint = [
+            item for item in self.attached.values()
+            if (not item.paused or item.forced) and item.screens == 0 and now >= item.poll_at]
         if first_paint:
             self.poll(min(first_paint, key=lambda item: item.poll_at).surface)
         else:
@@ -2791,7 +2831,9 @@ class Loop:
             # One poll a turn, the most overdue first: what was said to this loop waits for no more
             # than one.
             now = time.monotonic()
-            overdue = [item for item in self.attached.values() if now >= item.poll_at]
+            overdue = [
+                item for item in self.attached.values()
+                if (not item.paused or item.forced) and now >= item.poll_at]
             if overdue:
                 self.poll(min(overdue, key=lambda item: item.poll_at).surface)
         if time.monotonic() >= self.alive_at:
@@ -2800,7 +2842,9 @@ class Loop:
             self.emit("alive", now=host_now())
         due = [self.alive_at]
         due.append(self.retry_at if self.cmux is None else self.list_at)
-        due.extend(attachment.poll_at for attachment in self.attached.values())
+        due.extend(
+            attachment.poll_at for attachment in self.attached.values()
+            if not attachment.paused or attachment.forced)
         return min(due)
 
     def run(self, descriptor):

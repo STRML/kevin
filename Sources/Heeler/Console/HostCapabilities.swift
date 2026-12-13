@@ -162,12 +162,13 @@ extension HostCapabilities {
         // Rex lists and opens terminals on every supported kernel. POSIX project
         // reads and launches depend on the SSH account; Chat uses each kernel's
         // confirmed harnesses and its own foreground checks (ADRs 0049–0056).
-        // A cmux viewer falls back to detaching when its viewport clear loses
-        // the reply. Retaining that attach could leave the Mac at phone width.
+        // A cmux viewer releases its viewport claim and pauses host polling when
+        // hidden; if a viewport clear loses its reply or exhausts bounded retries,
+        // the viewer ends and detaches so the Mac pane never stays at phone width.
         if serverKind == .cmux {
             self.init(startsAgents: true, startsTerminals: true, renameAgent: false, renamesWorkspaces: false,
                       worktrees: false, uploads: true, composerSend: true, chat: true, tabNames: false,
-                      closeTab: true, syncLayoutFromPlugin: false, takeOver: false, retainsHiddenTerminals: false,
+                      closeTab: true, syncLayoutFromPlugin: false, takeOver: false, retainsHiddenTerminals: true,
                       chatPrograms: [.claude, .codex, .omp, .agy], namesCreatedWorkspaces: true, copiesPaneID: true)
             return
         }

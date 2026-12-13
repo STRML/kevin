@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 import OSLog
 
-/// Chat's on-device cache: one JSON document per conversation under
+/// Chat's on-device cache: one JSON document per conversation (plus an optional
+/// append-only `.delta.ndjson` sidecar for incremental saves) under
 /// `Caches/HeelerChatCache/v1/<host-id>/`, written with complete file
 /// protection and excluded from backup.
 ///
@@ -16,6 +17,70 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
 
     private static let log = Logger(subsystem: AppIdentity.bundleID, category: "ChatCache")
     private static let versionDirectory = "v1"
+    private static let deltaSuffix = ".delta.ndjson"
+    private static let maxDeltaBytes: Int64 = 256 * 1024
+    private static let maxDeltaLines = 200
+    private static let maxDeltaReplacedEntries = 32
+    private static let maxDeltaAppendedEntries = 128
+    private static let maxCachedBaselines = 8
+
+    private struct FileIdentity: Equatable, Sendable {
+        let inode: UInt64
+        let size: Int64
+    }
+
+    private struct OptionalPatch<Value: Codable & Sendable>: Codable, Sendable {
+        let value: Value?
+    }
+
+    private enum TurnsPatch: Codable, Sendable {
+        case replace([ChatTurn]?)
+        case tail(dropLast: Int, appended: [ChatTurn])
+    }
+
+    private struct DeltaRecord: Codable, Sendable {
+        let formatVersion: Int
+        let key: ChatCacheKey
+        let baseEntryCount: Int
+        let baseLastEntryID: ChatEntryID?
+        let baseCoverageEnd: UInt64
+        let baseSavedAt: Date
+        let dropLastCount: Int
+        let appendedEntries: [ChatEntry]
+        let coverageEnd: UInt64
+        let savedAt: Date
+        let title: String?
+        let latestPromptOffset: UInt64?
+        let model: String?
+        let effort: String?
+        let permissionMode: String?
+        let tailAnchor: Data?
+        let hadTransientState: Bool?
+        let olderAwaitsUser: Bool?
+        let backgroundWorkPatch: OptionalPatch<[ChatBackgroundWorkItem]>?
+        let turnsPatch: TurnsPatch?
+    }
+
+    private struct SavedBaseline: Sendable {
+        let storageName: String
+        let adapterRevision: Int
+        let transcriptPath: String
+        let head: Data
+        let coverageStart: UInt64
+        let reachedStart: Bool
+        let precedingTurnEnd: ChatTurnEnd?
+        let localization: String?
+        var entries: [ChatEntry]
+        var coverageEnd: UInt64
+        var savedAt: Date
+        var backgroundWork: [ChatBackgroundWorkItem]?
+        var turns: [ChatTurn]?
+        var baseIdentity: FileIdentity
+        var deltaIdentity: FileIdentity?
+        var deltaBytes: Int64
+        var deltaLineCount: Int
+        var lastUsed: UInt64
+    }
 
     private let root: URL
     private let policy: ChatCachePolicy
@@ -27,6 +92,8 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     private var removedHosts: Set<UUID> = []
     private var knownTotalBytes: Int64?
     private var pruneScheduled = false
+    private var savedBaselines: [ChatCacheKey: SavedBaseline] = [:]
+    private var baselineGeneration: UInt64 = 0
 
     init(
         root: URL = FileChatTranscriptCache.defaultRoot,
@@ -47,8 +114,20 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         versionRoot.appending(path: hostID.uuidString.lowercased(), directoryHint: .isDirectory)
     }
 
+    private nonisolated func fileURL(hostID: UUID, storageName: String) -> URL {
+        hostDirectory(hostID).appending(path: "\(storageName).json", directoryHint: .notDirectory)
+    }
+
+    private nonisolated func deltaURL(hostID: UUID, storageName: String) -> URL {
+        hostDirectory(hostID).appending(path: "\(storageName)\(Self.deltaSuffix)", directoryHint: .notDirectory)
+    }
+
     private nonisolated func fileURL(_ key: ChatCacheKey) -> URL {
-        hostDirectory(key.hostID).appending(path: "\(key.storageName).json", directoryHint: .notDirectory)
+        fileURL(hostID: key.hostID, storageName: key.storageName)
+    }
+
+    private nonisolated func deltaURL(_ key: ChatCacheKey) -> URL {
+        deltaURL(hostID: key.hostID, storageName: key.storageName)
     }
 
     private nonisolated func agentDirectoryURL(_ hostID: UUID) -> URL {
@@ -58,28 +137,256 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     // MARK: ChatTranscriptCache
 
     nonisolated func load(_ key: ChatCacheKey) async -> ChatCacheLoadResult {
+        let storageName = key.storageName
+        let baseURL = fileURL(hostID: key.hostID, storageName: storageName)
+        let sidecarURL = deltaURL(hostID: key.hostID, storageName: storageName)
         do {
-            let document: ChatCacheDocument? = try await read(fileURL(key)) { data in
-                guard let document = try? Self.decoder.decode(ChatCacheDocument.self, from: data),
-                    document.formatVersion == ChatCacheDocument.currentFormatVersion,
-                    document.key == key
-                else { return nil }
-                return (document, true)
+            let baseFile = try FileHandle(forReadingFrom: baseURL)
+            defer { try? baseFile.close() }
+            let baseData = try baseFile.readToEnd() ?? Data()
+            let baseIdentity = Self.fileIdentity(descriptor: baseFile.fileDescriptor)
+            let decoder = Self.decoder
+            guard let baseDocument = try? decoder.decode(ChatCacheDocument.self, from: baseData),
+                baseDocument.formatVersion == ChatCacheDocument.currentFormatVersion,
+                baseDocument.key == key
+            else {
+                await removeCorruptDocument(key: key, baseURL: baseURL, deltaURL: sidecarURL, matching: baseData)
+                return .miss
             }
-            return document.map(ChatCacheLoadResult.hit) ?? .miss
+            let touchDate = now()
+            Self.touch(descriptor: baseFile.fileDescriptor, at: touchDate)
+
+            let deltaFile: FileHandle
+            do {
+                deltaFile = try FileHandle(forReadingFrom: sidecarURL)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                return .hit(baseDocument)
+            } catch {
+                Self.logFailure("read", error)
+                return .unavailable
+            }
+            defer { try? deltaFile.close() }
+            let deltaData = try deltaFile.readToEnd() ?? Data()
+            if deltaData.isEmpty {
+                Self.touch(descriptor: deltaFile.fileDescriptor, at: touchDate)
+                return .hit(baseDocument)
+            }
+
+            var merged = baseDocument
+            var valid = true
+            for line in deltaData.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
+                guard let record = try? decoder.decode(DeltaRecord.self, from: Data(line)),
+                    Self.apply(record, to: &merged)
+                else {
+                    valid = false
+                    break
+                }
+            }
+            if valid {
+                Self.touch(descriptor: deltaFile.fileDescriptor, at: touchDate)
+                return .hit(merged)
+            }
+            await removeCorruptDelta(
+                key: key, baseURL: baseURL, baseIdentity: baseIdentity,
+                deltaURL: sidecarURL, matching: deltaData)
+            return .hit(baseDocument)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return .miss
         } catch {
+            Self.logFailure("read", error)
             return .unavailable
         }
     }
 
     func save(_ document: ChatCacheDocument) {
         guard isAllowed(document.key.hostID) else { return }
-        let url = fileURL(document.key)
-        guard let data = encodeWithinBudget(document) else {
-            removeFile(url)
+        if tryAppendDelta(document) {
             return
         }
-        write(data, to: url, hostID: document.key.hostID)
+        let storageName = savedBaselines[document.key]?.storageName ?? document.key.storageName
+        let baseURL = fileURL(hostID: document.key.hostID, storageName: storageName)
+        let sidecarURL = deltaURL(hostID: document.key.hostID, storageName: storageName)
+        guard let encoded = encodeWithinBudget(document) else {
+            savedBaselines.removeValue(forKey: document.key)
+            removeFile(baseURL)
+            removeFile(sidecarURL)
+            return
+        }
+        guard write(encoded.data, to: baseURL, hostID: document.key.hostID, removingSidecar: sidecarURL) else {
+            savedBaselines.removeValue(forKey: document.key)
+            return
+        }
+        guard let baseIdentity = Self.fileIdentity(baseURL) else {
+            savedBaselines.removeValue(forKey: document.key)
+            return
+        }
+        recordBaseline(
+            for: encoded.document, storageName: storageName,
+            baseIdentity: baseIdentity, deltaIdentity: nil, deltaBytes: 0, deltaLineCount: 0)
+    }
+
+    private func tryAppendDelta(_ document: ChatCacheDocument) -> Bool {
+        guard document.formatVersion == ChatCacheDocument.currentFormatVersion,
+            var baseline = savedBaselines[document.key],
+            baseline.deltaLineCount < Self.maxDeltaLines,
+            baseline.deltaBytes < Self.maxDeltaBytes,
+            document.adapterRevision == baseline.adapterRevision,
+            document.transcriptPath == baseline.transcriptPath,
+            document.head == baseline.head,
+            document.coverageStart == baseline.coverageStart,
+            document.reachedStart == baseline.reachedStart,
+            document.precedingTurnEnd == baseline.precedingTurnEnd,
+            document.localization == baseline.localization
+        else { return false }
+
+        let oldCount = baseline.entries.count
+        let newCount = document.entries.count
+        let commonLimit = min(oldCount, newCount)
+        var firstDiff = commonLimit
+        for index in 0..<commonLimit {
+            let old = baseline.entries[index]
+            let new = document.entries[index]
+            if old.hasSameStorage(as: new) { continue }
+            if old == new { continue }
+            firstDiff = index
+            break
+        }
+        let dropLastCount = oldCount - firstDiff
+        let appendedCount = newCount - firstDiff
+        guard dropLastCount <= Self.maxDeltaReplacedEntries,
+            appendedCount <= Self.maxDeltaAppendedEntries
+        else { return false }
+
+        let baseURL = fileURL(hostID: document.key.hostID, storageName: baseline.storageName)
+        let sidecarURL = deltaURL(hostID: document.key.hostID, storageName: baseline.storageName)
+        guard Self.fileIdentity(baseURL) == baseline.baseIdentity else { return false }
+        if baseline.deltaLineCount == 0 {
+            guard Self.fileIdentity(sidecarURL) == nil else { return false }
+        } else {
+            guard Self.fileIdentity(sidecarURL) == baseline.deltaIdentity else { return false }
+        }
+
+        let turnsPatch = Self.makeTurnsPatch(from: baseline.turns, to: document.turns)
+        let backgroundWorkPatch: OptionalPatch<[ChatBackgroundWorkItem]>? =
+            document.backgroundWork == baseline.backgroundWork ? nil : OptionalPatch(value: document.backgroundWork)
+        let record = DeltaRecord(
+            formatVersion: document.formatVersion,
+            key: document.key,
+            baseEntryCount: oldCount,
+            baseLastEntryID: baseline.entries.last?.id,
+            baseCoverageEnd: baseline.coverageEnd,
+            baseSavedAt: baseline.savedAt,
+            dropLastCount: dropLastCount,
+            appendedEntries: appendedCount > 0 ? Array(document.entries[firstDiff...]) : [],
+            coverageEnd: document.coverageEnd,
+            savedAt: document.savedAt,
+            title: document.title,
+            latestPromptOffset: document.latestPromptOffset,
+            model: document.model,
+            effort: document.effort,
+            permissionMode: document.permissionMode,
+            tailAnchor: document.tailAnchor,
+            hadTransientState: document.hadTransientState,
+            olderAwaitsUser: document.olderAwaitsUser,
+            backgroundWorkPatch: backgroundWorkPatch,
+            turnsPatch: turnsPatch)
+
+        guard var lineData = try? Self.encoder.encode(record) else { return false }
+        lineData.append(UInt8(ascii: "\n"))
+
+        let projectedDeltaBytes = baseline.deltaBytes + Int64(lineData.count)
+        guard projectedDeltaBytes <= Self.maxDeltaBytes,
+            baseline.baseIdentity.size + projectedDeltaBytes <= Int64(policy.maxDocumentBytes)
+        else { return false }
+
+        if knownTotalBytes == nil, !fileManager.fileExists(atPath: root.path) {
+            knownTotalBytes = 0
+        }
+
+        do {
+            if baseline.deltaLineCount == 0 {
+                try lineData.write(to: sidecarURL, options: [.atomic, .completeFileProtection])
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                var mutableURL = sidecarURL
+                try mutableURL.setResourceValues(values)
+            } else {
+                let handle = try FileHandle(forWritingTo: sidecarURL)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: lineData)
+            }
+        } catch {
+            Self.logFailure("append", error)
+            return false
+        }
+
+        guard let deltaIdentity = Self.fileIdentity(sidecarURL) else {
+            return false
+        }
+        baseline.entries = document.entries
+        baseline.coverageEnd = document.coverageEnd
+        baseline.savedAt = document.savedAt
+        baseline.backgroundWork = document.backgroundWork
+        baseline.turns = document.turns
+        baseline.deltaIdentity = deltaIdentity
+        baseline.deltaBytes = deltaIdentity.size
+        baseline.deltaLineCount += 1
+        storeBaseline(baseline, for: document.key)
+
+        if let previousTotal = knownTotalBytes {
+            let total = previousTotal + Int64(lineData.count)
+            knownTotalBytes = total
+            if total > policy.totalBudget { prune() }
+        } else if !pruneScheduled {
+            scheduleUnmeasuredPrune()
+        }
+        return true
+    }
+
+    private func recordBaseline(
+        for document: ChatCacheDocument, storageName: String,
+        baseIdentity: FileIdentity, deltaIdentity: FileIdentity?,
+        deltaBytes: Int64, deltaLineCount: Int
+    ) {
+        let baseline = SavedBaseline(
+            storageName: storageName,
+            adapterRevision: document.adapterRevision,
+            transcriptPath: document.transcriptPath,
+            head: document.head,
+            coverageStart: document.coverageStart,
+            reachedStart: document.reachedStart,
+            precedingTurnEnd: document.precedingTurnEnd,
+            localization: document.localization,
+            entries: document.entries,
+            coverageEnd: document.coverageEnd,
+            savedAt: document.savedAt,
+            backgroundWork: document.backgroundWork,
+            turns: document.turns,
+            baseIdentity: baseIdentity,
+            deltaIdentity: deltaIdentity,
+            deltaBytes: deltaBytes,
+            deltaLineCount: deltaLineCount,
+            lastUsed: 0)
+        storeBaseline(baseline, for: document.key)
+    }
+
+    private func storeBaseline(_ baseline: SavedBaseline, for key: ChatCacheKey) {
+        baselineGeneration &+= 1
+        var updated = baseline
+        updated.lastUsed = baselineGeneration
+        savedBaselines[key] = updated
+        if savedBaselines.count > Self.maxCachedBaselines,
+            let oldestKey = savedBaselines.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key
+        {
+            savedBaselines.removeValue(forKey: oldestKey)
+        }
+    }
+
+    private func invalidateBaseline(hostID: UUID, storageName: String) {
+        savedBaselines = savedBaselines.filter { key, baseline in
+            !(key.hostID == hostID && baseline.storageName == storageName)
+        }
     }
 
     nonisolated func loadAgentDirectory(for host: Host) async -> ChatAgentDirectory.Contents {
@@ -127,11 +434,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
                 return nil
             }
             if result.touch {
-                // The descriptor still names the file we read after an atomic replacement or eviction.
-                let seconds = now().timeIntervalSince1970
-                let whole = floor(seconds)
-                let time = timespec(tv_sec: Int(whole), tv_nsec: Int((seconds - whole) * 1_000_000_000))
-                _ = futimens(file.fileDescriptor, [time, time])
+                Self.touch(descriptor: file.fileDescriptor, at: now())
             }
             return result.value
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
@@ -147,11 +450,31 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         removeFile(url)
     }
 
-    private func write(_ data: Data, to url: URL, hostID: UUID) {
+    private func removeCorruptDocument(key: ChatCacheKey, baseURL: URL, deltaURL: URL, matching bytes: Data) {
+        guard (try? Data(contentsOf: baseURL)) == bytes else { return }
+        savedBaselines.removeValue(forKey: key)
+        removeFile(baseURL)
+        removeFile(deltaURL)
+    }
+
+    private func removeCorruptDelta(
+        key: ChatCacheKey, baseURL: URL, baseIdentity: FileIdentity?,
+        deltaURL: URL, matching bytes: Data
+    ) {
+        guard let baseIdentity, Self.fileIdentity(baseURL) == baseIdentity,
+            (try? Data(contentsOf: deltaURL)) == bytes
+        else { return }
+        savedBaselines.removeValue(forKey: key)
+        removeFile(deltaURL)
+    }
+
+    @discardableResult
+    private func write(_ data: Data, to url: URL, hostID: UUID, removingSidecar sidecarURL: URL? = nil) -> Bool {
         if knownTotalBytes == nil, !fileManager.fileExists(atPath: root.path) {
             knownTotalBytes = 0
         }
         let previousSize = fileSize(url)
+        let previousSidecarSize = sidecarURL.map(fileSize) ?? 0
         do {
             try ensureDirectory(hostDirectory(hostID))
             try data.write(to: url, options: [.atomic, .completeFileProtection])
@@ -162,18 +485,30 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         } catch {
             Self.logFailure("write", error)
             removeFile(url)
-            return
+            if let sidecarURL { removeFile(sidecarURL) }
+            return false
         }
-        if let previousTotal = knownTotalBytes {
-            let total = previousTotal - previousSize + Int64(data.count)
+        var sidecarRemovedCleanly = true
+        if let sidecarURL {
+            sidecarRemovedCleanly = removeSidecarQuietly(sidecarURL)
+        }
+        if !sidecarRemovedCleanly {
+            knownTotalBytes = nil
+        } else if let previousTotal = knownTotalBytes {
+            let total = max(0, previousTotal - previousSize - previousSidecarSize + Int64(data.count))
             knownTotalBytes = total
             if total > policy.totalBudget { prune() }
         } else if !pruneScheduled {
-            pruneScheduled = true
-            Task(priority: .utility) { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
-                await self?.pruneIfUnmeasured()
-            }
+            scheduleUnmeasuredPrune()
+        }
+        return true
+    }
+
+    private func scheduleUnmeasuredPrune() {
+        pruneScheduled = true
+        Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            await self?.pruneIfUnmeasured()
         }
     }
 
@@ -183,12 +518,15 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     }
 
     func remove(_ key: ChatCacheKey) {
-        removeFile(fileURL(key))
+        let storageName = savedBaselines.removeValue(forKey: key)?.storageName ?? key.storageName
+        removeFile(fileURL(hostID: key.hostID, storageName: storageName))
+        removeFile(deltaURL(hostID: key.hostID, storageName: storageName))
     }
 
     func retainHosts(_ hostIDs: Set<UUID>) {
         removedHosts.subtract(hostIDs)
         allowedHosts = hostIDs
+        savedBaselines = savedBaselines.filter { hostIDs.contains($0.key.hostID) }
         let keep = Set(hostIDs.map { $0.uuidString.lowercased() })
         var removedFolders = 0
         for url in contents(of: versionRoot) where !keep.contains(url.lastPathComponent) {
@@ -206,6 +544,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     func removeHost(_ hostID: UUID) {
         removedHosts.insert(hostID)
         allowedHosts?.remove(hostID)
+        savedBaselines = savedBaselines.filter { $0.key.hostID != hostID }
         let directory = hostDirectory(hostID)
         guard fileManager.fileExists(atPath: directory.path) else { return }
         removeFile(directory)
@@ -213,6 +552,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     }
 
     func removeAll() {
+        savedBaselines.removeAll()
         removeFile(root)
         knownTotalBytes = 0
     }
@@ -234,10 +574,10 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             removedFiles += 1
         }
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey]
-        var documents: [(url: URL, size: Int64, modified: Date)] = []
+        var documents: [(hostID: UUID, storageName: String, urls: [URL], size: Int64, modified: Date)] = []
         let expiry = now().addingTimeInterval(-policy.maxAge)
         for hostDirectory in contents(of: versionRoot) {
-            guard UUID(uuidString: hostDirectory.lastPathComponent) != nil else {
+            guard let hostID = UUID(uuidString: hostDirectory.lastPathComponent) else {
                 removeFile(hostDirectory)
                 removedFolders += 1
                 continue
@@ -250,8 +590,14 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
                 removedFiles += 1
                 continue
             }
+            var baseFiles: [String: (url: URL, size: Int64, modified: Date)] = [:]
+            var deltaFiles: [String: (url: URL, size: Int64, modified: Date)] = [:]
+            var unreadableBaseStems: Set<String> = []
             for url in contents(of: hostDirectory) {
-                guard url.pathExtension == "json" else {
+                let fileName = url.lastPathComponent
+                let isJSON = url.pathExtension == "json"
+                let deltaStem = isJSON ? nil : Self.deltaStorageName(for: fileName)
+                guard isJSON || deltaStem != nil else {
                     removeFile(url)
                     removedFiles += 1
                     continue
@@ -259,6 +605,9 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
                 guard let values = try? url.resourceValues(forKeys: Set(keys)) else {
                     // Keep files whose metadata could not be read rather than
                     // treating them as expired.
+                    if isJSON {
+                        unreadableBaseStems.insert(url.deletingPathExtension().lastPathComponent)
+                    }
                     continue
                 }
                 guard values.isDirectory != true else {
@@ -267,22 +616,48 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
                     continue
                 }
                 guard let modified = values.contentModificationDate else {
+                    if isJSON {
+                        unreadableBaseStems.insert(url.deletingPathExtension().lastPathComponent)
+                    }
                     continue
                 }
+                let entry = (url: url, size: Int64(values.fileSize ?? 0), modified: modified)
+                if isJSON {
+                    baseFiles[url.deletingPathExtension().lastPathComponent] = entry
+                } else if let deltaStem {
+                    deltaFiles[deltaStem] = entry
+                }
+            }
+            for (stem, base) in baseFiles {
+                let delta = deltaFiles.removeValue(forKey: stem)
+                let modified = delta.map { max(base.modified, $0.modified) } ?? base.modified
+                let size = base.size + (delta?.size ?? 0)
+                let urls = delta.map { [base.url, $0.url] } ?? [base.url]
                 guard modified >= expiry else {
-                    removeFile(url)
-                    removedFiles += 1
+                    for url in urls {
+                        removeFile(url)
+                        removedFiles += 1
+                    }
+                    invalidateBaseline(hostID: hostID, storageName: stem)
                     continue
                 }
-                documents.append((url, Int64(values.fileSize ?? 0), modified))
+                documents.append((hostID, stem, urls, size, modified))
+            }
+            for (stem, orphan) in deltaFiles where !unreadableBaseStems.contains(stem) {
+                removeFile(orphan.url)
+                removedFiles += 1
+                invalidateBaseline(hostID: hostID, storageName: stem)
             }
         }
         var total = documents.reduce(Int64(0)) { $0 + $1.size }
         if total > policy.totalBudget {
             for document in documents.sorted(by: { $0.modified < $1.modified }) {
                 guard total > policy.lowWater else { break }
-                removeFile(document.url)
-                removedFiles += 1
+                for url in document.urls {
+                    removeFile(url)
+                    removedFiles += 1
+                }
+                invalidateBaseline(hostID: document.hostID, storageName: document.storageName)
                 total -= document.size
             }
         }
@@ -299,6 +674,97 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     }
 
     // MARK: Helpers
+
+    private nonisolated static func deltaStorageName(for fileName: String) -> String? {
+        guard fileName.hasSuffix(Self.deltaSuffix) else { return nil }
+        let stem = String(fileName.dropLast(Self.deltaSuffix.count))
+        guard !stem.isEmpty, stem != "agents" else { return nil }
+        return stem
+    }
+
+    private nonisolated static func makeTurnsPatch(from old: [ChatTurn]?, to new: [ChatTurn]?) -> TurnsPatch? {
+        guard old != new else { return nil }
+        guard let old, let new else { return .replace(new) }
+        let commonLimit = min(old.count, new.count)
+        var firstDiff = commonLimit
+        for index in 0..<commonLimit where old[index] != new[index] {
+            firstDiff = index
+            break
+        }
+        let dropLast = old.count - firstDiff
+        let appendCount = new.count - firstDiff
+        if dropLast <= 8, appendCount <= 16 {
+            return .tail(dropLast: dropLast, appended: appendCount > 0 ? Array(new[firstDiff...]) : [])
+        }
+        return .replace(new)
+    }
+
+    private nonisolated static func apply(_ record: DeltaRecord, to document: inout ChatCacheDocument) -> Bool {
+        guard record.formatVersion == document.formatVersion,
+            record.key == document.key,
+            record.baseEntryCount == document.entries.count,
+            record.baseLastEntryID == document.entries.last?.id,
+            record.baseCoverageEnd == document.coverageEnd,
+            abs(record.baseSavedAt.timeIntervalSince(document.savedAt)) <= 0.001,
+            record.dropLastCount >= 0,
+            record.dropLastCount <= document.entries.count
+        else { return false }
+
+        if let turnsPatch = record.turnsPatch {
+            switch turnsPatch {
+            case .replace(let turns):
+                document.turns = turns
+            case .tail(let dropLast, let appended):
+                guard var turns = document.turns, dropLast >= 0, dropLast <= turns.count else {
+                    return false
+                }
+                if dropLast > 0 { turns.removeLast(dropLast) }
+                if !appended.isEmpty { turns.append(contentsOf: appended) }
+                document.turns = turns
+            }
+        }
+
+        if record.dropLastCount > 0 {
+            document.entries.removeLast(record.dropLastCount)
+        }
+        if !record.appendedEntries.isEmpty {
+            document.entries.append(contentsOf: record.appendedEntries)
+        }
+        document.coverageEnd = record.coverageEnd
+        document.savedAt = record.savedAt
+        document.title = record.title
+        document.latestPromptOffset = record.latestPromptOffset
+        document.model = record.model
+        document.effort = record.effort
+        document.permissionMode = record.permissionMode
+        document.tailAnchor = record.tailAnchor
+        document.hadTransientState = record.hadTransientState
+        document.olderAwaitsUser = record.olderAwaitsUser
+        if let backgroundWorkPatch = record.backgroundWorkPatch {
+            document.backgroundWork = backgroundWorkPatch.value
+        }
+        return true
+    }
+
+    private nonisolated static func touch(descriptor: Int32, at date: Date) {
+        // The descriptor still names the file we read after an atomic replacement or eviction.
+        let seconds = date.timeIntervalSince1970
+        let whole = floor(seconds)
+        let time = timespec(tv_sec: Int(whole), tv_nsec: Int((seconds - whole) * 1_000_000_000))
+        _ = futimens(descriptor, [time, time])
+    }
+
+    private nonisolated static func fileIdentity(_ url: URL) -> FileIdentity? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return FileIdentity(inode: info.st_ino, size: Int64(info.st_size))
+    }
+
+    private nonisolated static func fileIdentity(descriptor: Int32) -> FileIdentity? {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return nil }
+        return FileIdentity(inode: info.st_ino, size: Int64(info.st_size))
+    }
 
     private func isAllowed(_ hostID: UUID) -> Bool {
         guard !removedHosts.contains(hostID) else { return false }
@@ -319,7 +785,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
 
     /// The document's bytes, keeping only its newest entries when the whole
     /// document is over the size limit. Nil when even that does not fit.
-    private func encodeWithinBudget(_ document: ChatCacheDocument) -> Data? {
+    private func encodeWithinBudget(_ document: ChatCacheDocument) -> (data: Data, document: ChatCacheDocument)? {
         // Fast pre-trim when obviously over budget so huge transcripts don't
         // pay for two full JSON encodes on every write.
         var candidate = document
@@ -344,7 +810,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         }
         guard let data = try? Self.encoder.encode(candidate) else { return nil }
         guard data.count > policy.maxDocumentBytes, !candidate.entries.isEmpty else {
-            return data.count <= policy.maxDocumentBytes ? data : nil
+            return data.count <= policy.maxDocumentBytes ? (data, candidate) : nil
         }
         // Entries are roughly even in size; keep the share that should fit,
         // with room for the document's other fields.
@@ -357,7 +823,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         guard let trimmedData = try? Self.encoder.encode(trimmed),
             trimmedData.count <= policy.maxDocumentBytes
         else { return nil }
-        return trimmedData
+        return (trimmedData, trimmed)
     }
 
     private static func estimatedEntryBytes(_ entries: [ChatEntry]) -> Int {
@@ -424,6 +890,18 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             Self.logFailure("remove", error)
         }
         knownTotalBytes = nil
+    }
+
+    private func removeSidecarQuietly(_ url: URL) -> Bool {
+        do {
+            try fileManager.removeItem(at: url)
+            return true
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return true
+        } catch {
+            Self.logFailure("remove", error)
+            return false
+        }
     }
 
     private static func logFailure(_ operation: String, _ error: any Error) {

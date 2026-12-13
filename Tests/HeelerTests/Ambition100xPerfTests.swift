@@ -1,4 +1,5 @@
 import Foundation
+import HeelerSSH
 import os
 import SwiftUI
 import Synchronization
@@ -1450,5 +1451,314 @@ struct AmbitionV3PerfTests {
         print("TIMING ambition3.cmuxPromptAndBootstrap cycleMs=\(String(format: "%.1f", cycleMs)) rpcs=\(rpcs) bootstrapBytes=\(scriptBytes)")
         #expect(rpcs <= 5, "Regression: cmux read->key->read prompt cycle used \(rpcs) RPCs (was 9 before warm chat lease)")
         #expect(scriptBytes < 60_000, "Regression: CmuxHostLoop compressed bootstrap exceeded 60 KB (\(scriptBytes) B; was 124,938 B)")
+    }
+}
+
+/// Production-sized /ambition 10x Wave 4 profiling suite targeting the 4 remaining
+/// headroom tracks from Wave 3:
+/// 1. Append-only FileChatTranscriptCache (25 incremental saves on a 2,000-entry chat)
+/// 2. Warm retained paused cmux HeelerTerminalView (3 Chat <-> Terminal switches @ 25ms RTT)
+/// 3. Persistent Swarm watch streaming & zero spurious invalidations (SwarmHiveStore)
+/// 4. Off-@MainActor TerminalHistoryScrollView tile rasterization + ChatMarkdown prefix reuse
+@MainActor
+@Suite("Ambition V4 10x perf", .serialized)
+struct AmbitionV4PerfTests {
+    private static func elapsedMs(_ start: ContinuousClock.Instant) -> Double {
+        let d = ContinuousClock.now - start
+        return Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000
+    }
+
+    // MARK: - Track B: Append-Only FileChatTranscriptCache (25 Incremental Saves on 2,000 Entries)
+
+    @Test func fileChatTranscriptCache25IncrementalSavesOn2000Entries() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "AmbitionV4Cache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let hostID = UUID()
+        let key = ChatCacheKey(hostID: hostID, herdrSession: "", program: .claude, conversationID: "ambition4-long-chat")
+        let knownHosts = InMemoryKnownHostsStore()
+        let cache = FileChatTranscriptCache(root: root, knownHosts: knownHosts)
+
+        var entries: [ChatEntry] = []
+        entries.reserveCapacity(2_100)
+        for i in 0..<2_000 {
+            let text = "Turn \(i): analyzed module_\(i % 40).swift and verified 12 assertions across 3 suites without regression."
+            entries.append(ChatEntry(
+                id: ChatEntryID("e-\(i)"),
+                sourceOffset: UInt64(i * 256),
+                content: i.isMultiple(of: 2)
+                    ? .assistant(ChatAssistantMessage(text: text))
+                    : .tool(ChatToolActivity(
+                        kind: .command, name: "Bash", title: "swift test --filter Suite\(i % 20)",
+                        status: .succeeded, callID: "call-\(i)"))))
+        }
+        var doc = ChatCacheDocument(
+            key: key,
+            adapterRevision: 19,
+            transcriptPath: "/tmp/ambition4/session.jsonl",
+            head: Data(#"{"type":"mode"}"#.utf8),
+            coverageStart: 0,
+            coverageEnd: UInt64(entries.count * 256),
+            reachedStart: true,
+            title: "Wave 4 Cache Bench",
+            entries: entries,
+            savedAt: Date(timeIntervalSince1970: 1_800_000_000))
+
+        // Initial cold save writes the base document.
+        await cache.save(doc)
+
+        // Now perform 25 incremental periodic saves appending 2 entries each time.
+        let tSave = ContinuousClock.now
+        for tick in 0..<25 {
+            let baseIndex = 2_000 + tick * 2
+            for j in 0..<2 {
+                let idx = baseIndex + j
+                doc.entries.append(ChatEntry(
+                    id: ChatEntryID("e-\(idx)"),
+                    sourceOffset: UInt64(idx * 256),
+                    content: .assistant(ChatAssistantMessage(text: "Streaming update #\(idx) appended cleanly."))))
+            }
+            doc.coverageEnd = UInt64(doc.entries.count * 256)
+            doc.savedAt = Date(timeIntervalSince1970: 1_800_000_000 + Double(tick + 1))
+            await cache.save(doc)
+        }
+        let save25Ms = Self.elapsedMs(tSave)
+
+        // Reload from a brand-new FileChatTranscriptCache instance to verify full persistence parity.
+        let reloadedCache = FileChatTranscriptCache(root: root, knownHosts: knownHosts)
+        let tLoad = ContinuousClock.now
+        let loaded = await reloadedCache.load(key)
+        let loadMs = Self.elapsedMs(tLoad)
+        guard case .hit(let restored) = loaded else {
+            Issue.record("Expected cache hit on reload")
+            return
+        }
+        #expect(restored.entries.count == 2_050)
+        #expect(restored.entries == doc.entries)
+        #expect(restored.coverageEnd == doc.coverageEnd)
+        print("TIMING ambition4.cacheIncremental25 save25Ms=\(String(format: "%.2f", save25Ms)) loadMs=\(String(format: "%.2f", loadMs)) entries=\(restored.entries.count)")
+        #expect(save25Ms < 120.0, "Regression: 25 incremental FileChatTranscriptCache saves exceeded 120 ms (\(save25Ms) ms; was 257.88 ms)")
+    }
+
+    // MARK: - Track A: Warm Retained Paused cmux Terminal Switch Round-Trips
+
+    @Test func cmuxTerminalSwitchRetentionAndRTTs() async throws {
+        let rttMs: UInt64 = 25
+        let host = Host(id: UUID(), name: "Mac", address: "mac.local", username: "dev", serverKind: .cmux)
+        let pane = UUID().uuidString
+        let workspace = UUID().uuidString
+        let link = RecordingCmuxTransport()
+        let attachCount = Mutex(0)
+        let detachCount = Mutex(0)
+        await link.script { command in
+            try await Task.sleep(for: .milliseconds(rttMs))
+            switch command {
+            case .attach: attachCount.withLock { $0 += 1 }
+            case .detach: detachCount.withLock { $0 += 1 }
+            default: break
+            }
+        }
+        await link.paint { seq in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(seq),"grid":{"format":"cmux.render-grid.v1","surface_id":"\#(pane)","columns":80,"rows":24,"full":true,"active_screen":"primary","anchor":"screen","row_spans":[{"row":0,"column":0,"text":"ready"}]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+
+        let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in link })
+        console.setHosts([host])
+        defer { console.setHosts([]) }
+        link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture"))
+        let invLine = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(workspace)","title":"work","terminals":[{"id":"\#(pane)","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"idle","foreground_pid":4242}]}]}"#
+        if let inv = CmuxEvent(line: Data(invLine.utf8)) {
+            link.eventsPipe.continuation.yield(inv)
+        }
+        await console.reactivate()
+        for _ in 0..<100 where console.agents.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let agent = try #require(console.agents.first)
+        let retains = console.capabilities(for: host.id).retainsHiddenTerminals
+        let cache = AgentTerminalCache()
+        let owner = UUID()
+        let scene = UUID()
+
+        // First open (cold).
+        let first = cache.acquire(agent: agent, console: console, ownerID: owner, sceneID: scene)
+        first.attach.viewDidResize(cols: 80, rows: 24)
+        for _ in 0..<100 where first.attach.terminalStatus != .live {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(first.attach.terminalStatus == .live)
+
+        // Measure 3 hide -> revisit switches (Chat <-> Terminal).
+        let attachesBefore = attachCount.withLock { $0 }
+        let detachesBefore = detachCount.withLock { $0 }
+        let tSwitch = ContinuousClock.now
+        var current = first
+        for _ in 0..<3 {
+            cache.release(current, ownerID: owner)
+            try await Task.sleep(for: .milliseconds(5))
+            let revisited = cache.acquire(agent: agent, console: console, ownerID: owner, sceneID: scene)
+            revisited.attach.viewDidResize(cols: 80, rows: 24)
+            for _ in 0..<100 where revisited.attach.terminalStatus != .live {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(revisited.attach.terminalStatus == .live)
+            current = revisited
+        }
+        let switch3Ms = Self.elapsedMs(tSwitch)
+        let extraAttaches = attachCount.withLock { $0 } - attachesBefore
+        let extraDetaches = detachCount.withLock { $0 } - detachesBefore
+        await cache.removeHost(host.id)
+        print("TIMING ambition4.cmuxTerminalSwitch3 retains=\(retains) switch3Ms=\(String(format: "%.1f", switch3Ms)) extraAttaches=\(extraAttaches) extraDetaches=\(extraDetaches)")
+        #expect(retains, "Regression: cmux must retain hidden paused terminals")
+        #expect(extraAttaches == 0 && extraDetaches == 0, "Regression: retained cmux switches incurred extra attaches=\(extraAttaches) detaches=\(extraDetaches)")
+        #expect(switch3Ms < 100.0, "Regression: 3 retained cmux switches exceeded 100 ms (\(switch3Ms) ms; was 325.4 ms)")
+    }
+
+    // MARK: - Track C: SwarmHiveStore Roster Steady-State Invalidations & Decode
+
+    @Test func swarmHiveStoreSteadyStateRefreshes() async throws {
+        let membersJSON: String = {
+            let items = (0..<24).map { i in
+                let role = i == 0 ? "coordinator" : "worker"
+                let state = i % 3 == 0 ? "working" : "waiting"
+                return #"{"agent":"member-\#(i)","present":true,"state":"\#(state)","role":"\#(role)","track":"track-\#(i % 4)","model":"opus","doing":"Task \#(i)"}"#
+            }
+            return "[" + items.joined(separator: ",") + "]"
+        }()
+        let tailLines: String = (1...80).map { seq in
+            #"{"id":"\#(seq)-0","from":"member-\#(seq % 24)","to":"all","body":"Update \#(seq): verified build and tests."}"#
+        }.joined(separator: "\n") + "\n"
+
+        let execCount = Mutex(0)
+        let client = SwarmRoomsClient(
+            execute: { command, _, _ in
+                execCount.withLock { $0 += 1 }
+                let out = command.contains("roster") ? membersJSON : tailLines
+                return SSHExecResult(stdout: Data(out.utf8), stderr: Data(), exitStatus: 0, reachedEOF: true)
+            },
+            openWatch: { _ in throw SwarmRoomsError.notStarted })
+
+        let store = SwarmHiveStore(room: "perf-room", client: { client })
+        await store.refresh()
+        await store.refreshPosts()
+        await store.refreshBoard()
+        #expect(store.hive?.memberIDs.count == 24)
+        #expect(store.board.posts.count == 80)
+
+        var spuriousHiveInvalidations = 0
+        var spuriousPostsInvalidations = 0
+        let tStart = ContinuousClock.now
+        for _ in 0..<50 {
+            let hiveFlag = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking { _ = store.hive } onChange: { hiveFlag.withLock { $0 = true } }
+            let postsFlag = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking { _ = store.latestPosts } onChange: { postsFlag.withLock { $0 = true } }
+            await store.refresh()
+            await store.refreshPosts()
+            if hiveFlag.withLock({ $0 }) { spuriousHiveInvalidations += 1 }
+            if postsFlag.withLock({ $0 }) { spuriousPostsInvalidations += 1 }
+        }
+        let steady50Ms = Self.elapsedMs(tStart)
+        print("TIMING ambition4.swarmSteady50 ms=\(String(format: "%.2f", steady50Ms)) spuriousHive=\(spuriousHiveInvalidations) spuriousPosts=\(spuriousPostsInvalidations)")
+        #expect(spuriousHiveInvalidations == 0 && spuriousPostsInvalidations == 0, "Regression: SwarmHiveStore triggered spurious invalidations hive=\(spuriousHiveInvalidations) posts=\(spuriousPostsInvalidations)")
+    }
+
+    // MARK: - Track D: TerminalHistoryScrollView Scroll Burst + ChatMarkdown Prefix Stream
+
+    @Test func terminalScrollBurstAndMarkdownPrefixStream() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        defer { window.isHidden = true }
+
+        // 4a: TerminalHistoryScrollView scrolling through 400 rows (visible + offscreen margin tiles).
+        let hostVC = UIViewController()
+        let historyView = TerminalHistoryScrollView(frame: window.bounds)
+        historyView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hostVC.view.addSubview(historyView)
+        window.rootViewController = hostVC
+        window.isHidden = false
+        window.layoutIfNeeded()
+
+        let cols = 90
+        let viewportRows = 36
+        let sbRows = 400
+        let style = CmuxGrid.Style(foreground: .palette(7), background: .default, flags: [])
+        let accent = CmuxGrid.Style(foreground: .palette(6), background: .default, flags: .bold)
+        var sbSpans: [CmuxGrid.Span] = []
+        sbSpans.reserveCapacity(sbRows * 2)
+        for r in 0..<sbRows {
+            sbSpans.append(.init(row: r, column: 0, text: "[\(String(format: "%04d", r))] • ", style: accent))
+            sbSpans.append(.init(row: r, column: 10, text: "Compiled Sources/Heeler/Module\(r % 50).swift ✓ ── 12.4ms", style: style))
+        }
+        let vpSpans: [CmuxGrid.Span] = (0..<viewportRows).map { r in
+            .init(row: r, column: 0, text: "live row \(r) ready ❯ ", style: style)
+        }
+        let grid = CmuxGrid(
+            surfaceID: "surf-v4-scroll",
+            renderEpoch: "ep-v4",
+            columns: cols,
+            rows: viewportRows,
+            isFull: true,
+            activeScreen: .primary,
+            cursor: .init(row: viewportRows - 1, column: 0, visible: true, shape: .block, blinking: false),
+            modes: [],
+            rowSpans: vpSpans,
+            scrollbackSpans: sbSpans,
+            scrollbackRows: sbRows,
+            theme: nil,
+            historyRows: UInt64(sbRows),
+            rowSpaceRevision: 1,
+            anchor: "screen")
+        historyView.ingest(grid)
+        window.layoutIfNeeded()
+
+        let tScroll = ContinuousClock.now
+        let maxOffset = max(0, historyView.scrollView.contentSize.height - historyView.scrollView.bounds.height)
+        for step in 0..<20 {
+            let frac = CGFloat(step) / 19.0
+            historyView.scrollView.contentOffset = CGPoint(x: 0, y: maxOffset * frac)
+            historyView.scrollViewDidScroll(historyView.scrollView)
+        }
+        let scrollBurstMs = Self.elapsedMs(tScroll)
+
+        // 4b: ChatMarkdownView 76-block × 40 streaming token updates.
+        var baseSections: [String] = []
+        for i in 0..<15 {
+            baseSections.append("""
+            ## Section \(i + 1): Architecture Check
+
+            Analyzed subsystem `module_\(i)` under load across 3,000 rows and 60 active panes. Keeping per-token work strictly `O(1)` preserves 120 Hz scrolling during streaming output.
+
+            - Confirmed prefix blocks share immutable `renderID`s across streaming tokens.
+            - Verified height cache reuse avoids re-measuring settled blocks.
+            > Note: quote bars and inline tables stay pixel-identical.
+            """)
+        }
+        let baseMarkdown = baseSections.joined(separator: "\n\n") + "\n\nStreaming tail: "
+        var incState: ChatMarkdown.IncrementalState? = nil
+        let initialParsed = ChatMarkdown.blocksIncremental(from: baseMarkdown + "start", previousState: nil)
+        incState = initialParsed.state
+        let mdHost = UIHostingController(rootView: ChatMarkdownView(blocks: initialParsed.blocks))
+        mdHost.view.frame = CGRect(x: 0, y: 0, width: 374, height: 6_000)
+        window.rootViewController = mdHost
+        window.layoutIfNeeded()
+        CATransaction.flush()
+
+        var tailText = "start"
+        let tMarkdown = ContinuousClock.now
+        for tick in 1...40 {
+            tailText += " tok_\(tick) update"
+            let parsed = ChatMarkdown.blocksIncremental(from: baseMarkdown + tailText, previousState: incState)
+            incState = parsed.state
+            mdHost.rootView = ChatMarkdownView(blocks: parsed.blocks)
+            mdHost.view.setNeedsLayout()
+            mdHost.view.layoutIfNeeded()
+            CATransaction.flush()
+        }
+        let mdPrefixMs = Self.elapsedMs(tMarkdown)
+        print("TIMING ambition4.scrollAndMarkdown scrollBurst20Ms=\(String(format: "%.2f", scrollBurstMs)) mdPrefix40Ms=\(String(format: "%.2f", mdPrefixMs))")
     }
 }

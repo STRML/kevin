@@ -9,8 +9,6 @@ struct SwarmNativeHiveView: View {
     var isActive = true
     @State private var selected: SwarmHiveBee?
 
-    private static let refreshEvery: Duration = .seconds(4)
-
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
@@ -76,9 +74,12 @@ struct SwarmNativeHiveView: View {
     }
 
     private func keepFresh() async {
+        var interval = SwarmHiveStore.rosterMinInterval
         while !Task.isCancelled {
-            await store.refresh()
-            try? await Task.sleep(for: Self.refreshEvery)
+            let changed = await store.refreshRoster()
+            guard !Task.isCancelled else { return }
+            interval = SwarmHiveStore.nextRosterInterval(after: interval, changed: changed)
+            try? await Task.sleep(for: interval)
         }
     }
 }

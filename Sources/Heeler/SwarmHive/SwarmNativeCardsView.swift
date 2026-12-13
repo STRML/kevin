@@ -9,7 +9,7 @@ struct SwarmNativeCardsView: View {
     var isActive = true
     @State private var selected: SwarmHiveBee?
 
-    private static let refreshEvery: Duration = .seconds(4)
+    private static let activityDebounce: Duration = .milliseconds(300)
 
     var body: some View {
         ScrollView {
@@ -74,10 +74,88 @@ struct SwarmNativeCardsView: View {
     }
 
     private func keepFresh() async {
-        while !Task.isCancelled {
-            await refresh()
-            try? await Task.sleep(for: Self.refreshEvery)
+        let store = self.store
+        let signal = RosterWakeSignal()
+        async let posts: Void = store.watchPosts {
+            signal.signal()
         }
+        async let roster: Void = Self.keepRosterFresh(store: store, signal: signal)
+        _ = await (posts, roster)
+    }
+
+    @MainActor
+    private static func keepRosterFresh(store: SwarmHiveStore, signal: RosterWakeSignal) async {
+        var interval = SwarmHiveStore.rosterMinInterval
+        while !Task.isCancelled {
+            let changed = await store.refreshRoster()
+            signal.resetPending()
+            guard !Task.isCancelled else { return }
+            interval = SwarmHiveStore.nextRosterInterval(after: interval, changed: changed)
+            let wokeByActivity = await signal.sleep(for: interval)
+            guard !Task.isCancelled else { return }
+            if wokeByActivity {
+                interval = SwarmHiveStore.rosterMinInterval
+                try? await Task.sleep(for: Self.activityDebounce)
+                signal.resetPending()
+            }
+        }
+    }
+}
+
+@MainActor
+private final class RosterWakeSignal {
+    private var pending = false
+    private var generation: UInt64 = 0
+    private var waiter: CheckedContinuation<Bool, Never>?
+    private var timerTask: Task<Void, Never>?
+
+    func signal() {
+        if let waiter {
+            self.waiter = nil
+            timerTask?.cancel()
+            timerTask = nil
+            waiter.resume(returning: true)
+        } else {
+            pending = true
+        }
+    }
+
+    func resetPending() {
+        pending = false
+    }
+
+    func sleep(for duration: Duration) async -> Bool {
+        if pending {
+            pending = false
+            return true
+        }
+        generation &+= 1
+        let currentGen = generation
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                    return
+                }
+                self.waiter = continuation
+                self.timerTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: duration)
+                    self?.finish(generation: currentGen, wokeByActivity: false)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finish(generation: currentGen, wokeByActivity: false)
+            }
+        }
+    }
+
+    private func finish(generation expected: UInt64, wokeByActivity: Bool) {
+        guard generation == expected, let waiter else { return }
+        self.waiter = nil
+        timerTask?.cancel()
+        timerTask = nil
+        waiter.resume(returning: wokeByActivity)
     }
 }
 
