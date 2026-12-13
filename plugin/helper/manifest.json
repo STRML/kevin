@@ -1,9 +1,9 @@
 {
-  "version": "0.5.32",
+  "version": "0.5.33",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
-      "sha256": "bf94a3a80e838cf1a6975ec12f963f4616cd4ab507fd6f47cc21fbacb0fd2bc7"
+      "sha256": "b62e2e404647c220637d09c4e319bab7f0881f5a61712d8686a23fd80d4b2e61"
     },
     {
       "path": "cmux/detail.js",
@@ -435,7 +435,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "de0d0ec0a439ef317186114b5bdffc6f7c34f98e29b31a4c526f70c09dd42d64"
+      "sha256": "4bcd89720dd646ce7b5547260a66401506a0f9ea34703bb8b019649d92a6e8e5"
     }
   ]
 }

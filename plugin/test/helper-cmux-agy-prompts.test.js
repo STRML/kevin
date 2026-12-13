@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { detectAgyScreenPrompt, openAgyToolCalls, questionIndexIn } from "../helper/cmux/agy-prompt.js";
+import { agyPromptProbe, detectAgyScreenPrompt, openAgyToolCalls, questionIndexIn } from "../helper/cmux/agy-prompt.js";
+import { CmuxRequestError } from "../helper/cmux/socket.js";
 import { cmuxDetail } from "../helper/cmux/detail.js";
 import { start } from "../helper/cmux/follower.js";
 import { PaneBook } from "../helper/cmux/panes.js";
@@ -691,5 +692,104 @@ suite("proactive agy prompt end-to-end follower", () => {
     await waitFor(() => readJson(statusesPath())?.panes?.[surfaceId("a")]?.status === "blocked", "blocked status while focused");
     await sleep(120);
     assert.equal(sent.length, 0);
+  });
+});
+
+suite("agyPromptProbe rate-limit and idle-subagent guards", () => {
+  test("ignores idle/done panes with leaked subagent listings, caps per-tick RPCs, and never synthesizes prompts on rate_limited", async () => {
+    const home = mkdtempSync(join(tmpdir(), "heeler-agy-rate-"));
+    try {
+      const writeSession = (sid, entries) => {
+        const dir = join(home, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "transcript_full.jsonl"), jsonl(entries));
+      };
+      const oldIso = new Date(Date.now() - 5_000).toISOString();
+
+      // 8 done panes with historical invoke_subagent + manage_subagents list output
+      const panes = [];
+      for (let i = 0; i < 8; i += 1) {
+        const sid = `0199c1de-0000-7000-8000-00000000000${i}`;
+        writeSession(sid, [
+          { type: "PLANNER_RESPONSE", step_index: 1, created_at: oldIso, tool_calls: [{ name: "invoke_subagent" }] },
+          {
+            type: "GENERIC",
+            status: "DONE",
+            content: `You have 3 active subagent(s): [{"conversationId":"aaaaaaaa-1111-2222-3333-44444444444${i}"}]`,
+          },
+          { type: "PLANNER_RESPONSE", step_index: 2, created_at: oldIso, tool_calls: [] },
+        ]);
+        panes.push({
+          kind: "agy",
+          excluded: false,
+          unsure: false,
+          surface: `DONE-${i}`,
+          terminalId: `DONE-${i}`,
+          session: { id: sid },
+          programState: "done",
+          entry: null,
+        });
+      }
+
+      // 1 active working pane running an auto-approved run_command
+      const busySid = "0199c1de-ffff-7000-8000-000000000009";
+      writeSession(busySid, [
+        { type: "PLANNER_RESPONSE", step_index: 10, created_at: oldIso, tool_calls: [{ name: "run_command" }] },
+      ]);
+      panes.push({
+        kind: "agy",
+        excluded: false,
+        unsure: false,
+        surface: "BUSY-GCU",
+        terminalId: "BUSY-GCU",
+        session: { id: busySid },
+        programState: "working",
+        entry: null,
+      });
+
+      let clock = Date.now();
+      const reads = [];
+      let failRateLimited = false;
+      const requests = {
+        async request(method, params) {
+          assert.equal(method, "surface.read_text");
+          reads.push(params.surface_id);
+          if (failRateLimited) {
+            throw new CmuxRequestError("rate_limited", "cmux refused surface.read_text: rate_limited");
+          }
+          return { text: "────────────────────────\n> \n────────────────────────\npersonal | gcu | auto" };
+        },
+      };
+
+      const prober = agyPromptProbe({ home, now: () => clock, timings: { agyPromptGraceMs: 0 } });
+      const res1 = await prober.inspect(panes, requests, { boot: "b1" });
+      // Done panes must produce ZERO surface.read_text RPCs; only BUSY-GCU is checked.
+      assert.deepEqual(reads, ["BUSY-GCU"]);
+      assert.equal(res1.get("BUSY-GCU")?.agyPrompt, null);
+
+      // Next tick 400ms later: BUSY-GCU was already verified clear for step 10, so it backs off (1500ms) -> 0 RPCs!
+      clock += 400;
+      await prober.inspect(panes, requests, { boot: "b1" });
+      assert.deepEqual(reads, ["BUSY-GCU"]);
+
+      // Now simulate a new run_command + cmux rate_limited: must NOT synthesize a fake transcript prompt!
+      clock += 2000;
+      writeSession(busySid, [
+        { type: "PLANNER_RESPONSE", step_index: 10, created_at: oldIso, tool_calls: [{ name: "run_command" }] },
+        { type: "GENERIC", status: "DONE", content: "ok" },
+        { type: "PLANNER_RESPONSE", step_index: 11, created_at: new Date(clock - 1000).toISOString(), tool_calls: [{ name: "run_command" }] },
+      ]);
+      failRateLimited = true;
+      const res2 = await prober.inspect(panes, requests, { boot: "b1" });
+      assert.equal(res2.get("BUSY-GCU")?.agyPrompt, null);
+      assert.equal(reads.length, 2);
+
+      // During the rate_limited cooldown (500ms later), no additional RPCs are fired.
+      clock += 500;
+      await prober.inspect(panes, requests, { boot: "b1" });
+      assert.equal(reads.length, 2);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

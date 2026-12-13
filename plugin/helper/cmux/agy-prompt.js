@@ -29,8 +29,11 @@ export const AGY_USER_GATED_TOOLS = new Set([
 
 const DEFAULT_GRACE_MS = 250;
 const DEFAULT_SCREEN_POLL_MS = 350;
-const DEFAULT_UNBOUND_SCREEN_POLL_MS = 750;
+const DEFAULT_UNBOUND_SCREEN_POLL_MS = 1500;
+const DEFAULT_VERIFIED_CLEAR_POLL_MS = 1500;
 const DEFAULT_MISSING_TRANSCRIPT_MS = 500;
+const DEFAULT_MAX_SCREEN_READS_PER_TICK = 4;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 1500;
 const SCREEN_READ_TIMEOUT_MS = 1000;
 const BOTTOM_LINES = 35;
 
@@ -51,6 +54,7 @@ const SUBAGENT_MANAGE_HINT = /\balt\+j\s+manage\b/i;
 const SUBAGENT_HEADER = /^(.+?)\s+needs\s+approval\s+for\s+(.+)$/i;
 const SUBAGENT_RULE = /^[─━-]{4,}$/;
 const SUBAGENT_ID_RE = /\bconversationId["']?\s*[:=]\s*["']?([0-9a-f-]{8,})/gi;
+const SUBAGENT_LIST_OUTPUT = /\bYou have \d+ active subagent/i;
 
 const instant = (value) => {
   const at = Date.parse(value);
@@ -409,10 +413,14 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
   const graceMs = timings.agyPromptGraceMs ?? DEFAULT_GRACE_MS;
   const screenPollMs = timings.agyScreenPollMs ?? DEFAULT_SCREEN_POLL_MS;
   const unboundScreenPollMs = timings.agyUnboundScreenPollMs ?? DEFAULT_UNBOUND_SCREEN_POLL_MS;
+  const verifiedClearPollMs = timings.agyVerifiedClearPollMs ?? DEFAULT_VERIFIED_CLEAR_POLL_MS;
   const missingTranscriptMs = timings.agyMissingTranscriptMs ?? DEFAULT_MISSING_TRANSCRIPT_MS;
+  const maxScreenReadsPerTick = timings.agyMaxScreenReadsPerTick ?? DEFAULT_MAX_SCREEN_READS_PER_TICK;
+  const rateLimitCooldownMs = timings.agyRateLimitCooldownMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS;
   const surfaces = new Map();
   let currentBoot = null;
   let screenSupported = true;
+  let rateLimitedUntil = 0;
 
   const entryFor = (surface) => {
     let state = surfaces.get(surface);
@@ -430,9 +438,11 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
         open: null,
         activeSubagentIds: new Set(),
         hasSubagentLaunch: false,
+        lastPlanCalledAgentTool: false,
         missingUntil: 0,
         transcriptKey: null,
         transcriptFirstSeenAt: 0,
+        verifiedClearTranscriptKey: null,
         screenReadAt: -Infinity,
         screenPrompt: null,
         screenKey: null,
@@ -454,6 +464,7 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       state.open = null;
       state.activeSubagentIds.clear();
       state.hasSubagentLaunch = false;
+      state.lastPlanCalledAgentTool = false;
       return null;
     }
     const activityStamp = Math.max(pane.strongAt ?? 0, pane.weakAt ?? 0, pane.entry?.updatedAt ?? 0);
@@ -470,6 +481,8 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       state.open = null;
       state.activeSubagentIds.clear();
       state.hasSubagentLaunch = false;
+      state.lastPlanCalledAgentTool = false;
+      state.verifiedClearTranscriptKey = null;
       state.missingUntil = 0;
     } else if (activityStamp > state.activityStamp) {
       state.activityStamp = activityStamp;
@@ -512,13 +525,29 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
       if (!tail.incremental) {
         state.activeSubagentIds.clear();
         state.hasSubagentLaunch = false;
+        state.lastPlanCalledAgentTool = false;
       }
       for (const entry of incoming) {
-        if (entry?.type === "PLANNER_RESPONSE" && Array.isArray(entry.tool_calls)) {
-          if (entry.tool_calls.some((call) => typeof call?.name === "string" && AGY_AGENT_TOOLS.has(call.name))) {
+        if (entry?.type === "USER_INPUT" || entry?.type === "CHECKPOINT") {
+          state.activeSubagentIds.clear();
+          state.hasSubagentLaunch = false;
+          state.lastPlanCalledAgentTool = false;
+        } else if (entry?.type === "PLANNER_RESPONSE" && Array.isArray(entry.tool_calls)) {
+          const launchedAgent = entry.tool_calls.some(
+            (call) => typeof call?.name === "string" && AGY_AGENT_TOOLS.has(call.name),
+          );
+          state.lastPlanCalledAgentTool = launchedAgent;
+          if (launchedAgent) {
             state.hasSubagentLaunch = true;
           }
-        } else if (entry?.type === "GENERIC" && typeof entry.content === "string") {
+        } else if (entry?.type === "PLANNER_RESPONSE") {
+          state.lastPlanCalledAgentTool = false;
+        } else if (
+          entry?.type === "GENERIC" &&
+          state.lastPlanCalledAgentTool &&
+          typeof entry.content === "string" &&
+          !SUBAGENT_LIST_OUTPUT.test(entry.content)
+        ) {
           for (const match of entry.content.matchAll(SUBAGENT_ID_RE)) {
             state.activeSubagentIds.add(match[1]);
           }
@@ -541,18 +570,21 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
     return state.open;
   }
 
-  async function readScreen(terminalId, requests, state, { bookSince, isFirst, intervalMs, force }) {
-    if (!screenSupported || requests == null) return { available: false, prompt: null };
+  async function readScreen(terminalId, requests, state, { bookSince, isFirst, intervalMs, force, allowRpc }) {
+    if (!screenSupported || requests == null) return { available: false, prompt: null, rpcUsed: false };
     const at = now();
     if (!force && state.hasScreenReading && at - state.screenReadAt < intervalMs) {
       if (state.screenPrompt === null) {
         state.screenClearedAt = Math.max(state.screenClearedAt, at);
       }
-      return { available: true, prompt: state.screenPrompt };
+      return { available: true, prompt: state.screenPrompt, rpcUsed: false };
+    }
+    if (!allowRpc || at < rateLimitedUntil) {
+      return { available: false, prompt: null, deferred: true, rpcUsed: false };
     }
     try {
       const result = await requests.request("surface.read_text", { surface_id: terminalId }, { giveUpMs: SCREEN_READ_TIMEOUT_MS });
-      if (typeof result?.text !== "string") return { available: false, prompt: null };
+      if (typeof result?.text !== "string") return { available: false, prompt: null, rpcUsed: true };
       const readAt = now();
       state.screenReadAt = readAt;
       state.hasScreenReading = true;
@@ -570,12 +602,16 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
         state.screenFirstSeenAt = 0;
         state.screenClearedAt = readAt;
       }
-      return { available: true, prompt };
+      return { available: true, prompt, rpcUsed: true };
     } catch (error) {
-      if (error instanceof CmuxRequestError && /method_not_found|unknown_method|unsupported/i.test(error.code)) {
-        screenSupported = false;
+      if (error instanceof CmuxRequestError) {
+        if (/method_not_found|unknown_method|unsupported/i.test(error.code)) {
+          screenSupported = false;
+        } else if (/rate_limit/i.test(error.code)) {
+          rateLimitedUntil = now() + rateLimitCooldownMs;
+        }
       }
-      return { available: false, prompt: null };
+      return { available: false, prompt: null, rpcUsed: true };
     }
   }
 
@@ -583,15 +619,22 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
     reset() {
       surfaces.clear();
       screenSupported = true;
+      rateLimitedUntil = 0;
     },
     async inspect(panes, requests, { boot, bookSince = 0, isFirst = false, activeBlocked = new Set() } = {}) {
       if (boot !== currentBoot) {
         surfaces.clear();
         currentBoot = boot;
         screenSupported = true;
+        rateLimitedUntil = 0;
       }
       const live = new Set();
       const results = new Map();
+      const candidates = [];
+
+      // Pass 1: inspect local transcript state (0 cmux RPCs) and prioritize panes
+      // that genuinely need a screen read so background polls never starve active prompts
+      // or trip cmux's socket burst rate limit.
       for (const pane of panes) {
         if (pane.kind !== "agy" || pane.excluded || pane.unsure) continue;
         const surface = pane.surface;
@@ -605,6 +648,7 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
         const transcriptChanged = nextTranscriptKey !== state.transcriptKey;
         if (transcriptChanged) {
           state.transcriptKey = nextTranscriptKey;
+          state.verifiedClearTranscriptKey = null;
           const at = now();
           state.transcriptFirstSeenAt =
             nextTranscriptKey === null
@@ -613,16 +657,23 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
                 ? open.planAt
                 : at;
         }
+        const stopped = pane.entry?.hookEvent === "Stop" || pane.programState === "idle" || pane.programState === "done";
+        if (stopped) {
+          state.activeSubagentIds.clear();
+          state.hasSubagentLaunch = false;
+          state.lastPlanCalledAgentTool = false;
+        }
         const graceElapsed = nextTranscriptKey !== null && now() - state.transcriptFirstSeenAt >= graceMs;
         const needsInput = pane.entry?.lifecycle === "needsInput" && pane.entry?.hookEvent !== "Stop";
         const programBlocked = isDialogState(pane.programState);
         const isUnbound = !pane.session?.id;
         const isTrackingBlocked = activeBlocked.has(surface) || state.screenPrompt !== null;
         const hasActiveSubagent =
-          (open?.agentCalls?.length ?? 0) > 0 || state.activeSubagentIds.size > 0 || state.hasSubagentLaunch;
+          !stopped &&
+          ((open?.agentCalls?.length ?? 0) > 0 || state.activeSubagentIds.size > 0 || state.hasSubagentLaunch);
 
         const wantsScreen =
-          (firstGated !== null && graceElapsed) ||
+          (firstGated !== null && graceElapsed && !stopped) ||
           needsInput ||
           programBlocked ||
           isUnbound ||
@@ -634,17 +685,60 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
           continue;
         }
 
-        const intervalMs = (isUnbound || hasActiveSubagent) && !isTrackingBlocked ? unboundScreenPollMs : screenPollMs;
+        const alreadyVerifiedClear =
+          firstGated !== null &&
+          state.verifiedClearTranscriptKey === nextTranscriptKey &&
+          !isTrackingBlocked &&
+          !programBlocked &&
+          !needsInput;
+        const intervalMs =
+          alreadyVerifiedClear
+            ? verifiedClearPollMs
+            : (isUnbound || hasActiveSubagent) && !isTrackingBlocked && !programBlocked && !needsInput
+              ? unboundScreenPollMs
+              : screenPollMs;
+        const force =
+          (transcriptChanged && firstGated !== null && graceElapsed && !stopped) ||
+          (needsInput && (pane.entry?.updatedAt ?? 0) > state.screenReadAt);
+        const priority =
+          isTrackingBlocked || programBlocked || needsInput
+            ? 0
+            : firstGated !== null && graceElapsed && !alreadyVerifiedClear
+              ? 1
+              : 2;
+        candidates.push({
+          pane,
+          surface,
+          state,
+          open,
+          firstGated,
+          nextTranscriptKey,
+          graceElapsed,
+          stopped,
+          intervalMs,
+          force,
+          priority,
+        });
+      }
+
+      // Highest-priority panes first; within the same priority, oldest screenReadAt first
+      // (fair round-robin across panes when capped by maxScreenReadsPerTick).
+      candidates.sort((a, b) => a.priority - b.priority || a.state.screenReadAt - b.state.screenReadAt);
+
+      let rpcsUsed = 0;
+      for (const item of candidates) {
+        const { pane, surface, state, open, firstGated, nextTranscriptKey, graceElapsed, stopped, intervalMs, force } = item;
         const screen = await readScreen(pane.terminalId, requests, state, {
           bookSince,
           isFirst,
           intervalMs,
-          force:
-            (transcriptChanged && firstGated !== null && graceElapsed) ||
-            (needsInput && (pane.entry?.updatedAt ?? 0) > state.screenReadAt),
+          force,
+          allowRpc: rpcsUsed < maxScreenReadsPerTick,
         });
+        if (screen.rpcUsed) rpcsUsed += 1;
 
         if (screen.available && screen.prompt !== null) {
+          state.verifiedClearTranscriptKey = null;
           if (firstGated !== null) {
             const qSuffix =
               firstGated.call.name === "ask_question" && screen.prompt.questionIndex > 0
@@ -684,14 +778,16 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
 
         if (screen.available && screen.prompt === null) {
           // Screen read succeeded and confirmed no interactive dialog is open.
+          if (nextTranscriptKey !== null) {
+            state.verifiedClearTranscriptKey = nextTranscriptKey;
+          }
           results.set(surface, { agyPrompt: null, agyScreenClearedAt: state.screenClearedAt });
           continue;
         }
 
         // Graceful fallback ONLY when the cmux server does not support surface.read_text
         // at all (`screenSupported === false`). Never synthesize a transcript-only prompt
-        // on a transient read_text timeout or error (e.g. in auto mode).
-        const stopped = pane.entry?.hookEvent === "Stop" || pane.programState === "idle" || pane.programState === "done";
+        // on a transient read_text timeout, rate_limited response, or deferred budget cap.
         if (!screenSupported && firstGated !== null && graceElapsed && !stopped) {
           const rawAt = open.planAt ?? state.transcriptFirstSeenAt;
           const at =
