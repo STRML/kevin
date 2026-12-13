@@ -184,6 +184,13 @@ enum DemoScreenshotMode {
             }
             #if DEBUG && targetEnvironment(simulator)
             .task {
+                if ProcessInfo.processInfo.environment["KEVIN_LAYOUT_LANDSCAPE"] == "1" {
+                    for scene in UIApplication.shared.connectedScenes {
+                        if let windowScene = scene as? UIWindowScene {
+                            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                        }
+                    }
+                }
                 if let run = DemoScreenshotMode.layoutRun {
                     await DemoLayoutProbe.serve(run) { wait in
                         let boards = console.swarmTab
@@ -587,26 +594,144 @@ enum DemoScreenshotMode {
                     code: "internal_error", message: "session snapshot unavailable")),
         ]
 
-        static let terminalOutput = """
-            \u{001B}[2J\u{001B}[H\u{001B}[1;36mHERDR  •  CLAUDE CODE\u{001B}[0m\r
-            \r
-            \u{001B}[1mCheckout flow review\u{001B}[0m\r
-            \u{001B}[2mstorefront  •  checkout:p3\u{001B}[0m\r
-            \r
-            \u{001B}[32m●\u{001B}[0m Read CheckoutView.swift\r
-              and PaymentCoordinator.swift\r
-            \u{001B}[32m●\u{001B}[0m Ran CheckoutFlowTests\r
-              \u{001B}[32m✓ 18 tests passed in 4.2s\u{001B}[0m\r
-            \u{001B}[32m●\u{001B}[0m Preserved cart on payment retry\r
-            \r
-            Result:\r
-              • cart survives retry\r
-              • errors stay inline\r
-              • no customer data is logged\r
-            \r
-            \u{001B}[33m────────────────────────────\u{001B}[0m\r
-            \u{001B}[1;33m› Run the UI test before commit?\u{001B}[0m
-            """
+        static let terminalOutput = renderedTerminalOutput(cols: 54, rows: 36)
+
+        /// Renders a realistic full-width, full-height Claude Code terminal screen
+        /// tailored to the attached PTY's live `(cols, rows)` so Demo Mode and store
+        /// captures fill iPhone, iPhone Duo, and iPad screens cleanly.
+        static func renderedTerminalOutput(cols rawCols: Int, rows rawRows: Int) -> String {
+            let cols = max(36, min(rawCols, 180))
+            let rows = max(18, min(rawRows, 100))
+
+            func clip(_ text: String, maxWidth: Int) -> String {
+                guard maxWidth > 0, text.count > maxWidth else { return text }
+                if maxWidth <= 1 { return String(text.prefix(maxWidth)) }
+                return String(text.prefix(maxWidth - 1)) + "…"
+            }
+
+            func diffRow(_ prefix: String, _ code: String, bg: String, fg: String) -> String {
+                let raw = clip("\(prefix)\(code)", maxWidth: cols)
+                let pad = String(repeating: " ", count: max(0, cols - raw.count))
+                return "\(bg)\(fg)\(raw)\(pad)\u{001B}[0m"
+            }
+
+            func wrap(_ text: String, indent: String = "  ") -> [String] {
+                let limit = max(16, min(cols - indent.count, 86))
+                var out: [String] = []
+                var current = ""
+                for word in text.split(separator: " ") {
+                    let piece = String(word)
+                    if current.isEmpty {
+                        current = piece
+                    } else if current.count + 1 + piece.count <= limit {
+                        current += " " + piece
+                    } else {
+                        out.append(indent + current)
+                        current = piece
+                    }
+                }
+                if !current.isEmpty {
+                    out.append(indent + current)
+                }
+                return out
+            }
+
+            var body: [String] = []
+
+            if rows >= 40 {
+                body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mRead\u{001B}[0m(Sources/Checkout/CheckoutView.swift)")
+                body.append("  \u{001B}[2m└ Read 142 lines\u{001B}[0m")
+                body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mRead\u{001B}[0m(Sources/Checkout/PaymentCoordinator.swift)")
+                body.append("  \u{001B}[2m└ Read 98 lines\u{001B}[0m")
+                body.append("")
+                body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mUpdate\u{001B}[0m(Sources/Checkout/CheckoutView.swift)")
+                body.append("  \u{001B}[2m└ Added 2 lines, removed 1 line\u{001B}[0m")
+                body.append("  \u{001B}[2m 41\u{001B}[0m   func sheetDidClose() {")
+                body.append(diffRow("  42 - ", "  retryBanner = previousBanner", bg: "\u{001B}[48;5;52m", fg: "\u{001B}[38;5;217m"))
+                body.append(diffRow("  42 + ", "  retryBanner = nil", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append(diffRow("  43 + ", "  coordinator.resetTransientErrors()", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append("  \u{001B}[2m 44\u{001B}[0m   }")
+                body.append("")
+            }
+
+            if rows >= 50 {
+                body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mUpdate\u{001B}[0m(Sources/Checkout/IdempotencyKey.swift)")
+                body.append("  \u{001B}[2m└ Added 3 lines, removed 1 line\u{001B}[0m")
+                body.append("  \u{001B}[2m 12\u{001B}[0m   struct IdempotencyKey: Hashable, Sendable {")
+                body.append(diffRow("  13 - ", "  let rawValue: String", bg: "\u{001B}[48;5;52m", fg: "\u{001B}[38;5;217m"))
+                body.append(diffRow("  13 + ", "  let cartID: UUID", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append(diffRow("  14 + ", "  let attempt: Int", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append(diffRow("  15 + ", "  var headerValue: String { \"\\(cartID)-\\(attempt)\" }", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append("  \u{001B}[2m 16\u{001B}[0m   }")
+                body.append("")
+            }
+
+            body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mUpdate\u{001B}[0m(Sources/Checkout/PaymentRetry.swift)")
+            body.append("  \u{001B}[2m└ Added 2 lines, removed 1 line\u{001B}[0m")
+            body.append("  \u{001B}[2m 32\u{001B}[0m   func retryPayment(_ cart: Cart) async throws {")
+            body.append(diffRow("  33 - ", "  return try await submit(cart, keepingItems: false)", bg: "\u{001B}[48;5;52m", fg: "\u{001B}[38;5;217m"))
+            body.append(diffRow("  33 + ", "  let key = IdempotencyKey(cartID: cart.id, attempt: n)", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+            body.append(diffRow("  34 + ", "  return try await submit(cart, keepingItems: true)", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+            body.append("  \u{001B}[2m 35\u{001B}[0m   }")
+            body.append("")
+
+            body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mUpdate\u{001B}[0m(Tests/CheckoutFlowTests.swift)")
+            body.append("  \u{001B}[2m└ Added 2 lines, removed 1 line\u{001B}[0m")
+            body.append("  \u{001B}[2m 58\u{001B}[0m   @Test func declinedCardKeepsCartForRetry() async {")
+            body.append(diffRow("  59 - ", "  #expect(checkout.cart.items.isEmpty)", bg: "\u{001B}[48;5;52m", fg: "\u{001B}[38;5;217m"))
+            body.append(diffRow("  59 + ", "  #expect(checkout.cart.items == initialItems)", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+            body.append(diffRow("  60 + ", "  #expect(checkout.retryBanner != nil)", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+            body.append("  \u{001B}[2m 61\u{001B}[0m   }")
+            body.append("")
+
+            body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mBash\u{001B}[0m(swift test --filter CheckoutFlowTests)")
+            body.append("  \u{001B}[32m└ ✓ 18 tests passed in 4.2s\u{001B}[0m")
+            if rows >= 44 {
+                body.append("  \u{001B}[2m  • testDeclinedCardPreservesCartItems (0.14s)\u{001B}[0m")
+                body.append("  \u{001B}[2m  • testRetryReusesIdempotencyKeyAcrossAttempts (0.21s)\u{001B}[0m")
+                body.append("  \u{001B}[2m  • testDismissingSheetClearsRetryBanner (0.09s)\u{001B}[0m")
+            }
+            if rows >= 54 {
+                body.append("")
+                body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mBash\u{001B}[0m(git diff --stat)")
+                body.append("  \u{001B}[2m  Sources/Checkout/CheckoutView.swift   | 3 ++-\u{001B}[0m")
+                body.append("  \u{001B}[2m  Sources/Checkout/IdempotencyKey.swift | 4 +++-\u{001B}[0m")
+                body.append("  \u{001B}[2m  Sources/Checkout/PaymentRetry.swift   | 3 ++-\u{001B}[0m")
+                body.append("  \u{001B}[2m  Tests/CheckoutFlowTests.swift         | 3 ++-\u{001B}[0m")
+            }
+            body.append("")
+
+            let summaryLines = wrap(
+                "Retry keeps every item in the cart and attaches a stable IdempotencyKey across attempts. All 18 unit tests pass; ready to run the declined-card UI test.",
+                indent: "  ")
+            if let first = summaryLines.first {
+                body.append("\u{001B}[32m●\u{001B}[0m " + String(first.dropFirst(2)))
+                body.append(contentsOf: summaryLines.dropFirst())
+            }
+            body.append("")
+            let editedSummary = rows >= 50 ? "4 files edited (+9 -4)" : (rows >= 40 ? "3 files edited (+6 -3)" : "2 files edited (+4 -2)")
+            body.append("\u{001B}[2m✽ Worked for 36s · \(editedSummary)\u{001B}[0m")
+
+            let rule = "\u{001B}[2;38;5;240m" + String(repeating: "─", count: cols) + "\u{001B}[0m"
+            let promptLine = "\u{001B}[1;36m›\u{001B}[0m " + clip("Run the UI test before commit?", maxWidth: max(12, cols - 4)) + "\u{001B}[7m \u{001B}[0m"
+            let statusBar: String
+            if cols >= 72 {
+                statusBar = "  \u{001B}[38;5;215m[Claude Opus]\u{001B}[0m \u{001B}[2m│\u{001B}[0m storefront \u{001B}[36mgit:(checkout*)\u{001B}[0m \u{001B}[2m│\u{001B}[0m Context \u{001B}[32m████\u{001B}[2m░░\u{001B}[0m 18% \u{001B}[2m│\u{001B}[0m 5h 12% · 7d 34%"
+            } else {
+                statusBar = "  \u{001B}[38;5;215m[Opus]\u{001B}[0m \u{001B}[2m│\u{001B}[0m storefront \u{001B}[36m(checkout*)\u{001B}[0m \u{001B}[2m│\u{001B}[0m 18%"
+            }
+            let modeHint = "  \u{001B}[38;5;141m▸▸ accept edits on\u{001B}[0m \u{001B}[2m(shift+tab to cycle)\u{001B}[0m"
+            let footer = [rule, promptLine, rule, statusBar, modeHint]
+
+            let maxBodyRows = max(4, rows - footer.count - 1)
+            if body.count > maxBodyRows {
+                body = Array(body.suffix(maxBodyRows))
+            }
+            let fillerCount = max(1, min(4, rows - body.count - footer.count))
+            let allLines = body + Array(repeating: "", count: fillerCount) + footer
+            // Hide the hardware cursor (\e[?25l) so only the prompt cursor block renders.
+            return "\u{001B}[?25l\u{001B}[2J\u{001B}[H" + allLines.joined(separator: "\r\n")
+        }
 
         static let devServerOutput = """
             \u{001B}[2J\u{001B}[Hdeveloper@studio ~/workspace/heeler/landing % npm run dev\r
@@ -1976,6 +2101,7 @@ enum DemoScreenshotMode {
             let input = TerminalAttachInputQueue()
             terminalContinuations[target] = continuation
             let text: String
+            let usesResponsiveAgentScreen: Bool
             if case .swarmBoard(let launch) = target {
                 let room: String
                 switch launch.source {
@@ -1983,11 +2109,36 @@ enum DemoScreenshotMode {
                 }
                 text = "\u{1b}[2J\u{1b}[H\u{1b}[1mSWARM BOARD  \(room)\u{1b}[0m\r\n\r\n"
                     + "Member        Status\r\ncoordinator   working\r\nverifier      waiting\r\n"
+                usesResponsiveAgentScreen = false
+            } else if let custom = profile.terminalOutputs[target.identifier],
+                      custom != DemoScreenshotFixture.terminalOutput {
+                text = custom
+                usesResponsiveAgentScreen = false
             } else {
-                text = profile.terminalOutputs[target.identifier] ?? DemoScreenshotFixture.terminalOutput
+                text = DemoScreenshotFixture.renderedTerminalOutput(cols: request.cols, rows: request.rows)
+                usesResponsiveAgentScreen = true
             }
             continuation.yield(Data(text.utf8))
+            let pumpTask: Task<Void, Never>?
+            if usesResponsiveAgentScreen {
+                pumpTask = Task {
+                    var lastCols = request.cols
+                    var lastRows = request.rows
+                    while let event = await input.next() {
+                        if case .resize(let cols, let rows) = event,
+                           (cols != lastCols || rows != lastRows) {
+                            lastCols = cols
+                            lastRows = rows
+                            let redrawn = DemoScreenshotFixture.renderedTerminalOutput(cols: cols, rows: rows)
+                            continuation.yield(Data(redrawn.utf8))
+                        }
+                    }
+                }
+            } else {
+                pumpTask = nil
+            }
             return TerminalAttachSession(output: { output }, input: input) {
+                pumpTask?.cancel()
                 await self.endTerminal(target)
             }
         }

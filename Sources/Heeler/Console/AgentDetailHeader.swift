@@ -2149,11 +2149,12 @@ struct AgentStatusBarScrim: View {
             ZStack {
                 Rectangle()
                     .fill(.ultraThinMaterial)
+                    .opacity(0.35)
                     .mask(
                         LinearGradient(
                             stops: [
                                 .init(color: .black, location: 0),
-                                .init(color: .black, location: solidStop),
+                                .init(color: .black.opacity(0.55), location: solidStop),
                                 .init(color: .clear, location: 1),
                             ],
                             startPoint: .top,
@@ -2161,8 +2162,9 @@ struct AgentStatusBarScrim: View {
                     )
                 LinearGradient(
                     stops: [
-                        .init(color: color.opacity(0.72), location: 0),
-                        .init(color: color.opacity(0.46), location: solidStop),
+                        .init(color: color, location: 0),
+                        .init(color: color.opacity(0.92), location: solidStop * 0.72),
+                        .init(color: color.opacity(0.68), location: solidStop),
                         .init(color: color.opacity(0), location: 1),
                     ],
                     startPoint: .top,
