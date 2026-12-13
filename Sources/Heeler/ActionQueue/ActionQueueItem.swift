@@ -114,12 +114,25 @@ struct ActionQueueChoice: Identifiable, Hashable, Sendable {
 
     /// Compact label for tight Deck quick-action buttons while keeping exact meaning.
     var compactLabel: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         if let number, role == .answer {
-            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.count > 24 {
                 return "\(number). \(trimmed.prefix(23))…"
             }
             return "\(number). \(trimmed)"
+        }
+        if isPersistentOrModeSwitch, trimmed.count > 24 {
+            let lowered = trimmed.lowercased()
+            if lowered.contains("don't ask again") || lowered.contains("always allow") {
+                return String(localized: "Always allow…")
+            }
+            if lowered.contains("session") {
+                return String(localized: "Allow for session")
+            }
+            if role == .approveModeSwitch {
+                return String(localized: "Auto-approve mode")
+            }
+            return "\(trimmed.prefix(23))…"
         }
         return label
     }
@@ -212,7 +225,7 @@ struct ActionQueueItem: Identifiable, Equatable, Sendable {
     }
 
     var inlineChoices: [ActionQueueChoice] {
-        switch prompt.state {
+        let raw: [ActionQueueChoice] = switch prompt.state {
         case .dialog(_, _, _, let choices, _, _, _, let requiresTerminalReason):
             requiresTerminalReason == nil ? choices : []
         case .generic(_, _, let choices, _, _):
@@ -220,6 +233,19 @@ struct ActionQueueItem: Identifiable, Equatable, Sendable {
         case .idle, .loading, .needsTerminal, .failed:
             []
         }
+        return Self.orderedInlineChoices(raw)
+    }
+
+    /// Places primary approve (`Yes`) and decline (`No`) first before persistent/mode-switch options
+    /// so narrow screens never push `No` offscreen behind a long persistent label.
+    private static func orderedInlineChoices(_ choices: [ActionQueueChoice]) -> [ActionQueueChoice] {
+        guard choices.contains(where: \.isPersistentOrModeSwitch) else { return choices }
+        var ordered: [ActionQueueChoice] = []
+        ordered.reserveCapacity(choices.count)
+        ordered.append(contentsOf: choices.filter(\.isPrimary))
+        ordered.append(contentsOf: choices.filter { $0.isDestructive && !$0.isPrimary })
+        ordered.append(contentsOf: choices.filter { !$0.isPrimary && !$0.isDestructive })
+        return ordered
     }
 
     /// Up to 3 high-signal choices for compact Deck cards: primary approve, decline, and one extra option.
@@ -345,7 +371,7 @@ enum ActionQueuePromptExtractor {
         readAt: Date,
         agyProjectContext: AgyProjectConfigStore.ProjectContext? = nil,
         request: ChatPendingRequest? = nil
-    ) -> ActionQueuePromptSnapshot {
+    ) -> ActionQueuePromptSnapshot? {
         if screen.cmuxDialogRead?.showsLiveRows == false {
             return ActionQueuePromptSnapshot(
                 state: .needsTerminal(
@@ -398,6 +424,12 @@ enum ActionQueuePromptExtractor {
                     program: program),
                 readAt: readAt)
         case .none:
+            if program == .agy, screen.cmuxDialogRead?.showsLiveRows != false {
+                let agy = AgyScreen(screen)
+                if agy.composer != nil && !agy.showsDialog {
+                    return nil
+                }
+            }
             return ActionQueuePromptSnapshot(
                 state: .needsTerminal(
                     reason: String(localized: "Open Chat or Terminal to view this prompt.")),

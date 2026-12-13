@@ -185,25 +185,35 @@ actor KevindWebSocketClient {
         var additionalHeaders: [String: String]
         var requestTimeout: Duration
         var pingInterval: Duration?
+        /// Upper bound on waiting for a WebSocket pong before dropping the socket.
+        /// When `nil`, adapts from smoothed RTT (`clamp(4 * sRTT, 3s, 8s)`, default `5s`).
+        var pingTimeout: Duration?
         var reconnectBaseDelay: Duration
         var reconnectMaxDelay: Duration
+        var reconnectJitterFraction: Double
+
+        static let defaultReconnectJitterFraction: Double = 0.25
 
         init(
             url: URL,
             bearerToken: String? = nil,
             additionalHeaders: [String: String] = [:],
             requestTimeout: Duration = .seconds(10),
-            pingInterval: Duration? = .seconds(20),
+            pingInterval: Duration? = .seconds(12),
+            pingTimeout: Duration? = nil,
             reconnectBaseDelay: Duration = .milliseconds(250),
-            reconnectMaxDelay: Duration = .seconds(15)
+            reconnectMaxDelay: Duration = .seconds(15),
+            reconnectJitterFraction: Double = 0
         ) {
             self.url = url
             self.bearerToken = bearerToken
             self.additionalHeaders = additionalHeaders
             self.requestTimeout = requestTimeout
             self.pingInterval = pingInterval
+            self.pingTimeout = pingTimeout
             self.reconnectBaseDelay = reconnectBaseDelay
             self.reconnectMaxDelay = reconnectMaxDelay
+            self.reconnectJitterFraction = reconnectJitterFraction
         }
     }
 
@@ -219,9 +229,15 @@ actor KevindWebSocketClient {
         let subscribeOp: String?
         let unsubscribeChannel: String?
         let unsubscribeOp: String?
-        let data: JSONValue?
+        var data: JSONValue?
         let continuation: AsyncStream<KevindPushEvent>.Continuation
+        let advanceSubscriptionData: (@Sendable (KevindPushEvent, JSONValue?) -> JSONValue?)?
     }
+
+    private static let defaultPingTimeout: Duration = .seconds(5)
+    private static let minAdaptivePingTimeout: Duration = .seconds(3)
+    private static let maxAdaptivePingTimeout: Duration = .seconds(8)
+    private static let maxRTTSample: Duration = .seconds(60)
 
     private let config: Configuration
     private let factory: any KevindWebSocketFactory
@@ -232,11 +248,18 @@ actor KevindWebSocketClient {
     private(set) var state: State = .disconnected
     private(set) var connectCount = 0
     private(set) var pingsSent = 0
+    private(set) var smoothedRTT: Duration?
 
     private var connection: (any KevindWebSocketConnection)?
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
+    private var probeTask: Task<Bool, Never>?
+    private var probeID: UUID?
+    private var probeConnection: (any KevindWebSocketConnection)?
+    private var probeDeadline: ContinuousClock.Instant?
     private var reconnectTask: Task<Void, Never>?
+    private var reconnectTaskID: UUID?
+    private var immediateReconnectOnProbeDrop = false
     private var connectTask: Task<Void, any Error>?
 
     private var nextRequestSeq: UInt64 = 0
@@ -257,6 +280,7 @@ actor KevindWebSocketClient {
     deinit {
         receiveTask?.cancel()
         pingTask?.cancel()
+        probeTask?.cancel()
         reconnectTask?.cancel()
         connectTask?.cancel()
     }
@@ -296,6 +320,8 @@ actor KevindWebSocketClient {
         state = .connecting
         reconnectTask?.cancel()
         reconnectTask = nil
+        reconnectTaskID = nil
+        cancelProbe()
 
         var headers = config.additionalHeaders
         if let token = config.bearerToken, !token.isEmpty {
@@ -320,17 +346,53 @@ actor KevindWebSocketClient {
         guard state != .closed else { return }
         reconnectTask?.cancel()
         reconnectTask = nil
+        reconnectTaskID = nil
         reconnectAttempt = 0
+        immediateReconnectOnProbeDrop = false
         connectTask?.cancel()
         connectTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         pingTask?.cancel()
         pingTask = nil
+        cancelProbe()
         connection?.close(closeCode: .normalClosure, reason: nil)
         connection = nil
         state = .disconnected
         failAllPendingRequests(with: KevindClientError.disconnected)
+    }
+
+    /// Probes a `.connected` socket with a bounded ping (tearing down and reconnecting
+    /// immediately if dead) or wakes a `.reconnecting` loop out of backoff immediately.
+    func revalidate(timeout: Duration = .seconds(3)) async {
+        switch state {
+        case .closed, .connecting:
+            return
+        case .connected:
+            immediateReconnectOnProbeDrop = true
+            let alive = await triggerFastProbe(timeout: timeout)?.value ?? false
+            if alive {
+                immediateReconnectOnProbeDrop = false
+                return
+            }
+            if let pendingReconnect = reconnectTask {
+                await pendingReconnect.value
+            }
+        case .reconnecting:
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            reconnectTaskID = nil
+            reconnectAttempt = 0
+            immediateReconnectOnProbeDrop = false
+            await clearReconnectTaskAndConnect(id: nil)
+        case .disconnected:
+            guard !subscriptions.isEmpty else { return }
+            do {
+                try await connect()
+            } catch {
+                scheduleReconnectIfNeeded()
+            }
+        }
     }
 
     func close() {
@@ -429,8 +491,29 @@ actor KevindWebSocketClient {
         op subscribeOp: String? = "subscribe",
         unsubscribeChannel: String? = nil,
         unsubscribeOp: String? = "unsubscribe",
-        data: JSONValue? = nil
+        data: JSONValue? = nil,
+        advanceSubscriptionData: (@Sendable (KevindPushEvent, JSONValue?) -> JSONValue?)? = nil
     ) -> AsyncStream<KevindPushEvent> {
+        subscribeWithToken(
+            channel: subscribeChannel,
+            eventChannels: eventChannels,
+            op: subscribeOp,
+            unsubscribeChannel: unsubscribeChannel,
+            unsubscribeOp: unsubscribeOp,
+            data: data,
+            advanceSubscriptionData: advanceSubscriptionData
+        ).stream
+    }
+
+    func subscribeWithToken(
+        channel subscribeChannel: String,
+        eventChannels: Set<String> = [],
+        op subscribeOp: String? = "subscribe",
+        unsubscribeChannel: String? = nil,
+        unsubscribeOp: String? = "unsubscribe",
+        data: JSONValue? = nil,
+        advanceSubscriptionData: (@Sendable (KevindPushEvent, JSONValue?) -> JSONValue?)? = nil
+    ) -> (token: UUID, stream: AsyncStream<KevindPushEvent>) {
         let token = UUID()
         let streamPair = AsyncStream<KevindPushEvent>.makeStream()
         let acceptedChannels = eventChannels.isEmpty ? [subscribeChannel] : eventChannels
@@ -442,12 +525,13 @@ actor KevindWebSocketClient {
             unsubscribeChannel: unsubscribeChannel,
             unsubscribeOp: unsubscribeOp,
             data: data,
-            continuation: streamPair.continuation
+            continuation: streamPair.continuation,
+            advanceSubscriptionData: advanceSubscriptionData
         )
 
         guard state != .closed else {
             streamPair.continuation.finish()
-            return streamPair.stream
+            return (token, streamPair.stream)
         }
 
         subscriptions[token] = sub
@@ -469,7 +553,55 @@ actor KevindWebSocketClient {
             }
         }
 
-        return streamPair.stream
+        return (token, streamPair.stream)
+    }
+
+    /// Replaces the stored subscription payload for `token`, used when re-subscribing on reconnect.
+    func updateSubscriptionData(token: UUID, data: JSONValue?) {
+        guard var sub = subscriptions[token] else { return }
+        sub.data = data
+        subscriptions[token] = sub
+    }
+
+    /// Updates a numeric cursor field (e.g. `after` or `afterRev`) on matching active
+    /// subscriptions so reconnects resume from the exact last received sequence/revision.
+    func updateCursor(
+        channel: String,
+        key: String,
+        value: Int,
+        matchField: String? = nil,
+        matchValue: String? = nil,
+        allowReset: Bool = false
+    ) {
+        let tokens = Array(subscriptions.keys)
+        for token in tokens {
+            guard var sub = subscriptions[token] else { continue }
+            guard sub.subscribeChannel == channel || sub.eventChannels.contains(channel) else {
+                continue
+            }
+            var object: [String: JSONValue]
+            if case .object(let existing) = sub.data {
+                object = existing
+            } else {
+                object = [:]
+            }
+            if let matchField, let matchValue {
+                guard case .string(let stored)? = object[matchField], stored == matchValue else {
+                    continue
+                }
+            }
+            let existingValue: Int?
+            if case .number(let raw)? = object[key] {
+                existingValue = Int(raw)
+            } else {
+                existingValue = nil
+            }
+            if allowReset || existingValue.map({ value > $0 }) ?? true {
+                object[key] = .number(Double(value))
+                sub.data = .object(object)
+                subscriptions[token] = sub
+            }
+        }
     }
 
     /// Passively listens for server-broadcast push events (e.g. `unread.delta`) without
@@ -589,23 +721,97 @@ actor KevindWebSocketClient {
                 while !Task.isCancelled {
                     do {
                         try await sleep(interval)
-                        guard !Task.isCancelled else { break }
-                        try await conn.sendPing()
-                        await self?.recordPingSent()
-                    } catch is CancellationError {
-                        break
                     } catch {
-                        await self?.handleConnectionDrop(from: conn)
                         break
                     }
+                    guard !Task.isCancelled, let self else { break }
+                    let timeout = await self.effectivePingTimeout()
+                    let alive = await self.performBoundedPing(on: conn, timeout: timeout)
+                    if !alive { break }
                 }
             }
         }
     }
 
-    private func recordPingSent() {
+    private func effectivePingTimeout(override: Duration? = nil) -> Duration {
+        if let override, override > .zero { return override }
+        if let configured = config.pingTimeout, configured > .zero { return configured }
+        guard let rtt = smoothedRTT else { return Self.defaultPingTimeout }
+        return min(Self.maxAdaptivePingTimeout, max(Self.minAdaptivePingTimeout, rtt * 4))
+    }
+
+    private func performBoundedPing(
+        on conn: any KevindWebSocketConnection,
+        timeout: Duration
+    ) async -> Bool {
+        let startedAt = ContinuousClock.now
+        do {
+            try await AsyncDeadline.run(for: timeout) {
+                try await conn.sendPing()
+            }
+            guard connection === conn, state == .connected else { return false }
+            recordPingSucceeded(rtt: startedAt.duration(to: .now))
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            handleConnectionDrop(from: conn)
+            return false
+        }
+    }
+
+    private func recordPingSucceeded(rtt: Duration) {
         pingsSent += 1
         reconnectAttempt = 0
+        let clamped = min(max(rtt, .zero), Self.maxRTTSample)
+        if let existing = smoothedRTT {
+            smoothedRTT = (existing * 3 + clamped) / 4
+        } else {
+            smoothedRTT = clamped
+        }
+    }
+
+    @discardableResult
+    private func triggerFastProbe(timeout: Duration? = nil) -> Task<Bool, Never>? {
+        guard state == .connected, let conn = connection else { return nil }
+        let probeTimeout = effectivePingTimeout(override: timeout)
+        let deadline = ContinuousClock.now.advanced(by: probeTimeout)
+        if let existing = probeTask,
+            probeConnection === conn,
+            let existingDeadline = probeDeadline,
+            existingDeadline <= deadline
+        {
+            return existing
+        }
+        cancelProbe()
+        let id = UUID()
+        probeID = id
+        probeConnection = conn
+        probeDeadline = deadline
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            let alive = await self.performBoundedPing(on: conn, timeout: probeTimeout)
+            await self.clearProbeIfCurrent(id: id)
+            return alive
+        }
+        probeTask = task
+        return task
+    }
+
+    private func clearProbeIfCurrent(id: UUID) {
+        guard probeID == id else { return }
+        probeTask = nil
+        probeID = nil
+        probeConnection = nil
+        probeDeadline = nil
+    }
+
+    private func cancelProbe() {
+        probeTask?.cancel()
+        probeTask = nil
+        probeID = nil
+        probeConnection = nil
+        probeDeadline = nil
     }
 
     private func handleMessage(_ message: KevindWebSocketMessage) {
@@ -640,11 +846,20 @@ actor KevindWebSocketClient {
         let event = frame.ev ?? frame.op ?? channel
         guard !channel.isEmpty || !event.isEmpty else { return }
         let push = KevindPushEvent(channel: channel, event: event, data: frame.data)
-        for sub in subscriptions.values {
+        let tokens = Array(subscriptions.keys)
+        for token in tokens {
+            guard var sub = subscriptions[token] else { continue }
             if sub.eventChannels.contains(channel)
                 || sub.eventChannels.contains(event)
                 || sub.subscribeChannel == channel
             {
+                if let advance = sub.advanceSubscriptionData {
+                    let updated = advance(push, sub.data)
+                    if updated != sub.data {
+                        sub.data = updated
+                        subscriptions[token] = sub
+                    }
+                }
                 sub.continuation.yield(push)
             }
         }
@@ -654,6 +869,7 @@ actor KevindWebSocketClient {
         guard let pending = pendingRequests.removeValue(forKey: id) else { return }
         pending.timeoutTask?.cancel()
         pending.continuation.resume(throwing: KevindClientError.timedOut)
+        _ = triggerFastProbe()
     }
 
     private func cancelRequest(id: String) {
@@ -679,6 +895,7 @@ actor KevindWebSocketClient {
         receiveTask = nil
         pingTask?.cancel()
         pingTask = nil
+        cancelProbe()
         dropped.close(closeCode: .goingAway, reason: nil)
         connection = nil
         failAllPendingRequests(with: KevindClientError.disconnected)
@@ -696,12 +913,27 @@ actor KevindWebSocketClient {
 
     private func scheduleReconnectIfNeeded() {
         guard state != .closed, !subscriptions.isEmpty else {
+            immediateReconnectOnProbeDrop = false
             if state != .closed {
                 state = .disconnected
             }
             return
         }
         guard reconnectTask == nil else { return }
+
+        let token = UUID()
+        reconnectTaskID = token
+
+        if immediateReconnectOnProbeDrop {
+            immediateReconnectOnProbeDrop = false
+            reconnectAttempt = 1
+            state = .reconnecting(attempt: 1)
+            reconnectTask = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                await self.clearReconnectTaskAndConnect(id: token)
+            }
+            return
+        }
 
         reconnectAttempt += 1
         let attempt = reconnectAttempt
@@ -713,19 +945,25 @@ actor KevindWebSocketClient {
             do {
                 try await self.sleep(delay)
                 guard !Task.isCancelled else { return }
-                await self.clearReconnectTaskAndConnect()
+                await self.clearReconnectTaskAndConnect(id: token)
             } catch {
-                await self.clearReconnectTaskOnly()
+                await self.clearReconnectTaskOnly(id: token)
             }
         }
     }
 
-    private func clearReconnectTaskOnly() {
+    private func clearReconnectTaskOnly(id: UUID) {
+        guard reconnectTaskID == id else { return }
         reconnectTask = nil
+        reconnectTaskID = nil
     }
 
-    private func clearReconnectTaskAndConnect() async {
-        reconnectTask = nil
+    private func clearReconnectTaskAndConnect(id: UUID?) async {
+        if let id {
+            guard reconnectTaskID == id else { return }
+            reconnectTask = nil
+            reconnectTaskID = nil
+        }
         guard state != .closed, !subscriptions.isEmpty else {
             if state != .closed { state = .disconnected }
             return
@@ -743,7 +981,14 @@ actor KevindWebSocketClient {
         let maxMs = max(baseMs, Self.milliseconds(from: config.reconnectMaxDelay))
         let shift = min(max(0, attempt - 1), 16)
         let scaled = baseMs <= (Int64.max >> shift) ? (baseMs << shift) : maxMs
-        return .milliseconds(min(maxMs, scaled))
+        let cappedMs = min(maxMs, scaled)
+        let jitter = min(max(config.reconnectJitterFraction, 0), 1)
+        guard jitter > 0 else {
+            return .milliseconds(cappedMs)
+        }
+        let unit = Double.random(in: -jitter ... jitter)
+        let jitteredMs = Int64((Double(cappedMs) * (1.0 + unit)).rounded())
+        return .milliseconds(min(maxMs, max(1, jitteredMs)))
     }
 
     private static func milliseconds(from duration: Duration) -> Int64 {

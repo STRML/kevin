@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "cmux/agy-prompt.js",
-      "sha256": "3e8bf6290d29cc0df87572e88b425fbf47445c6cdc214b8a6c720c3fcfabe69d"
+      "sha256": "bf94a3a80e838cf1a6975ec12f963f4616cd4ab507fd6f47cc21fbacb0fd2bc7"
     },
     {
       "path": "cmux/detail.js",
@@ -43,7 +43,7 @@
     },
     {
       "path": "cmux/title.js",
-      "sha256": "2ca2d98ddab303121b25d2f5201c1c74177e7b8c86e6380f805902092176fdeb"
+      "sha256": "9170433176729cfa1348c9999a4e3d117bc87bbfa0b57be683876932303595c3"
     },
     {
       "path": "cmux/transcript.js",
@@ -51,7 +51,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "fe21843ce369d14a19037d54e266ba63bdb0b694c35938c3649f7fe6fa210f0f"
+      "sha256": "342f00f6d5c58c5fd10e06714bcf04f9a22adb025e37bca15af9ef79275506af"
     },
     {
       "path": "core/agent-rule.js",

@@ -16,6 +16,7 @@ struct ActionQueueIO: Sendable {
     var playSuccessHaptic: @MainActor @Sendable () -> Void
     var agyProjectContext: @MainActor @Sendable (ConsoleAgent) -> AgyProjectConfigStore.ProjectContext? = { _ in nil }
     var saveAgyProjectPermissionRules: (@Sendable ([String], AgyProjectConfigStore.ProjectContext, ConsoleAgent) async throws -> AgyProjectConfigStore.Target)? = nil
+    var hostLatency: @MainActor @Sendable (Host.ID) -> Duration? = { _ in nil }
 
     static let unavailable = ActionQueueIO(
         readScreen: { _ in throw TransportError.hostFeatureUnavailable(feature: String(localized: "Action Queue")) },
@@ -174,11 +175,12 @@ final class ActionQueueStore {
     }
 
     /// Reconciles live Console agents into the Action Queue, preserving `waitingSince` timestamps
-    /// and cached prompt state for agents remaining in the same tier.
+    /// and cached prompt state for agents remaining in the same tier (and for hosts currently reconnecting).
     func sync(
         agents: [ConsoleAgent],
         activityDates: [ConsoleAgent.ID: Date] = [:],
-        messageSummaries: [ConsoleAgent.ID: String] = [:]
+        messageSummaries: [ConsoleAgent.ID: String] = [:],
+        reconnectingHostIDs: Set<Host.ID> = []
     ) {
         let currentTime = now()
         var needsRebuild = false
@@ -247,27 +249,49 @@ final class ActionQueueStore {
             }
         }
 
-        // Prune departed agents and agents that left attention states.
-        for id in Array(waitingSince.keys) where !activeIDs.contains(id) {
+        // Prune departed agents and agents that left attention states,
+        // preserving state for hosts currently reconnecting so transient blips
+        // never wipe waitingSince timers, prompts, executions, or dismissals.
+        for id in Array(waitingSince.keys)
+            where !activeIDs.contains(id) && !reconnectingHostIDs.contains(id.hostID)
+        {
             waitingSince[id] = nil
         }
-        for id in Array(prompts.keys) where nextKinds[id] != .blocked {
+        for id in Array(prompts.keys)
+            where nextKinds[id] != .blocked && !reconnectingHostIDs.contains(id.hostID)
+        {
             prompts[id] = nil
             lastReadMonotonic[id] = nil
         }
-        for id in Array(executions.keys) where nextKinds[id] != .blocked {
+        for id in Array(executions.keys)
+            where nextKinds[id] != .blocked && !reconnectingHostIDs.contains(id.hostID)
+        {
             executions[id] = nil
             sentFingerprints[id] = nil
         }
-        for id in inFlightReads.keys where nextKinds[id] != .blocked {
+        for id in Array(sentFingerprints.keys)
+            where nextKinds[id] != .blocked && !reconnectingHostIDs.contains(id.hostID)
+        {
+            sentFingerprints[id] = nil
+        }
+        for id in Array(inFlightReads.keys) where nextKinds[id] != .blocked {
             inFlightReads.removeValue(forKey: id)?.cancel()
         }
-        for id in Array(dismissedBlocked.keys) where nextKinds[id] != .blocked {
+        for id in Array(dismissedBlocked.keys)
+            where nextKinds[id] != .blocked && !reconnectingHostIDs.contains(id.hostID)
+        {
             dismissedBlocked[id] = nil
             needsRebuild = true
         }
-        locallyDismissed = locallyDismissed.intersection(activeIDs)
+        locallyDismissed = locallyDismissed.filter {
+            activeIDs.contains($0) || reconnectingHostIDs.contains($0.hostID)
+        }
 
+        for (id, kind) in trackedKind
+            where nextKinds[id] == nil && reconnectingHostIDs.contains(id.hostID)
+        {
+            nextKinds[id] = kind
+        }
         trackedKind = nextKinds
         if lastActivityByAgent != activityDates {
             needsRebuild = true
@@ -344,14 +368,19 @@ final class ActionQueueStore {
         blockedIDs.map { EnrichmentID(agentID: $0, hostReady: io.isHostReadyForInput($0.hostID)) }
     }
 
-    /// Enriches the visible blocked items on demand concurrently (bounded to 4 in flight).
+    /// Enriches the visible blocked items on demand concurrently (bounded to 4 in flight,
+    /// or 2 when targeting a high-latency host so weak links aren't flooded).
     func enrichVisible(ids: [ConsoleAgent.ID], force: Bool = false) async {
         guard !ids.isEmpty else { return }
         if ids.count == 1 {
             await enrich(agentID: ids[0], force: force)
             return
         }
-        let maxConcurrent = 4
+        let hasSlowHost = ids.contains { id in
+            guard let latency = io.hostLatency(id.hostID) else { return false }
+            return latency > .milliseconds(200)
+        }
+        let maxConcurrent = hasSlowHost ? 2 : 4
         await withTaskGroup(of: Void.self) { group in
             var index = 0
             while index < min(maxConcurrent, ids.count) {
@@ -830,9 +859,19 @@ final class ActionQueueStore {
         }
     }
 
+    private func effectiveScreenReadTimeout(for hostID: Host.ID) -> Duration {
+        let base = timing.screenReadTimeout
+        guard let latency = io.hostLatency(hostID), latency > .milliseconds(100) else {
+            return base
+        }
+        let ceiling = max(base, .seconds(6))
+        return min(ceiling, max(base, base + latency * 8))
+    }
+
     private func readScreenBounded(for agent: ConsoleAgent) async throws -> ANSIScreen {
         let readScreen = io.readScreen
-        return try await AsyncDeadline.run(for: timing.screenReadTimeout) {
+        let timeout = effectiveScreenReadTimeout(for: agent.hostID)
+        return try await AsyncDeadline.run(for: timeout) {
             try await readScreen(agent)
         }
     }

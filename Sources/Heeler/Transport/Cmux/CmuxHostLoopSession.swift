@@ -47,11 +47,15 @@ final class CmuxViewportLedger: Sendable {
 actor CmuxHostLoopSession {
     static let pingInterval = Duration.seconds(5)
     /// A loop silent this long is taken for lost.
-    static let silenceLimit = Duration.seconds(20)
+    static let silenceLimit = Duration.seconds(12)
     static let replyLimit = Duration.seconds(10)
     /// The most commands that may await an answer at once.
     static let pendingLimit = 128
     private static let closeTimeout = Duration.seconds(2)
+    private static let outboundLivenessMin = Duration.milliseconds(3000)
+    private static let outboundLivenessMax = Duration.seconds(8)
+    private static let defaultRTT = Duration.milliseconds(250)
+    private static let maxRTTSample = Duration.seconds(60)
     /// How much of the reply limit the Host has to act in, so that it stops first.
     private static let hostShare = 0.95
     /// What an old reading of the Host's clock gives up each second, more than two clocks drift.
@@ -63,6 +67,7 @@ actor CmuxHostLoopSession {
         let command: CmuxCommand
         let continuation: CheckedContinuation<CmuxReply, any Error>?
         var timeout: Task<Void, Never>?
+        var sentAt: ContinuousClock.Instant?
     }
 
     private struct Outgoing {
@@ -107,6 +112,10 @@ actor CmuxHostLoopSession {
         var writing: (id: Int?, task: Task<Void, any Error>)?
         var pinging: Task<Void, Never>?
         var probeWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+        var lastPingSentAt: ContinuousClock.Instant?
+        var lastInboundAt: ContinuousClock.Instant?
+        var awaitingOutboundResponseSince: ContinuousClock.Instant?
+        var outboundLivenessTask: Task<Void, Never>?
 
         init(channel: any WindowsTerminalExecChannel) {
             self.channel = channel
@@ -135,6 +144,15 @@ actor CmuxHostLoopSession {
     private var latestOpening: Task<Void, Never>?
     /// Done when every channel being closed is.
     private var closing: Task<Void, Never>?
+    private(set) var smoothedRTT: Duration?
+    private nonisolated let latencyBox = Mutex<Duration?>(nil)
+    private var expiredOutboundLivenessSessions: Set<UUID> = []
+
+    /// Most recent smoothed round-trip latency observed on the active loop.
+    nonisolated var latency: Duration? { latencyBox.withLock { $0 } }
+
+    /// Actor-isolated alias for the active loop's smoothed round-trip latency.
+    var currentLatency: Duration? { smoothedRTT }
 
     init(
         exec: any CmuxHostExec,
@@ -347,6 +365,12 @@ actor CmuxHostLoopSession {
                 if let id = next.id { resolve(id, of: session, with: .failure(unsent)) }
                 continue
             }
+            let writeStartedAt = ContinuousClock.now
+            if let id = next.id {
+                current.pending[id]?.sentAt = writeStartedAt
+            } else {
+                current.lastPingSentAt = writeStartedAt
+            }
             let writing = Task { [channel = current.channel] in
                 try await channel.write(next.line, timeout: remaining)
             }
@@ -360,6 +384,16 @@ actor CmuxHostLoopSession {
                 return
             }
             current.writing = nil
+            if let current = live, current.id == session {
+                let alreadyAnsweredByInbound = current.lastInboundAt.map { $0 >= writeStartedAt } ?? false
+                if !alreadyAnsweredByInbound {
+                    let expectsReply = next.id.map { current.pending[$0] != nil }
+                        ?? (current.lastPingSentAt == writeStartedAt)
+                    if expectsReply {
+                        armOutboundLivenessIfNeeded(on: current)
+                    }
+                }
+            }
         }
         if let current = live, current.id == session { current.isWriting = false }
     }
@@ -415,7 +449,11 @@ actor CmuxHostLoopSession {
             })
             var failure: (any Error)?
             do {
-                while let bytes = try await channel.read(maximumBytes: 64 * 1024, timeout: silenceLimit) {
+                while true {
+                    let readTimeout = await self?.activeReadTimeout(of: id) ?? silenceLimit
+                    guard let bytes = try await channel.read(maximumBytes: 64 * 1024, timeout: readTimeout) else {
+                        break
+                    }
                     if !bytes.isEmpty { await self?.noteBytesReceived(of: id) }
                     let events = reader.read(bytes)
                     if let time = reader.takeHostTime() { await self?.observe(hostTime: time, of: id) }
@@ -426,6 +464,10 @@ actor CmuxHostLoopSession {
                 }
             } catch {
                 failure = error
+            }
+            let outboundExpired = await self?.takeOutboundLivenessExpired(of: id) == true
+            if failure == nil, outboundExpired {
+                failure = TransportError.timedOut
             }
             await self?.close(id)
             try? await channel.close(timeout: Self.closeTimeout)
@@ -449,10 +491,70 @@ actor CmuxHostLoopSession {
     }
 
     private func noteBytesReceived(of session: UUID) {
-        guard let current = live, current.id == session, !current.probeWaiters.isEmpty else { return }
+        guard let current = live, current.id == session else { return }
+        current.lastInboundAt = ContinuousClock.now
+        current.awaitingOutboundResponseSince = nil
+        current.outboundLivenessTask?.cancel()
+        current.outboundLivenessTask = nil
+        guard !current.probeWaiters.isEmpty else { return }
         let waiters = current.probeWaiters
         current.probeWaiters.removeAll()
         for waiter in waiters.values { waiter.resume(returning: true) }
+    }
+
+    private func recordRTTSample(_ sample: Duration) {
+        let clamped = min(max(sample, .zero), Self.maxRTTSample)
+        if let existing = smoothedRTT {
+            smoothedRTT = (existing * 3 + clamped) / 4
+        } else {
+            smoothedRTT = clamped
+        }
+        latencyBox.withLock { $0 = smoothedRTT }
+    }
+
+    private func outboundLivenessWindow() -> Duration {
+        let rtt = smoothedRTT ?? Self.defaultRTT
+        let adaptive = min(Self.outboundLivenessMax, max(Self.outboundLivenessMin, rtt * 6))
+        return min(silenceLimit, adaptive)
+    }
+
+    private func activeReadTimeout(of session: UUID) -> Duration {
+        guard let current = live, current.id == session,
+            let awaitingSince = current.awaitingOutboundResponseSince
+        else {
+            return silenceLimit
+        }
+        let window = outboundLivenessWindow()
+        let deadline = awaitingSince.advanced(by: window)
+        let remaining = max(.milliseconds(1), ContinuousClock.now.duration(to: deadline))
+        return min(silenceLimit, remaining)
+    }
+
+    private func armOutboundLivenessIfNeeded(on current: Live) {
+        guard current.awaitingOutboundResponseSince == nil else { return }
+        let window = outboundLivenessWindow()
+        current.awaitingOutboundResponseSince = ContinuousClock.now
+        let session = current.id
+        current.outboundLivenessTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: window)
+            } catch {
+                return
+            }
+            await self?.expireOutboundLiveness(of: session)
+        }
+    }
+
+    private func expireOutboundLiveness(of session: UUID) async {
+        guard let current = live, current.id == session,
+            current.awaitingOutboundResponseSince != nil
+        else { return }
+        expiredOutboundLivenessSessions.insert(session)
+        await close(session)
+    }
+
+    private func takeOutboundLivenessExpired(of session: UUID) -> Bool {
+        expiredOutboundLivenessSessions.remove(session) != nil
     }
 
     private func observe(hostTime: Double, of session: UUID) {
@@ -482,6 +584,9 @@ actor CmuxHostLoopSession {
             // The pane, or the Mac, has dropped its size with it.
             if reason != .disconnected { viewports.remove(attachment) }
         case .result(let id, let result):
+            if let sentAt = current.pending[id]?.sentAt {
+                recordRTTSample(sentAt.duration(to: .now))
+            }
             if let late = current.abandoned.removeValue(forKey: id) {
                 return settle(result, ofAbandoned: late, on: current)
             }
@@ -489,6 +594,10 @@ actor CmuxHostLoopSession {
             resolve(id, of: session, with: result.mapError(Self.failure))
             return nil
         case .alive:
+            if let pingSentAt = current.lastPingSentAt {
+                current.lastPingSentAt = nil
+                recordRTTSample(pingSentAt.duration(to: .now))
+            }
             // A view of a pane tells a quiet link from a dead one by these.
             break
         case .inventory(let generation, _):
@@ -546,7 +655,12 @@ actor CmuxHostLoopSession {
         guard let current = live, current.id == session else { return }
         live = nil
         current.pinging?.cancel()
+        current.outboundLivenessTask?.cancel()
+        current.outboundLivenessTask = nil
+        current.awaitingOutboundResponseSince = nil
         current.writing?.task.cancel()
+        smoothedRTT = nil
+        latencyBox.withLock { $0 = nil }
         let unwritten = Set(current.unwritten.compactMap(\.id))
         for (id, pending) in current.pending {
             pending.timeout?.cancel()

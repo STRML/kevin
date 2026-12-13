@@ -73,13 +73,13 @@ struct KeepalivePolicy: Sendable, Equatable {
     /// probe may still recover without cancelling its SSH channel. A request
     /// that already ran out its own deadline has spent `warningDelay` in
     /// silence, so its probe warns at once and gets what remains of `timeout`.
-    var warningDelay: Duration = .seconds(15)
-    var timeout: Duration = .seconds(30)
+    var warningDelay: Duration = .seconds(6)
+    var timeout: Duration = .seconds(10)
     /// A forwarded channel can close while its SSH connection survives, so a
     /// probe tries again on a fresh channel until its deadline.
     var probeRetryDelay: Duration = .seconds(1)
 
-    static let `default` = KeepalivePolicy(interval: .seconds(30))
+    static let `default` = KeepalivePolicy(interval: .seconds(15))
 }
 
 /// Where the events session stands; the UI derives staleness from this.

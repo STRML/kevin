@@ -13,7 +13,14 @@ struct ActionQueueTriageSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themeColors) private var themeColors
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
     @State private var selectedID: ConsoleAgent.ID?
+    @State private var cardHeight: CGFloat = 0
+
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact || fitsAgentDetailToWindow || (cardHeight > 0 && cardHeight <= 680)
+    }
 
     private var items: [ActionQueueItem] {
         store.items(filteredByHostIDs: hostFilter)
@@ -55,6 +62,7 @@ struct ActionQueueTriageSheet: View {
                 }
             }
         }
+        .keepsToolbarHorizontalOnOuterDisplay()
         .task(id: currentItem?.id) {
             guard let item = currentItem, item.isBlocked else { return }
             await store.enrich(agentID: item.id, force: false)
@@ -111,26 +119,56 @@ struct ActionQueueTriageSheet: View {
         .accessibilityIdentifier("action-queue.triage.all-clear")
     }
 
+    private func partitionedChoices(for item: ActionQueueItem) -> (
+        primary: ActionQueueChoice?,
+        decline: ActionQueueChoice?,
+        extra: [ActionQueueChoice]
+    ) {
+        let all = item.inlineChoices
+        let primary = all.first(where: { $0.isPrimary })
+        let decline = all.first(where: { $0.isDestructive && $0.id != primary?.id })
+        let extra = all.filter { $0.id != primary?.id && $0.id != decline?.id }
+        return (primary, decline, extra)
+    }
+
     private func triageCard(item: ActionQueueItem, index: Int, total: Int) -> some View {
-        VStack(spacing: 0) {
+        let compact = isCompactHeight
+        let parts = partitionedChoices(for: item)
+        let showsExtraInBody = compact && item.isBlocked && !item.isProcessing && !parts.extra.isEmpty
+        return VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: compact ? 10 : 14) {
                     itemHeader(item)
                     promptBody(item)
                     if let notice = item.inlineNotice {
                         noticeBanner(notice, accent: Color(uiColor: item.kind.inkUIColor))
                     }
+                    if showsExtraInBody {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if parts.primary != nil || parts.decline != nil {
+                                Text("More Options")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(parts.extra) { choice in
+                                triageChoiceButton(choice, for: item, isCompact: true)
+                            }
+                        }
+                    }
                 }
-                .padding(16)
+                .padding(compact ? 12 : 16)
                 .opacity(item.isProcessing ? 0.62 : 1)
             }
             .scrollBounceBehavior(.basedOnSize)
 
             Divider()
 
-            triageActions(item: item, index: index, total: total)
-                .padding(16)
+            triageActions(item: item, index: index, total: total, compact: compact, parts: parts)
+                .padding(compact ? 12 : 16)
                 .background(themeColors.raised)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+            if abs(height - cardHeight) > 0.5 { cardHeight = height }
         }
     }
 
@@ -243,8 +281,14 @@ struct ActionQueueTriageSheet: View {
     }
 
     @ViewBuilder
-    private func triageActions(item: ActionQueueItem, index: Int, total: Int) -> some View {
-        VStack(spacing: 10) {
+    private func triageActions(
+        item: ActionQueueItem,
+        index: Int,
+        total: Int,
+        compact: Bool,
+        parts: (primary: ActionQueueChoice?, decline: ActionQueueChoice?, extra: [ActionQueueChoice])
+    ) -> some View {
+        VStack(spacing: compact ? 8 : 10) {
             if item.isBlocked {
                 switch item.execution {
                 case .sending, .sent:
@@ -257,9 +301,13 @@ struct ActionQueueTriageSheet: View {
                             .lineLimit(2)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, compact ? 8 : 10)
                 case .idle, .failed:
-                    if !item.inlineChoices.isEmpty {
+                    if compact {
+                        if parts.primary != nil || parts.decline != nil {
+                            compactDecisionRow(primary: parts.primary, decline: parts.decline, for: item)
+                        }
+                    } else if !item.inlineChoices.isEmpty {
                         VStack(spacing: 8) {
                             ForEach(item.inlineChoices) { choice in
                                 triageChoiceButton(choice, for: item)
@@ -268,15 +316,18 @@ struct ActionQueueTriageSheet: View {
                     }
                 }
 
-                HStack(spacing: 10) {
+                HStack(spacing: compact ? 8 : 10) {
                     Button {
                         dismiss()
                         onOpenChat(item.id)
                     } label: {
-                        Label("Open Chat", systemImage: "bubble.left.and.bubble.right")
+                        Label(
+                            compact ? String(localized: "Chat") : String(localized: "Open Chat"),
+                            systemImage: "bubble.left.and.bubble.right")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, compact ? 8 : 10)
                             .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -285,10 +336,13 @@ struct ActionQueueTriageSheet: View {
                         dismiss()
                         onOpenTerminal(item.id)
                     } label: {
-                        Label("Open Terminal", systemImage: "terminal")
+                        Label(
+                            compact ? String(localized: "Terminal") : String(localized: "Open Terminal"),
+                            systemImage: "terminal")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, compact ? 8 : 10)
                             .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -301,8 +355,8 @@ struct ActionQueueTriageSheet: View {
                         Image(systemName: "xmark")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
+                            .padding(.horizontal, compact ? 12 : 14)
+                            .padding(.vertical, compact ? 8 : 10)
                             .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -310,16 +364,19 @@ struct ActionQueueTriageSheet: View {
                     .accessibilityIdentifier("action-queue.triage.dismiss")
                 }
             } else {
-                HStack(spacing: 10) {
+                HStack(spacing: compact ? 8 : 10) {
                     Button {
                         dismiss()
                         onOpenChat(item.id)
                     } label: {
-                        Label("Open Chat", systemImage: "bubble.left.and.bubble.right")
+                        Label(
+                            compact ? String(localized: "Chat") : String(localized: "Open Chat"),
+                            systemImage: "bubble.left.and.bubble.right")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, compact ? 10 : 12)
                             .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -332,8 +389,9 @@ struct ActionQueueTriageSheet: View {
                         Label("Dismiss", systemImage: "checkmark.circle")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, compact ? 10 : 12)
                             .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -343,7 +401,67 @@ struct ActionQueueTriageSheet: View {
         }
     }
 
-    private func triageChoiceButton(_ choice: ActionQueueChoice, for item: ActionQueueItem) -> some View {
+    private func compactDecisionRow(
+        primary: ActionQueueChoice?,
+        decline: ActionQueueChoice?,
+        for item: ActionQueueItem
+    ) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                if let decline {
+                    compactDecisionButton(decline, for: item, expands: primary == nil, singleLineFixed: true)
+                }
+                if let primary {
+                    compactDecisionButton(primary, for: item, expands: true, singleLineFixed: true)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 8) {
+                if let primary {
+                    compactDecisionButton(primary, for: item, expands: true, singleLineFixed: false)
+                }
+                if let decline {
+                    compactDecisionButton(decline, for: item, expands: true, singleLineFixed: false)
+                }
+            }
+        }
+    }
+
+    private func compactDecisionButton(
+        _ choice: ActionQueueChoice,
+        for item: ActionQueueItem,
+        expands: Bool,
+        singleLineFixed: Bool
+    ) -> some View {
+        Button {
+            let nextID = nextIDAfterRemoving(item.id)
+            Task { @MainActor in
+                let succeeded = await store.performChoice(choice, for: item.id)
+                if succeeded, let nextID {
+                    selectedID = nextID
+                }
+            }
+        } label: {
+            Text(verbatim: choice.label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(choiceForeground(choice))
+                .lineLimit(singleLineFixed ? 1 : 2)
+                .fixedSize(horizontal: singleLineFixed, vertical: !singleLineFixed)
+                .frame(maxWidth: expands ? .infinity : nil, minHeight: 38)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 2)
+                .background(choiceBackground(choice), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("action-queue.triage.choice.\(choice.id)")
+    }
+
+    private func triageChoiceButton(
+        _ choice: ActionQueueChoice,
+        for item: ActionQueueItem,
+        isCompact: Bool = false
+    ) -> some View {
         Button {
             let nextID = nextIDAfterRemoving(item.id)
             Task { @MainActor in
@@ -373,12 +491,12 @@ struct ActionQueueTriageSheet: View {
                     Text(verbatim: detail)
                         .font(choice.projectAllowRules != nil ? .caption.monospaced() : .caption)
                         .foregroundStyle(choice.isPrimary ? .white.opacity(0.85) : .secondary)
-                        .lineLimit(2)
+                        .lineLimit(isCompact ? 1 : 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.horizontal, isCompact ? 12 : 14)
+            .padding(.vertical, isCompact ? 8 : 11)
             .background(choiceBackground(choice), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)

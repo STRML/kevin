@@ -141,10 +141,16 @@ export class CmuxTurnState {
 
     if (
       this.phase === "blocked" &&
-      agyScreenClearedAt > Math.max(this.since, notice?.createdAt ?? 0, entryAt)
+      agyScreenClearedAt > this.since &&
+      (entryStatus !== "blocked" || agyScreenClearedAt > entryAt)
     ) {
       this.phase = entryStatus === "working" ? "working" : null;
-      this.since = Math.max(this.since, agyScreenClearedAt);
+      this.since = Math.max(
+        this.since,
+        agyScreenClearedAt,
+        entryStatus === "working" ? entryAt : 0,
+        notice?.createdAt ?? 0,
+      );
       return;
     }
 
@@ -170,9 +176,16 @@ export class CmuxTurnState {
       }
       return;
     }
-    if (this.phase === "blocked" && this.noticeId === null && entry && entryStatus !== "blocked" && entryAt > this.since) {
+    if (
+      this.phase === "blocked" &&
+      entry &&
+      entryStatus !== "blocked" &&
+      (this.noticeId === null
+        ? entryAt > this.since
+        : entryStatus === "working" && entryAt > this.since && agyScreenClearedAt > this.since)
+    ) {
       this.phase = entryStatus === "working" ? "working" : null;
-      this.since = Math.max(this.since, entryAt);
+      this.since = Math.max(this.since, entryAt, agyScreenClearedAt, notice?.createdAt ?? 0);
       return;
     }
     if (this.phase !== "working") {

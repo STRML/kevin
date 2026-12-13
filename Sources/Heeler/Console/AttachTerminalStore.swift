@@ -389,11 +389,12 @@ final class AttachTerminalStore {
     private var attemptTransportGeneration: UInt64?
     /// A reattach still waiting for a Transport, after a lost connection or a
     /// kept restart, takes the Host's next one by itself. One that already holds
-    /// an older Transport never will, so its owner must replace it when the
-    /// generation moves on.
+    /// an older Transport (or parked in `.reconnecting` with no active run loop)
+    /// will not, so its owner replaces it when the generation moves on.
     var isAwaitingReattachTransport: Bool {
-        (status == .reconnecting || status == .restarting) && attemptTransportGeneration == nil
+        (status == .reconnecting || status == .restarting) && attemptTransportGeneration == nil && runTask != nil
     }
+    private var reattachesSinceLive = 0
     private var stopRequested = false
     private var preservesPendingPasteOnStop = false
     private var session: TerminalAttachSession?
@@ -563,12 +564,33 @@ final class AttachTerminalStore {
         session.resize(cols: cols, rows: rows)
     }
 
-    /// Reattaches after the session ended remotely.
+    /// Reattaches after the session ended remotely or parked waiting for reconnect.
     func retry() {
-        guard case .ended = status, runTask == nil else { return }
+        let canRetry: Bool
+        switch status {
+        case .ended, .reconnecting:
+            canRetry = true
+        default:
+            canRetry = false
+        }
+        guard canRetry, runTask == nil else { return }
+        reattachesSinceLive = 0
         nextViewer = .interactive
         userAsksAgain = true
         start()
+    }
+
+    /// Notifies this store that the Host's transport advanced to a fresh generation,
+    /// restoring the reattach budget and resuming if parked in `.reconnecting`.
+    func transportGenerationDidChange(_ generation: UInt64) {
+        guard !stopRequested, status != .stopped, status != .finished else { return }
+        guard transportGeneration != generation else { return }
+        transportGeneration = generation
+        reattachesSinceLive = 0
+        if status == .reconnecting, runTask == nil, cols != nil, rows != nil {
+            nextViewer = .resumed
+            start()
+        }
     }
 
     /// Whether an offscreen `TerminalSurfaceRetention` released this store's
@@ -948,7 +970,7 @@ final class AttachTerminalStore {
             runTask = nil
             runDidFinish(surfaceID)
         }
-        var reattachesSinceLive = 0
+        reattachesSinceLive = 0
         while true {
             guard let cols, let rows else { return }
             attemptTransportGeneration = nil
@@ -975,13 +997,21 @@ final class AttachTerminalStore {
             } catch {
                 guard !stopRequested else { return }
                 if status == .live { reattachesSinceLive = 0 }
-                if attemptTransportGeneration != nil, Self.isConnectionLoss(error),
-                    reattachesSinceLive < Self.reattachLimit
-                {
-                    reattachesSinceLive += 1
-                    status = .reconnecting
-                    nextViewer = .resumed
-                    continue
+                if Self.isConnectionLoss(error) {
+                    if attemptTransportGeneration != nil, reattachesSinceLive < Self.reattachLimit {
+                        reattachesSinceLive += 1
+                        status = .reconnecting
+                        nextViewer = .resumed
+                        continue
+                    }
+                    if attemptTransportGeneration == nil, transportGeneration != nil {
+                        // Opened while the Host was still connecting/reconnecting:
+                        // park in `.reconnecting` so `transportGenerationDidChange`
+                        // attaches automatically once the Host comes up.
+                        status = .reconnecting
+                        nextViewer = .resumed
+                        return
+                    }
                 }
                 status = .ended(Self.message(for: error))
                 return

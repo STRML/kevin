@@ -14,6 +14,7 @@ struct AgentNotificationBannerView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var didExtendForChoices = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.themeColors) private var themeColors
 
     private var queueItem: ActionQueueItem? {
@@ -248,6 +249,10 @@ struct AgentNotificationBannerView: View {
         .accessibilityIdentifier("console.agentNotificationBanner")
     }
 
+    private var actionRowLeadingInset: CGFloat {
+        (resolvedKind.isEmpty || horizontalSizeClass == .compact) ? 0 : 40
+    }
+
     @ViewBuilder
     private func blockedActionRow(for item: ActionQueueItem) -> some View {
         switch item.execution {
@@ -260,7 +265,7 @@ struct AgentNotificationBannerView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .padding(.leading, resolvedKind.isEmpty ? 0 : 40)
+            .padding(.leading, actionRowLeadingInset)
         case .idle, .failed:
             if !inlineChoices.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -282,14 +287,14 @@ struct AgentNotificationBannerView: View {
                         }
                     }
                 }
-                .padding(.leading, resolvedKind.isEmpty ? 0 : 40)
+                .padding(.leading, actionRowLeadingInset)
             }
             if case .failed(let message) = item.execution {
                 Text(verbatim: message)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                    .padding(.leading, resolvedKind.isEmpty ? 0 : 40)
+                    .padding(.leading, actionRowLeadingInset)
             }
         }
     }

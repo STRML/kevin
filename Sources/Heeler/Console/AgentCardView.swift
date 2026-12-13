@@ -251,10 +251,22 @@ struct AgentCardView: View {
             MainActorContent {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if !line.leading.isEmpty {
-                        AgentRowText(tokens: line.leading, isSecondary: !isTitle || saved != nil)
-                            .font(isTitle ? Self.cardTitleFont : .caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        let highlightsRepo = !isTitle && saved == nil && Self.containsRepoToken(line.leading)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if highlightsRepo {
+                                Image(systemName: "folder.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            AgentRowText(
+                                tokens: line.leading,
+                                isSecondary: !isTitle || saved != nil,
+                                emphasizesRepo: highlightsRepo)
+                                .font(isTitle ? Self.cardTitleFont : (highlightsRepo ? .subheadline : .caption))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     if !line.trailing.isEmpty {
                         Spacer(minLength: line.leading.isEmpty ? 0 : 8)
@@ -262,6 +274,15 @@ struct AgentCardView: View {
                     }
                 }
                 if isTitle { lastMessage }
+            }
+        }
+    }
+
+    private static func containsRepoToken(_ tokens: [RenderedToken]) -> Bool {
+        tokens.contains { token in
+            switch token.token {
+            case .repo, .workspace, .folder: true
+            default: false
             }
         }
     }
@@ -386,6 +407,7 @@ private struct AgentCardTitle: View {
 struct AgentRowText: View {
     let tokens: [RenderedToken]
     var isSecondary = false
+    var emphasizesRepo = false
 
     var body: some View {
         Text(attributedText)
@@ -395,12 +417,24 @@ struct AgentRowText: View {
         var result = AttributedString()
         for token in tokens {
             var span = AttributedString(token.text)
-            let color: UIColor = if token.dim == true {
-                isSecondary ? .tertiaryLabel : .secondaryLabel
-            } else {
-                isSecondary ? .secondaryLabel : .label
+            let isRepoToken: Bool = switch token.token {
+            case .repo, .workspace, .folder: true
+            default: false
             }
-            span.foregroundColor = Color(uiColor: color)
+            if emphasizesRepo && isRepoToken && token.dim != true {
+                span.foregroundColor = Color(uiColor: .label)
+                span.font = .subheadline.weight(.semibold)
+            } else {
+                let color: UIColor = if token.dim == true {
+                    isSecondary ? .tertiaryLabel : .secondaryLabel
+                } else {
+                    isSecondary ? .secondaryLabel : .label
+                }
+                span.foregroundColor = Color(uiColor: color)
+                if emphasizesRepo {
+                    span.font = .caption
+                }
+            }
             result.append(span)
         }
         return result

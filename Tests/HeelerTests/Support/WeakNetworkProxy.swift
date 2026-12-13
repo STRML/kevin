@@ -57,6 +57,12 @@ struct WeakNetworkProxyStats: Sendable, Equatable {
     var cutConnections: Int
     var bytesToServer: Int
     var bytesToClient: Int
+    var blackholeDirection: WeakNetworkProxyControl.BlackholeDirection? = nil
+    var blackholedBytesToServer: Int = 0
+    var blackholedBytesToClient: Int = 0
+    var stalledBytesToServer: Int = 0
+    var stalledBytesToClient: Int = 0
+    var stallRemainingMillis: Int = 0
 }
 
 enum WeakNetworkProxyError: Error, Equatable {
@@ -64,10 +70,19 @@ enum WeakNetworkProxyError: Error, Equatable {
     case rejected(String)
 }
 
+typealias WeakNetworkProxy = WeakNetworkProxyControl
+typealias BlackholeDirection = WeakNetworkProxyControl.BlackholeDirection
+
 /// Control client for the impairment proxy the merge fixture puts in front of
 /// the fixture sshd. One JSON request line per connection, one response line
 /// back — the same shape as the herdr API socket.
 struct WeakNetworkProxyControl: Sendable {
+    enum BlackholeDirection: String, Sendable, Codable, Equatable {
+        case both
+        case clientToServer = "client_to_server"
+        case serverToClient = "server_to_client"
+    }
+
     let host: String
     let port: UInt16
 
@@ -95,9 +110,47 @@ struct WeakNetworkProxyControl: Sendable {
         }
     }
 
-    /// Restores pass-through forwarding and zeroes the byte counters.
+    /// Restores pass-through forwarding, clears any active blackhole or stall,
+    /// and zeroes the counters.
     func reset() async throws {
         _ = try await send(ControlRequest(command: "reset"))
+    }
+
+    /// Silently holds forwarding on active and new TCP connections in the
+    /// chosen direction without closing sockets or sending FIN/RST.
+    func blackhole(_ direction: BlackholeDirection = .both) async throws {
+        let response = try await send(
+            ControlRequest(command: "blackhole", direction: direction))
+        guard let applied = response.direction else {
+            throw WeakNetworkProxyError.rejected("the proxy echoed no blackhole direction")
+        }
+        guard applied == direction else {
+            throw WeakNetworkProxyError.rejected(
+                "the proxy applied blackhole \(applied.rawValue) rather than \(direction.rawValue)")
+        }
+    }
+
+    /// Resumes forwarding on live connections and allows new connections to flow.
+    func unblackhole() async throws {
+        _ = try await send(ControlRequest(command: "unblackhole"))
+    }
+
+    /// Temporarily freezes forwarding for the given duration in milliseconds,
+    /// then resumes and drains cleanly.
+    func stall(milliseconds: Int) async throws {
+        guard milliseconds >= 0 else {
+            throw WeakNetworkProxyError.rejected("stall duration must be non-negative")
+        }
+        let response = try await send(
+            ControlRequest(command: "stall", ms: milliseconds),
+            retryAfterWrite: false)
+        guard let applied = response.ms else {
+            throw WeakNetworkProxyError.rejected("the proxy echoed no stall duration")
+        }
+        guard applied == milliseconds else {
+            throw WeakNetworkProxyError.rejected(
+                "the proxy applied stall \(applied)ms rather than \(milliseconds)ms")
+        }
     }
 
     /// Severs every live proxied connection abruptly, so the peer sees RST
@@ -114,7 +167,13 @@ struct WeakNetworkProxyControl: Sendable {
             liveConnections: response.liveConnections ?? 0,
             cutConnections: response.cutConnections ?? 0,
             bytesToServer: response.bytesToServer ?? 0,
-            bytesToClient: response.bytesToClient ?? 0)
+            bytesToClient: response.bytesToClient ?? 0,
+            blackholeDirection: response.blackholeDirection,
+            blackholedBytesToServer: response.blackholedBytesToServer ?? 0,
+            blackholedBytesToClient: response.blackholedBytesToClient ?? 0,
+            stalledBytesToServer: response.stalledBytesToServer ?? 0,
+            stalledBytesToClient: response.stalledBytesToClient ?? 0,
+            stallRemainingMillis: response.stallRemainingMillis ?? 0)
     }
 
     private func send(
@@ -248,17 +307,27 @@ struct WeakNetworkProxyControl: Sendable {
     private struct ControlRequest: Encodable {
         let command: String
         var profile: WeakNetworkProfile?
+        var direction: BlackholeDirection?
+        var ms: Int?
     }
 
     private struct ControlResponse: Decodable {
         var ok: Bool?
         var error: String?
         var profile: WeakNetworkProfile?
+        var direction: BlackholeDirection?
+        var ms: Int?
         var cutConnections: Int?
         var acceptedConnections: Int?
         var liveConnections: Int?
         var bytesToServer: Int?
         var bytesToClient: Int?
+        var blackholeDirection: BlackholeDirection?
+        var blackholedBytesToServer: Int?
+        var blackholedBytesToClient: Int?
+        var stalledBytesToServer: Int?
+        var stalledBytesToClient: Int?
+        var stallRemainingMillis: Int?
     }
 }
 

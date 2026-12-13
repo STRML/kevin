@@ -163,7 +163,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private(set) var paneSessionEpoch: UInt64 = 0
     private var paneSessionSignatures: [String: PaneSessionSignature] = [:]
     private(set) var sidebarRevision: UInt64 = 0
-    let latency: Duration? = nil
+    private(set) var latency: Duration?
     let syncError: String? = nil
     let leakedEnvironmentNames: Set<String> = []
     let removedWorktreesByAgent: [ConsoleAgent.ID: WorktreeRemovalReceipt] = [:]
@@ -319,11 +319,22 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private static let reattachLimit = 2
     private static let reattachWindow = Duration.seconds(30)
 
+    /// How long stale rows stay visible across retryable reconnects before clearing.
+    private static let staleRowsRetention = Duration.seconds(45)
     /// How long a view's retry waits for the Host to list its terminals again.
     private static let inventoryWait = Duration.seconds(60)
     /// How long a foreground or path-change liveness probe waits before redialing.
     static let defaultRevalidationProbeTimeout = Duration.milliseconds(1500)
     let revalidationProbeTimeout: Duration
+
+    /// Uses the caller's custom timeout when overridden (e.g. fast tests),
+    /// otherwise scales with measured link RTT via `ForegroundProbePolicy`.
+    private var effectiveRevalidationProbeTimeout: Duration {
+        if revalidationProbeTimeout != Self.defaultRevalidationProbeTimeout {
+            return revalidationProbeTimeout
+        }
+        return ForegroundProbePolicy.timeout(latency: latency)
+    }
 
     private var reattaches: [String: [ContinuousClock.Instant]] = [:]
     /// When the Host last sent anything: a screen, a list, or the line it sends every five seconds.
@@ -363,6 +374,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     private func follow(_ token: UUID) async {
         var attempt = 0
+        var hadHealthyInventory = false
         while activation == token && !Task.isCancelled {
             var opened: (any CmuxTransport)?
             let failure: TransportError
@@ -375,7 +387,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 for try await event in events {
                     guard activation == token, !Task.isCancelled else { break }
                     try consume(event)
-                    if case .inventory = event { attempt = 0 }
+                    if case .inventory = event {
+                        attempt = 0
+                        hadHealthyInventory = true
+                    }
                 }
                 failure = .sshUnreachable(detail: String(localized: "The cmux connection closed."))
             } catch {
@@ -386,7 +401,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             invalidate(failure.isRetryable ? Self.closedUnderViews : failure, keepRowsBriefly: failure.isRetryable)
             standingFailure = failure
             attempt += 1
-            let delay = ReconnectPolicy.default.delay(beforeAttempt: attempt)
+            let delay: Duration
+            if attempt == 1 && hadHealthyInventory {
+                hadHealthyInventory = false
+                delay = .milliseconds(100)
+            } else {
+                delay = ReconnectPolicy.default.delay(beforeAttempt: attempt)
+            }
             status = failure.isRetryable ? .reconnecting(attempt: attempt, delay: delay, failure: failure) : .failed(failure)
             onChange()
             if let opened { await opened.abandon() }
@@ -413,7 +434,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         lastHeard = ContinuousClock.now
         switch event {
         case .connected(let next, _):
-            invalidate(Self.closedUnderViews, keepRowsBriefly: true)
+            let keepRows = generation == nil || generation == next
+            invalidate(Self.closedUnderViews, keepRowsBriefly: keepRows)
             generation = next
             connectionID = UUID()
             transportGeneration &+= 1
@@ -708,11 +730,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func invalidate(_ reason: any Error, keepRowsBriefly: Bool = false) {
         generation = nil
         inventory = nil
-        for cell in summaryCells.values {
-            cell.value = nil
-            cell.setOutputAt(nil)
-        }
-        summaryCells.removeAll()
         claudeRuns.removeAll()
         verifiedChatHolders.removeAll()
         verifiedClaudePermissionLaunches.removeAll()
@@ -728,17 +745,18 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         detaching.removeAll()
         chatTypings.removeAll()
         pendingLaunchedAgents.removeAll()
-        agentsByPane.removeAll()
-        if keepRowsBriefly && !workspaces.isEmpty {
-            // These two collections can still draw the sidebar. Opening or
-            // acting on a pane requires a fresh inventory for this generation.
+        let hasRowsToRetain = !workspaces.isEmpty || !agentsByPane.isEmpty
+            || !terminalsByPane.isEmpty || !summaryCells.isEmpty
+        if keepRowsBriefly && hasRowsToRetain {
+            // Keep rows visible across retryable reconnects; `inventory == nil`
+            // keeps `isAwaitingSnapshot` / `isAwaitingFreshSnapshot` true so all
+            // writes stay gated until the first fresh `.inventory` reconciles them.
             if staleRowsExpiry == nil {
                 staleRowsExpiry = Task { [weak self] in
-                    guard (try? await Task.sleep(for: .seconds(2))) != nil, !Task.isCancelled,
+                    guard (try? await Task.sleep(for: Self.staleRowsRetention)) != nil, !Task.isCancelled,
                           let self, self.inventory == nil else { return }
                     self.staleRowsExpiry = nil
-                    self.terminalsByPane.removeAll()
-                    self.workspaces.removeAll()
+                    self.clearRetainedRows()
                     self.sidebarRevision &+= 1
                     self.onChange()
                 }
@@ -746,10 +764,23 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         } else {
             staleRowsExpiry?.cancel()
             staleRowsExpiry = nil
-            terminalsByPane.removeAll()
-            workspaces.removeAll()
+            clearRetainedRows()
+            if !keepRowsBriefly {
+                latency = nil
+            }
         }
         sidebarRevision &+= 1
+    }
+
+    private func clearRetainedRows() {
+        for cell in summaryCells.values {
+            cell.value = nil
+            cell.setOutputAt(nil)
+        }
+        summaryCells.removeAll()
+        agentsByPane.removeAll()
+        terminalsByPane.removeAll()
+        workspaces.removeAll()
     }
 
     private func drop(_ id: String, reason: any Error) {
@@ -772,7 +803,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .failed, .reconnecting:
             abandonAndRetry()
         case .connected:
-            startRevalidation(timeout: revalidationProbeTimeout)
+            startRevalidation(timeout: effectiveRevalidationProbeTimeout)
         default:
             break
         }
@@ -781,10 +812,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func handleNetworkPathChange() async {
         switch status {
         case .connected:
-            startRevalidation(timeout: revalidationProbeTimeout)
-        case .connecting, .reconnecting, .failed:
+            startRevalidation(timeout: effectiveRevalidationProbeTimeout)
+        case .reconnecting, .failed:
             abandonAndRetry()
-        default:
+        case .connecting, .suspended, .ended, nil:
             break
         }
     }
@@ -794,10 +825,14 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let token = activation
         revalidationTask?.cancel()
         revalidationTask = Task { [weak self] in
+            let started = ContinuousClock.now
             let alive = await link.probe(timeout: timeout)
+            let elapsed = started.duration(to: .now)
             guard !Task.isCancelled, let self else { return }
             guard self.activation == token, self.status == .connected else { return }
-            if !alive {
+            if alive {
+                self.latency = elapsed
+            } else {
                 self.abandonAndRetry()
             }
         }

@@ -538,17 +538,16 @@ struct AgyInputBoxDetectorTests {
             Self.detect(Self.colorlessBox(prompt: "> \(hint)", footer: "esc to cancel")) == .empty(placeholder: hint))
     }
 
-    /// A box's rules and marker share one palette: grey rules around a
-    /// plain `>` or a bold `!`, plain rules around a blue `>` or a bold
-    /// blue `!`, or one rule of each, are no box.
+    /// A box's top and bottom rules must share one palette, and plain rules
+    /// around a colored marker are no box. Colored rules with a default-foreground
+    /// `>` or bold `!` are accepted because some themes/cmux palettes color `─`
+    /// while leaving the prompt marker in default foreground.
     @Test func aBoxOfMixedPalettesIsNoBox() {
         let plainBang = "\(SGR.reset)\(SGR.bold)!\(SGR.reset)"
         let blueBang = "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;4m!\(SGR.reset)"
         let boxes = [
             [Self.rule(62), ">", Self.plainRule(62)],
             [Self.plainRule(62), ">", Self.rule(62)],
-            [Self.rule(62), ">", Self.rule(62)],
-            [Self.rule(62), plainBang, Self.rule(62)],
             [Self.plainRule(62), Self.blue + ">" + SGR.reset, Self.plainRule(62)],
             [Self.plainRule(62), Self.blue + ">" + SGR.reset, Self.rule(62)],
             [Self.plainRule(62), blueBang, Self.plainRule(62)],
@@ -561,6 +560,11 @@ struct AgyInputBoxDetectorTests {
                 continue
             }
         }
+        // Colored rules with default-foreground marker are valid composer boxes.
+        let coloredRulesPlainPrompt = ScreenFixture.synthetic([Self.rule(62), ">", Self.rule(62), "? for shortcuts"])
+        #expect(Self.detect(coloredRulesPlainPrompt) == .empty(placeholder: nil))
+        let coloredRulesPlainBang = ScreenFixture.synthetic([Self.rule(62), plainBang, Self.rule(62), "? for shortcuts"])
+        #expect(Self.detect(coloredRulesPlainBang) == .shellMode(""))
         // Each palette alone is a box.
         let colorless = ScreenFixture.synthetic([Self.plainRule(62), ">", Self.plainRule(62), "? for shortcuts"])
         #expect(Self.detect(colorless) == .empty(placeholder: nil))

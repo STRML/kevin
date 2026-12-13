@@ -399,7 +399,8 @@ struct AgyScreen: Sendable {
     private static func composer(in rows: [ScreenRow], from start: Int, ruleWidth: Int) -> Composer? {
         for top in rows.indices.reversed() where top >= start && top + 2 < rows.count {
             guard let ink = ruleInk(rows[top], width: ruleWidth),
-                let marker = promptMarker(of: rows[top + 1]), marker.palette == ink.palette
+                let marker = promptMarker(of: rows[top + 1]),
+                marker.palette == ink.palette || (ink.palette == .colored && marker.palette == .colorless)
             else { continue }
             let rest = rows.indices[(top + 2)...].prefix(maximumBoxRows)
             guard let bottom = rest.first(where: { ruleInk(rows[$0], width: ruleWidth) != nil }),

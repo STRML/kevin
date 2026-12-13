@@ -673,6 +673,9 @@ final class ConsoleStore {
             saveAgyProjectPermissionRules: { [weak self] rules, context, agent in
                 guard let self else { throw TransportError.cancelled }
                 return try await self.saveAgyProjectPermissionRules(rules, context: context, on: agent.hostID)
+            },
+            hostLatency: { [weak self] hostID in
+                self?.hostLatencies[hostID]
             }
         )
     }
@@ -709,7 +712,25 @@ final class ConsoleStore {
             over: HostServicesAgyProjectFileAccess(services: services))
     }
 
-    private func syncActionQueue(displayedLive: [ConsoleAgent]) {
+    private func currentReconnectingHostIDs() -> Set<Host.ID> {
+        var ids: Set<Host.ID> = []
+        for host in catalog {
+            switch hostStatuses[host.id] {
+            case .connecting, .reconnecting:
+                ids.insert(host.id)
+            case .connected where hostsAwaitingSnapshot.contains(host.id):
+                ids.insert(host.id)
+            default:
+                break
+            }
+        }
+        return ids
+    }
+
+    private func syncActionQueue(
+        displayedLive: [ConsoleAgent],
+        reconnectingHostIDs: Set<Host.ID>
+    ) {
         var activityDates: [ConsoleAgent.ID: Date] = [:]
         var summaries: [ConsoleAgent.ID: String] = [:]
         for row in displayedLive where row.agent.status != .working {
@@ -725,7 +746,8 @@ final class ConsoleStore {
         actionQueue.sync(
             agents: displayedLive,
             activityDates: activityDates,
-            messageSummaries: summaries)
+            messageSummaries: summaries,
+            reconnectingHostIDs: reconnectingHostIDs)
     }
 
     /// Pins or unpins the Agent and re-sorts the published list in the same
@@ -2322,13 +2344,15 @@ final class ConsoleStore {
             let socketPath = layout.file(named: "transcript-index.sock")
             let pool = TranscriptIndexChannelPool()
             let client = ProjectedTranscriptClient(
-                transport: .httpOverSocketBridge(keepAlive: true) { [weak self] requestData in
+                transport: .httpOverSocketBridge(keepAlive: true) { [weak self] requestData, timeout in
                     guard let self,
                         let bridge = await self.liveTranscriptIndexSocketHost(for: hostID)
                     else {
-                        throw ProjectedTranscriptClientError.unavailable
+                        throw TransportError.sshUnreachable(
+                            detail: String(localized: "The Host is not connected."))
                     }
-                    return try await pool.exchange(requestData, socketPath: socketPath, over: bridge)
+                    return try await pool.exchange(
+                        requestData, timeout: timeout, socketPath: socketPath, over: bridge)
                 }
             )
             guard await client.isAvailable() else { return nil }
@@ -5048,28 +5072,28 @@ final class ConsoleStore {
             savedWorkspaceStructuresRevision &+= 1
         }
         let line = cachedOrOrderedSwitcherAgents(nextDisplay, savedStructures: nextStructures)
+        let reconnectingHostIDs = currentReconnectingHostIDs()
         let nextObservations = Dictionary(
             displayedLive.map { ($0.id, unreadObservation(for: $0)) },
             uniquingKeysWith: { first, _ in first })
         let unreadChanged = nextObservations != lastObservedUnreadObservations
-        let attention: Set<ConsoleAgent.ID>
-        if unreadChanged {
-            var nextAttention: Set<ConsoleAgent.ID> = []
-            for row in displayedLive {
-                switch row.agent.status.rawValue {
-                case "blocked", "done", "error": nextAttention.insert(row.id)
-                default: break
-                }
+        var liveAttention: Set<ConsoleAgent.ID> = []
+        for row in displayedLive {
+            switch row.agent.status.rawValue {
+            case "blocked", "done", "error": liveAttention.insert(row.id)
+            default: break
             }
+        }
+        if unreadChanged {
             lastObservedUnreadObservations = nextObservations
-            attention = nextAttention
             let viewed = Set(agentViewers.values.map(\.agent))
             unread.observe(observations: nextObservations, viewed: viewed)
-        } else {
-            attention = attentionAgentIDs
         }
+        let attention = liveAttention.union(
+            attentionAgentIDs.filter { reconnectingHostIDs.contains($0.hostID) }
+        )
         for viewer in agentViewers.values { unread.acknowledgeObservedViewer(viewer.agent) }
-        syncActionQueue(displayedLive: displayedLive)
+        syncActionQueue(displayedLive: displayedLive, reconnectingHostIDs: reconnectingHostIDs)
         let displayChanged = chatDisplayAgents != nextDisplay
         let switcherChanged = switcherAgents != line
         if displayChanged || switcherChanged || attentionAgentIDs != attention {
@@ -5085,7 +5109,9 @@ final class ConsoleStore {
                 switcherAgentsRevision &+= 1
             }
             if attentionAgentIDs != attention {
-                let cleared = attentionAgentIDs.subtracting(attention)
+                let cleared = attentionAgentIDs
+                    .subtracting(attention)
+                    .filter { !reconnectingHostIDs.contains($0.hostID) }
                 attentionAgentIDs = attention
                 if !cleared.isEmpty {
                     AgentNotificationCleaner.removeDelivered(for: cleared)
@@ -6854,93 +6880,249 @@ extension ConsoleStore {
 }
 
 protocol TranscriptIndexSocketHost: Sendable {
+    var isConnected: Bool { get async }
     func openTranscriptIndexChannel(socketPath: String) async throws -> any HeelerSSHAPIChannel
 }
 
-/// Reuses a single persistent HTTP/1.1 keep-alive `direct-streamlocal` channel per
-/// live transport + socket path, eliminating per-poll SSH channel open/close RTTs
-/// and automatically retrying once on a fresh channel if the socket closes.
+extension TranscriptIndexSocketHost {
+    var isConnected: Bool {
+        get async { true }
+    }
+}
+
+/// Reuses up to two concurrent persistent HTTP/1.1 keep-alive `direct-streamlocal`
+/// channels per live transport + socket path, eliminating per-poll SSH channel
+/// open/close RTTs, bounding every exchange (open + write + read loop + retry)
+/// to one shared deadline, and preventing a slow `/v1/blob` from blocking
+/// `/v1/health` or `/v1/since`.
 actor TranscriptIndexChannelPool {
-    private struct Slot {
+    private static let maxConcurrentChannels = 2
+    private static let minimumRetryRemaining: Duration = .milliseconds(500)
+
+    private struct Slot: Sendable {
         let bridgeID: ObjectIdentifier?
         let socketPath: String
         let channel: any HeelerSSHAPIChannel
         var leftover: Data
     }
 
-    private var slot: Slot?
+    private struct PermitWaiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+        var timeoutTask: Task<Void, Never>?
+    }
+
+    private var idleSlots: [Slot] = []
+    private var activeCount = 0
+    private var waiters: [PermitWaiter] = []
 
     func exchange(
         _ requestData: Data,
+        timeout: Duration = .seconds(10),
         socketPath: String,
         over bridge: any TranscriptIndexSocketHost
     ) async throws -> Data {
+        let deadline = ContinuousClock.now + max(timeout, .zero)
+        try await acquirePermit(until: deadline)
+        defer { releasePermit() }
+
         let bridgeID: ObjectIdentifier? = (type(of: bridge) is AnyClass)
             ? ObjectIdentifier(bridge as AnyObject)
             : nil
 
-        if let existing = slot,
-            existing.bridgeID == bridgeID,
-            existing.socketPath == socketPath,
-            bridgeID != nil
-        {
-            slot = nil
+        let (existing, stale) = popMatchingSlot(bridgeID: bridgeID, socketPath: socketPath)
+        for staleSlot in stale {
+            Task { try? await staleSlot.channel.close(timeout: .seconds(1)) }
+        }
+
+        if let existing {
             do {
                 return try await sendOnChannel(
                     existing.channel,
                     initialBuffer: existing.leftover,
                     requestData: requestData,
+                    deadline: deadline,
                     bridgeID: bridgeID,
                     socketPath: socketPath)
+            } catch is CancellationError {
+                try? await existing.channel.close(timeout: .milliseconds(250))
+                throw CancellationError()
+            } catch TransportError.timedOut {
+                try? await existing.channel.close(timeout: .milliseconds(250))
+                throw TransportError.timedOut
             } catch {
-                try? await existing.channel.close(timeout: .seconds(1))
-                // Fall through and retry once on a brand-new channel.
+                try? await existing.channel.close(timeout: .milliseconds(250))
+                let remaining = deadline - ContinuousClock.now
+                guard remaining >= Self.minimumRetryRemaining else {
+                    throw TransportError.timedOut
+                }
+                guard await bridge.isConnected else {
+                    throw TransportError.sshUnreachable(
+                        detail: String(localized: "The Host is not connected."))
+                }
+                // Fall through and retry once on a brand-new channel within the shared deadline.
             }
-        } else if let stale = slot {
-            slot = nil
-            try? await stale.channel.close(timeout: .seconds(1))
         }
 
-        let fresh = try await bridge.openTranscriptIndexChannel(socketPath: socketPath)
+        let openRemaining = deadline - ContinuousClock.now
+        guard openRemaining > .zero else {
+            throw TransportError.timedOut
+        }
+        let fresh: any HeelerSSHAPIChannel
+        do {
+            fresh = try await AsyncDeadline.run(for: openRemaining) {
+                let channel = try await bridge.openTranscriptIndexChannel(socketPath: socketPath)
+                if Task.isCancelled {
+                    try? await channel.close(timeout: .milliseconds(250))
+                    throw CancellationError()
+                }
+                return channel
+            }
+        } catch is AsyncDeadlineError {
+            throw TransportError.timedOut
+        }
         do {
             return try await sendOnChannel(
                 fresh,
                 initialBuffer: Data(),
                 requestData: requestData,
+                deadline: deadline,
                 bridgeID: bridgeID,
                 socketPath: socketPath)
         } catch {
-            try? await fresh.close(timeout: .seconds(1))
+            try? await fresh.close(timeout: .milliseconds(250))
             throw error
         }
+    }
+
+    private func acquirePermit(until deadline: ContinuousClock.Instant) async throws {
+        try Task.checkCancellation()
+        let remaining = deadline - ContinuousClock.now
+        guard remaining > .zero else {
+            throw TransportError.timedOut
+        }
+        if activeCount < Self.maxConcurrentChannels {
+            activeCount += 1
+            return
+        }
+        let waiterID = UUID()
+        let granted = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                    return
+                }
+                if activeCount < Self.maxConcurrentChannels {
+                    activeCount += 1
+                    continuation.resume(returning: true)
+                    return
+                }
+                let timeoutTask = Task { [weak self] in
+                    guard (try? await Task.sleep(for: remaining)) != nil else { return }
+                    await self?.cancelWaiter(waiterID)
+                }
+                waiters.append(PermitWaiter(id: waiterID, continuation: continuation, timeoutTask: timeoutTask))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(waiterID) }
+        }
+        if !granted {
+            try Task.checkCancellation()
+            throw TransportError.timedOut
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let removed = waiters.remove(at: index)
+        removed.timeoutTask?.cancel()
+        removed.continuation.resume(returning: false)
+    }
+
+    private func releasePermit() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.timeoutTask?.cancel()
+            next.continuation.resume(returning: true)
+            return
+        }
+        if activeCount > 0 {
+            activeCount -= 1
+        }
+    }
+
+    private func popMatchingSlot(
+        bridgeID: ObjectIdentifier?,
+        socketPath: String
+    ) -> (matched: Slot?, stale: [Slot]) {
+        var matched: Slot?
+        var stale: [Slot] = []
+        var kept: [Slot] = []
+        for slot in idleSlots {
+            if bridgeID != nil, slot.bridgeID == bridgeID, slot.socketPath == socketPath {
+                if matched == nil {
+                    matched = slot
+                } else {
+                    kept.append(slot)
+                }
+            } else {
+                stale.append(slot)
+            }
+        }
+        idleSlots = kept
+        return (matched, stale)
+    }
+
+    private func returnSlot(_ slot: Slot) -> (any HeelerSSHAPIChannel)? {
+        if idleSlots.count < Self.maxConcurrentChannels {
+            idleSlots.append(slot)
+            return nil
+        }
+        return slot.channel
     }
 
     private func sendOnChannel(
         _ channel: any HeelerSSHAPIChannel,
         initialBuffer: Data,
         requestData: Data,
+        deadline: ContinuousClock.Instant,
         bridgeID: ObjectIdentifier?,
         socketPath: String
     ) async throws -> Data {
-        try await channel.write(requestData, timeout: .seconds(10))
+        let writeRemaining = deadline - ContinuousClock.now
+        guard writeRemaining > .zero else {
+            try? await channel.close(timeout: .milliseconds(250))
+            throw TransportError.timedOut
+        }
+        try await channel.write(requestData, timeout: writeRemaining)
         var buffer = initialBuffer
         while true {
             if let responseLength = ProjectedTranscriptClient.completeHTTP1ResponseLength(buffer) {
                 let response = Data(buffer.prefix(responseLength))
                 let remainder = Data(buffer.dropFirst(responseLength))
                 if bridgeID != nil, !ProjectedTranscriptClient.http1ResponseRequestsClose(response) {
-                    slot = Slot(bridgeID: bridgeID, socketPath: socketPath, channel: channel, leftover: remainder)
+                    if let overflow = returnSlot(
+                        Slot(bridgeID: bridgeID, socketPath: socketPath, channel: channel, leftover: remainder))
+                    {
+                        try? await overflow.close(timeout: .seconds(1))
+                    }
                 } else {
-                    try? await channel.close(timeout: .seconds(2))
+                    try? await channel.close(timeout: .seconds(1))
                 }
                 return response
             }
-            guard let chunk = try await channel.read(maximumBytes: 64 * 1024, timeout: .seconds(10)),
+            let readRemaining = deadline - ContinuousClock.now
+            guard readRemaining > .zero else {
+                try? await channel.close(timeout: .milliseconds(250))
+                throw TransportError.timedOut
+            }
+            guard let chunk = try await channel.read(maximumBytes: 64 * 1024, timeout: readRemaining),
                 !chunk.isEmpty
             else {
-                try? await channel.close(timeout: .seconds(1))
+                try? await channel.close(timeout: .milliseconds(500))
                 if buffer.isEmpty {
-                    throw ProjectedTranscriptClientError.invalidResponse
+                    throw TransportError.sshUnreachable(
+                        detail: String(localized: "The transcript index socket closed."))
                 }
                 return buffer
             }
@@ -6949,8 +7131,9 @@ actor TranscriptIndexChannelPool {
     }
 
     func close() async {
-        if let existing = slot {
-            slot = nil
+        let slotsToClose = idleSlots
+        idleSlots.removeAll()
+        for existing in slotsToClose {
             try? await existing.channel.close(timeout: .seconds(1))
         }
     }

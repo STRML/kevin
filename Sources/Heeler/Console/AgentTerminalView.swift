@@ -1135,7 +1135,7 @@ struct AgentTerminalView: View {
             colorScheme: terminal.themes.selection(for: themeAppearance)
                 .chromeColorScheme(for: themeAppearance),
             edge: sizeNoticeEdge,
-            top: terminalTopInset + 8,
+            top: 8,
             bottom: 8, isHidden: isHeaderDrawerOpen))
         // Above alternateScreenBottomRegion; only the buttons take hits —
         // see MessageJumpChromeContainer.
@@ -1154,7 +1154,7 @@ struct AgentTerminalView: View {
             if let workspaceDrawer {
                 keyboardCarryingDrawer(workspaceDrawer).palette(themePalette)
                     .clearing([messageJumpFrame, attachLinksFrame].compactMap { $0.map { $0.minY...$0.maxY } })
-                    .openedFromHeader($isHeaderDrawerOpen, panelTop: terminalTopInset + 8)
+                    .openedFromHeader($isHeaderDrawerOpen, panelTop: 8)
             }
         }
         .coordinateSpace(.named(Self.surfaceSpace))
@@ -1170,7 +1170,7 @@ struct AgentTerminalView: View {
                     contextText: sessionUsage.contextText,
                     costText: sessionUsage.usage.costText,
                     rateText: sessionUsage.showsTokenRate ? sessionUsage.usage.rateText : nil,
-                    isReserved: agent.sessionFilePath != nil,
+                    isReserved: false,
                     palette: themePalette,
                     dividerEdge: .top)
                 ComposerStagingStatusBar(staging: session.staging)
@@ -1221,6 +1221,7 @@ struct AgentTerminalView: View {
                 .accessibilityHidden(!isToolsShown)
             }
         }
+        .padding(.top, terminalTopInset)
         .agentDetailNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,

@@ -97,6 +97,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
                 }
             }
         }
+        .keepsToolbarHorizontalOnOuterDisplay()
         .toolbarVisibility(hidesTabBar ? .hidden : .automatic, for: .tabBar)
         .task(id: store.enrichmentIDs(for: blockedIDs)) {
             guard !blockedIDs.isEmpty else { return }

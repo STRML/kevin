@@ -399,7 +399,7 @@ actor ProjectedTranscriptClient {
         static func httpOverSocketBridge(
             bearerToken: String? = nil,
             keepAlive: Bool = false,
-            exchange: @escaping @Sendable (_ rawHTTPRequest: Data) async throws -> Data
+            exchange: @escaping @Sendable (_ rawHTTPRequest: Data, _ timeout: Duration) async throws -> Data
         ) -> Transport {
             .bridge { request in
                 var headerLines = [
@@ -414,8 +414,19 @@ actor ProjectedTranscriptClient {
                     headerLines.append("Authorization: Bearer \(bearerToken)")
                 }
                 let rawRequest = Data((headerLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-                let rawResponse = try await exchange(rawRequest)
+                let timeout = Duration.seconds(max(0.1, request.timeout))
+                let rawResponse = try await exchange(rawRequest, timeout)
                 return try ProjectedTranscriptClient.parseHTTP1Response(rawResponse)
+            }
+        }
+
+        static func httpOverSocketBridge(
+            bearerToken: String? = nil,
+            keepAlive: Bool = false,
+            exchange: @escaping @Sendable (_ rawHTTPRequest: Data) async throws -> Data
+        ) -> Transport {
+            httpOverSocketBridge(bearerToken: bearerToken, keepAlive: keepAlive) { rawRequest, _ in
+                try await exchange(rawRequest)
             }
         }
     }
@@ -758,6 +769,8 @@ actor ProjectedTranscriptClient {
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as ProjectedTranscriptClientError {
+                throw error
+            } catch let error as TransportError {
                 throw error
             } catch {
                 throw ProjectedTranscriptClientError.unavailable

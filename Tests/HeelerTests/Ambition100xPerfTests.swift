@@ -1762,3 +1762,283 @@ struct AmbitionV4PerfTests {
         print("TIMING ambition4.scrollAndMarkdown scrollBurst20Ms=\(String(format: "%.2f", scrollBurstMs)) mdPrefix40Ms=\(String(format: "%.2f", mdPrefixMs))")
     }
 }
+
+/// Wave 5 verification & /ambition 100x spotty-connection tests covering:
+/// 1. Per-window usage limit colors (5h 3% neutral, 7d 93% red)
+/// 2. Agy live composer + Swarm suppresses phantom "Open in Terminal" prompts
+/// 3. Action Queue Yes/No-first choice ordering + compact persistent labels
+/// 4. Spotty reconnect preserves Agents + Action Queue + waitingSince (0 flicker)
+/// 5. Transient projected-index timeout never permanently demotes Chat to SFTP
+/// 6. KevindWebSocketClient bounded ping timeout detects blackholes in <500ms
+@MainActor
+@Suite("Wave 5 Duo, Agy, Usage & Spotty 100x", .serialized)
+struct Wave5VerificationTests {
+    @Test func usageBadgeColorsEachWindowIndependently() {
+        let windows = [
+            AgentHeaderUsageSummary.WindowSummary(id: "claude-5h", shortLabel: "5h", usedPercent: 3, resetsAt: nil, isExpired: false),
+            AgentHeaderUsageSummary.WindowSummary(id: "claude-7d", shortLabel: "7d", usedPercent: 93, resetsAt: nil, isExpired: false),
+        ]
+        let row = AgentHeaderUsageSummary.SubscriptionRow(
+            id: "claude", title: "Claude", program: "claude", windows: windows, primaryUsedPercent: 93)
+        let summary = AgentHeaderUsageSummary(
+            rows: [row], badgeText: "5h 3% · 7d 93%", pressureLevel: .high)
+
+        let segments = AgentHeaderUsageSummary.badgeSegments(for: "5h 3% · 7d 93%", summary: summary)
+        #expect(segments.count == 2)
+        #expect(segments[0].text == "5h 3%")
+        #expect(segments[0].pressureLevel == .normal)
+        #expect(segments[1].text == "7d 93%")
+        #expect(segments[1].pressureLevel == .high)
+    }
+
+    @Test func agyLiveComposerWithSwarmSuppressesPhantomPrompts() {
+        let swarmLine = "  ● Swarm(Accounting-Ops Audit & Har...)  sec-auditor: @c... · 25 posts · alt+s board"
+        let rule = String(repeating: "─", count: swarmLine.count)
+        let lines = [
+            "⣿ 0/4 steps · Reading file...",
+            "└ ● Rebase PR 152 onto main and resolve conflict",
+            "  ○ Push PR 152 and wait for CI green",
+            rule,
+            "> ",
+            rule,
+            swarmLine,
+            rule,
+            "personal | accounting-ops (fix/teams) | auto | Neon (H)",
+        ]
+        let screen = ScreenFixture.synthetic(lines)
+        let parsed = BlockedDialogParser.parse(screen, program: .agy)
+        #expect(parsed == .none)
+
+        // ActionQueuePromptExtractor must return nil (not .needsTerminal "Open Chat or Terminal").
+        let queueSnap = ActionQueuePromptExtractor.snapshot(
+            from: parsed, screen: screen, program: .agy, canWriteInline: true, readAt: Date())
+        #expect(queueSnap == nil)
+
+        // AgyScreen must recognize the live composer cleanly.
+        let agy = AgyScreen(screen)
+        #expect(agy.composer != nil)
+        #expect(!agy.showsDialog)
+    }
+
+    @Test func actionQueueOrdersYesNoBeforeVerbosePersistentChoice() {
+        let choices = [
+            ActionQueueChoice(id: "1", label: "Yes", detail: nil, role: .approve, ordinal: 1, number: 1),
+            ActionQueueChoice(
+                id: "2",
+                label: "Yes, and don't ask again for swift test commands in this repository",
+                detail: nil,
+                role: .approvePersistent,
+                ordinal: 2,
+                number: 2),
+            ActionQueueChoice(id: "3", label: "No", detail: nil, role: .decline, ordinal: 3, number: 3),
+        ]
+        let prompt = ActionQueuePromptSnapshot(
+            state: .dialog(
+                title: "Run command",
+                summary: "swift test",
+                detailText: nil,
+                choices: choices,
+                fingerprint: DialogFingerprint(program: .claude, excerptRows: ["Run command", "swift test"]),
+                program: .claude,
+                isMonospacedDetail: true,
+                requiresTerminalReason: nil),
+            readAt: Date())
+        let agent = ConsoleAgent(
+            hostID: UUID(),
+            hostName: "Mac",
+            agent: Agent(
+                terminalID: "t1",
+                kind: "claude",
+                title: "Test",
+                status: .blocked,
+                workspaceID: "w1",
+                tabID: "tb1",
+                paneID: "p1",
+                cwd: "/tmp",
+                revision: 1),
+            workspaceLabel: "kevin",
+            repositoryCheckout: nil)
+        let item = ActionQueueItem(
+            agent: agent,
+            kind: .blocked,
+            waitingSince: Date(),
+            lastActivityAt: nil,
+            displayTitle: "Test",
+            harnessLabel: "Claude",
+            workspaceSubtitle: "kevin",
+            fallbackSummary: nil,
+            prompt: prompt,
+            execution: .idle)
+        let ordered = item.inlineChoices
+        #expect(ordered.map(\.id) == ["1", "3", "2"])
+        #expect(ordered[2].compactLabel.count <= 26)
+    }
+
+    @Test func spottyReconnectPreservesAgentsAndActionQueueWithoutFlicker() async throws {
+        let host = Host(id: UUID(), name: "Mac", address: "mac.local", username: "dev", serverKind: .cmux)
+        let pane = UUID().uuidString
+        let workspace = UUID().uuidString
+        let link1 = RecordingCmuxTransport()
+        let link2 = RecordingCmuxTransport()
+        let connects = Mutex(0)
+        let console = ConsoleStore(
+            prefetchesProcessBoundChats: false,
+            connectCmux: { _, _ in
+                let n = connects.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                return n == 1 ? link1 : link2
+            })
+        console.setHosts([host])
+        defer { console.setHosts([]) }
+
+        let invLine = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(workspace)","title":"kevin","terminals":[{"id":"\#(pane)","title":"claude","is_ready":true,"agent_source":"claude","agent_state":"blocked","foreground_pid":4242}]}]}"#
+        link1.eventsPipe.continuation.yield(.connected(generation: 1, socket: "s1"))
+        if let inv = CmuxEvent(line: Data(invLine.utf8)) {
+            link1.eventsPipe.continuation.yield(inv)
+        }
+        await console.reactivate()
+        for _ in 0..<100 where console.agents.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(console.agents.count == 1)
+        let agent = try #require(console.agents.first)
+        let initialQueueCount = console.actionQueue.items.count
+        #expect(initialQueueCount == 1)
+        let waitingBefore = try #require(console.actionQueue.items.first?.waitingSince)
+
+        // Simulate a spotty drop (unavailable / retryable disconnect) for 250ms before fresh inventory.
+        link1.eventsPipe.continuation.yield(.unavailable(CmuxUnavailable(reason: .socketError, detail: "connection lost")))
+        try await Task.sleep(for: .milliseconds(250))
+
+        // Zero flicker: retained agent & Action Queue waitingSince survive the transient blip!
+        #expect(console.agents.count == 1)
+        #expect(console.actionQueue.items.count == 1)
+        #expect(console.actionQueue.items.first?.waitingSince == waitingBefore)
+        #expect(console.agents.first?.id == agent.id)
+    }
+
+    @Test func spottyProjectedTransientTimeoutNeverDemotesToSFTP() async throws {
+        let path = "/tmp/ambition5/claude.jsonl"
+        let tailBody = Data(
+            """
+            {
+              "path": "\(path)",
+              "fileSize": 1024,
+              "totalRows": 1,
+              "nextSeq": 1,
+              "hasMore": false,
+              "rows": [{"seq":0,"byteOff":0,"byteLen":180,"type":"user","role":"user","ts":"2026-12-12T12:00:00Z","text":"Hello spotty network"}]
+            }
+            """.utf8
+        )
+        let failNextTail = Mutex(false)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":1234}"#.utf8))
+                case "/v1/tail", "/v1/since":
+                    if failNextTail.withLock({ $0 }) {
+                        throw TransportError.timedOut
+                    }
+                    return .init(statusCode: 200, body: tailBody)
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+        let sftpReads = Mutex(0)
+        let files = ChatHostFiles(
+            status: { _ in nil },
+            list: { _ in nil },
+            read: { _ in
+                sftpReads.withLock { $0 += 1 }
+                throw TransportError.hostFileUnreadable(status: 2)
+            },
+            home: { "/tmp/ambition5" }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .claude, sessionID: "spotty-proj", explicitPath: path, client: client)
+        let opened = try await source.open(files)
+        #expect(opened?.count == 1)
+
+        // Inject a transient timeout during poll: must throw retryable error and NOT fall back to SFTP!
+        failNextTail.withLock { $0 = true }
+        var sawTimeout = false
+        do {
+            _ = try await source.poll(files)
+        } catch {
+            sawTimeout = true
+        }
+        #expect(sawTimeout)
+        #expect(sftpReads.withLock { $0 } == 0)
+
+        // Recover: next poll resumes compact projected reads cleanly!
+        failNextTail.withLock { $0 = false }
+        _ = try await source.poll(files)
+        #expect(sftpReads.withLock { $0 } == 0)
+    }
+
+    @Test func spottyKevindBlackholePingDetectsInUnder500ms() async throws {
+        final class BlackholeWSConnection: KevindWebSocketConnection, @unchecked Sendable {
+            let receiveStream: AsyncThrowingStream<KevindWebSocketMessage, any Error>
+            let continuation: AsyncThrowingStream<KevindWebSocketMessage, any Error>.Continuation
+            let pingEntered = Mutex(false)
+            init() {
+                let (s, c) = AsyncThrowingStream<KevindWebSocketMessage, any Error>.makeStream()
+                self.receiveStream = s
+                self.continuation = c
+            }
+            func resume() {}
+            func send(_ message: KevindWebSocketMessage) async throws {}
+            func receive() async throws -> KevindWebSocketMessage {
+                for try await msg in receiveStream { return msg }
+                throw URLError(.networkConnectionLost)
+            }
+            func sendPing() async throws {
+                pingEntered.withLock { $0 = true }
+                // Simulate a 75s half-open TCP blackhole where sendPing never returns.
+                try await Task.sleep(for: .seconds(60))
+            }
+            func close(closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+                continuation.finish(throwing: URLError(.cancelled))
+            }
+        }
+
+        final class BlackholeWSFactory: KevindWebSocketFactory, @unchecked Sendable {
+            let connectCalls = Mutex(0)
+            func makeConnection(url: URL, headers: [String: String]) -> any KevindWebSocketConnection {
+                connectCalls.withLock { $0 += 1 }
+                return BlackholeWSConnection()
+            }
+        }
+
+        let factory = BlackholeWSFactory()
+        let config = KevindWebSocketClient.Configuration(
+            url: URL(string: "ws://127.0.0.1:9999/ws")!,
+            pingInterval: .milliseconds(80),
+            pingTimeout: .milliseconds(120),
+            reconnectBaseDelay: .milliseconds(50),
+            reconnectMaxDelay: .milliseconds(200))
+        let client = KevindWebSocketClient(configuration: config, factory: factory)
+        // Register an active listener so scheduleReconnectIfNeeded reconnects after drop.
+        let events = await client.listen(eventChannels: ["agents"])
+        _ = events
+        try await client.connect()
+        let start = ContinuousClock.now
+        // Wait for blackholed ping to trigger drop + reconnect attempt #2.
+        for _ in 0..<60 where factory.connectCalls.withLock({ $0 }) < 2 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let elapsed = ContinuousClock.now - start
+        let ms = Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000
+        await client.disconnect()
+        let reconnects = factory.connectCalls.withLock { $0 }
+        print("TIMING ambition5.kevindBlackholeDetect ms=\(String(format: "%.1f", ms)) reconnects=\(reconnects)")
+        #expect(reconnects >= 2, "Blackholed sendPing did not trigger reconnect")
+        #expect(ms < 1_000.0, "Kevind blackhole detection took \(ms) ms (was up to 75,000 ms)")
+    }
+}

@@ -292,7 +292,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                                 resolvedPath = nil
                             }
                         } else {
-                            throw error
+                            throw Self.retryableTransportError(from: error)
                         }
                     }
                 }
@@ -319,7 +319,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     forceSFTP = true
                     return try await openSFTP(files, resolvedPath: locatedPath)
                 }
-                throw error
+                throw Self.retryableTransportError(from: error)
             }
         }
 
@@ -405,17 +405,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
-                if case ProjectedTranscriptClientError.httpStatus(404, _) = error {
-                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
-                    forceSFTP = true
-                    return try await fallbackPollToSFTP(files, path: state.path)
-                }
                 if Self.shouldFallbackToSFTP(error) {
                     ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
                     forceSFTP = true
                     return try await fallbackPollToSFTP(files, path: state.path)
                 }
-                throw error
+                throw Self.retryableTransportError(from: error)
             }
         }
     }
@@ -501,7 +496,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     }
                     return .rewritten
                 }
-                throw error
+                throw Self.retryableTransportError(from: error)
             }
         }
     }
@@ -706,7 +701,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
-                if !Self.shouldFallbackToSFTP(error) { throw error }
+                if !Self.shouldFallbackToSFTP(error) { throw Self.retryableTransportError(from: error) }
             }
         }
         guard let data = try await files.read(
@@ -751,7 +746,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             if program == .omp || program == .pi {
                 throw ChatSourceUnavailable(reason: .awaitingFirstMessage(program))
             }
-            throw ProjectedTranscriptClientError.unavailable
+            throw ProjectedTranscriptClientError.invalidResponse
         }
 
         var state = ProjectedState(
@@ -783,13 +778,13 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 guard let resolvedRaw = try await hydratedWindow,
                       let resolvedHead = try await prefetchedHead
                 else {
-                    throw ProjectedTranscriptClientError.unavailable
+                    throw ProjectedTranscriptClientError.invalidResponse
                 }
                 rawLines = resolvedRaw
                 headBytes = resolvedHead
             } else {
                 guard let resolvedRaw = try await hydrateRawWindowRows(orderedRows, in: state, client: client) else {
-                    throw ProjectedTranscriptClientError.unavailable
+                    throw ProjectedTranscriptClientError.invalidResponse
                 }
                 guard let resolvedHead = try await fetchProjectedHead(
                     at: canonicalPath,
@@ -798,7 +793,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     rawBySeq: resolvedRaw,
                     client: client
                 ) else {
-                    throw ProjectedTranscriptClientError.unavailable
+                    throw ProjectedTranscriptClientError.invalidResponse
                 }
                 rawLines = resolvedRaw
                 headBytes = resolvedHead
@@ -939,18 +934,66 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         return next
     }
 
+    /// Permanent server/path incompatibilities where the projected index cannot
+    /// serve this endpoint or transcript, warranting an SFTP fallback.
     private static func shouldFallbackToSFTP(_ error: any Error) -> Bool {
         if let clientError = error as? ProjectedTranscriptClientError {
             switch clientError {
-            case .unavailable, .invalidURL, .invalidResponse, .decompressionFailed, .decodingFailed:
+            case .invalidURL, .invalidResponse, .decompressionFailed, .decodingFailed:
                 return true
             case .httpStatus(let code, _):
-                return code == 403 || code == 404 || code >= 500 || code == 408 || code == 429
-            case .blobTooLarge:
+                return code == 403 || code == 404 || code == 405 || code == 500 || code == 501
+            case .unavailable, .blobTooLarge:
                 return false
             }
         }
         return false
+    }
+
+    /// Transient network or upstream transport failures that must propagate as
+    /// retryable `TransportError`s without demoting the transcript to SFTP or
+    /// blacklisting the path in `ProjectedSFTPFallbackPaths`.
+    private static func isTransientTransportError(_ error: any Error) -> Bool {
+        if let transportError = error as? TransportError {
+            switch transportError {
+            case .timedOut, .sshUnreachable, .hostFileTimedOut, .channelFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        if let clientError = error as? ProjectedTranscriptClientError {
+            switch clientError {
+            case .unavailable:
+                return true
+            case .httpStatus(let code, _):
+                return code == 408 || code == 429 || code == 502 || code == 503 || code == 504
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    private static func retryableTransportError(from error: any Error) -> any Error {
+        if let transportError = error as? TransportError {
+            return transportError
+        }
+        if let clientError = error as? ProjectedTranscriptClientError {
+            switch clientError {
+            case .unavailable:
+                return TransportError.sshUnreachable(
+                    detail: String(localized: "The transcript index is temporarily unreachable."))
+            case .httpStatus(let code, _) where code == 408 || code == 504:
+                return TransportError.timedOut
+            case .httpStatus(let code, _) where code == 429 || code == 502 || code == 503:
+                return TransportError.sshUnreachable(
+                    detail: String(localized: "The transcript index is temporarily unavailable (HTTP \(code))."))
+            default:
+                break
+            }
+        }
+        return error
     }
 
     // MARK: - Compact Row -> ChatLine Mapping
@@ -1056,6 +1099,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                             throw CancellationError()
                         } catch {
                             try Task.checkCancellation()
+                            if Self.isTransientTransportError(error) {
+                                throw Self.retryableTransportError(from: error)
+                            }
                             return nil
                         }
                         var parsed: [(Int, HydratedRawLine)] = []
@@ -1080,6 +1126,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                             throw CancellationError()
                         } catch {
                             try Task.checkCancellation()
+                            if Self.isTransientTransportError(error) {
+                                throw Self.retryableTransportError(from: error)
+                            }
                             return nil
                         }
                         let trimmed = Self.trimTrailingNewlines(prefixData)
@@ -1185,6 +1234,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
+            if Self.isTransientTransportError(error) {
+                throw Self.retryableTransportError(from: error)
+            }
             return nil
         }
         guard !headBytes.isEmpty else { return nil }
@@ -1252,7 +1304,10 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
-                    throw ProjectedTranscriptClientError.unavailable
+                    if Self.isTransientTransportError(error) {
+                        throw Self.retryableTransportError(from: error)
+                    }
+                    throw ProjectedTranscriptClientError.invalidResponse
                 }
                 if let firstLine = JSONLLineFramer.lines(in: expanded).first {
                     guard let decoded = try? JSONDecoder().decode(CodexFirstLine.self, from: firstLine.data),

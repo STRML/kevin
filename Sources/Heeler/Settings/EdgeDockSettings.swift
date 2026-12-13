@@ -12,12 +12,12 @@ final class EdgeDockSettings {
         case workspaceDrawer = "workspace-drawer"
         case messageJump = "message-jump"
 
-        /// Where a control sits until the user moves it: the drawer handle
-        /// midway, the jump buttons as low as the keyboard band allows.
+        /// Where a control sits until the user moves it: both the drawer handle
+        /// and the jump buttons start midway along the edge.
         var defaultFraction: CGFloat {
             switch self {
             case .workspaceDrawer: 0.5
-            case .messageJump: 1
+            case .messageJump: 0.5
             }
         }
 

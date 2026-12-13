@@ -47,14 +47,14 @@ enum SocketConnector {
                         SO_KEEPALIVE,
                         &one,
                         socklen_t(MemoryLayout<Int32>.size))
-                    var keepIdle: Int32 = 15
+                    var keepIdle: Int32 = 10
                     _ = setsockopt(
                         descriptor,
                         IPPROTO_TCP,
                         TCP_KEEPALIVE,
                         &keepIdle,
                         socklen_t(MemoryLayout<Int32>.size))
-                    var keepInterval: Int32 = 5
+                    var keepInterval: Int32 = 2
                     _ = setsockopt(
                         descriptor,
                         IPPROTO_TCP,
@@ -68,6 +68,15 @@ enum SocketConnector {
                         TCP_KEEPCNT,
                         &keepCount,
                         socklen_t(MemoryLayout<Int32>.size))
+                    #if os(iOS) || os(macOS)
+                    var rxtConnDropTime: Int32 = 10
+                    _ = setsockopt(
+                        descriptor,
+                        IPPROTO_TCP,
+                        TCP_RXT_CONNDROPTIME,
+                        &rxtConnDropTime,
+                        socklen_t(MemoryLayout<Int32>.size))
+                    #endif
                     let flags = fcntl(descriptor, F_GETFL, 0)
                     return flags >= 0
                         && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0

@@ -261,7 +261,7 @@ struct ConsoleWorkspaceCardHeader: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(verbatim: title)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.headline)
                             .foregroundStyle(Color.primary)
                         if let preview {
                             Spacer(minLength: 6)

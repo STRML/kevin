@@ -61,7 +61,11 @@ actor KevindSession {
             throw KevindClientError.invalidURL
         }
         self.client = KevindWebSocketClient(
-            configuration: .init(url: wsURL, bearerToken: bearerToken),
+            configuration: .init(
+                url: wsURL,
+                bearerToken: bearerToken,
+                reconnectJitterFraction: KevindWebSocketClient.Configuration.defaultReconnectJitterFraction
+            ),
             factory: factory
         )
         self.baseHTTPURL = baseURL
@@ -116,6 +120,10 @@ actor KevindSession {
 
     func close() async {
         await client.close()
+    }
+
+    func revalidate(timeout: Duration = .seconds(3)) async {
+        await client.revalidate(timeout: timeout)
     }
 
     func ping() async throws -> TimeInterval {
@@ -207,7 +215,10 @@ actor KevindSession {
             op: "subscribe",
             unsubscribeChannel: "chat",
             unsubscribeOp: "unsubscribe",
-            data: .object(payload)
+            data: .object(payload),
+            advanceSubscriptionData: { event, currentData in
+                Self.advanceChatSubscriptionData(event: event, currentData: currentData, path: path)
+            }
         )
         return mappedStream(events) { event in
             Self.decode(event.data, as: KevindChatRowsDelta.self)
@@ -224,7 +235,10 @@ actor KevindSession {
             data: .object([
                 "brain": .string(brain),
                 "afterRev": .number(Double(afterRev)),
-            ])
+            ]),
+            advanceSubscriptionData: { event, currentData in
+                Self.advanceSwarmSubscriptionData(event: event, currentData: currentData, brain: brain)
+            }
         )
         return mappedStream(events) { event in
             Self.decode(event.data, as: ProjectedSwarmResponse.self)
@@ -246,6 +260,113 @@ actor KevindSession {
     /// deltas to every connected WS client automatically without an `unread.subscribe` op).
     func subscribeUnread() async -> AsyncStream<KevindPushEvent> {
         await client.listen(eventChannels: ["unread.delta"])
+    }
+
+    private nonisolated static func advanceChatSubscriptionData(
+        event: KevindPushEvent,
+        currentData: JSONValue?,
+        path: String
+    ) -> JSONValue? {
+        guard let payload = event.data else { return currentData }
+        if case .string(let eventPath)? = payload["path"], eventPath != path {
+            return currentData
+        }
+        let isReset: Bool
+        if case .bool(let flag)? = payload["reset"] {
+            isReset = flag
+        } else {
+            isReset = false
+        }
+        var maxRowSeq: Int?
+        if case .array(let rows)? = payload["rows"] {
+            for row in rows {
+                if case .number(let rawSeq)? = row["seq"] {
+                    let seq = Int(rawSeq)
+                    if let currentMax = maxRowSeq {
+                        if seq > currentMax { maxRowSeq = seq }
+                    } else {
+                        maxRowSeq = seq
+                    }
+                }
+            }
+        }
+        let nextSeqCursor: Int?
+        if case .number(let rawNextSeq)? = payload["nextSeq"] {
+            let nextSeq = Int(rawNextSeq)
+            if nextSeq > 0 {
+                nextSeqCursor = nextSeq - 1
+            } else if isReset {
+                nextSeqCursor = -1
+            } else {
+                nextSeqCursor = nil
+            }
+        } else {
+            nextSeqCursor = nil
+        }
+        let directSeq: Int?
+        if case .number(let rawSeq)? = payload["seq"] {
+            directSeq = Int(rawSeq)
+        } else {
+            directSeq = nil
+        }
+        guard let candidate = maxRowSeq ?? nextSeqCursor ?? directSeq else {
+            return currentData
+        }
+        var object: [String: JSONValue]
+        if case .object(let existing) = currentData {
+            object = existing
+        } else {
+            object = ["path": .string(path)]
+        }
+        let existingAfter: Int?
+        if case .number(let rawExisting)? = object["after"] {
+            existingAfter = Int(rawExisting)
+        } else {
+            existingAfter = nil
+        }
+        if isReset || existingAfter.map({ candidate > $0 }) ?? true {
+            object["after"] = .number(Double(candidate))
+            return .object(object)
+        }
+        return currentData
+    }
+
+    private nonisolated static func advanceSwarmSubscriptionData(
+        event: KevindPushEvent,
+        currentData: JSONValue?,
+        brain: String
+    ) -> JSONValue? {
+        guard let payload = event.data else { return currentData }
+        if case .string(let eventBrain)? = payload["brain"], eventBrain != brain {
+            return currentData
+        }
+        guard case .number(let rawRev)? = payload["rev"] else {
+            return currentData
+        }
+        let rev = Int(rawRev)
+        let isReset: Bool
+        if case .bool(let flag)? = payload["reset"] {
+            isReset = flag
+        } else {
+            isReset = false
+        }
+        var object: [String: JSONValue]
+        if case .object(let existing) = currentData {
+            object = existing
+        } else {
+            object = ["brain": .string(brain)]
+        }
+        let existingRev: Int?
+        if case .number(let rawExisting)? = object["afterRev"] {
+            existingRev = Int(rawExisting)
+        } else {
+            existingRev = nil
+        }
+        if isReset || existingRev.map({ rev > $0 }) ?? true {
+            object["afterRev"] = .number(Double(rev))
+            return .object(object)
+        }
+        return currentData
     }
 
     private nonisolated static func decode<T: Decodable>(_ value: JSONValue?, as type: T.Type) -> T? {

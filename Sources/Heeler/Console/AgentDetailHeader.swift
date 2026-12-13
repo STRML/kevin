@@ -1329,6 +1329,11 @@ struct AgentHeaderUsageSummary: Equatable, Sendable {
         }
     }
 
+    struct BadgeSegment: Equatable, Sendable {
+        let text: String
+        let pressureLevel: PressureLevel
+    }
+
     struct WindowSummary: Equatable, Sendable, Identifiable {
         let id: String
         let shortLabel: String
@@ -1615,6 +1620,47 @@ struct AgentHeaderUsageSummary: Equatable, Sendable {
         }
         return window.id.isEmpty ? "Quota" : window.id
     }
+
+    static func badgeSegments(for text: String, summary: AgentHeaderUsageSummary) -> [BadgeSegment] {
+        let parts = text.split(separator: "·").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return [] }
+        return parts.map { part in
+            if let percent = parsedTrailingPercent(in: part) {
+                return BadgeSegment(text: part, pressureLevel: PressureLevel(usedPercent: percent))
+            }
+            for row in summary.rows {
+                for window in row.windows {
+                    if window.compactText == part
+                        || badgeWindowText(window, program: row.program) == part
+                    {
+                        return BadgeSegment(
+                            text: part,
+                            pressureLevel: PressureLevel(usedPercent: window.usedPercent))
+                    }
+                }
+            }
+            return BadgeSegment(text: part, pressureLevel: summary.pressureLevel)
+        }
+    }
+
+    private static func parsedTrailingPercent(in segment: String) -> Int? {
+        let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasSuffix("%") else { return nil }
+        let beforePercent = trimmed.dropLast()
+        var digitStart = beforePercent.endIndex
+        while digitStart > beforePercent.startIndex {
+            let prev = beforePercent.index(before: digitStart)
+            if beforePercent[prev].isASCII, beforePercent[prev].isNumber {
+                digitStart = prev
+            } else {
+                break
+            }
+        }
+        guard digitStart < beforePercent.endIndex else { return nil }
+        return Int(beforePercent[digitStart..<beforePercent.endIndex])
+    }
 }
 
 /// Subscription Usage submenu embedded in both the title pill menu and More menu.
@@ -1667,36 +1713,100 @@ private struct AgentHeaderUsageMenuContent: View {
     }
 }
 
-/// Compact glass capsule shown opportunistically beside the title pill on wide
-/// bars, tinted by subscription pressure and opening the full usage breakdown.
-private struct AgentHeaderUsageBadge: View {
-    let summary: AgentHeaderUsageSummary
-    let badgeText: String
-    let palette: TerminalThemePalette
-    let onRefresh: (@MainActor () -> Void)?
+/// Renders per-window usage segments (`5h 3% · 7d 93%`) so each window carries
+/// its own pressure dot and tint instead of applying the maximum pressure across
+/// every window.
+private struct AgentUsageBadgeSegmentsView: View {
+    let segments: [AgentHeaderUsageSummary.BadgeSegment]
+    let fallbackText: String
+    let fontSize: CGFloat
+    let dotSize: CGFloat
+    let spacing: CGFloat
+    let successColor: Color
+    let primaryNeutralColor: Color
+    let secondaryNeutralColor: Color
+    let separatorColor: Color
 
-    private var tintColor: Color {
-        switch summary.pressureLevel {
-        case .normal: palette.success
+    private var hasPressuredSegment: Bool {
+        segments.contains { $0.pressureLevel != .normal }
+    }
+
+    private func pressureColor(for level: AgentHeaderUsageSummary.PressureLevel) -> Color {
+        switch level {
+        case .normal: successColor
         case .elevated: Color(uiColor: .systemOrange)
         case .high: Color(uiColor: .systemRed)
         }
     }
 
     var body: some View {
+        HStack(spacing: spacing) {
+            if segments.isEmpty {
+                Circle()
+                    .fill(successColor)
+                    .frame(width: dotSize, height: dotSize)
+                    .accessibilityHidden(true)
+                Text(verbatim: fallbackText)
+                    .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                    .foregroundStyle(primaryNeutralColor)
+            } else {
+                if !hasPressuredSegment {
+                    Circle()
+                        .fill(successColor)
+                        .frame(width: dotSize, height: dotSize)
+                        .accessibilityHidden(true)
+                }
+                ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                    if index > 0 {
+                        Text(verbatim: "·")
+                            .font(.system(size: fontSize, weight: .medium))
+                            .foregroundStyle(separatorColor)
+                    }
+                    if segment.pressureLevel != .normal {
+                        HStack(spacing: spacing) {
+                            Circle()
+                                .fill(pressureColor(for: segment.pressureLevel))
+                                .frame(width: dotSize, height: dotSize)
+                                .accessibilityHidden(true)
+                            Text(verbatim: segment.text)
+                                .font(.system(size: fontSize, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(pressureColor(for: segment.pressureLevel))
+                        }
+                    } else {
+                        Text(verbatim: segment.text)
+                            .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                            .foregroundStyle(index == 0 ? primaryNeutralColor : secondaryNeutralColor)
+                    }
+                }
+            }
+        }
+        .lineLimit(1)
+    }
+}
+
+/// Compact glass capsule shown opportunistically beside the title pill on wide
+/// bars, tinted per window by subscription pressure and opening the full usage breakdown.
+private struct AgentHeaderUsageBadge: View {
+    let summary: AgentHeaderUsageSummary
+    let badgeText: String
+    let palette: TerminalThemePalette
+    let onRefresh: (@MainActor () -> Void)?
+
+    var body: some View {
+        let segments = AgentHeaderUsageSummary.badgeSegments(for: badgeText, summary: summary)
         Menu {
             AgentHeaderUsageMenuContent(summary: summary, onRefresh: onRefresh)
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(tintColor)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                Text(verbatim: badgeText)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(summary.pressureLevel == .normal ? palette.foreground : tintColor)
-                    .lineLimit(1)
-            }
+            AgentUsageBadgeSegmentsView(
+                segments: segments,
+                fallbackText: badgeText,
+                fontSize: 12,
+                dotSize: 7,
+                spacing: 5,
+                successColor: palette.success,
+                primaryNeutralColor: palette.foreground,
+                secondaryNeutralColor: palette.foreground,
+                separatorColor: palette.foreground.opacity(0.55))
             .padding(.horizontal, 11)
             .frame(height: AgentDetailHeader.controlSize)
             .contentShape(.capsule)
@@ -2658,24 +2768,20 @@ struct AgentBottomControlBar: View {
     }
 
     private func bottomUsageBadge(summary: AgentHeaderUsageSummary, text: String) -> some View {
-        let tintColor: Color = switch summary.pressureLevel {
-        case .normal: model.palette.success
-        case .elevated: Color(uiColor: .systemOrange)
-        case .high: Color(uiColor: .systemRed)
-        }
+        let segments = AgentHeaderUsageSummary.badgeSegments(for: text, summary: summary)
         return Menu {
             AgentHeaderUsageMenuContent(summary: summary, onRefresh: model.onRefreshUsage)
         } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(tintColor)
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-                Text(verbatim: text)
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(summary.pressureLevel == .normal ? Color(uiColor: .label) : tintColor)
-                    .lineLimit(1)
-            }
+            AgentUsageBadgeSegmentsView(
+                segments: segments,
+                fallbackText: text,
+                fontSize: 11.5,
+                dotSize: 6,
+                spacing: 4,
+                successColor: model.palette.success,
+                primaryNeutralColor: Color(uiColor: .label),
+                secondaryNeutralColor: Color(uiColor: .label),
+                separatorColor: Color(uiColor: .secondaryLabel))
             .padding(.horizontal, 9)
             .frame(height: Self.controlHeight)
             .background(pillFill, in: Capsule())
@@ -3390,36 +3496,20 @@ struct AgentBottomClosedFooter: View {
     }
 
     private func usageItem(summary: AgentHeaderUsageSummary, text: String) -> some View {
-        let tintColor: Color = switch summary.pressureLevel {
-        case .normal: model.palette.success
-        case .elevated: Color(uiColor: .systemOrange)
-        case .high: Color(uiColor: .systemRed)
-        }
-        let parts = text.split(separator: "·", maxSplits: 1).map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        let segments = AgentHeaderUsageSummary.badgeSegments(for: text, summary: summary)
         return Menu {
             AgentHeaderUsageMenuContent(summary: summary, onRefresh: model.onRefreshUsage)
         } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(tintColor)
-                    .frame(width: 5.5, height: 5.5)
-                    .accessibilityHidden(true)
-                if parts.count == 2 {
-                    Text(verbatim: parts[0])
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(summary.pressureLevel == .normal ? Color(uiColor: .label).opacity(0.84) : tintColor)
-                    Text(verbatim: "· \(parts[1])")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(verbatim: text)
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(summary.pressureLevel == .normal ? Color(uiColor: .label).opacity(0.84) : tintColor)
-                }
-            }
-            .lineLimit(1)
+            AgentUsageBadgeSegmentsView(
+                segments: segments,
+                fallbackText: text,
+                fontSize: 11,
+                dotSize: 5.5,
+                spacing: 4,
+                successColor: model.palette.success,
+                primaryNeutralColor: Color(uiColor: .label).opacity(0.84),
+                secondaryNeutralColor: Color(uiColor: .secondaryLabel),
+                separatorColor: Color(uiColor: .secondaryLabel))
             .fixedSize()
             .padding(.vertical, Self.touchSlop)
             .contentShape(Rectangle())

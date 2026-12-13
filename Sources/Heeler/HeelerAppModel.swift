@@ -1,3 +1,4 @@
+import Network
 import Observation
 import SwiftUI
 import UIKit
@@ -351,25 +352,44 @@ final class HeelerAppModel {
             ).run()
         }
         Task { [console, overlayNetworks] in
+            @MainActor final class OverlayHandoffState {
+                var pendingRestart = false
+            }
             var settleTask: Task<Void, Never>?
             var wasUnsatisfied = false
+            var lastSatisfiedInterfaces: Set<NWInterface.InterfaceType>?
+            let overlayHandoff = OverlayHandoffState()
             for await signature in NetworkPathChanges.stream() {
                 settleTask?.cancel()
                 settleTask = nil
                 guard signature.isSatisfied else {
                     wasUnsatisfied = true
+                    overlayHandoff.pendingRestart = true
                     await console.networkPathDidChange(isSatisfied: false)
                     continue
                 }
                 let returningOnline = wasUnsatisfied
                 wasUnsatisfied = false
+                let currentInterfaces = Self.interfaceTypes(in: signature)
+                if Self.shouldRestartOverlaysOnNetworkPathChange(
+                    returningOnline: returningOnline,
+                    previousInterfaces: lastSatisfiedInterfaces,
+                    currentInterfaces: currentInterfaces)
+                {
+                    overlayHandoff.pendingRestart = true
+                }
+                lastSatisfiedInterfaces = currentInterfaces
+                let restartOverlays = overlayHandoff.pendingRestart
                 settleTask = Task {
                     if !returningOnline {
                         do { try await Task.sleep(for: Self.networkPathSettleDelay) } catch { return }
                     }
                     guard !Task.isCancelled else { return }
-                    await overlayNetworks.handleNetworkPathChange()
-                    guard !Task.isCancelled else { return }
+                    if restartOverlays {
+                        await overlayNetworks.handleNetworkPathChange()
+                        guard !Task.isCancelled else { return }
+                        overlayHandoff.pendingRestart = false
+                    }
                     async let revalidation: Void = console.networkPathDidChange(isSatisfied: true)
                     async let upgrade: Void = routeUpgrader.check()
                     _ = await (revalidation, upgrade)
@@ -404,6 +424,36 @@ final class HeelerAppModel {
     /// Coalesces rapid `NWPathMonitor` bursts during a Wi-Fi / cellular
     /// transition without adding a full second of idle wait before probing.
     static let networkPathSettleDelay: Duration = .milliseconds(350)
+
+    /// Extracts interface families (`wifi`, `cellular`, `wiredEthernet`, etc.)
+    /// from a `NetworkPathChanges.Signature`.
+    static func interfaceTypes(in signature: NetworkPathChanges.Signature) -> Set<NWInterface.InterfaceType> {
+        var types: Set<NWInterface.InterfaceType> = []
+        for entry in signature.interfaces {
+            let rawType = entry.split(separator: ":", maxSplits: 1).first.map(String.init) ?? entry
+            switch rawType {
+            case "wifi": types.insert(.wifi)
+            case "cellular": types.insert(.cellular)
+            case "wiredEthernet": types.insert(.wiredEthernet)
+            case "loopback": types.insert(.loopback)
+            default: types.insert(.other)
+            }
+        }
+        return types
+    }
+
+    /// Only restarts overlay nodes when returning from offline or switching
+    /// interface families (`wifi ↔ cellular`). Same-interface roams (AP handoff,
+    /// IPv6 RA, tower switch) probe live SSH connections first with zero overlay teardown.
+    static func shouldRestartOverlaysOnNetworkPathChange(
+        returningOnline: Bool,
+        previousInterfaces: Set<NWInterface.InterfaceType>?,
+        currentInterfaces: Set<NWInterface.InterfaceType>
+    ) -> Bool {
+        if returningOnline { return true }
+        guard let previousInterfaces else { return false }
+        return previousInterfaces != currentInterfaces
+    }
 
     /// The app's aggregate scene phase: active while any window is.
     func scenePhaseDidChange(_ phase: ScenePhase) {

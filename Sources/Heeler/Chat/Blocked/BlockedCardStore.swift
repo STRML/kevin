@@ -352,7 +352,10 @@ final class BlockedCardStore {
     /// a Blocked one whose answer just handed the turn back
     /// (`answerHandedTurnBack`).
     var replacesComposer: Bool {
-        delivery?.request.card != nil || content != .none || (activity == .blocked && !answerHandedTurnBack) || awaitsFirstUnknownRead
+        delivery?.request.card != nil
+            || content != .none
+            || (activity == .blocked && !answerHandedTurnBack && !agyScreenProvedLiveComposer)
+            || awaitsFirstUnknownRead
     }
 
     @ObservationIgnored private let io: BlockedScreenIO
@@ -365,6 +368,14 @@ final class BlockedCardStore {
     /// and the focus the answer asks for lands on it. The next status ends
     /// it, and so does another card.
     private var answerHandedTurnBack = false
+    /// Live Antigravity CLI screen proved the input composer is open with no
+    /// interactive dialog, overriding a stale host `.blocked` status so Chat
+    /// never flashes `.unreadable` or hides the Composer.
+    private var agyScreenProvedLiveComposer = false
+    /// EWMA of observed `io.readScreen()` round-trip time so spotty/high-RTT
+    /// links scale `expectationWindow` / `confirmationWindow` automatically
+    /// while leaving LAN and deterministic test clocks untouched.
+    @ObservationIgnored private var smoothedReadLatency: Duration = .zero
     /// An idle Agent read once for a dialog herdr reports idle on, and on
     /// while a read names one. The next status change ends it, and so does
     /// a read that names no dialog, or one that fails before any shows.
@@ -586,6 +597,7 @@ final class BlockedCardStore {
         let readUnknown = readsUnknownTrust
         self.activity = activity
         if answerHandedTurnBack { answerHandedTurnBack = false }
+        if agyScreenProvedLiveComposer { agyScreenProvedLiveComposer = false }
         readsIdleOnce =
             switch program {
             case .agy: (previous == .working || (previous == .blocked && progress == .ready)) && activity == .idle
@@ -1624,7 +1636,7 @@ final class BlockedCardStore {
             guard let observation, claudeDialogWatch?.displayed == claudeDialogSample(observation) else { return }
         }
         guard let observation else {
-            if activity == .blocked, content == .none, !isQuiet, !answerHandedTurnBack {
+            if activity == .blocked, content == .none, !isQuiet, !answerHandedTurnBack, !agyScreenProvedLiveComposer {
                 let note = whyBlocked(on: nil)
                 if note != unreadableNote { unreadableNote = note }
                 content = .unreadable
@@ -1957,7 +1969,7 @@ final class BlockedCardStore {
                     checked = nil
                 case .expect(let expectation):
                     let fence = delivery?.lastWrite
-                    let check = await poll(within: timing.expectationWindow) { observation in
+                    let check = await poll(within: effectiveExpectationWindow) { observation in
                         if let fence, observation.screen.cmuxFrame?.follows(fence) != true { return false }
                         return expectation.isMet(by: observation, fingerprint: fingerprint)
                     }
@@ -2285,7 +2297,7 @@ final class BlockedCardStore {
             }
             return delivery !== receipt
         }
-        let confirmation = await poll(within: timing.confirmationWindow) {
+        let confirmation = await poll(within: effectiveConfirmationWindow) {
             plan.confirmation.isMet(by: $0, fingerprint: fingerprint)
         }
         guard confirmation.isMet, let confirmed = confirmation.last else {
@@ -2442,12 +2454,34 @@ final class BlockedCardStore {
     var readDroidPatch: (@MainActor (String) async -> String?)?
     var droidCallStillOpen: (@MainActor (ChatPendingRequest, String) async -> Bool)?
 
+    private var effectiveExpectationWindow: Duration {
+        guard smoothedReadLatency > .zero else { return timing.expectationWindow }
+        let scaled = smoothedReadLatency * 4 + .milliseconds(500)
+        return min(.seconds(10), max(timing.expectationWindow, scaled))
+    }
+
+    private var effectiveConfirmationWindow: Duration {
+        guard smoothedReadLatency > .zero else { return timing.confirmationWindow }
+        let scaled = smoothedReadLatency * 6 + .seconds(1)
+        return min(.seconds(15), max(timing.confirmationWindow, scaled))
+    }
+
+    private func noteReadLatency(_ sample: Duration) {
+        guard sample > .zero else { return }
+        if smoothedReadLatency == .zero || sample > smoothedReadLatency {
+            smoothedReadLatency = sample
+        } else {
+            smoothedReadLatency = (smoothedReadLatency * 3 + sample) / 4
+        }
+    }
+
     private func observe() async -> DialogObservation? {
         if checksCmuxClaude, !isVisible || isSuspended || !cmuxConnected { return nil }
         let watchID = claudeDialogWatch?.id
         let session = inputConversationGeneration
         issuedRead += 1
         let number = issuedRead
+        let readStart = clock.now()
         guard var screen = try? await io.readScreen() else {
             if progress == .acting, let watchID, claudeDialogWatch?.id == watchID {
                 sampleClaudeDialog(nil)
@@ -2460,6 +2494,7 @@ final class BlockedCardStore {
             }
             return nil
         }
+        noteReadLatency(clock.now() - readStart)
         guard number >= appliedRead, session == inputConversationGeneration, watchID == claudeDialogWatch?.id else { return nil }
         if let frame = screen.cmuxFrame {
             if frame.connection == retiredConnection || newestFrame?.follows(frame) == true { return nil }
@@ -2618,6 +2653,19 @@ final class BlockedCardStore {
             if fingerprint != nil { isCollapsed = false }
             notice = nil
         }
+        let agyLiveComposerOpen: Bool = if program == .agy, case .none = observation.result,
+            observation.screen.cmuxDialogRead?.showsLiveRows != false
+        {
+            {
+                let agy = AgyScreen(observation.screen)
+                return agy.composer != nil && !agy.showsDialog
+            }()
+        } else {
+            false
+        }
+        if agyLiveComposerOpen != agyScreenProvedLiveComposer {
+            agyScreenProvedLiveComposer = agyLiveComposerOpen
+        }
         let next: Content
         var terminalNote: String?
         switch observation.result {
@@ -2641,7 +2689,7 @@ final class BlockedCardStore {
         case .unrecognized(let excerpt):
             next = .generic(excerpt)
         case .none:
-            next = observation.activity == .blocked && !isQuiet && !answerHandedTurnBack ? .unreadable : .none
+            next = observation.activity == .blocked && !isQuiet && !answerHandedTurnBack && !agyLiveComposerOpen ? .unreadable : .none
         }
         let note = next == .unreadable ? terminalNote ?? whyBlocked(on: observation.screen, showsDialog: observation.result.dialog != nil) : nil
         if note != unreadableNote { unreadableNote = note }
@@ -2777,6 +2825,7 @@ final class BlockedCardStore {
 
     private func clear() {
         visibleClaudeRun = nil
+        if agyScreenProvedLiveComposer { agyScreenProvedLiveComposer = false }
         if content != .none { content = .none }
         if unreadableNote != nil { unreadableNote = nil }
         if progress != .ready { progress = .ready }

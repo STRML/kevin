@@ -130,6 +130,9 @@ enum MessageJumpPlacement {
     /// Inset for capsule floating controls (the Attach Links button). The
     /// jump chrome itself is an edge tab and docks flush against the edge.
     static let trailingPadding: CGFloat = 10
+    /// Default top clearance so dragging the jump tab to fraction 0 keeps it
+    /// inset from the top edge of the terminal surface.
+    static let defaultMinimumTopInset: CGFloat = 12
 
     /// Distance from the terminal's bottom edge to the control's bottom edge.
     static func bottomInset(terminalHeight: CGFloat) -> CGFloat {
@@ -156,25 +159,30 @@ enum MessageJumpPlacement {
         return controlBottom <= bandTop + .ulpOfOne && controlTop >= 0
     }
 
-    /// How far the chrome can slide along the edge: from the terminal's top
+    /// How far the chrome can slide along the edge: from `minimumTopInset`
     /// down to the lowest position that still clears the keyboard band.
     static func edgeTravel(
-        terminalHeight: CGFloat, chromeHeight: CGFloat, minimumBottomInset: CGFloat = 0
+        terminalHeight: CGFloat,
+        chromeHeight: CGFloat,
+        minimumTopInset: CGFloat = 0,
+        minimumBottomInset: CGFloat = 0
     ) -> CGFloat {
+        let topInset = max(0, minimumTopInset)
         let inset = max(bottomInset(terminalHeight: terminalHeight), minimumBottomInset)
-        return max(0, terminalHeight - inset - chromeHeight)
+        return max(0, terminalHeight - inset - chromeHeight - topInset)
     }
 
     /// Frame for the chrome inside `terminalSize`, or `nil` when it cannot
     /// fit entirely above the keyboard band or within the trailing edge.
     /// Callers hide the chrome on `nil` rather than letting it overlap.
-    /// `edgeFraction` slides it along the edge: 0 at the top, 1 as low as the
-    /// band allows (``EdgeDockSettings``). `trailingPadding` defaults to
-    /// zero: the chrome is a tab docked flush against the trailing edge.
+    /// `edgeFraction` slides it along the edge: 0 at `minimumTopInset`, 1 as
+    /// low as the band allows (``EdgeDockSettings``). `trailingPadding` defaults
+    /// to zero: the chrome is a tab docked flush against the trailing edge.
     static func frame(
         terminalSize: CGSize,
         chromeSize: CGSize,
         trailingPadding: CGFloat = 0,
+        minimumTopInset: CGFloat = 0,
         minimumBottomInset: CGFloat = 0,
         edgeFraction: CGFloat = 1
     ) -> CGRect? {
@@ -197,7 +205,9 @@ enum MessageJumpPlacement {
         guard x >= 0 else { return nil }
         let lowest = terminalSize.height - inset - chromeSize.height
         guard lowest >= 0 else { return nil }
-        let y = lowest * EdgeDockSettings.clamped(edgeFraction)
+        let topInset = min(max(0, minimumTopInset), lowest)
+        let travel = max(0, lowest - topInset)
+        let y = topInset + travel * EdgeDockSettings.clamped(edgeFraction)
         return CGRect(x: x, y: y, width: width, height: chromeSize.height)
     }
 }
@@ -751,9 +761,10 @@ struct MessageJumpChromeOverlay: UIViewRepresentable {
     var availability: MessageJumpControlAvailability
     var runningDirection: TerminalMessageJumpController.Direction?
     var palette: TerminalThemePalette = .system
+    var minimumTopInset: CGFloat = MessageJumpPlacement.defaultMinimumTopInset
     var minimumBottomInset: CGFloat = 0
     /// Remembered position along the edge (``EdgeDockSettings``).
-    var edgeFraction: CGFloat = 1
+    var edgeFraction: CGFloat = 0.5
     var onOlder: () -> Void
     var onNewer: () -> Void
     var onJumpToBottom: (() -> Void)? = nil
@@ -768,15 +779,15 @@ struct MessageJumpChromeOverlay: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MessageJumpChromeContainer {
         let container = MessageJumpChromeContainer()
+        container.minimumTopInset = minimumTopInset
         container.minimumBottomInset = minimumBottomInset
         container.edgeFraction = edgeFraction
         container.onFrameChange = onFrameChange
         let host = UIHostingController(rootView: makeRoot(coordinator: context.coordinator))
         host.view.backgroundColor = .clear
         host.view.isOpaque = false
-        // The chrome can now rest against the terminal's top edge, right
-        // under the status bar. Left to its defaults, the hosting controller
-        // pads its content by that safe area and the buttons drift down.
+        // Top clearance is enforced by `minimumTopInset`; disable hosting
+        // safe-area padding so the chrome tracks the container's frame directly.
         host.safeAreaRegions = []
         context.coordinator.host = host
         context.coordinator.container = container
@@ -789,6 +800,7 @@ struct MessageJumpChromeOverlay: UIViewRepresentable {
         context.coordinator.host?.rootView = makeRoot(coordinator: context.coordinator)
         context.coordinator.onDock = onDock
         container.onFrameChange = onFrameChange
+        container.minimumTopInset = minimumTopInset
         container.minimumBottomInset = minimumBottomInset
         // A lift in progress owns the position until it drops.
         if context.coordinator.liftBase == nil {
@@ -850,10 +862,12 @@ struct MessageJumpChromeOverlay: UIViewRepresentable {
 /// returns `nil` so the terminal's pan recognizer sees the drag.
 final class MessageJumpChromeContainer: UIView {
     private weak var hostedView: UIView?
+    /// Keeps the jump tab inset from the top edge when dragged to fraction 0.
+    var minimumTopInset: CGFloat = MessageJumpPlacement.defaultMinimumTopInset
     /// Keeps lower floating actions clear without consuming terminal space.
     var minimumBottomInset: CGFloat = 0
-    /// Position along the edge, 0 at the top and 1 as low as the band allows.
-    var edgeFraction: CGFloat = 1
+    /// Position along the edge, 0 at `minimumTopInset` and 1 as low as the band allows.
+    var edgeFraction: CGFloat = 0.5
     /// How far the chrome could slide at the last layout, for turning a
     /// drag's points into a fraction.
     private(set) var edgeTravel: CGFloat = 0
@@ -899,11 +913,13 @@ final class MessageJumpChromeContainer: UIView {
         let chromeSize = CGSize(width: width, height: height)
         edgeTravel = MessageJumpPlacement.edgeTravel(
             terminalHeight: bounds.height, chromeHeight: height,
+            minimumTopInset: minimumTopInset,
             minimumBottomInset: minimumBottomInset)
 
         if let frame = MessageJumpPlacement.frame(
             terminalSize: bounds.size,
             chromeSize: chromeSize,
+            minimumTopInset: minimumTopInset,
             minimumBottomInset: minimumBottomInset,
             edgeFraction: edgeFraction)
         {

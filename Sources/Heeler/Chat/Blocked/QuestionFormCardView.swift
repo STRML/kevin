@@ -8,11 +8,15 @@ import SwiftUI
 /// terminal would skip the question on screen, the first.
 struct QuestionFormCard: View {
     @Environment(\.chatFonts) private var chatFonts
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
     let card: BlockedCard
     let form: QuestionForm
     let store: BlockedCardStore
     let maxHeight: CGFloat
     @State private var draft: QuestionFormDraft
+    @State private var headerHeight: CGFloat = 0
+    @State private var bottomChromeHeight: CGFloat = 0
     @FocusState private var isTextFocused: Bool
 
     init(card: BlockedCard, form: QuestionForm, store: BlockedCardStore, maxHeight: CGFloat) {
@@ -29,6 +33,29 @@ struct QuestionFormCard: View {
     private var question: ChatQuestion { draft.question }
     private var page: Int { draft.page }
     private var isReady: Bool { store.progress == .ready }
+    private var isCompactLayout: Bool {
+        verticalSizeClass == .compact || fitsAgentDetailToWindow || maxHeight <= 360
+    }
+    private var isVeryCompactHeight: Bool {
+        verticalSizeClass == .compact || maxHeight <= 280
+    }
+    private var stackSpacing: CGFloat {
+        isVeryCompactHeight ? 6 : (isCompactLayout ? 8 : 10)
+    }
+    private var edgeFadeHeight: CGFloat {
+        isVeryCompactHeight ? 10 : (isCompactLayout ? 14 : 24)
+    }
+    private var outerVerticalPadding: CGFloat {
+        isVeryCompactHeight ? 16 : (isCompactLayout ? 20 : 24)
+    }
+    private var scrollingMaxHeight: CGFloat {
+        let fixedChrome =
+            outerVerticalPadding
+            + headerHeight
+            + stackSpacing
+            + (bottomChromeHeight > 0 ? bottomChromeHeight + stackSpacing : 0)
+        return max(isVeryCompactHeight ? 68 : 96, maxHeight - fixedChrome)
+    }
 
     private var detail: String {
         draft.isSkipped
@@ -39,12 +66,15 @@ struct QuestionFormCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             BlockedCardHeader(
                 symbol: card.dialog.symbol, title: String(localized: "Question"), detail: detail,
                 isActing: store.progress == .acting, collapse: { store.isCollapsed = true })
-            BlockedScrollingContent(maxHeight: maxHeight) {
-                VStack(alignment: .leading, spacing: 10) {
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                if abs(height - headerHeight) > 0.5 { headerHeight = height }
+            }
+            BlockedScrollingContent(maxHeight: scrollingMaxHeight, edgeFadeHeight: edgeFadeHeight) {
+                VStack(alignment: .leading, spacing: stackSpacing) {
                     prompt
                     options
                     if let preview {
@@ -55,6 +85,17 @@ struct QuestionFormCard: View {
             }
             // A page starts at its top.
             .id(page)
+            .padding(.top, stackSpacing)
+            bottomChrome
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                    if abs(height - bottomChromeHeight) > 0.5 { bottomChromeHeight = height }
+                }
+                .padding(.top, bottomChromeHeight > 0 ? stackSpacing : 0)
+        }
+    }
+
+    private var bottomChrome: some View {
+        VStack(alignment: .leading, spacing: stackSpacing) {
             // Below the scrolling part, so the field stays in view over the
             // keyboard it raises.
             controls
@@ -93,14 +134,16 @@ struct QuestionFormCard: View {
                 MainActorContent {
                     if question.isMultiSelect {
                         BlockedOptionRow(
-                            label: option.label, detail: option.detail, mark: .check(draft.isChecked(index))
+                            label: option.label, detail: option.detail, mark: .check(draft.isChecked(index)),
+                            isCompact: isCompactLayout
                         ) {
                             draft.toggle(index)
                         }
                         .divided(index > 0)
                     } else {
                         BlockedOptionRow(
-                            label: option.label, detail: option.detail, mark: .choice(draft.isChosen(index))
+                            label: option.label, detail: option.detail, mark: .choice(draft.isChosen(index)),
+                            isCompact: isCompactLayout
                         ) {
                             choose(index)
                         }
@@ -124,7 +167,7 @@ struct QuestionFormCard: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: stackSpacing) {
             // Antigravity CLI's multi-select page takes one too: its
             // `Write-in...` goes with the checks. Claude's page for a
             // question with previews has no row to type into.
@@ -135,7 +178,8 @@ struct QuestionFormCard: View {
                     text: Binding(
                         get: { draft.texts.indices.contains(targetPage) ? draft.texts[targetPage] : "" },
                         set: { draft.type($0, at: targetPage) }),
-                    isFocused: $isTextFocused)
+                    isFocused: $isTextFocused,
+                    isCompact: isCompactLayout)
                 .id(targetPage)
             }
             HStack(spacing: 8) {
@@ -145,10 +189,11 @@ struct QuestionFormCard: View {
                     } label: {
                         Label("Back", systemImage: "chevron.backward")
                     }
-                    .buttonStyle(BlockedButtonStyle())
+                    .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
                 }
                 BlockedPrimaryButton(
                     title: draft.isLastPage ? String(localized: "Submit Answers") : String(localized: "Next"),
+                    isCompact: isCompactLayout,
                     action: advance
                 )
                 .disabled(draft.isLastPage ? draft.answers == nil : draft.answer(at: page) == nil)

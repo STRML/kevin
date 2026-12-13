@@ -283,13 +283,13 @@ actor SessionDriver {
 
     func handshake(endpoint: SSHEndpoint, timeout: Duration) async throws -> SSHHostKey {
         try await withDiagnosticPhase("handshake with \(endpoint.host):\(endpoint.port)") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, session == nil, socket == nil else {
                 throw SSHError.connectionInvalidated
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
 
             do {
                 do {
@@ -321,13 +321,13 @@ actor SessionDriver {
         try await withDiagnosticPhase(
             "handshake with \(endpoint.host):\(endpoint.port) over \(transportLabel)"
         ) {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, session == nil, socket == nil else {
                 throw SSHError.connectionInvalidated
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
 
             do {
                 let createdSocket = SessionSocket(descriptor: try transport.takeDescriptor())
@@ -343,14 +343,14 @@ actor SessionDriver {
 
     func authenticate(username: String, password: String, timeout: Duration) async throws {
         try await withDiagnosticPhase("password authentication") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, !authenticated, let session else {
                 throw SSHError.connectionInvalidated
             }
             guard !username.isEmpty else { throw SSHError.authenticationFailed }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
 
             do {
                 let result = try await repeatUntilComplete(deadline: deadline) {
@@ -385,7 +385,8 @@ actor SessionDriver {
         timeout: Duration
     ) async throws {
         try await withDiagnosticPhase("public-key authentication") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, !authenticated, let session else {
@@ -394,7 +395,6 @@ actor SessionDriver {
             guard !username.isEmpty, !publicKey.isEmpty else {
                 throw SSHError.authenticationFailed
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             let context = SigningContext(publicKey: publicKey, signer: signer)
             let retainedContext = Unmanaged.passRetained(context)
             defer { retainedContext.release() }
@@ -439,14 +439,14 @@ actor SessionDriver {
 
     func execute(command: String, input: Data, timeout: Duration) async throws -> SSHExecResult {
         try await withDiagnosticPhase("exec") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, authenticated, session != nil else {
                 throw SSHError.connectionInvalidated
             }
             guard !command.isEmpty else { throw SSHError.channelFailed }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var oneShotID: UInt64?
 
             do {
@@ -513,7 +513,8 @@ actor SessionDriver {
         timeout: Duration
     ) async throws -> Data {
         try await withDiagnosticPhase("exec (response line)") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, authenticated, session != nil else {
@@ -528,7 +529,6 @@ actor SessionDriver {
             else {
                 throw SSHError.channelFailed
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var oneShotID: UInt64?
 
             do {
@@ -590,7 +590,8 @@ actor SessionDriver {
         timeout: Duration
     ) async throws -> SSHPTYChannel {
         try await withDiagnosticPhase("PTY open", budget: timeout) {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, authenticated, session != nil else {
@@ -610,7 +611,6 @@ actor SessionDriver {
             else {
                 throw SSHError.channelFailed
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var registeredID: UInt64?
 
             do {
@@ -652,7 +652,8 @@ actor SessionDriver {
 
     func openExec(command: String, timeout: Duration) async throws -> SSHExecChannel {
         try await withDiagnosticPhase("exec stream open", budget: timeout) {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, authenticated, session != nil else {
@@ -665,7 +666,6 @@ actor SessionDriver {
             else {
                 throw SSHError.channelFailed
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var registeredID: UInt64?
 
             do {
@@ -1014,13 +1014,14 @@ actor SessionDriver {
             else {
                 throw SSHError.channelFailed
             }
-            await acquireOperation(priority: .interactive)
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline, priority: .interactive)
             defer { releaseOperation() }
 
             guard valid, session != nil else { throw SSHError.connectionInvalidated }
             guard ptyChannels[id] != nil else { throw SSHError.channelFailed }
             let result = try await repeatUntilCompleteYielding(
-                deadline: ContinuousClock.now.advanced(by: timeout),
+                deadline: deadline,
                 priority: .interactive,
                 identity: .pty(id)
             ) {
@@ -1032,11 +1033,11 @@ actor SessionDriver {
 
     func ptyExitStatus(id: UInt64, timeout: Duration) async throws -> Int32 {
         try await withDiagnosticPhase("PTY exit status channel \(id)", budget: timeout) {
+            let deadline = ContinuousClock.now.advanced(by: timeout)
             diagnosticStep = "operation admission"
-            await acquireOperation()
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             diagnosticStep = "exit status preflight"
             try checkProgress(deadline: deadline)
             guard valid, session != nil else { throw SSHError.connectionInvalidated }
@@ -1145,7 +1146,8 @@ actor SessionDriver {
         onRequestWritten: (@Sendable () async -> Void)? = nil
     ) async throws -> Data {
         try await withDiagnosticPhase("stream-local exchange on \(socketPath)") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer {
                 #if DEBUG
                 nextStreamLocalTimeoutHookForTesting = nil
@@ -1166,7 +1168,6 @@ actor SessionDriver {
                 throw SSHError.channelFailed
             }
 
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var oneShotID: UInt64?
 
             do {
@@ -1238,7 +1239,8 @@ actor SessionDriver {
         timeout: Duration
     ) async throws -> SSHStreamLocalChannel {
         try await withDiagnosticPhase("stream-local open on \(socketPath)") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, authenticated, session != nil else {
@@ -1247,7 +1249,6 @@ actor SessionDriver {
             guard socketPath.hasPrefix("/"), !socketPath.utf8.contains(0) else {
                 throw SSHError.channelFailed
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var channel: OpaquePointer?
 
             do {
@@ -1454,13 +1455,13 @@ actor SessionDriver {
 
     func openSFTP(timeout: Duration) async throws -> SSHSFTPClient {
         try await withDiagnosticPhase("SFTP open") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, authenticated, session != nil else {
                 throw SSHError.connectionInvalidated
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var initWasPending = false
             let owner = allocateTransportSendOwner()
 
@@ -3528,7 +3529,8 @@ actor SessionDriver {
         timeout: Duration
     ) async throws -> SSHDirectTCPIPChannel {
         try await withDiagnosticPhase("direct-tcpip stream open to \(endpoint.host):\(endpoint.port)") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard valid, !forwarding, authenticated, session != nil else {
@@ -3537,7 +3539,6 @@ actor SessionDriver {
             guard !endpoint.host.isEmpty, !endpoint.host.utf8.contains(0), endpoint.port > 0 else {
                 throw SSHError.channelFailed
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
 
             do {
                 let channel = try await openDirectTCPIPChannel(
@@ -3569,7 +3570,8 @@ actor SessionDriver {
         timeout: Duration
     ) async throws -> DirectTCPIPByteTransport {
         try await withDiagnosticPhase("direct-tcpip open to \(endpoint.host):\(endpoint.port)") {
-            await acquireOperation()
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            try await acquireOperation(until: deadline)
             defer { releaseOperation() }
 
             guard
@@ -3582,7 +3584,6 @@ actor SessionDriver {
             else {
                 throw SSHError.connectionInvalidated
             }
-            let deadline = ContinuousClock.now.advanced(by: timeout)
             var channel: OpaquePointer?
 
             do {

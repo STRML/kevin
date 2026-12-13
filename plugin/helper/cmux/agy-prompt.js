@@ -39,7 +39,13 @@ const ANSI_ESCAPE = /\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~])/g
 const LEADING_CHROME = /^[\s│┃╭╮╰╯─━┌┐└┘├┤┬┴┼•❯›>*○●◉☐☑□■]+/;
 const QUESTION_HEADER = /\bQuestion\s*\(?(\d+)\s*\/\s*(\d+)\)?/i;
 const QUESTION_LINE = /\bQuestion\s+(\d+)\s*\/\s*(\d+)\s*:\s*(.*)$/i;
-const NAV_FOOTER = /(?:↑\s*\/\s*↓\s*Navigate|\benter\s+Submit\b)/i;
+const NAV_FOOTER =
+  /(?:↑\s*\/\s*↓\s*Navigate|\benter\s+(?:Submit|Select|Confirm)\b|\bf\s+full\s+diff\b|\besc\s+(?:Cancel|Close|Back)\b)/i;
+const COMPOSER_RULE = /^[─━]{8,}$/;
+const COMPOSER_PROMPT_ROW = /^[>!]$|^[>!]\s/;
+const NUMBERED_CHOICE = /^(?:[❯›>*]\s*)?(\d+)\.\s+\S/;
+const MAX_COMPOSER_BODY_LINES = 20;
+const MAX_COMPOSER_TRAIL_LINES = 14;
 const SUBAGENT_APPROVE_HINT = /\bctrl\+k\s+approve\b/i;
 const SUBAGENT_MANAGE_HINT = /\balt\+j\s+manage\b/i;
 const SUBAGENT_HEADER = /^(.+?)\s+needs\s+approval\s+for\s+(.+)$/i;
@@ -63,9 +69,10 @@ export function questionIndexIn(text) {
 
 /**
  * Finds unmatched tool calls in the latest `PLANNER_RESPONSE` of an `agy`
- * transcript slice. Supports parallel tool calls by counting completed
- * `GENERIC` result steps (`type === "GENERIC" && status !== "RUNNING"`) and
- * ignoring `EPHEMERAL_MESSAGE` notes.
+ * transcript slice. Supports parallel tool calls by counting started/completed
+ * `GENERIC` result steps (`type === "GENERIC"`, including `status === "RUNNING"`
+ * since a running step has already cleared permission) and ignoring
+ * `EPHEMERAL_MESSAGE` notes.
  */
 export function openAgyToolCalls(entries) {
   if (!Array.isArray(entries) || entries.length === 0) return null;
@@ -78,7 +85,10 @@ export function openAgyToolCalls(entries) {
   const trailing = entries.slice(planIdx + 1).filter((entry) => entry?.type !== "EPHEMERAL_MESSAGE");
   if (trailing.some((entry) => entry?.type === "USER_INPUT" || entry?.type === "ERROR_MESSAGE")) return null;
 
-  const completed = trailing.filter((entry) => entry?.type === "GENERIC" && entry.status !== "RUNNING");
+  // A GENERIC step with status === "RUNNING" has already cleared permission and
+  // started executing (e.g. a backgrounded command), so count all GENERIC steps
+  // as started/completed for permission gating.
+  const completed = trailing.filter((entry) => entry?.type === "GENERIC");
   if (completed.length >= rawCalls.length) return null;
 
   const remaining = rawCalls
@@ -153,6 +163,58 @@ function firstMeaningfulAfter(lines, index) {
   return "";
 }
 
+function hasNumberedChoicesBelow(tail, idx) {
+  let sawOne = false;
+  for (let i = idx + 1; i < tail.length; i += 1) {
+    const match = NUMBERED_CHOICE.exec(tail[i]);
+    if (!match) continue;
+    const num = Number(match[1]);
+    if (num === 1) sawOne = true;
+    else if (sawOne && num === 2) return true;
+  }
+  return false;
+}
+
+/**
+ * Finds an active `agy` input box near the bottom of `tail`: a full-width `─`
+ * top rule, a `>` or `!` prompt row right below it, optional draft continuation
+ * lines, and a matching `─` bottom rule near the bottom (allowing the Swarm bar,
+ * background task tray, and status footer below the bottom rule).
+ */
+function findAgyComposer(tail) {
+  if (!Array.isArray(tail) || tail.length < 3) return null;
+  for (let top = tail.length - 3; top >= 0; top -= 1) {
+    const topLine = tail[top];
+    if (!COMPOSER_RULE.test(topLine)) continue;
+    if (!COMPOSER_PROMPT_ROW.test(tail[top + 1])) continue;
+    const searchLimit = Math.min(tail.length, top + 2 + MAX_COMPOSER_BODY_LINES);
+    let bottom = -1;
+    for (let i = top + 2; i < searchLimit; i += 1) {
+      if (COMPOSER_RULE.test(tail[i])) {
+        if (Math.abs(tail[i].length - topLine.length) <= 2) {
+          bottom = i;
+        }
+        break;
+      }
+    }
+    if (bottom < 0) continue;
+    const trailing = tail.slice(bottom + 1);
+    if (trailing.length > MAX_COMPOSER_TRAIL_LINES) continue;
+    if (trailing.some((line) => line.startsWith("Resume with -c"))) continue;
+    const body = tail.slice(top + 1, bottom);
+    if (hasNumberedChoicesBelow(body, -1) && trailing.some((line) => NAV_FOOTER.test(line))) {
+      continue;
+    }
+    return { top, bottom };
+  }
+  return null;
+}
+
+/** Whether `tail` (non-blank trimmed lines) contains an active `agy` composer box near the bottom. */
+export function hasAgyComposer(tail) {
+  return findAgyComposer(tail) !== null;
+}
+
 /**
  * Inspects visible terminal text from cmux `surface.read_text` for an active
  * Antigravity interactive prompt dialog. Returns `{ kind, category,
@@ -162,7 +224,19 @@ export function detectAgyScreenPrompt(text) {
   if (typeof text !== "string" || text.trim() === "") return null;
   const allLines = text.split("\n").map(cleanLine).filter((line) => line !== "");
   if (allLines.length === 0) return null;
-  const tail = allLines.slice(-BOTTOM_LINES);
+  const exitIdx = allLines.findLastIndex((line) => line.startsWith("Resume with -c"));
+  const liveLines = exitIdx >= 0 ? allLines.slice(exitIdx + 1) : allLines;
+  if (liveLines.length === 0) return null;
+  const tail = liveLines.slice(-BOTTOM_LINES);
+
+  // When the live composer box is open, agy is NOT showing a full-screen permission,
+  // question, plan, or workspace trust dialog; ONLY an inline subagent approval card
+  // sitting immediately above the composer's top rule can be waiting.
+  const composer = findAgyComposer(tail);
+  if (composer !== null) {
+    return detectSubagentApprovalPrompt(tail, composer.top);
+  }
+
   const footerIdx = tail.findLastIndex((line) => NAV_FOOTER.test(line));
   const hasFooter = footerIdx >= 0 && tail.length - footerIdx <= 12;
 
@@ -198,7 +272,7 @@ export function detectAgyScreenPrompt(text) {
     };
   }
 
-  const subagentPrompt = detectSubagentApprovalPrompt(tail);
+  const subagentPrompt = detectSubagentApprovalPrompt(tail, -1);
   if (subagentPrompt !== null) return subagentPrompt;
 
   const permPatterns = [
@@ -210,6 +284,9 @@ export function detectAgyScreenPrompt(text) {
   for (const [category, pattern] of permPatterns) {
     const idx = tail.findLastIndex((line) => pattern.test(line));
     if (idx < 0) continue;
+    // Require a dialog navigation footer or explicit numbered choices below the
+    // match so prose or scrollback mentioning these phrases never false-positives.
+    if (!hasFooter && !hasNumberedChoicesBelow(tail, idx)) continue;
     const matched = tail[idx].replace(LEADING_CHROME, "").trim();
     const toolMatch = /Requesting permission for:\s*(.+)$/i.exec(matched);
     const head = toolMatch ? toolMatch[1].trim() : undefined;
@@ -226,8 +303,7 @@ export function detectAgyScreenPrompt(text) {
 
   const planIdx = tail.findLastIndex((line) => /\bApprove plan\b/i.test(line));
   if (planIdx >= 0 && tail.length - planIdx <= 25) {
-    const line = tail[planIdx].replace(LEADING_CHROME, "").trim();
-    const looksLikeDialog = hasFooter || line.length <= 80;
+    const looksLikeDialog = hasFooter || hasNumberedChoicesBelow(tail, planIdx);
     if (looksLikeDialog) {
       return {
         kind: "plan",
@@ -260,21 +336,37 @@ function stripSubagentBorder(line) {
   return line.slice(1).trim();
 }
 
-function detectSubagentApprovalPrompt(tail) {
-  const hintIdx = tail.findLastIndex((line) => {
-    const stripped = stripSubagentBorder(line);
-    return stripped !== null && SUBAGENT_APPROVE_HINT.test(stripped);
-  });
+function detectSubagentApprovalPrompt(tail, composerTop = -1) {
+  const searchEnd = composerTop >= 0 ? composerTop : tail.length;
+  if (searchEnd <= 0) return null;
+  let hintIdx = -1;
+  for (let i = searchEnd - 1; i >= 0; i -= 1) {
+    const stripped = stripSubagentBorder(tail[i]);
+    if (stripped !== null && SUBAGENT_APPROVE_HINT.test(stripped)) {
+      hintIdx = i;
+      break;
+    }
+  }
   if (hintIdx < 0) return null;
   let cardEnd = hintIdx;
-  if (hintIdx + 1 < tail.length) {
+  if (hintIdx + 1 < searchEnd) {
     const nextStripped = stripSubagentBorder(tail[hintIdx + 1]);
     if (nextStripped !== null && SUBAGENT_MANAGE_HINT.test(nextStripped)) {
       cardEnd = hintIdx + 1;
     }
   }
-  // Ensure only composer/status chrome sits below the card.
-  if (tail.length - 1 - cardEnd > 10) return null;
+  let trailingEnd = searchEnd;
+  if (composerTop < 0) {
+    for (let i = cardEnd + 1; i < searchEnd; i += 1) {
+      if (SUBAGENT_RULE.test(tail[i]) && i + 1 < searchEnd && COMPOSER_PROMPT_ROW.test(tail[i + 1])) {
+        trailingEnd = i;
+        break;
+      }
+    }
+  }
+  // Only blank lines (already stripped from `tail`) may sit between `cardEnd`
+  // and the composer's top rule (or bottom of screen), matching AgyDialogParser.swift.
+  if (cardEnd + 1 !== trailingEnd) return null;
 
   let cardTop = hintIdx;
   while (cardTop > 0 && stripSubagentBorder(tail[cardTop - 1]) !== null) {
@@ -453,6 +545,9 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
     if (!screenSupported || requests == null) return { available: false, prompt: null };
     const at = now();
     if (!force && state.hasScreenReading && at - state.screenReadAt < intervalMs) {
+      if (state.screenPrompt === null) {
+        state.screenClearedAt = Math.max(state.screenClearedAt, at);
+      }
       return { available: true, prompt: state.screenPrompt };
     }
     try {
@@ -544,7 +639,9 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
           bookSince,
           isFirst,
           intervalMs,
-          force: transcriptChanged && firstGated !== null && graceElapsed,
+          force:
+            (transcriptChanged && firstGated !== null && graceElapsed) ||
+            (needsInput && (pane.entry?.updatedAt ?? 0) > state.screenReadAt),
         });
 
         if (screen.available && screen.prompt !== null) {
@@ -591,9 +688,11 @@ export function agyPromptProbe({ home = homedir(), now = Date.now, timings = {} 
           continue;
         }
 
-        // Graceful fallback when surface.read_text is unavailable or fails.
+        // Graceful fallback ONLY when the cmux server does not support surface.read_text
+        // at all (`screenSupported === false`). Never synthesize a transcript-only prompt
+        // on a transient read_text timeout or error (e.g. in auto mode).
         const stopped = pane.entry?.hookEvent === "Stop" || pane.programState === "idle" || pane.programState === "done";
-        if (firstGated !== null && graceElapsed && !stopped) {
+        if (!screenSupported && firstGated !== null && graceElapsed && !stopped) {
           const rawAt = open.planAt ?? state.transcriptFirstSeenAt;
           const at =
             open.planAt !== null && open.planAt + 1000 >= (pane.strongAt ?? 0)

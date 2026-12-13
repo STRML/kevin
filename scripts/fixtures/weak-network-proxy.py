@@ -19,10 +19,15 @@
 # waiting for budget, move to the new rate instead of draining at the old one.
 #
 # Control protocol, one JSON request line per connection, one JSON response
-# line back, then close (the same shape as the herdr API socket):
+# line back, then close (the same shape as the herdr API socket). Either
+# `"command"` or `"cmd"` selects the action:
 #
 #   {"command": "profile", "profile": {...}}  put a profile in force, live links included
-#   {"command": "reset"}                      restore pass-through forwarding
+#   {"command": "blackhole", "direction": "both"|"client_to_server"|"server_to_client"}
+#                                             silently hold forwarding without FIN/RST
+#   {"command": "unblackhole"}                resume forwarding on live and new links
+#   {"command": "stall", "ms": <int>}         freeze forwarding for <ms> ms, then drain
+#   {"command": "reset"}                      restore pass-through forwarding and clear holds
 #   {"command": "cut"}                        RST every live proxied connection
 #   {"command": "stats"}                      counters since the last reset
 
@@ -33,6 +38,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import math
 import random
 import select
 import socket
@@ -44,9 +50,23 @@ import time
 RECEIVE_BYTES = 65536
 PENDING_BYTES = 4 * RECEIVE_BYTES
 POLL_SECONDS = 0.1
+PAUSE_POLL_SECONDS = 0.01
 CONTROL_TIMEOUT_SECONDS = 15.0
 CONTROL_MAX_REQUEST_BYTES = 65536
 CONTROL_SLOW_SECONDS = 0.5
+VALID_BLACKHOLE_DIRECTIONS = frozenset(("both", "client_to_server", "server_to_client"))
+
+
+def _direction_blackholed(blackhole_direction: str | None, pump_direction: str) -> bool:
+    if blackhole_direction is None:
+        return False
+    if blackhole_direction == "both":
+        return True
+    if blackhole_direction == "client_to_server":
+        return pump_direction == "toServer"
+    if blackhole_direction == "server_to_client":
+        return pump_direction == "toClient"
+    return False
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -140,6 +160,8 @@ class PendingChunk:
     ready_at: float
     data: bytes
     offset: int = 0
+    counted_blackholed: bool = False
+    counted_stalled: bool = False
 
 
 @dataclass
@@ -255,16 +277,23 @@ class Connection:
             "peakPendingBytes": 0,
             "scheduledLatencySeconds": 0.0,
             "latencyWaitSeconds": 0.0,
+            "pauseWaitSeconds": 0.0,
             "tokenWaitSeconds": 0.0,
             "sendWaitSeconds": 0.0,
             "deliveredBytes": 0,
+            "blackholedBytes": 0,
+            "stalledBytes": 0,
             "exitReason": "stopped",
             "socketErrorCode": None,
         }
 
         try:
             while not self.stopped.is_set():
-                if ended and not pending:
+                now = time.monotonic()
+                blackholed, stall_until = self.proxy.pause_state(direction)
+                stalled = stall_until > now
+                paused = blackholed or stalled
+                if ended and not pending and not paused:
                     try:
                         destination.shutdown(socket.SHUT_WR)
                     except OSError as error:
@@ -275,10 +304,17 @@ class Connection:
                     metrics["exitReason"] = "eof"
                     return
 
-                now = time.monotonic()
-                wait = min(POLL_SECONDS, max(0, pending[0].ready_at - now)) if pending else POLL_SECONDS
+                if blackholed:
+                    wait = PAUSE_POLL_SECONDS
+                elif stalled:
+                    target_time = max(stall_until, pending[0].ready_at) if pending else stall_until
+                    wait = min(PAUSE_POLL_SECONDS, max(0.0, target_time - now))
+                elif pending:
+                    wait = min(POLL_SECONDS, max(0.0, pending[0].ready_at - now))
+                else:
+                    wait = POLL_SECONDS
                 readers = [source] if not ended and pending_bytes < PENDING_BYTES else []
-                waiting_for_latency = bool(pending) and pending[0].ready_at > now
+                waiting_for_latency = (not paused) and bool(pending) and pending[0].ready_at > now
                 waited_at = time.monotonic()
                 try:
                     ready, _, _ = select.select(readers, [], [], wait)
@@ -287,8 +323,11 @@ class Connection:
                     metrics["socketErrorCode"] = getattr(error, "errno", None)
                     self.close()
                     return
+                waited = time.monotonic() - waited_at
                 if waiting_for_latency:
-                    metrics["latencyWaitSeconds"] += time.monotonic() - waited_at
+                    metrics["latencyWaitSeconds"] += waited
+                elif paused and (pending or ended):
+                    metrics["pauseWaitSeconds"] += waited
 
                 if ready:
                     try:
@@ -312,7 +351,17 @@ class Connection:
                         delay = profile.latency_millis
                         if profile.jitter_millis > 0:
                             delay += jitter.uniform(0, profile.jitter_millis)
-                        pending.append(PendingChunk(received_at + delay / 1000, chunk))
+                        item = PendingChunk(received_at + delay / 1000, chunk)
+                        recv_blackholed, recv_stall_until = self.proxy.pause_state(direction)
+                        if recv_blackholed:
+                            item.counted_blackholed = True
+                            self.proxy.count_blackholed(direction, len(chunk))
+                            metrics["blackholedBytes"] += len(chunk)
+                        elif recv_stall_until > received_at:
+                            item.counted_stalled = True
+                            self.proxy.count_stalled(direction, len(chunk))
+                            metrics["stalledBytes"] += len(chunk)
+                        pending.append(item)
                         pending_bytes += len(chunk)
                         metrics["receivedChunks"] += 1
                         metrics["receivedBytes"] += len(chunk)
@@ -321,7 +370,29 @@ class Connection:
                         metrics["peakPendingBytes"] = max(metrics["peakPendingBytes"], pending_bytes)
                         metrics["scheduledLatencySeconds"] += delay / 1000
 
-                if not pending or pending[0].ready_at > time.monotonic():
+                now = time.monotonic()
+                if not pending or pending[0].ready_at > now:
+                    continue
+                blackholed, stall_until = self.proxy.pause_state(direction)
+                if blackholed:
+                    for item in pending:
+                        if item.ready_at > now:
+                            break
+                        if not item.counted_blackholed:
+                            item.counted_blackholed = True
+                            remaining = len(item.data) - item.offset
+                            self.proxy.count_blackholed(direction, remaining)
+                            metrics["blackholedBytes"] += remaining
+                    continue
+                if stall_until > now:
+                    for item in pending:
+                        if item.ready_at > now:
+                            break
+                        if not item.counted_stalled:
+                            item.counted_stalled = True
+                            remaining = len(item.data) - item.offset
+                            self.proxy.count_stalled(direction, remaining)
+                            metrics["stalledBytes"] += remaining
                     continue
                 delivery = pending[0]
                 chunk, offset = delivery.data, delivery.offset
@@ -333,13 +404,18 @@ class Connection:
                 token_started = time.monotonic()
                 consumed = bucket.consume(
                     len(segment), self.stopped,
-                    lambda: self.proxy.current_profile() is not profile)
+                    lambda: (
+                        self.proxy.current_profile() is not profile
+                        or self.proxy.is_paused(direction)
+                    ))
                 metrics["tokenWaitSeconds"] += time.monotonic() - token_started
                 if not consumed:
                     if self.stopped.is_set():
                         return
-                    # A new profile arrived while this segment waited for
-                    # budget; plan the same bytes again under it.
+                    # A new profile or pause state arrived while this segment
+                    # waited for budget; re-evaluate before sending.
+                    continue
+                if self.proxy.is_paused(direction):
                     continue
                 send_started = time.monotonic()
                 try:
@@ -347,6 +423,8 @@ class Connection:
                     while sent < len(segment):
                         if self.stopped.is_set():
                             return
+                        if self.proxy.is_paused(direction):
+                            break
                         # Nonblocking sends let cut interrupt a peer that
                         # stopped reading without issuing a graceful shutdown
                         # before the reset. Reserve tokens once per segment,
@@ -389,11 +467,17 @@ class Proxy:
         self.target = (target_host, target_port)
         self.lock = threading.Lock()
         self.profile = Profile()
+        self.blackhole_direction: str | None = None
+        self.stall_until = 0.0
         self.connections: list[Connection] = []
         self.accepted = 0
         self.cuts = 0
         self.bytes_to_server = 0
         self.bytes_to_client = 0
+        self.blackholed_bytes_to_server = 0
+        self.blackholed_bytes_to_client = 0
+        self.stalled_bytes_to_server = 0
+        self.stalled_bytes_to_client = 0
 
     def start(self) -> None:
         threading.Thread(target=self._serve_control, daemon=True).start()
@@ -402,6 +486,21 @@ class Proxy:
     def current_profile(self) -> Profile:
         with self.lock:
             return self.profile
+
+    def pause_state(self, direction: str) -> tuple[bool, float]:
+        with self.lock:
+            return (
+                _direction_blackholed(self.blackhole_direction, direction),
+                self.stall_until,
+            )
+
+    def is_paused(self, direction: str, now: float | None = None) -> bool:
+        blackholed, stall_until = self.pause_state(direction)
+        if blackholed:
+            return True
+        if stall_until <= 0.0:
+            return False
+        return stall_until > (time.monotonic() if now is None else now)
 
     def forget(self, connection: Connection) -> None:
         with self.lock:
@@ -414,6 +513,20 @@ class Proxy:
                 self.bytes_to_server += byte_count
             else:
                 self.bytes_to_client += byte_count
+
+    def count_blackholed(self, direction: str, byte_count: int) -> None:
+        with self.lock:
+            if direction == "toServer":
+                self.blackholed_bytes_to_server += byte_count
+            else:
+                self.blackholed_bytes_to_client += byte_count
+
+    def count_stalled(self, direction: str, byte_count: int) -> None:
+        with self.lock:
+            if direction == "toServer":
+                self.stalled_bytes_to_server += byte_count
+            else:
+                self.stalled_bytes_to_client += byte_count
 
     def _serve_data(self) -> None:
         listener = socket.socket()
@@ -527,8 +640,12 @@ class Proxy:
         except ValueError:
             response = {"error": "malformed request"}
         else:
-            if isinstance(envelope, dict) and isinstance(envelope.get("command"), str):
-                client.command = envelope["command"]
+            if isinstance(envelope, dict):
+                command_name = envelope.get("command")
+                if command_name is None:
+                    command_name = envelope.get("cmd")
+                if isinstance(command_name, str):
+                    client.command = command_name
             response = self._handle(envelope)
         client.response = json.dumps(response, separators=(",", ":")).encode() + b"\n"
         self._flush_control_client(clients, connection)
@@ -585,16 +702,50 @@ class Proxy:
         if not isinstance(envelope, dict):
             return {"error": "malformed request"}
         command = envelope.get("command")
+        if command is None:
+            command = envelope.get("cmd")
         if command == "profile":
             profile = Profile(envelope.get("profile"))
             with self.lock:
                 self.profile = profile
             return {"ok": True, "profile": profile.describe()}
+        if command == "blackhole":
+            direction = envelope.get("direction")
+            if direction is None:
+                direction = "both"
+            if not isinstance(direction, str) or direction not in VALID_BLACKHOLE_DIRECTIONS:
+                return {"error": "invalid blackhole direction"}
+            with self.lock:
+                self.blackhole_direction = direction
+            return {"ok": True, "direction": direction}
+        if command == "unblackhole":
+            with self.lock:
+                self.blackhole_direction = None
+            return {"ok": True}
+        if command == "stall":
+            raw_ms = envelope.get("ms")
+            if (
+                isinstance(raw_ms, bool)
+                or not isinstance(raw_ms, (int, float))
+                or not math.isfinite(raw_ms)
+                or raw_ms < 0
+            ):
+                return {"error": "invalid stall duration"}
+            with self.lock:
+                self.stall_until = time.monotonic() + raw_ms / 1000.0 if raw_ms > 0 else 0.0
+            echoed_ms = raw_ms if isinstance(raw_ms, int) else (int(raw_ms) if raw_ms.is_integer() else raw_ms)
+            return {"ok": True, "ms": echoed_ms}
         if command == "reset":
             with self.lock:
                 self.profile = Profile()
+                self.blackhole_direction = None
+                self.stall_until = 0.0
                 self.bytes_to_server = 0
                 self.bytes_to_client = 0
+                self.blackholed_bytes_to_server = 0
+                self.blackholed_bytes_to_client = 0
+                self.stalled_bytes_to_server = 0
+                self.stalled_bytes_to_client = 0
                 self.cuts = 0
             return {"ok": True}
         if command == "cut":
@@ -605,7 +756,9 @@ class Proxy:
                 self.cuts += severed
             return {"ok": True, "cutConnections": severed}
         if command == "stats":
+            now = time.monotonic()
             with self.lock:
+                stall_remaining_ms = max(0, int(round((self.stall_until - now) * 1000)))
                 return {
                     "ok": True,
                     "acceptedConnections": self.accepted,
@@ -613,6 +766,12 @@ class Proxy:
                     "cutConnections": self.cuts,
                     "bytesToServer": self.bytes_to_server,
                     "bytesToClient": self.bytes_to_client,
+                    "blackholeDirection": self.blackhole_direction,
+                    "blackholedBytesToServer": self.blackholed_bytes_to_server,
+                    "blackholedBytesToClient": self.blackholed_bytes_to_client,
+                    "stalledBytesToServer": self.stalled_bytes_to_server,
+                    "stalledBytesToClient": self.stalled_bytes_to_client,
+                    "stallRemainingMillis": stall_remaining_ms,
                 }
         return {"error": "unknown command"}
 

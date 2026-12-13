@@ -12,6 +12,26 @@ struct BlockedCardView: View {
     /// The tallest the card's content grows before it scrolls.
     let maxHeight: CGFloat
     let openTerminal: () -> Void
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
+
+    private var isCompactLayout: Bool {
+        verticalSizeClass == .compact || fitsAgentDetailToWindow || maxHeight <= 360
+    }
+
+    private var isVeryCompactHeight: Bool {
+        verticalSizeClass == .compact || maxHeight <= 280
+    }
+
+    private var cardPadding: EdgeInsets {
+        if isVeryCompactHeight {
+            EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
+        } else if isCompactLayout {
+            EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        } else {
+            EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+        }
+    }
 
     var body: some View {
         Group {
@@ -45,7 +65,7 @@ struct BlockedCardView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(cardPadding)
         .background(ChatVisualStyle.approvalCardBackground, in: BlockedCardStyle.cardShape)
         .overlay(
             BlockedCardStyle.cardShape
@@ -117,10 +137,13 @@ private struct BlockedDialogCard: View {
     /// The answer tapped beside the previews, by ordinal, until the
     /// terminal's focus has followed it (`showPreview`).
     @State private var previewChoice: Int?
-    @State private var pinnedChoicesHeight: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
+    @State private var bottomChromeHeight: CGFloat = 0
     @FocusState private var isTextFocused: Bool
     @FocusState private var isProjectRuleFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
 
     init(card: BlockedCard, store: BlockedCardStore, maxHeight: CGFloat) {
         self.card = card
@@ -130,6 +153,21 @@ private struct BlockedDialogCard: View {
     }
 
     private var dialog: BlockedDialog { card.dialog }
+    private var isCompactLayout: Bool {
+        verticalSizeClass == .compact || fitsAgentDetailToWindow || maxHeight <= 360
+    }
+    private var isVeryCompactHeight: Bool {
+        verticalSizeClass == .compact || maxHeight <= 280
+    }
+    private var stackSpacing: CGFloat {
+        isVeryCompactHeight ? 6 : (isCompactLayout ? 8 : 10)
+    }
+    private var edgeFadeHeight: CGFloat {
+        isVeryCompactHeight ? 10 : (isCompactLayout ? 14 : 24)
+    }
+    private var outerVerticalPadding: CGFloat {
+        isVeryCompactHeight ? 16 : (isCompactLayout ? 20 : 24)
+    }
     private var isReady: Bool {
         store.progress == .ready && (!dialog.program.pinsComposerToSession || (card.target != nil
             && ([.devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind) || card.request?.callID != nil)))
@@ -144,13 +182,22 @@ private struct BlockedDialogCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             BlockedCardHeader(
                 symbol: dialog.symbol, title: dialog.cardTitle, detail: headerDetail,
                 isActing: store.progress == .acting,
-                lineLimit: dialog.asksInTitle ? nil : 2, collapse: { store.isCollapsed = true })
-            BlockedScrollingContent(maxHeight: scrollingMaxHeight) {
-                VStack(alignment: .leading, spacing: 10) {
+                lineLimit: dialog.asksInTitle ? nil : 2,
+                addNote: offersHeaderNoteAction ? {
+                    isAddingNote = true
+                    isTextFocused = true
+                } : nil,
+                isReady: isReady,
+                collapse: { store.isCollapsed = true })
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                if abs(height - headerHeight) > 0.5 { headerHeight = height }
+            }
+            BlockedScrollingContent(maxHeight: scrollingMaxHeight, edgeFadeHeight: edgeFadeHeight) {
+                VStack(alignment: .leading, spacing: stackSpacing) {
                     if let source {
                         Label {
                             Text(verbatim: source)
@@ -169,10 +216,20 @@ private struct BlockedDialogCard: View {
                 }
                 .disabled(!isReady)
             }
-            if pinsChoices {
-                trustChoices
+            .padding(.top, stackSpacing)
+            bottomChrome
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                    if abs(height - bottomChromeHeight) > 0.5 { bottomChromeHeight = height }
+                }
+                .padding(.top, bottomChromeHeight > 0 ? stackSpacing : 0)
+        }
+    }
+
+    private var bottomChrome: some View {
+        VStack(alignment: .leading, spacing: stackSpacing) {
+            if pinsChoices && !isAddingNote && !isEditingProjectRule {
+                pinnedDecision
                     .disabled(!isReady)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pinnedChoicesHeight = $0 }
             }
             // Below the scrolling part, so a field stays in view over the
             // keyboard it raises.
@@ -210,15 +267,65 @@ private struct BlockedDialogCard: View {
         dialog.options.first { $0.role == .chat }
     }
 
-    /// A trust screen's answers stay below its scrolling text, in view on
-    /// a phone, where the folder and the program's warning fill the card's
-    /// share. The text gives up their room, so the card stays as tall.
+    private var isWorkspaceTrust: Bool {
+        [.claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust]
+            .contains(dialog.kind)
+    }
+
+    private var usesDecisionLayout: Bool {
+        if dialog.subject.showsPreviews { return false }
+        if dialog.kind == .ompQuestion {
+            if dialog.focus.notesText != nil { return false }
+            if case .select = dialog.subject.ompFieldKind { return false }
+            if case .text = dialog.subject.ompFieldKind { return false }
+        }
+        if isMultiSelect { return false }
+        return true
+    }
+
+    /// The primary approval/decline decision and remaining options for
+    /// non-trust dialogs that have a lead action.
+    private var decisionParts: (lead: DialogOption, decline: DialogOption?, rest: [DialogOption])? {
+        guard usesDecisionLayout, !isWorkspaceTrust else { return nil }
+        let buttons = dialog.options.filter { ![.otherText, .next, .chat].contains($0.role) }
+        guard let lead = buttons.first(where: { [.approve, .trust, .submit].contains($0.role) }) else { return nil }
+        let decline = buttons.first { $0.role == .decline }
+        let rest = buttons.filter { $0.ordinal != lead.ordinal && $0.ordinal != decline?.ordinal }
+        return (lead, decline, rest)
+    }
+
+    /// Trust screens and permission/decision cards pin their primary answers
+    /// below the scrolling content so the command, diff, or plan scrolls while
+    /// primary Allow / Decline buttons stay visible and tappable.
     private var pinsChoices: Bool {
-        [.claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind)
+        isWorkspaceTrust || decisionParts != nil
+    }
+
+    private var supportsNoteEntry: Bool {
+        switch dialog.kind {
+        case .claudeBash, .claudeFileEdit, .claudeFileCreate, .claudeFileRead:
+            true
+        case .agyCommand where dialog.subject.toolName == nil:
+            true
+        default:
+            false
+        }
+    }
+
+    private var offersHeaderNoteAction: Bool {
+        supportsNoteEntry && !isAddingNote && !isEditingProjectRule
+    }
+
+    private var measuredFixedChromeHeight: CGFloat {
+        outerVerticalPadding
+            + headerHeight
+            + stackSpacing
+            + (bottomChromeHeight > 0 ? bottomChromeHeight + stackSpacing : 0)
     }
 
     private var scrollingMaxHeight: CGFloat {
-        pinsChoices ? max(maxHeight - pinnedChoicesHeight - 10, 96) : maxHeight
+        let floor: CGFloat = isVeryCompactHeight ? 68 : 96
+        return max(floor, maxHeight - measuredFixedChromeHeight)
     }
 
     /// Esc, named for what it does when no option sends it. While an answer
@@ -243,15 +350,15 @@ private struct BlockedDialogCard: View {
         switch dialog.kind {
         case .devinPermission, .droidPermission:
             BlockedCodeBox(text: card.request?.summary ?? subject.command ?? subject.filePath ?? "",
-                           isCommand: subject.command != nil)
+                           isCommand: subject.command != nil, isCompact: isCompactLayout)
             if let patch = card.patch {
-                BlockedChangeBox(lines: patch.components(separatedBy: "\n"), marksChanges: true)
+                BlockedChangeBox(lines: patch.components(separatedBy: "\n"), marksChanges: true, isCompact: isCompactLayout)
             }
             if let change = card.request?.fileChanges?.files.first {
-                BlockedChangeBox(lines: change.hunks.flatMap(\.lines), marksChanges: true)
+                BlockedChangeBox(lines: change.hunks.flatMap(\.lines), marksChanges: true, isCompact: isCompactLayout)
                 if !change.isComplete { Text("Diff excerpt").font(chatFonts.caption).foregroundStyle(.secondary) }
             } else if !subject.changeLines.isEmpty {
-                BlockedChangeBox(lines: subject.changeLines, marksChanges: true)
+                BlockedChangeBox(lines: subject.changeLines, marksChanges: true, isCompact: isCompactLayout)
             }
         case .devinQuestion, .droidQuestion, .droidQuestionReview:
             BlockedCardText(dialog.body.joined(separator: "\n"))
@@ -261,27 +368,27 @@ private struct BlockedDialogCard: View {
             if let description = card.request?.detail ?? subject.commandDescription {
                 BlockedCardText(description)
             }
-            BlockedCodeBox(text: card.request?.summary ?? subject.command ?? "", isCommand: true)
+            BlockedCodeBox(text: card.request?.summary ?? subject.command ?? "", isCommand: true, isCompact: isCompactLayout)
         case .codexExec:
             if let reason = subject.reason {
                 BlockedCardText(reason)
             }
-            BlockedCodeBox(text: subject.command ?? card.request?.summary ?? "", isCommand: true)
+            BlockedCodeBox(text: subject.command ?? card.request?.summary ?? "", isCommand: true, isCompact: isCompactLayout)
         case .claudeFileEdit, .claudeFileCreate:
-            BlockedCodeBox(text: card.request?.summary ?? subject.filePath ?? "")
+            BlockedCodeBox(text: card.request?.summary ?? subject.filePath ?? "", isCompact: isCompactLayout)
             if !subject.changeLines.isEmpty {
-                BlockedChangeBox(lines: subject.changeLines, marksChanges: dialog.kind == .claudeFileEdit)
+                BlockedChangeBox(lines: subject.changeLines, marksChanges: dialog.kind == .claudeFileEdit, isCompact: isCompactLayout)
             }
         case .claudeFileRead:
-            BlockedCodeBox(text: card.request?.summary ?? subject.filePath ?? "")
+            BlockedCodeBox(text: card.request?.summary ?? subject.filePath ?? "", isCompact: isCompactLayout)
         case .codexPatch:
             if let description = dialog.body.first(where: { $0.hasPrefix("Description:") }) {
                 BlockedCardText(
                     description.dropFirst("Description:".count).trimmingCharacters(in: .whitespaces))
             }
-            BlockedCodeBox(text: subject.destinations.joined(separator: "\n"))
+            BlockedCodeBox(text: subject.destinations.joined(separator: "\n"), isCompact: isCompactLayout)
         case .claudeFetch:
-            BlockedCodeBox(text: card.request?.summary ?? subject.url ?? "")
+            BlockedCodeBox(text: card.request?.summary ?? subject.url ?? "", isCompact: isCompactLayout)
             if let prompt = card.request?.detail ?? subject.prompt {
                 BlockedCardText(prompt)
             }
@@ -359,13 +466,13 @@ private struct BlockedDialogCard: View {
             .padding(.horizontal, 2)
         case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust:
             if [.devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind), let host = store.hostName { BlockedCardText(host) }
-            BlockedCodeBox(text: subject.workspacePath ?? "")
+            BlockedCodeBox(text: subject.workspacePath ?? "", isCompact: isCompactLayout)
             // Codex's note on a folder below a repository's root, then the
             // root.
             ForEach(Array(dialog.body.filter { $0 != subject.workspacePath }.enumerated()), id: \.offset) { @Sendable item in
                 MainActorContent {
                     if item.element == subject.workspaceRoot {
-                        BlockedCodeBox(text: item.element)
+                        BlockedCodeBox(text: item.element, isCompact: isCompactLayout)
                     } else {
                         BlockedCardText(item.element)
                     }
@@ -378,7 +485,7 @@ private struct BlockedDialogCard: View {
                 BlockedCardText(reason)
             }
             if let command = subject.command {
-                BlockedCodeBox(text: card.request?.summary ?? command, isCommand: true)
+                BlockedCodeBox(text: card.request?.summary ?? command, isCommand: true, isCompact: isCompactLayout)
             }
             // The other rows OMP gives the tool, such as `Origin:`.
             let details = dialog.body.filter { !$0.hasPrefix("Command:") && !$0.hasPrefix("Reason:") }
@@ -401,7 +508,7 @@ private struct BlockedDialogCard: View {
             // The action and its target, then OpenCode's lines about it; a
             // command has only its `$` line, shown as the target instead.
             if let target = dialog.body.first ?? card.request?.summary ?? subject.command {
-                BlockedCodeBox(text: target, isCommand: dialog.body.isEmpty && subject.command != nil)
+                BlockedCodeBox(text: target, isCommand: dialog.body.isEmpty && subject.command != nil, isCompact: isCompactLayout)
             }
             let notes = subject.notes.filter { !dialog.body.isEmpty || !$0.hasPrefix("$ ") }
             ForEach(Array(notes.enumerated()), id: \.offset) { @Sendable item in
@@ -422,17 +529,19 @@ private struct BlockedDialogCard: View {
                 // What the screen shows; the call fills in only what it cut.
                 BlockedCodeBox(
                     text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request),
-                    isCommand: dialog.subject.toolName == nil)
+                    isCommand: dialog.subject.toolName == nil,
+                    isCompact: isCompactLayout)
             }
         case .agySubagentApproval:
             BlockedCodeBox(
                 text: subject.command ?? dialog.body.joined(separator: "\n"),
-                isCommand: subject.command != nil)
+                isCommand: subject.command != nil,
+                isCompact: isCompactLayout)
         case .agyFileEdit, .agyFileCreate:
-            BlockedCodeBox(text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request))
+            BlockedCodeBox(text: BlockedRequestMatch.agyRequest(on: dialog, call: card.request), isCompact: isCompactLayout)
             let lines = BlockedRequestMatch.agyChanges(on: dialog, call: card.request)
             if !lines.isEmpty {
-                BlockedChangeBox(lines: lines, marksChanges: true)
+                BlockedChangeBox(lines: lines, marksChanges: true, isCompact: isCompactLayout)
             }
         case .codexNetwork:
             EmptyView()
@@ -449,9 +558,9 @@ private struct BlockedDialogCard: View {
             if let description = subject.commandDescription {
                 BlockedCardText(description)
             }
-            BlockedCodeBox(text: card.request?.summary ?? command, isCommand: true)
+            BlockedCodeBox(text: card.request?.summary ?? command, isCommand: true, isCompact: isCompactLayout)
         } else if let path = subject.filePath {
-            BlockedCodeBox(text: card.request?.summary ?? path)
+            BlockedCodeBox(text: card.request?.summary ?? path, isCompact: isCompactLayout)
         } else if let description = dialog.body.first, !dialog.asksInTitle {
             BlockedCardText(description)
         }
@@ -491,7 +600,7 @@ private struct BlockedDialogCard: View {
 
     /// Sends the checked answers, with `text` written in where given.
     private func selectionButton(writing text: String?) -> some View {
-        BlockedPrimaryButton(title: selectionTitle) {
+        BlockedPrimaryButton(title: selectionTitle, isCompact: isCompactLayout) {
             perform(.submitSelection(selection, text: text))
         }
         .disabled((selection.isEmpty && text == nil) || dialog.answersHeld)
@@ -545,7 +654,8 @@ private struct BlockedDialogCard: View {
             let asked = asked(option)
             return BlockedOptionRow(
                 label: asked?.label ?? option.label, detail: asked?.detail,
-                mark: .choice(option.ordinal == chosenAnswer)
+                mark: .choice(option.ordinal == chosenAnswer),
+                isCompact: isCompactLayout
             ) {
                 showPreview(of: option.ordinal)
             }
@@ -589,7 +699,8 @@ private struct BlockedDialogCard: View {
             optionRows(dialog.options.filter { $0.role == .answer }) { option in
                 BlockedOptionRow(
                     label: option.label, detail: option.detail, mark: .check(selection.contains(option.ordinal)),
-                    accessory: noteAccessory(option)
+                    accessory: noteAccessory(option),
+                    isCompact: isCompactLayout
                 ) {
                     selection.formSymmetricDifference([option.ordinal])
                 }
@@ -599,30 +710,32 @@ private struct BlockedDialogCard: View {
             if writeInWithSelection == nil {
                 selectionButton(writing: nil)
             }
-        } else if !pinsChoices {
-            let buttons = dialog.options.filter { ![.otherText, .next, .chat].contains($0.role) }
-            // The first plain way to allow or go on leads, wherever the
-            // program lists it, and the first decline stands beside it:
-            // the two make the card's decision. A question's answers stand
-            // level, and a choice that saves a rule or switches the mode
-            // never leads.
-            let lead = buttons.first { [.approve, .trust, .submit].contains($0.role) }
-            let decline = lead == nil ? nil : buttons.first { $0.role == .decline }
-            let rest = buttons.filter { $0.ordinal != lead?.ordinal && $0.ordinal != decline?.ordinal }
-            VStack(spacing: 10) {
-                if let lead {
-                    decision(going: [lead], leaving: decline.map { [$0] } ?? [])
-                    if let projectPermission = agyProjectPermission {
-                        agyProjectAllowRow(
-                            context: projectPermission.context,
-                            inference: projectPermission.inference)
+        } else if let parts = decisionParts {
+            // Primary Allow / Decline buttons stay pinned below `BlockedScrollingContent`.
+            // Secondary options and project rules scroll above them so expanding
+            // More Options never pushes the primary decision offscreen.
+            let projectPermission = agyProjectPermission
+            if projectPermission != nil || !parts.rest.isEmpty {
+                VStack(spacing: stackSpacing) {
+                    if let projectPermission {
+                        if isVeryCompactHeight {
+                            moreAnswers(parts.rest, projectPermission: projectPermission)
+                        } else {
+                            agyProjectAllowRow(
+                                context: projectPermission.context,
+                                inference: projectPermission.inference)
+                            moreAnswers(parts.rest)
+                        }
+                    } else {
+                        moreAnswers(parts.rest)
                     }
-                    moreAnswers(rest)
-                } else {
-                    optionRows(rest, row: answerRow)
                 }
+                .disabled(dialog.answersHeld)
             }
-            .disabled(dialog.answersHeld)
+        } else if !isWorkspaceTrust {
+            let buttons = dialog.options.filter { ![.otherText, .next, .chat].contains($0.role) }
+            optionRows(buttons, row: answerRow)
+                .disabled(dialog.answersHeld)
         }
         if let note = dialog.note {
             Text(verbatim: note)
@@ -631,7 +744,7 @@ private struct BlockedDialogCard: View {
         }
         switch dialog.kind {
         case .codexAsyncCollapsed:
-            BlockedPrimaryButton(title: String(localized: "Answer Questions")) {
+            BlockedPrimaryButton(title: String(localized: "Answer Questions"), isCompact: isCompactLayout) {
                 perform(.expandQuestions)
             }
         case .codexAsyncQuestion:
@@ -639,7 +752,7 @@ private struct BlockedDialogCard: View {
                 perform(.skipQuestion)
             } label: {
                 Text("Skip Question")
-                    .frame(minHeight: 44)
+                    .frame(minHeight: isCompactLayout ? 36 : 44)
                     .contentShape(.rect)
             }
             .font(chatFonts.subheadline)
@@ -716,7 +829,8 @@ private struct BlockedDialogCard: View {
                     MainActorContent {
                         let ordinal = index + 1
                         BlockedOptionRow(
-                            label: option.label, detail: option.detail, mark: .choice(ordinal == currentIndex)
+                            label: option.label, detail: option.detail, mark: .choice(ordinal == currentIndex),
+                            isCompact: isCompactLayout
                         ) {
                             perform(.choose(ordinal: ordinal))
                         }
@@ -725,7 +839,7 @@ private struct BlockedDialogCard: View {
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: stackSpacing) {
                 HStack(spacing: 8) {
                     Button {
                         perform(.focus(ordinal: currentIndex - 1))
@@ -757,10 +871,21 @@ private struct BlockedDialogCard: View {
                     .disabled(currentIndex >= total)
                     .accessibilityLabel("Next Option")
                 }
-                BlockedPrimaryButton(title: selectionTitle) {
+                BlockedPrimaryButton(title: selectionTitle, isCompact: isCompactLayout) {
                     perform(.choose(ordinal: currentIndex))
                 }
             }
+        }
+    }
+
+    /// Primary decision buttons pinned below the scrolling content (`pinsChoices`).
+    @ViewBuilder
+    private var pinnedDecision: some View {
+        if isWorkspaceTrust {
+            trustChoices
+        } else if let parts = decisionParts {
+            decision(going: [parts.lead], leaving: parts.decline.map { [$0] } ?? [])
+                .disabled(dialog.answersHeld)
         }
     }
 
@@ -808,7 +933,7 @@ private struct BlockedDialogCard: View {
                     .frame(maxWidth: stacked || goes ? .infinity : nil, maxHeight: stacked ? nil : .infinity)
                     .padding(.horizontal, stacked || goes ? 0 : 4)
                 }
-                .buttonStyle(BlockedButtonStyle(tone: goes ? .filled : .destructive))
+                .buttonStyle(BlockedButtonStyle(tone: goes ? .filled : .destructive, isCompact: isCompactLayout))
             }
         }
     }
@@ -818,8 +943,14 @@ private struct BlockedDialogCard: View {
     /// opens on its decision, and each of these takes lines to say what it
     /// keeps. Open, every one shows whole.
     @ViewBuilder
-    private func moreAnswers(_ options: [DialogOption]) -> some View {
-        if !options.isEmpty {
+    private func moreAnswers(
+        _ options: [DialogOption],
+        projectPermission: (
+            context: AgyProjectConfigStore.ProjectContext,
+            inference: AgyProjectPermissionRule.Inference
+        )? = nil
+    ) -> some View {
+        if !options.isEmpty || projectPermission != nil {
             BlockedOptionGroup {
                 Button {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
@@ -842,12 +973,18 @@ private struct BlockedDialogCard: View {
                     }
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, BlockedCardStyle.rowInset)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: isCompactLayout ? 38 : 44, alignment: .leading)
                     .contentShape(.rect)
                 }
                 .buttonStyle(BlockedRowStyle())
                 .accessibilityValue(showsMoreAnswers ? String(localized: "Expanded") : String(localized: "Collapsed"))
                 if showsMoreAnswers {
+                    if let projectPermission {
+                        agyProjectAllowRowContent(
+                            context: projectPermission.context,
+                            inference: projectPermission.inference)
+                        .overlay(alignment: .top) { Divider() }
+                    }
                     ForEach(options, id: \.ordinal) { @Sendable option in
                         MainActorContent {
                             answerRow(option)
@@ -862,7 +999,8 @@ private struct BlockedDialogCard: View {
     private func answerRow(_ option: DialogOption) -> BlockedOptionRow {
         BlockedOptionRow(
             label: option.label, detail: option.detail, emphasis: emphasis(of: option),
-            accessory: noteAccessory(option)
+            accessory: noteAccessory(option),
+            isCompact: isCompactLayout
         ) {
             perform(.choose(ordinal: option.ordinal))
         }
@@ -946,9 +1084,10 @@ private struct BlockedDialogCard: View {
             // say what the form's pages say. Claude's card keeps the row
             // label Claude draws.
             if writeInWithSelection != nil {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: stackSpacing) {
                     BlockedTextField(
-                        placeholder: String(localized: "Type your own answer"), text: $text, isFocused: $isTextFocused)
+                        placeholder: String(localized: "Type your own answer"), text: $text, isFocused: $isTextFocused,
+                        isCompact: isCompactLayout)
                     selectionButton(writing: hasText ? text : nil)
                 }
             } else if !isMultiSelect,
@@ -958,9 +1097,9 @@ private struct BlockedDialogCard: View {
                     BlockedTextField(
                         placeholder: [.agyQuestion, .devinQuestion].contains(dialog.kind)
                             ? String(localized: "Type your own answer") : field.label,
-                        text: $text, isFocused: $isTextFocused)
+                        text: $text, isFocused: $isTextFocused, isCompact: isCompactLayout)
                     Button("Send") { perform(.respond(ordinal: field.ordinal, text: text)) }
-                        .buttonStyle(BlockedButtonStyle())
+                        .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
                         .disabled(!hasText)
                 }
             }
@@ -976,15 +1115,17 @@ private struct BlockedDialogCard: View {
         case .codexQuestion:
             // `None of the above` answers as it is, or with notes.
             if let field = dialog.options.first(where: { $0.role == .otherText }) {
-                VStack(alignment: .leading, spacing: 10) {
-                    BlockedTextField(placeholder: String(localized: "Add details"), text: $text, isFocused: $isTextFocused)
+                VStack(alignment: .leading, spacing: stackSpacing) {
+                    BlockedTextField(
+                        placeholder: String(localized: "Add details"), text: $text, isFocused: $isTextFocused,
+                        isCompact: isCompactLayout)
                     Button {
                         perform(hasText ? .respond(ordinal: field.ordinal, text: text) : .choose(ordinal: field.ordinal))
                     } label: {
                         Text(verbatim: field.label)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(BlockedButtonStyle())
+                    .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
                 }
             }
         default:
@@ -999,12 +1140,13 @@ private struct BlockedDialogCard: View {
         if let openNote = dialog.focus.notesText {
             let target = dialog.subject.ompNoteTarget ?? String(localized: "Option")
             let ordinal = dialog.focus.focusedOrdinal ?? 1
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: stackSpacing) {
                 Text(String(localized: "Note for \(target)"))
                     .font(chatFonts.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
                 BlockedTextField(
-                    placeholder: String(localized: "Add a note"), text: $text, isFocused: $isTextFocused)
+                    placeholder: String(localized: "Add a note"), text: $text, isFocused: $isTextFocused,
+                    isCompact: isCompactLayout)
                 Text("Oh My Pi sends a note only with a chosen option.")
                     .font(chatFonts.footnote)
                     .foregroundStyle(.secondary)
@@ -1016,23 +1158,23 @@ private struct BlockedDialogCard: View {
                     && text.trimmingCharacters(in: .whitespaces) == openNote.trimmingCharacters(in: .whitespaces)
                 HStack(spacing: 8) {
                     Button("Keep") { perform(.focus(ordinal: ordinal)) }
-                        .buttonStyle(BlockedButtonStyle())
+                        .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
                     Button {
                         perform(unchanged ? .choose(ordinal: ordinal) : .amend(ordinal: ordinal, note: text))
                     } label: {
                         Text(removes ? "Remove Note" : "Save Note")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(BlockedButtonStyle(tone: .filled))
+                    .buttonStyle(BlockedButtonStyle(tone: .filled, isCompact: isCompactLayout))
                     .disabled(openNote.isEmpty && !hasText)
                 }
             }
             .disabled(dialog.answersHeld)
         } else if case .text(let isMultiline, let isNumber, let isRequired, _, _) = dialog.subject.ompFieldKind {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: stackSpacing) {
                 if let existing = dialog.focus.inputText {
                     BlockedCardText(existing)
-                    BlockedPrimaryButton(title: selectionTitle) {
+                    BlockedPrimaryButton(title: selectionTitle, isCompact: isCompactLayout) {
                         perform(.choose(ordinal: 1))
                     }
                     Text("Edit or clear this value in the terminal.")
@@ -1043,9 +1185,11 @@ private struct BlockedDialogCard: View {
                     BlockedTextField(
                         placeholder: placeholder, text: $text, isFocused: $isTextFocused,
                         isMultiline: isMultiline,
-                        keyboardType: isNumber ? .numbersAndPunctuation : .default)
+                        keyboardType: isNumber ? .numbersAndPunctuation : .default,
+                        isCompact: isCompactLayout)
                     BlockedPrimaryButton(
-                        title: !isRequired && !hasText ? String(localized: "Skip") : selectionTitle
+                        title: !isRequired && !hasText ? String(localized: "Skip") : selectionTitle,
+                        isCompact: isCompactLayout
                     ) {
                         perform(hasText ? .respond(ordinal: 1, text: text) : .choose(ordinal: 1))
                     }
@@ -1054,9 +1198,10 @@ private struct BlockedDialogCard: View {
             }
             .disabled(dialog.answersHeld)
         } else if writeInWithSelection != nil {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: stackSpacing) {
                 BlockedTextField(
-                    placeholder: String(localized: "Type your own answer"), text: $text, isFocused: $isTextFocused)
+                    placeholder: String(localized: "Type your own answer"), text: $text, isFocused: $isTextFocused,
+                    isCompact: isCompactLayout)
                 selectionButton(writing: hasText ? text : nil)
             }
             .disabled(dialog.answersHeld)
@@ -1065,9 +1210,10 @@ private struct BlockedDialogCard: View {
         {
             HStack(spacing: 8) {
                 BlockedTextField(
-                    placeholder: String(localized: "Type your own answer"), text: $text, isFocused: $isTextFocused)
+                    placeholder: String(localized: "Type your own answer"), text: $text, isFocused: $isTextFocused,
+                    isCompact: isCompactLayout)
                 Button("Send") { perform(.respond(ordinal: field.ordinal, text: text)) }
-                    .buttonStyle(BlockedButtonStyle())
+                    .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
                     .disabled(!hasText)
             }
             .disabled(dialog.answersHeld)
@@ -1095,13 +1241,15 @@ private struct BlockedDialogCard: View {
     /// Sends the answer chosen beside its preview, with the question's
     /// notes when the field has any: Claude's `n`.
     private var previewAnswer: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: stackSpacing) {
             if let terminalNotes {
                 BlockedCardText(String(localized: "Notes from the terminal: \(terminalNotes)"))
             } else {
-                BlockedTextField(placeholder: String(localized: "Add notes"), text: $text, isFocused: $isTextFocused)
+                BlockedTextField(
+                    placeholder: String(localized: "Add notes"), text: $text, isFocused: $isTextFocused,
+                    isCompact: isCompactLayout)
             }
-            BlockedPrimaryButton(title: selectionTitle) {
+            BlockedPrimaryButton(title: selectionTitle, isCompact: isCompactLayout) {
                 guard let chosenAnswer else { return }
                 perform(
                     hasText && terminalNotes == nil
@@ -1113,16 +1261,17 @@ private struct BlockedDialogCard: View {
 
     /// Claude's Tab on `Yes` or `No`: the answer with a note. While the
     /// field is open its two buttons stand in for the answers, declining on
-    /// the left as on a trust screen.
+    /// the left as on a trust screen. When idle, the note icon lives in
+    /// `BlockedCardHeader` so it takes zero vertical space below the buttons.
     @ViewBuilder
     private var noteEntry: some View {
         if isAddingNote {
-            VStack(spacing: 10) {
+            VStack(spacing: stackSpacing) {
                 BlockedTextField(
                     placeholder: String(
                         localized: "Tell \(dialog.program.chatName) what to do",
                         comment: "Placeholder of the note field on a permission card: the program's name"),
-                    text: $text, isFocused: $isTextFocused)
+                    text: $text, isFocused: $isTextFocused, isCompact: isCompactLayout)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         noteEntryButtons(stacked: false)
@@ -1138,23 +1287,12 @@ private struct BlockedDialogCard: View {
                     text = ""
                 } label: {
                     Text("Cancel")
-                        .frame(minHeight: 44)
+                        .frame(minHeight: isCompactLayout ? 36 : 44)
                         .contentShape(.rect)
                 }
                 .font(chatFonts.subheadline)
                 .buttonStyle(.borderless)
             }
-        } else {
-            Button {
-                isAddingNote = true
-                isTextFocused = true
-            } label: {
-                Label("Add a Note", systemImage: "text.bubble")
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-            }
-            .font(chatFonts.subheadline)
-            .buttonStyle(.borderless)
         }
     }
 
@@ -1186,7 +1324,7 @@ private struct BlockedDialogCard: View {
             Text("Decline with Note")
                 .frame(maxWidth: .infinity, maxHeight: stacked ? nil : .infinity)
         }
-        .buttonStyle(BlockedButtonStyle(tone: .destructive))
+        .buttonStyle(BlockedButtonStyle(tone: .destructive, isCompact: isCompactLayout))
     }
 
     private func allowWithNoteButton(_ allow: DialogOption, stacked: Bool) -> some View {
@@ -1196,7 +1334,7 @@ private struct BlockedDialogCard: View {
             Text("Allow with Note")
                 .frame(maxWidth: .infinity, maxHeight: stacked ? nil : .infinity)
         }
-        .buttonStyle(BlockedButtonStyle(tone: .filled))
+        .buttonStyle(BlockedButtonStyle(tone: .filled, isCompact: isCompactLayout))
     }
 
     /// The plan's feedback row: sent back, or approved with the note, which
@@ -1204,8 +1342,9 @@ private struct BlockedDialogCard: View {
     private func planFeedback(_ field: DialogOption) -> some View {
         let approvesWithNote = field.detail?.hasPrefix("shift+tab to approve") == true
         let approval = dialog.options.first { $0.role != .otherText }
-        return VStack(alignment: .leading, spacing: 10) {
-            BlockedTextField(placeholder: field.label, text: $text, isFocused: $isTextFocused)
+        return VStack(alignment: .leading, spacing: stackSpacing) {
+            BlockedTextField(
+                placeholder: field.label, text: $text, isFocused: $isTextFocused, isCompact: isCompactLayout)
             HStack(spacing: 8) {
                 Button("Send Back") { perform(.respond(ordinal: field.ordinal, text: text)) }
                 if approvesWithNote {
@@ -1263,18 +1402,29 @@ private struct BlockedDialogCard: View {
         inference: AgyProjectPermissionRule.Inference
     ) -> some View {
         BlockedOptionGroup {
-            HStack(spacing: 0) {
-                Button {
-                    performProjectAllow(rules: inference.primary.rules)
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: projectAllowTitle(for: context))
-                            .font(chatFonts.callout.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Text(verbatim: inference.primary.displayRuleText)
-                            .font(chatFonts.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            agyProjectAllowRowContent(context: context, inference: inference)
+        }
+    }
+
+    private func agyProjectAllowRowContent(
+        context: AgyProjectConfigStore.ProjectContext,
+        inference: AgyProjectPermissionRule.Inference
+    ) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                performProjectAllow(rules: inference.primary.rules)
+            } label: {
+                VStack(alignment: .leading, spacing: isCompactLayout ? 2 : 3) {
+                    Text(verbatim: projectAllowTitle(for: context))
+                        .font(chatFonts.callout.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(isCompactLayout ? 1 : nil)
+                    Text(verbatim: inference.primary.displayRuleText)
+                        .font(chatFonts.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(isCompactLayout ? 1 : nil)
+                        .fixedSize(horizontal: false, vertical: !isCompactLayout)
+                    if !isCompactLayout {
                         Label {
                             Text(verbatim: projectAllowFootnote(for: context))
                         } icon: {
@@ -1284,32 +1434,32 @@ private struct BlockedDialogCard: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, 1)
                     }
-                    .multilineTextAlignment(.leading)
-                    .padding(.horizontal, BlockedCardStyle.rowInset)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(.rect)
                 }
-                .buttonStyle(BlockedRowStyle())
-                .accessibilityIdentifier("chat.blocked.agy-project-allow")
-
-                Button {
-                    projectRuleText = inference.primary.displayRuleText
-                    isEditingProjectRule = true
-                    isProjectRuleFocused = true
-                } label: {
-                    Label("Edit", systemImage: "square.and.pencil")
-                        .labelStyle(.iconOnly)
-                        .font(chatFonts.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, BlockedCardStyle.rowInset)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Edit project rule")
-                .accessibilityIdentifier("chat.blocked.agy-project-allow.edit")
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, BlockedCardStyle.rowInset)
+                .padding(.vertical, isCompactLayout ? 7 : 10)
+                .frame(maxWidth: .infinity, minHeight: isCompactLayout ? 38 : 44, alignment: .leading)
+                .contentShape(.rect)
             }
+            .buttonStyle(BlockedRowStyle())
+            .accessibilityIdentifier("chat.blocked.agy-project-allow")
+
+            Button {
+                projectRuleText = inference.primary.displayRuleText
+                isEditingProjectRule = true
+                isProjectRuleFocused = true
+            } label: {
+                Label("Edit", systemImage: "square.and.pencil")
+                    .labelStyle(.iconOnly)
+                    .font(chatFonts.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, BlockedCardStyle.rowInset)
+                    .frame(minWidth: isCompactLayout ? 38 : 44, minHeight: isCompactLayout ? 38 : 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Edit project rule")
+            .accessibilityIdentifier("chat.blocked.agy-project-allow.edit")
         }
     }
 
@@ -1319,7 +1469,7 @@ private struct BlockedDialogCard: View {
     ) -> some View {
         let editedRules = AgyProjectPermissionRule.normalizeEditedRules(
             projectRuleText, defaultWrapper: agyDefaultRuleWrapper)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: stackSpacing) {
             Text(verbatim: projectAllowTitle(for: context))
                 .font(chatFonts.footnote.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -1351,7 +1501,8 @@ private struct BlockedDialogCard: View {
                 placeholder: String(localized: "command(...)"),
                 text: $projectRuleText,
                 isFocused: $isProjectRuleFocused,
-                isMultiline: projectRuleText.contains("\n"))
+                isMultiline: projectRuleText.contains("\n"),
+                isCompact: isCompactLayout)
                 .font(chatFonts.caption.monospaced())
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -1367,14 +1518,14 @@ private struct BlockedDialogCard: View {
                     isEditingProjectRule = false
                     projectRuleText = ""
                 }
-                .buttonStyle(BlockedButtonStyle())
+                .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
                 Button {
                     performProjectAllow(rules: editedRules)
                 } label: {
                     Text("Save & Allow")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(BlockedButtonStyle(tone: .filled))
+                .buttonStyle(BlockedButtonStyle(tone: .filled, isCompact: isCompactLayout))
                 .disabled(editedRules.isEmpty)
                 .accessibilityIdentifier("chat.blocked.agy-project-allow.save")
             }
@@ -1659,6 +1810,10 @@ struct BlockedCardHeader: View {
     let isActing: Bool
     /// Nil for a title the Agent wrote, which shows every line.
     var lineLimit: Int? = 2
+    /// Optional compact header trigger to open the inline note composer without
+    /// consuming a vertical row below the primary Allow / Decline buttons.
+    var addNote: (() -> Void)? = nil
+    var isReady: Bool = true
     let collapse: () -> Void
 
     var body: some View {
@@ -1679,6 +1834,20 @@ struct BlockedCardHeader: View {
                     .accessibilityLabel("Answering")
             }
             Spacer(minLength: 8)
+            if let addNote {
+                Button(action: addNote) {
+                    Image(systemName: "text.bubble")
+                        .font(chatFonts.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(!isReady)
+                .accessibilityLabel("Add Note")
+                .accessibilityIdentifier("chat.blocked.add-note")
+                .padding(.vertical, -8)
+            }
             Button(action: collapse) {
                 Image(systemName: "chevron.down")
                     .font(chatFonts.subheadline.weight(.semibold))
@@ -1720,7 +1889,7 @@ struct BlockedCardFooter: View {
 
     var body: some View {
         if notice != nil || hasControls {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 if let notice {
                     Label {
                         Text(verbatim: notice)
@@ -1734,32 +1903,58 @@ struct BlockedCardFooter: View {
                     .accessibilityIdentifier("chat.blocked-card.notice")
                 }
                 if hasControls {
-                    HStack(spacing: 16) {
-                        if let stopTitle {
-                            Button(stopTitle, role: .destructive, action: stop)
-                                .disabled(!(canStop ?? isReady))
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            leadingControls
+                                .lineLimit(1)
+                                .fixedSize()
+                            Spacer(minLength: 4)
+                            trailingControls
+                                .lineLimit(1)
+                                .fixedSize()
                         }
-                        if let keys {
-                            Button {
-                                keys.wrappedValue.toggle()
-                            } label: {
-                                Label(keys.wrappedValue ? "Hide Keys" : "Keys", systemImage: "keyboard")
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                leadingControls
+                                trailingControls
                             }
+                            .lineLimit(1)
+                            .fixedSize()
                         }
-                        Spacer(minLength: 0)
-                        if let asideTitle {
-                            Button(asideTitle, action: aside)
-                                .disabled(!isReady)
-                        }
-                        if let openTerminal {
-                            Button(action: openTerminal) {
-                                Label("Open in Terminal", systemImage: "terminal")
-                            }
-                        }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                     }
                     .font(chatFonts.subheadline)
                     .buttonStyle(.borderless)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var leadingControls: some View {
+        if let stopTitle {
+            Button(stopTitle, role: .destructive, action: stop)
+                .disabled(!(canStop ?? isReady))
+        }
+        if let keys {
+            Button {
+                keys.wrappedValue.toggle()
+            } label: {
+                Label(keys.wrappedValue ? "Hide Keys" : "Keys", systemImage: "keyboard")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var trailingControls: some View {
+        if let asideTitle {
+            Button(asideTitle, action: aside)
+                .disabled(!isReady)
+        }
+        if let openTerminal {
+            Button(action: openTerminal) {
+                Label("Open in Terminal", systemImage: "terminal")
             }
         }
     }
@@ -1770,6 +1965,7 @@ struct BlockedCardFooter: View {
 /// other.
 struct BlockedPrimaryButton: View {
     let title: String
+    var isCompact = false
     let action: () -> Void
 
     var body: some View {
@@ -1777,7 +1973,7 @@ struct BlockedPrimaryButton: View {
             Text(verbatim: title)
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(BlockedButtonStyle(tone: .filled))
+        .buttonStyle(BlockedButtonStyle(tone: .filled, isCompact: isCompact))
     }
 }
 
@@ -1889,6 +2085,7 @@ struct BlockedOptionRow: View {
     var emphasis: BlockedOptionEmphasis = .plain
     var mark: Mark = .none
     var accessory: Accessory? = nil
+    var isCompact = false
     let action: () -> Void
 
     var body: some View {
@@ -1900,7 +2097,7 @@ struct BlockedOptionRow: View {
                         .font(chatFonts.footnote.weight(.medium))
                         .padding(.trailing, BlockedCardStyle.rowInset)
                         .padding(.leading, 8)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: isCompact ? 38 : 44)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
@@ -1936,8 +2133,8 @@ struct BlockedOptionRow: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, BlockedCardStyle.rowInset)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.vertical, isCompact ? 7 : 10)
+            .frame(maxWidth: .infinity, minHeight: isCompact ? 38 : 44, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(BlockedRowStyle())
@@ -1996,6 +2193,7 @@ struct BlockedTextField: View {
     var isFocused: FocusState<Bool>.Binding
     var isMultiline = false
     var keyboardType: UIKeyboardType = .default
+    var isCompact = false
 
     var body: some View {
         HStack(alignment: isMultiline ? .top : .center, spacing: 10) {
@@ -2016,8 +2214,8 @@ struct BlockedTextField: View {
             .keyboardType(keyboardType)
         }
         .padding(.horizontal, BlockedCardStyle.rowInset)
-        .padding(.vertical, isMultiline ? 10 : 0)
-        .frame(minHeight: 46)
+        .padding(.vertical, isMultiline ? (isCompact ? 8 : 10) : 0)
+        .frame(minHeight: isCompact ? 40 : 46)
         // A card short of room squeezes the row, and the lines it holds
         // would spill out over the card.
         .fixedSize(horizontal: false, vertical: isMultiline)
@@ -2054,9 +2252,10 @@ struct BlockedCardText: View {
 struct BlockedCodeBox: View {
     let text: String
     var isCommand = false
+    var isCompact = false
 
     var body: some View {
-        ChatTerminalText(text: text, isCommand: isCommand, lineLimit: 6)
+        ChatTerminalText(text: text, isCommand: isCommand, isSmall: isCompact, lineLimit: nil)
     }
 }
 
@@ -2098,9 +2297,10 @@ struct BlockedOptionPreview: View {
 private struct BlockedChangeBox: View {
     let lines: [String]
     let marksChanges: Bool
+    var isCompact = false
 
     var body: some View {
-        ChatTerminalChangeLines(lines: lines, marks: marksChanges ? .numbered : .none)
+        ChatTerminalChangeLines(lines: lines, marks: marksChanges ? .numbered : .none, isSmall: isCompact)
     }
 }
 
@@ -2143,6 +2343,7 @@ private struct BlockedPlanBox: View {
 /// overflows, as the card shows or later. Content that fits draws as it is.
 struct BlockedScrollingContent<Content: View>: View {
     let maxHeight: CGFloat
+    var edgeFadeHeight: CGFloat = 24
     @ViewBuilder let content: Content
     @State private var contentHeight: CGFloat = 0
     @State private var hidden = BlockedEdgeFade.Hidden()
@@ -2158,7 +2359,7 @@ struct BlockedScrollingContent<Content: View>: View {
         .frame(minHeight: 0, idealHeight: height, maxHeight: height)
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicatorsFlash(trigger: flashes)
-        .modifier(BlockedEdgeFade(hidden: $hidden))
+        .modifier(BlockedEdgeFade(hidden: $hidden, edgeFadeHeight: edgeFadeHeight))
         // On appearing as well as on a change, and a beat later: an overflow
         // read in the commit that inserts the card bumps the trigger before
         // its scroll view can show the bar (live 2026-11-09). A passing
@@ -2179,6 +2380,7 @@ private struct BlockedEdgeFade: ViewModifier {
     }
 
     @Binding var hidden: Hidden
+    var edgeFadeHeight: CGFloat = 24
 
     func body(content: Content) -> some View {
         content
@@ -2201,6 +2403,6 @@ private struct BlockedEdgeFade: ViewModifier {
 
     private func edge(hides: Bool, from start: UnitPoint, to end: UnitPoint) -> some View {
         LinearGradient(colors: [.black, .black.opacity(hides ? 0 : 1)], startPoint: start, endPoint: end)
-            .frame(height: 24)
+            .frame(height: edgeFadeHeight)
     }
 }
