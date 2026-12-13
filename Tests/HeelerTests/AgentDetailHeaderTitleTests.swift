@@ -1067,6 +1067,38 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentTerminalTopInset.resolve(statusBarInset: 82, windowControlsHeight: 38, isDuoInnerPortrait: true) == 38)
     }
 
+    @MainActor @Test func statusBarScrimStyleAdaptsBetweenRegularPhoneAndDuo() {
+        // Regular iPhone / iPad: full-width frosted top band over the status bar.
+        #expect(
+            AgentStatusBarScrimStyle.resolve(
+                statusBarInset: 59, isDuoInnerPortrait: false, isDuoOuterDisplay: false)
+                == .topBand(height: 59, fadeTail: AgentStatusBarScrimStyle.defaultFadeTail))
+        #expect(
+            AgentStatusBarScrimStyle.resolve(
+                statusBarInset: 24, isDuoInnerPortrait: false, isDuoOuterDisplay: false)
+                == .topBand(height: 24, fadeTail: AgentStatusBarScrimStyle.defaultFadeTail))
+
+        // iPhone Duo portrait & cover panels: compact top-trailing corner cluster only.
+        #expect(
+            AgentStatusBarScrimStyle.resolve(
+                statusBarInset: 82, isDuoInnerPortrait: true, isDuoOuterDisplay: false)
+                == .trailingCorner(width: AgentStatusBarScrimStyle.duoCornerWidth, height: 92))
+        #expect(
+            AgentStatusBarScrimStyle.resolve(
+                statusBarInset: 36, isDuoInnerPortrait: false, isDuoOuterDisplay: true)
+                == .trailingCorner(
+                    width: AgentStatusBarScrimStyle.duoCornerWidth,
+                    height: AgentStatusBarScrimStyle.duoCornerMinHeight))
+
+        // Duo unfolded landscape or zero top inset: no top scrim.
+        #expect(
+            AgentStatusBarScrimStyle.resolve(
+                statusBarInset: 0, isDuoInnerPortrait: false, isDuoOuterDisplay: false) == .none)
+        #expect(
+            AgentStatusBarScrimStyle.resolve(
+                statusBarInset: 0, isDuoInnerPortrait: true, isDuoOuterDisplay: false) == .none)
+    }
+
     @MainActor @Test func statusLocationResolvesRepoNameAndFolderAcrossCheckoutShapes() throws {
         // Repo root: shows repo name once without duplicating folder.
         let atRoot = try #require(AgentStatusLocation.resolve(

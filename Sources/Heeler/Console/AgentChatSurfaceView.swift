@@ -128,6 +128,7 @@ struct AgentChatSurfaceView: View {
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
+    @Environment(\.isDuoInnerPortrait) private var isDuoInnerPortrait
     @State private var nextPillMaxX: CGFloat? = nil
     @State private var typingPromptPause = TypingPromptPause()
     @Environment(\.noteUserTyping) private var noteUserTyping
@@ -545,6 +546,14 @@ struct AgentChatSurfaceView: View {
             }
         }
         .padding(.top, topInset)
+        .overlay(alignment: .top) {
+            AgentStatusBarScrim(
+                color: chatThemeColors.background,
+                style: AgentStatusBarScrimStyle.resolve(
+                    statusBarInset: statusBarInset,
+                    isDuoInnerPortrait: isDuoInnerPortrait,
+                    isDuoOuterDisplay: fitsAgentDetailToWindow))
+        }
         .agentDetailNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,

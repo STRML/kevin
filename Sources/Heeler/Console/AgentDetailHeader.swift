@@ -2104,6 +2104,102 @@ enum AgentTerminalTopInset {
     }
 }
 
+/// Selects the frosted status-bar backdrop treatment for Agent detail surfaces.
+/// Regular iPhones and iPads have a full-width top status bar, while iPhone Duo
+/// portrait/cover panels place only a compact status cluster in the top-trailing
+/// corner (and unfolded Duo landscape puts it in the system side rail).
+enum AgentStatusBarScrimStyle: Equatable, Sendable {
+    case none
+    case topBand(height: CGFloat, fadeTail: CGFloat)
+    case trailingCorner(width: CGFloat, height: CGFloat)
+
+    static let defaultFadeTail: CGFloat = 20
+    static let duoCornerWidth: CGFloat = 148
+    static let duoCornerMinHeight: CGFloat = 54
+
+    static func resolve(
+        statusBarInset: CGFloat,
+        isDuoInnerPortrait: Bool,
+        isDuoOuterDisplay: Bool
+    ) -> Self {
+        guard statusBarInset > 0 else { return .none }
+        if isDuoInnerPortrait || isDuoOuterDisplay {
+            return .trailingCorner(
+                width: duoCornerWidth,
+                height: max(statusBarInset + 10, duoCornerMinHeight))
+        }
+        return .topBand(height: statusBarInset, fadeTail: defaultFadeTail)
+    }
+}
+
+/// Subtle frosted material + theme-colored fade behind the system status bar so
+/// scrolling Chat messages (or Duo top-right terminal cells) stay legible under
+/// the clock and status icons without adding a hard bar.
+struct AgentStatusBarScrim: View {
+    let color: Color
+    let style: AgentStatusBarScrimStyle
+
+    var body: some View {
+        switch style {
+        case .none:
+            EmptyView()
+        case let .topBand(height, fadeTail):
+            let total = height + fadeTail
+            let solidStop = total > 0 ? min(0.95, height / total) : 0.75
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: solidStop),
+                                .init(color: .clear, location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom)
+                    )
+                LinearGradient(
+                    stops: [
+                        .init(color: color.opacity(0.72), location: 0),
+                        .init(color: color.opacity(0.46), location: solidStop),
+                        .init(color: color.opacity(0), location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: total)
+            .ignoresSafeArea(.container, edges: .top)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        case let .trailingCorner(width, height):
+            let mask = RadialGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black.opacity(0.85), location: 0.55),
+                    .init(color: .clear, location: 1),
+                ],
+                center: .topTrailing,
+                startRadius: 8,
+                endRadius: max(width, height))
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .mask(mask)
+                Rectangle()
+                    .fill(color.opacity(0.58))
+                    .mask(mask)
+            }
+            .frame(width: width, height: height)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .ignoresSafeArea(.container, edges: .top)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 extension UIWindow {
     /// Whether the window is on the Duo cover panel. Native pixels identify the active panel across rotation and
     /// Display Zoom.

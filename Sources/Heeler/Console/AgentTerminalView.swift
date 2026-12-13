@@ -1222,6 +1222,17 @@ struct AgentTerminalView: View {
             }
         }
         .padding(.top, terminalTopInset)
+        .overlay(alignment: .top) {
+            if isDuoInnerPortrait {
+                AgentStatusBarScrim(
+                    color: terminal.themes.selection(for: themeAppearance)
+                        .surfaceBackground(for: themeAppearance),
+                    style: AgentStatusBarScrimStyle.resolve(
+                        statusBarInset: statusBarInset,
+                        isDuoInnerPortrait: true,
+                        isDuoOuterDisplay: false))
+            }
+        }
         .agentDetailNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,
