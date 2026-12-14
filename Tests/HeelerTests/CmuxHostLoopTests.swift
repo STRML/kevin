@@ -217,6 +217,8 @@ import Testing
         #expect(program.contains("def title_has_spinner("))
         #expect(program.contains("def note_program_status_event("))
         #expect(program.contains("def track_omp_output_working("))
+        #expect(program.contains(#""codex", "claude""#))
+        #expect(program.contains(#"OUTPUT_ACTIVITY_PROGRAMS = OMP_PROGRAMS | frozenset({"codex"})"#))
     }
 
     @Test func readerReassemblesScrollbackAppendDeltaAndWindowShrink() throws {

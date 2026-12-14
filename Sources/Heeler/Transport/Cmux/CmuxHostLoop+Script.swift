@@ -556,6 +556,7 @@ ANIMATED_SPINNER_GLYPHS = frozenset(
 )
 HARNESS_TITLE_PREFIX = re.compile(r"^(OC \||π(?:-\S+)?)\s+(.*)$")
 OMP_PROGRAMS = frozenset({"omp", "oh-my-pi", "oh_my_pi", "pi"})
+OUTPUT_ACTIVITY_PROGRAMS = OMP_PROGRAMS | frozenset({"codex"})
 
 
 def _is_title_glyph_boundary(text, index):
@@ -674,6 +675,7 @@ def peek_boot(connect, timeout):
 AGENT_OUTPUT_PROGRAMS = frozenset({
     "pi", "omp", "oh-my-pi", "oh_my_pi",
     "agy", "antigravity",
+    "codex", "claude",
     "grok", "droid", "cursor", "cursor-agent",
     "opencode", "amp", "devin", "gemini", "kiro", "kiro-cli",
     "hermes", "hermes-agent",
@@ -1616,7 +1618,7 @@ class Loop:
         program = source.lower() if isinstance(source, str) and source else os.path.basename(
             terminal.get("foreground_executable") or "").lower()
         key = terminal["id"].upper()
-        if program not in OMP_PROGRAMS or output_at is None:
+        if program not in OUTPUT_ACTIVITY_PROGRAMS or output_at is None:
             self.omp_output_activity.pop(key, None)
             return False
         pid = terminal.get("foreground_pid")
