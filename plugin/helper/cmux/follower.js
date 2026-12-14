@@ -14,7 +14,7 @@ import { processInspector, processStarts, processSurface, userActivityReader } f
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, holdsDialog, isDialog, noticesBySurface, paneSignal } from "./signals.js";
-import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
+import { isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 import { cmuxStatuses, cmuxSummaries } from "./summaries.js";
 
 const TIMINGS = {
@@ -84,24 +84,6 @@ async function snapshot(requests) {
   return { terminals, notices };
 }
 
-async function readFocus(requests, terminals, { complain }) {
-  // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
-  const focusRead = (method) =>
-    requests.request(method).catch((error) => {
-      if (!(error instanceof CmuxRequestError)) throw error;
-      complain(error.message);
-      return null;
-    });
-  const [windows, identity] = await Promise.all([
-    focusRead("window.list"),
-    focusRead("system.identify"),
-  ]);
-  const frontmost = windows?.windows?.some((window) => window.key === true) === true;
-  const focused = frontmost ? (identity?.focused?.surface_id?.toUpperCase() ?? null) : null;
-  const isInView = focused !== null && terminals.some((terminal) => terminal.id.toUpperCase() === focused);
-  return { focused, isInView };
-}
-
 /**
  * The session each wanted pane holds by cmux's own hook files, with each process
  * the book has not judged yet judged as a report of it would be.
@@ -128,7 +110,7 @@ async function adoptSeeds(seeds, { book, judged, boot }) {
   }
 }
 
-function paneRecords({ terminals, notices, watched }, book, requests, seedOf, agyStateOf) {
+function paneRecords({ terminals, notices, userPresent }, book, requests, seedOf, agyStateOf) {
   // A detail is worth no more than the alert's one second, and no connection.
   const feed = () => requests.request("feed.list", { pending_only: true }, { giveUpMs: 1000 });
   const records = new Map();
@@ -145,7 +127,7 @@ function paneRecords({ terminals, notices, watched }, book, requests, seedOf, ag
       notice: notices.get(surface) ?? null,
       agyPrompt: agy?.agyPrompt ?? null,
       agyScreenClearedAt: agy?.agyScreenClearedAt ?? 0,
-      watched: surface === watched,
+      watched: userPresent === true,
       since: book.since,
       surface,
       feed,
@@ -511,41 +493,23 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
         const kind = pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind);
         return holdsDialog({ ...pane, kind });
       });
-      if (hasUnreadNotice || hasOpenDialog) {
-        try {
-          const focus = await readFocus(connection, state.terminals, { complain });
-          state.focused = focus.focused;
-          state.isInView = focus.isInView;
-        } catch (error) {
-          if (isRefusal(error)) throw error;
-          complain(error.message);
-          state.focused = null;
-          state.isInView = false;
-        }
-      } else {
-        state.focused = null;
-        state.isInView = false;
-      }
-      // Presence only matters to a notice nobody has read, or an open dialog.
-      let watched = null;
-      if (state.isInView) {
-        const focusedTerminal = state.terminals.find((terminal) => terminal.id.toUpperCase() === state.focused);
-        const focusedBase = focusedTerminal ? withSeed(book.paneFor(state.focused), seeds.get(state.focused)) : null;
-        const focusedKind = focusedBase
-          ? (focusedBase.session
-              ? (focusedBase.kind ?? agentKindNamed(focusedTerminal.agent_source))
-              : (agentKindNamed(focusedTerminal.agent_source) ?? focusedBase.kind))
-          : null;
-        const focusedAgy = agyStates.get(state.focused);
-        const focusedPane = focusedBase
-          ? { ...focusedBase, kind: focusedKind, agyPrompt: focusedAgy?.agyPrompt ?? null }
-          : null;
-        const isWaiting =
-          state.notices.get(state.focused)?.read === false || (focusedPane !== null && holdsDialog(focusedPane));
-        if (isWaiting && (await userActive())) watched = state.focused;
-      }
+      const hasPendingDone = state.terminals.some((terminal) => {
+        const turns = activeTerminals.get(terminal.id)?.turns;
+        if (turns?.phase === "done" && turns.seen < turns.turn) return true;
+        const surface = terminal.id.toUpperCase();
+        const pane = withSeed(book.paneFor(surface), seeds.get(surface));
+        const since = turns?.since ?? 0;
+        if (pane.stopAt > since) return true;
+        if (pane.programState === "idle" && (pane.programAt ?? 0) > since) return true;
+        if (pane.entry?.hookEvent === "Stop" && (pane.entry?.updatedAt ?? 0) > since) return true;
+        return false;
+      });
+      // Suppress phone pushes for all cmux panes while the user is physically
+      // active at the unlocked Mac (HIDIdleTime < idleLimitMs and unlocked).
+      // Only query Mac presence when a pane actually has an alert to decide.
+      const userPresent = hasUnreadNotice || hasOpenDialog || hasPendingDone ? await userActive() : false;
       const records = paneRecords(
-        { ...state, watched },
+        { ...state, userPresent },
         book,
         connection,
         (surface) => seeds.get(surface),
@@ -630,7 +594,7 @@ export function start({
     },
     isCoveredElsewhere: coveredByTmux(directory),
   });
-  const notifier = cmuxNotifier({ directory, home, log, retryTimers, sendAlert });
+  const notifier = cmuxNotifier({ directory, home, log, retryTimers, sendAlert, userActive });
   const summaries = cmuxSummaries({ directory, home });
   const statuses = cmuxStatuses({ directory });
   const seeder = hookSessions({ home, starts: startsOf, surfaceOf });

@@ -530,7 +530,7 @@ suite("proactive agy prompt end-to-end follower", () => {
   test("detects run_command approval without hooks, survives read notice and subagent PreInvocation, handles back-to-back prompts, and exits when cleared", async () => {
     cmux.addPane("a", { source: "agy", cwd: "/work/repo" });
     cmux.setScreen("a", "Working...\n? for shortcuts");
-    startHelper({ userActive: async () => true });
+    startHelper({ userActive: async () => false });
     await waitFor(() => cmux.streaming && cmux.snapshots >= 2, "initial sync");
 
     // Older read Completed notice from an earlier turn.

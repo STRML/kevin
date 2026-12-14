@@ -160,6 +160,7 @@ export function createNotifier({
   inspectItem,
   retryTimers = realRetryTimers,
   sendAlert,
+  suppressWhenActive = null,
 }) {
   const sessions = new Map();
   const now = retryTimers.now ?? Date.now;
@@ -227,6 +228,10 @@ export function createNotifier({
   async function deliver(key, address, inspected, status, flag, { wants = () => true, isRetry = false } = {}) {
     const devices = readAlertDevices(directory, flag, registrationSession(key)).filter(wants);
     if (devices.length === 0) return [];
+    if (suppressWhenActive !== null && (await suppressWhenActive().catch(() => false))) {
+      if (!sendAlert) say(key, `suppressed ${status} for ${address} while Mac is active`);
+      return [];
+    }
     const payload = {
       paneId: address,
       agentKind: inspected.kind,
@@ -253,6 +258,7 @@ export function createNotifier({
       try {
         const outcome = await sendTo(device, payload, collapseKeyFor(device.key, address));
         if (outcome !== "ok") gone.push(device);
+        else if (!sendAlert) say(key, `sent ${status} for ${address}`);
         failures.delete(device.token);
       } catch (error) {
         failed.push(device.token);

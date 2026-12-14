@@ -2,39 +2,37 @@
   "version": 1,
   "scenarios": [
     {
-      "name": "an OMP dialog in view when events were lost is still pushed",
+      "name": "an OMP dialog suppressed while Mac is active stays dropped after events were lost and user leaves",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": true},
         {"prompt": true},
         {"program": "blocked"},
         {"expect": []},
         {"gap": true},
         {"present": false},
-        {"expect": ["blocked"]}
+        {"expect": []}
       ]
     },
     {
       "name": "a tool or a cleared notice does not end an OMP dialog whose word was lost",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": false},
         {"prompt": true},
         {"notify": "Completed"},
         {"program": "blocked"},
-        {"expect": []},
         {"gap": true},
         {"running": true},
         {"remove": true},
-        {"present": false},
-        {"expect": ["blocked"]}
+        {"expect": ["done", "blocked"]}
       ]
     },
     {
       "name": "a later report ends an OMP dialog whose word was lost",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": true},
         {"prompt": true},
         {"program": "blocked"},
         {"expect": []},
@@ -48,7 +46,7 @@
       "name": "a submitted prompt ends an OMP dialog whose word was lost",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": true},
         {"prompt": true},
         {"program": "blocked"},
         {"expect": []},
@@ -62,7 +60,7 @@
       "name": "a newer finished turn ends an OMP dialog whose word was lost",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": true},
         {"prompt": true},
         {"program": "blocked"},
         {"expect": []},
@@ -74,10 +72,10 @@
       ]
     },
     {
-      "name": "an OMP dialog still in view after lost events waits for the user to leave",
+      "name": "an OMP dialog suppressed while Mac is active stays dropped when user leaves after lost events",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": true},
         {"prompt": true},
         {"program": "blocked"},
         {"expect": []},
@@ -85,27 +83,28 @@
         {"running": true},
         {"expect": []},
         {"present": false},
-        {"expect": ["blocked"]}
+        {"expect": []}
       ]
     },
     {
-      "name": "an unread prompt still holds an OMP pane blocked after a gap",
+      "name": "an unread prompt suppressed while Mac is active stays dropped after a gap and lock",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": true},
         {"prompt": true},
         {"program": "blocked"},
         {"notify": "Needs input"},
         {"expect": []},
         {"gap": true},
         {"present": false},
-        {"expect": ["blocked"]}
+        {"expect": []}
       ]
     },
     {
       "name": "an OMP dialog that closes and reopens between two looks pushes again",
       "agent": "omp",
       "steps": [
+        {"present": false},
         {"prompt": true},
         {"program": "blocked"},
         {"expect": ["blocked"]},
@@ -117,12 +116,10 @@
       "name": "a tool beside an open OMP dialog does not drop its pending push",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": false},
         {"prompt": true},
         {"program": "blocked"},
         {"running": true},
-        {"expect": []},
-        {"present": false},
         {"expect": ["blocked"]}
       ]
     },
@@ -130,14 +127,12 @@
       "name": "a notice cleared under an open OMP dialog does not drop its pending push",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": false},
         {"prompt": true},
         {"notify": "Completed"},
         {"program": "blocked"},
         {"remove": true},
-        {"expect": []},
-        {"present": false},
-        {"expect": ["blocked"]}
+        {"expect": ["done", "blocked"]}
       ]
     },
     {
@@ -194,15 +189,15 @@
       ]
     },
     {
-      "name": "an OMP dialog in view waits for the user to leave",
+      "name": "an OMP dialog suppressed while Mac is active stays dropped when user leaves",
       "agent": "omp",
       "steps": [
-        {"watch": true},
+        {"present": true},
         {"prompt": true},
         {"program": "blocked"},
         {"expect": []},
         {"present": false},
-        {"expect": ["blocked"]}
+        {"expect": []}
       ]
     },
     {
@@ -408,34 +403,32 @@
       ]
     },
     {
-      "name": "a turn finished in the focused pane of an active user is seen",
+      "name": "a turn finished while the user is active at the Mac is suppressed and stays dropped on lock",
       "steps": [
-        { "watch": true },
+        { "present": true },
         { "prompt": true },
         { "notify": "Completed" },
         { "expect": [] },
-        { "watch": false },
+        { "present": false },
         { "expect": [] }
       ]
     },
     {
-      "name": "a prompt in a watched pane pushes when the user walks away, once",
+      "name": "a prompt while the user is active at the Mac is suppressed across panes and stays dropped on lock",
       "steps": [
-        { "watch": true },
+        { "present": true },
+        { "frontmost": false },
         { "prompt": true },
         { "notify": "Permission" },
         { "expect": [] },
         { "present": false },
-        { "expect": ["blocked"] },
-        { "present": true },
-        { "present": false },
         { "expect": [] }
       ]
     },
     {
-      "name": "a focused pane does not hold back a push while cmux is behind another app",
+      "name": "a prompt pushes immediately once the user is away or screen is locked",
       "steps": [
-        { "watch": true },
+        { "present": false },
         { "frontmost": false },
         { "prompt": true },
         { "notify": "Completed" },

@@ -140,7 +140,7 @@ beforeEach(async () => {
   sent = [];
   logs = [];
   helper = null;
-  present = true;
+  present = false;
   processes = {};
   sendResult = () => "ok";
   register();
@@ -421,7 +421,7 @@ suite("cmux push contents", () => {
       directory,
       connect: cmux.connect,
       inspectProcess: async (pid) => processVerdict(pid),
-      userActive: async () => true,
+      userActive: async () => false,
       timings: TIMINGS,
     });
     await finishTurn();
@@ -429,7 +429,7 @@ suite("cmux push contents", () => {
     assert.deepEqual(apns.requests.map(({ body }) => [body.token, open(body.envelope).status]), [[TOKEN, "done"]]);
   });
 
-  test("asks whether the user is away only while an unread notice is in view", async () => {
+  test("asks whether the user is away only when a pane has a pending alert", async () => {
     let asked = 0;
     helper = start({
       directory,
@@ -448,6 +448,30 @@ suite("cmux push contents", () => {
     cmux.notify("a", "Permission");
     await settle();
     assert.ok(asked > 0);
+  });
+
+  test("suppresses both blocked and done across unfocused panes while Mac is active and drops them on lock", async () => {
+    present = true;
+    cmux.frontmost = false;
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Permission");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(sent, []);
+    // Walking away / locking the screen must not dump stale suppressed alerts.
+    present = false;
+    await settle();
+    assert.deepEqual(sent, []);
+    // A fresh prompt after walking away notifies normally.
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Permission");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["blocked"]);
   });
 
   test("honours a device that turned Done off", async () => {
@@ -520,8 +544,6 @@ suite("cmux review cases", () => {
     cmux.notify("a", "Permission");
     await settle();
     cmux.notify("a", "Build finished", { read: true });
-    await settle();
-    present = false;
     await settle();
     assert.deepEqual(statuses(), ["blocked"]);
   });
@@ -965,7 +987,7 @@ suite("cmux connection", () => {
   });
 
   for (const method of ["window.list", "system.identify"]) {
-    test(`keeps pushing with nothing counted as seen when ${method} fails, and says so once`, async () => {
+    test(`keeps pushing without calling ${method} when ${method} would fail`, async () => {
       cmux.failing.add(method);
       cmux.focused = surfaceId("a");
       startHelper();
@@ -975,7 +997,7 @@ suite("cmux connection", () => {
       cmux.notify("a", "Completed");
       await settle();
       assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
-      assert.equal(logs.filter((line) => line.includes(method)).length, 1);
+      assert.equal(cmux.requests.includes(method), false);
     });
   }
 
@@ -1026,8 +1048,6 @@ suite("cmux connection", () => {
       "events.stream",
       "mobile.workspace.list",
       "notification.list",
-      "system.identify",
-      "window.list",
     ]);
   });
 

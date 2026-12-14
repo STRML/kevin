@@ -87,6 +87,12 @@ export class CmuxTurnState {
       this.#noteCleared();
     }
     if (this.phase === "done" && (watched || isReadNotice(notice))) this.seen = this.turn;
+    // Episodes observed while the user is physically active at the unlocked Mac
+    // are dropped permanently so locking/walking away later never triggers a
+    // backlog burst of stale phone pings.
+    if (ATTENTION.has(this.phase) && watched && this.announced !== this.#attentionKey) {
+      this.predating = this.#attentionKey;
+    }
   }
 
   #noteAgyState(sample, since) {

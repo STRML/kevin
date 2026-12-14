@@ -51,7 +51,7 @@ function detailMemory() {
 
 export const wantsCmuxFollower = (directory) => registeredSessions(directory).includes(CMUX_SESSION);
 
-export function cmuxNotifier({ directory, home = homedir(), log, retryTimers, sendAlert }) {
+export function cmuxNotifier({ directory, home = homedir(), log, retryTimers, sendAlert, userActive = null }) {
   const remembered = detailMemory();
   return createNotifier({
     directory,
@@ -63,6 +63,7 @@ export function cmuxNotifier({ directory, home = homedir(), log, retryTimers, se
     TurnModel: CmuxTurnState,
     foldItem: (turns, pane) => turns.noteSample(pane),
     signatureOf: cmuxDecisionSignature,
+    suppressWhenActive: userActive,
     inspectItem(pane, turns) {
       if (pane.kind === null) return null;
       const status = turns.agentStatus;
