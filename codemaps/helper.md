@@ -1,4 +1,4 @@
-> Generated: 2026-12-06 | Base commit: 2c85900b6 | Token-lean codemap
+> Generated: 2026-12-14 | Base commit: b14b5497c | Token-lean codemap
 
 # Host Helper (`plugin/`) & Scripts
 
@@ -9,9 +9,9 @@ The Node.js Host Helper (`plugin/helper/`) is bundled inside the iOS app as a fo
 | Path | Key Files | Role |
 |------|-----------|------|
 | `plugin/helper/` | `main.js`, `usage-worker.js`, `usage-query.js`, `usage-agy-reader.js` | Host Helper entry point and usage worker process |
-| `plugin/helper/kevind/` | `index.js`, `router.js`, `ws.js`, `watchers.js`, `unread.js` | Local WebSocket + HTTP router serving incremental chat rows, unread marks, and live filesystem/pane watch events to `KevindSession` |
-| `plugin/helper/transcript-index/` | `index.js`, `store.js`, `server.js`, `blob.js`, `compact.js`, `paths.js`, `swarm.js` | SQLite WAL index over Claude/Codex/Agy/Pi transcripts + swarm summaries, feeding `ProjectedTranscriptClient` |
-| `plugin/helper/cmux/` | `host.js`, `follower.js`, `detail.js`, `agy-prompt.js`, `hook-sessions.js`, `notifier.js` | Follows cmux sockets, extracts Antigravity prompt/turn state, publishes attention notifications |
+| `plugin/helper/kevind/` | `index.js`, `router.js`, `ws.js`, `watchers.js`, `unread.js`, `noise-ik.js`, `noise-edge.js` | Local WebSocket (`permessage-deflate`) + HTTP router and macOS 2-RTT Noise `IK` TCP fast-edge listener (`48219`, 1-slot warm standby `python3` worker, stateful `Z_SYNC_FLUSH` S→C deflate) |
+| `plugin/helper/transcript-index/` | `index.js`, `store.js`, `server.js`, `blob.js`, `compact.js`, `paths.js`, `swarm.js` | SQLite WAL index over Claude/Codex/Agy/Pi transcripts + swarm summaries (`gzip` level 1 >= 512 B), feeding `ProjectedTranscriptClient` |
+| `plugin/helper/cmux/` | `host.js`, `follower.js`, `detail.js`, `agy-prompt.js`, `hook-sessions.js`, `notifier.js`, `turn-state.js` | Follows cmux sockets, extracts Antigravity prompt/turn state, publishes attention notifications with Mac-active (`!CGSSessionScreenIsLocked && HIDIdleTime < 120s`) permanent suppression in `notifier.js` |
 | `plugin/helper/tmux/` | `client.js`, `follower.js`, `foreground.js`, `osc7501.js`, `pipe-pane-worker.js`, `pipe-reader.js` | Tracks tmux foreground processes, OSC 7501 markers, and pane output streams |
 | `plugin/helper/core/` & `rex/` | `core/client.js`, `core/follower.js`, `core/inventory.js`, `rex/client.js`, `rex/follower.js`, `rex/turn-state.js` | Followers for `herdr-core` and `rex` host daemons |
 | `plugin/helper/notifications/` & `shared/delivery/` | `notifications/notifier.js`, `notifications/activity.js`, `notifications/seen-marks.js`, `shared/delivery/apns.js`, `shared/delivery/apns-connections.js` | Encrypted APNs push + Live Activity delivery, seen-mark suppression |
@@ -32,6 +32,7 @@ The Node.js Host Helper (`plugin/helper/`) is bundled inside the iOS app as a fo
 | `scripts/generate-host-helper-manifest.mjs` | Regenerates `plugin/helper` file manifest after helper edits |
 | `scripts/generate-wire-types.py` | Regenerates `Sources/Heeler/Transport/Generated/HerdrAPITypes.swift` from `scripts/herdr-schema.json` |
 | `scripts/cmux-host-loop-test.py` | Unit/integration test suite for `CmuxHostLoop+Script.swift` |
+| `scripts/bench/bench_fast_edge.mjs`, `scripts/bench/measure_compression.mjs` | Live `cmux.sock` 0/25/60 ms RTT reconnect latency benchmark and raw vs per-frame vs streaming `Z_SYNC_FLUSH` compression probe |
 
 ## Key Invariants
 

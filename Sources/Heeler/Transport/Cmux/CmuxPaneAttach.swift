@@ -126,7 +126,7 @@ final class CmuxPaneAttach {
     private var lastSequence = 0
 
     /// Whether input this view accepted can still reach the program.
-    var hasPendingInput: Bool { input.holdsTalliedInput }
+    var hasPendingInput: Bool { input.holdsTalliedInput || isScrolling }
 
     init(surfaceID: String, tally: TerminalInputTally = TerminalInputTally(),
          sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,

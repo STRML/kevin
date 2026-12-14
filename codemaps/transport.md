@@ -1,8 +1,8 @@
-> Generated: 2026-12-06 | Base commit: 2c85900b6 | Token-lean codemap
+> Generated: 2026-12-14 | Base commit: b14b5497c | Token-lean codemap
 
 # Transport & Wire Layer
 
-All remote traffic runs over `Packages/HeelerSSH` (libssh2 + OpenSSL), optionally tunneled through in-process overlay dialers in `Packages/HeelerOverlay` (Tailscale/Tailcat, ZeroTier, EasyTier).
+Remote traffic runs over `Packages/HeelerSSH` (libssh2 + OpenSSL, with delayed `zlib@openssh.com` Host→App compression and in-memory `DNSAddressCache`) or, for paired macOS `cmux` Hosts, over the 2-RTT Noise `IK` Fast-Edge TCP listener (`Sources/Heeler/Transport/FastEdge/`), optionally tunneled through in-process overlay dialers in `Packages/HeelerOverlay` (Tailscale/Tailcat, ZeroTier, EasyTier).
 
 ## Packages & Core Files
 
@@ -18,15 +18,16 @@ All remote traffic runs over `Packages/HeelerSSH` (libssh2 + OpenSSL), optionall
 
 ## Backend Transports
 
-### 1. `cmux` (`Sources/Heeler/Transport/Cmux/`)
-- `CmuxHostLoop.swift::CmuxHostLoop` + `CmuxHostLoopSession.swift`: manages a persistent Python host loop over SSH (`CmuxHostLoop+Script.swift`), multiplexing workspace-delta inventory snapshots, chat probes, and pane attach over one session. `CmuxHostLoop.Reader` reassembles grid/inventory deltas and decodes `CmuxGrid` off `@MainActor` before `CmuxEventQueue` coalescing.
-- `CmuxPaneAttach.swift::CmuxPaneAttach`: attaches to a cmux pane, handles key/mouse input, size settling (`sizeSettle`), and local echo prediction (`CmuxPrediction.swift`).
+### 1. `cmux` (`Sources/Heeler/Transport/Cmux/` & `Sources/Heeler/Transport/FastEdge/`)
+- `CmuxFastTransport.swift` + `CmuxFastEdgeChannel.swift` + `NoiseIK.swift` + `FastEdgeStore.swift`: 2-RTT `Noise_IK_25519_ChaChaPoly_SHA256` TCP fast-edge transport directly to the Mac Host Helper (`TCP 48219`, `NWConnection` + `OverlayRoute`), racing all non-jump routes concurrently (120 ms Happy Eyeballs head start for `lastWinningRoute`), negotiating stateful `Z_SYNC_FLUSH` (`0x02`) S→C streaming deflate (32 KB sliding dictionary, 4 MB bounded inflate), keeping a lazy companion SSH link (`LazySSHCompanion`) for SFTP/git/Host Helper RPCs, and auto-pairing X25519 keys in background over SSH with transparent SSH fallback.
+- `CmuxHostLoop.swift::CmuxHostLoop` + `CmuxHostLoopSession.swift`: manages a persistent content-hashed cached `.py`/`.pyc` Python host loop (`CmuxHostLoop+Script.swift`, using Darwin `sysctl(KERN_PROC_ALL)` instead of `/bin/ps`), multiplexing workspace-delta inventory snapshots, chat probes, and pane attach over one session. `CmuxHostLoop.Reader` reassembles grid/inventory deltas and decodes `CmuxGrid` off `@MainActor` before `CmuxEventQueue` coalescing.
+- `CmuxPaneAttach.swift::CmuxPaneAttach`: attaches to a cmux pane, handles key/mouse input (tracking `hasPendingInput` across both queued keys and in-flight wheel scrolls), size settling (`sizeSettle`), and local echo prediction (`CmuxPrediction.swift`).
 - `CmuxGrid.swift` + `CmuxGridEncoder.swift::CmuxGridEncoder` (`+Width.swift`, `+WidthTable.swift`, `+Writer.swift`): decodes compact delta-encoded `cmux.render-grid.v1` frames (`theme_unchanged`, `modes_unchanged`, `scrollback_unchanged`, `row_spans_delta`) and converts them into VT/ANSI escape byte streams for Ghostty (`TerminalByteFeed`).
 - `CmuxProbe.swift`, `CmuxEditorLocator.swift`: backend detection and pane cwd/foreground inspection.
 
 ### 2. `kevind` & Projected Index (`Sources/Heeler/Transport/Kevind/`, `Sources/Heeler/Chat/Source/ProjectedTranscriptClient.swift`)
-- `KevindSession.swift::KevindSession`: WebSocket client (`KevindWebSocketClient.swift`) for the host helper's `kevind` server (`KevindChatRowsDelta`, `KevindUnreadSync.swift`).
-- `ConsoleStore.swift::TranscriptIndexChannelPool`: reuses a single persistent HTTP/1.1 `keep-alive` SSH `direct-streamlocal` channel to `transcript-index.sock` (with 1-shot EOF retry), plus `metaHash` metadata elision on `/v1/swarm`.
+- `KevindSession.swift::KevindSession`: WebSocket client (`KevindWebSocketClient.swift`) for the host helper's `kevind` server (`KevindChatRowsDelta`, `KevindUnreadSync.swift`); `/v1/ws` negotiates RFC 7692 `permessage-deflate` automatically with `URLSessionWebSocketTask`.
+- `ConsoleStore.swift::TranscriptIndexChannelPool`: reuses a single persistent HTTP/1.1 `keep-alive` SSH `direct-streamlocal` channel to `transcript-index.sock` (with 1-shot EOF retry, `gzip` level 1 >= 512 B), plus `metaHash` metadata elision on `/v1/swarm`.
 
 ### 3. `tmux` (`Sources/Heeler/Transport/Tmux/`)
 - `TmuxHostSession.swift`, `TmuxControlClient.swift`, `TmuxControlReader.swift`: tmux control-mode (`-CC`) streaming and command dispatch.

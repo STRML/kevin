@@ -1,4 +1,4 @@
-> Generated: 2026-12-06 | Base commit: 2c85900b6 | Token-lean codemap
+> Generated: 2026-12-14 | Base commit: b14b5497c | Token-lean codemap
 
 # Kevin (`Heeler`) Architecture
 
@@ -21,13 +21,14 @@ iOS 18+ remote console and chat client for coding agents (Claude Code, Codex, An
 |----------------|-----------------------------|---------------|
 | Terminal rendering, rotation resize, keyboard insets | `Sources/Heeler/Terminal/TerminalScreenView.swift::TerminalScreenView`, `Sources/Heeler/Console/AttachTerminalStore.swift::AttachTerminalStore` | `codemaps/ui.md` |
 | `cmux` attach, screen grid encoding, mobile size policy | `Sources/Heeler/Transport/Cmux/CmuxPaneAttach.swift::CmuxPaneAttach`, `Sources/Heeler/Transport/Cmux/CmuxHostLoop+Script.swift`, `Sources/Heeler/Transport/Cmux/CmuxGridEncoder.swift::CmuxGridEncoder` | `codemaps/transport.md` |
+| Fast-Edge 2-RTT Noise IK transport & auto-pairing | `Sources/Heeler/Transport/FastEdge/CmuxFastTransport.swift`, `Sources/Heeler/Transport/FastEdge/CmuxFastEdgeChannel.swift`, `Sources/Heeler/Transport/FastEdge/NoiseIK.swift`, `Sources/Heeler/Transport/FastEdge/FastEdgeStore.swift` | `codemaps/transport.md` |
 | SSH channels, libssh2, overlay dialers | `Packages/HeelerSSH/Sources/HeelerSSH/SSHByteTransport.swift`, `Sources/Heeler/Transport/HeelerSSHTransport.swift::HeelerSSHAttachChannel`, `Packages/HeelerOverlay/Sources/HeelerOverlay/OverlayNode.swift` | `codemaps/transport.md` |
 | Chat disconnect recovery, transcript loading, pagination | `Sources/Heeler/Chat/Conversation/AgentChatStore.swift`, `Sources/Heeler/Chat/Conversation/ChatConversationEngine.swift`, `Sources/Heeler/Chat/Source/ProjectedTranscriptSource.swift` | `codemaps/chat.md` |
 | Chat timeline layout, scrolling, markdown/diff rows | `Sources/Heeler/Chat/Timeline/ChatTimelineController.swift`, `Sources/Heeler/Chat/Timeline/ChatRowBuilder.swift`, `Sources/Heeler/Chat/Timeline/ChatTimelineView.swift` | `codemaps/chat.md` |
 | Composer, `/` slash skills, image attachments | `Sources/Heeler/Console/AgentComposerView.swift`, `Sources/Heeler/Skills/AgentSkill.swift::SkillSourceCatalog`, `Sources/Heeler/Skills/SkillsPaneStore.swift::SkillsPaneStore` | `codemaps/chat.md` |
 | Blocked prompts / approval cards (Agy, Claude, Codex) | `Sources/Heeler/Chat/Blocked/BlockedCardStore.swift`, `Sources/Heeler/Chat/Blocked/AgyDialogParser.swift`, `Sources/Heeler/Chat/Blocked/AnswerDelivery.swift` | `codemaps/chat.md` |
 | Agent list, detail split view, header chrome, action queue | `Sources/Heeler/Console/ConsoleStore.swift::ConsoleStore`, `Sources/Heeler/Console/AgentChatSurfaceView.swift::AgentChatSurfaceView`, `Sources/Heeler/ActionQueue/ActionQueueStore.swift::ActionQueueStore` | `codemaps/ui.md` |
-| Host Helper daemon (`kevind`), transcript SQLite index, APNs | `plugin/helper/main.js`, `plugin/helper/kevind/index.js`, `plugin/helper/transcript-index/store.js`, `plugin/helper/cmux/host.js` | `codemaps/helper.md` |
+| Host Helper daemon (`kevind`), Noise IK fast-edge, transcript index, APNs | `plugin/helper/main.js`, `plugin/helper/kevind/noise-edge.js`, `plugin/helper/kevind/ws.js`, `plugin/helper/transcript-index/store.js`, `plugin/helper/cmux/host.js` | `codemaps/helper.md` |
 | Usage limits & widgets | `Sources/Heeler/Usage/AgentUsageHost.swift::AgentUsageHost`, `plugin/helper/shared/usage/agy-limits.js`, `Sources/HeelerWidgets/Usage/UsageWidgets.swift` | `codemaps/helper.md` |
 | Swarms tab & hive view | `Sources/Heeler/Swarm/SwarmTabStore.swift::SwarmTabStore`, `Sources/Heeler/SwarmHive/SwarmHiveStore.swift::SwarmHiveStore` | `codemaps/ui.md` |
 
