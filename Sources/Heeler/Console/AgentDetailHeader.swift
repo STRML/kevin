@@ -2607,6 +2607,7 @@ struct AgentBottomControlBarModel {
     let status: AgentStatus
     let title: AgentDetailHeaderTitle
     var connectionStatusTitle: String? = nil
+    var isQuietlyReconnecting: Bool = false
     var catchUp: ChatCatchUp.Presentation = .none
     var sessionSettings: AgentSessionSettings? = nil
     var sessionControls: AgentSessionControls? = nil
@@ -2686,6 +2687,7 @@ struct AgentBottomControlBar: View {
     @State private var barWidth: CGFloat = 0
     @State private var isShowingSessionSheet = false
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hairline: CGFloat { 1 / max(displayScale, 1) }
 
@@ -2752,6 +2754,11 @@ struct AgentBottomControlBar: View {
         .padding(.leading, 8)
         .padding(.trailing, trailingPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if model.isQuietlyReconnecting || model.connectionStatusTitle != nil {
+                ReconnectShimmerHairline(tint: model.palette.foreground)
+            }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if abs(width - barWidth) > 0.5 { barWidth = width }
         }
@@ -2893,6 +2900,16 @@ struct AgentBottomControlBar: View {
                 .controlSize(.mini)
                 .frame(width: 12, height: 12)
                 .accessibilityHidden(true)
+        } else if model.isQuietlyReconnecting {
+            TimelineView(.animation(paused: reduceMotion)) { context in
+                let opacity = reduceMotion
+                    ? 0.72
+                    : 0.42 + 0.58 * (0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 4.2))
+                Circle()
+                    .fill(Color(uiColor: model.status.inkUIColor).opacity(opacity))
+                    .frame(width: 7, height: 7)
+            }
+            .accessibilityHidden(true)
         } else if model.catchUp == .upToDate {
             Image(systemName: "checkmark")
                 .font(.system(size: 10.5, weight: .bold))

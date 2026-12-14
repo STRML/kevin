@@ -66,7 +66,8 @@ enum BackgroundKeepAliveMode: String, CaseIterable, Identifiable, Sendable {
         #if KEVIN_LOCATION_KEEPALIVE
         return .location
         #else
-        return supportsLiveActivity ? .liveActivity : .off
+        _ = supportsLiveActivity
+        return .off
         #endif
     }
 

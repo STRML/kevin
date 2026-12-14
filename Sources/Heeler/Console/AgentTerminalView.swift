@@ -291,6 +291,11 @@ struct AgentTerminalView: View {
     @State private var previewedMedia: TerminalHostMediaPreview?
     @State private var previewedVideoFile: HostFilePreview?
     @State private var mediaPreviewPace = HostFilePace()
+    @State private var reconnectGrace = ReconnectVisibilityGrace()
+    @State private var reconnectSnapshot: UIView?
+    @State private var terminalSnapshotHost = TerminalSnapshotHostBox()
+    @State private var hasRenderedLiveFrame = false
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.themeAppearance) private var themeAppearance
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -873,7 +878,39 @@ struct AgentTerminalView: View {
                 messageJump.noteConversationGrew()
             }
         }
+        .onChange(of: attach.terminalStatus, initial: true) { oldStatus, newStatus in
+            if newStatus == .live {
+                hasRenderedLiveFrame = true
+                if connectionRecoveryTitle == nil, reconnectSnapshot != nil {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        reconnectSnapshot = nil
+                    }
+                }
+            } else if case .ended = newStatus {
+                reconnectSnapshot = nil
+            } else if newStatus == .finished {
+                reconnectSnapshot = nil
+            } else if oldStatus == .live, reconnectSnapshot == nil {
+                reconnectSnapshot = terminalSnapshotHost.captureSnapshot()
+            }
+        }
+        .onChange(of: isTerminalRecovering, initial: true) { _, recovering in
+            reconnectGrace.update(isRecovering: recovering)
+            if !recovering, attach.terminalStatus == .live, reconnectSnapshot != nil {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    reconnectSnapshot = nil
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active, attach.terminalStatus == .live, reconnectSnapshot == nil {
+                reconnectSnapshot = terminalSnapshotHost.captureSnapshot()
+            }
+        }
         .onChange(of: attach.terminalID) { _, _ in
+            if hasRenderedLiveFrame, reconnectSnapshot == nil {
+                reconnectSnapshot = terminalSnapshotHost.captureSnapshot()
+            }
             messageJump.resetSession()
             cancelKeyboardHandoffs()
             guard isDirectInput else { return }
@@ -1124,9 +1161,16 @@ struct AgentTerminalView: View {
     }
 
     private var terminalSurface: some View {
-        terminalScreen
-            .portPreviewLinks(portPreview) { hideKeyboard() }
-            .id(attach.terminalID)
+        ZStack {
+            terminalScreen
+                .portPreviewLinks(portPreview) { hideKeyboard() }
+                .id(attach.terminalID)
+        }
+        .background {
+            TerminalSnapshotAnchorView(hostBox: terminalSnapshotHost)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         // A terminal that keeps its own size, a Rex Agent's, says when
         // another device set it, as its Terminals screen does (ADR 0053).
         // Over the output, under the floating buttons, the status dialog,
@@ -1290,7 +1334,8 @@ struct AgentTerminalView: View {
             palette: themePalette,
             status: agent.agent.status,
             title: AgentDetailHeaderTitle(agent),
-            connectionStatusTitle: connectionRecoveryTitle,
+            connectionStatusTitle: reconnectGrace.isExtended ? connectionRecoveryTitle : nil,
+            isQuietlyReconnecting: reconnectGrace.isQuiet,
             onBack: onBackAction,
             onRevealSidebar: onRevealAction,
             attentionCount: console.attentionCount(excluding: agent.id),
@@ -2222,6 +2267,16 @@ struct AgentTerminalView: View {
         return console.connectionRecoveryTitle(for: agent.hostID)
     }
 
+    private var isTerminalRecovering: Bool {
+        if connectionRecoveryTitle != nil { return true }
+        switch attach.terminalStatus {
+        case .waitingForSize, .connecting, .reconnecting:
+            return true
+        case .live, .ended, .restarting, .finished, .stopped:
+            return false
+        }
+    }
+
     @ViewBuilder
     private var statusOverlay: some View {
         if let away = LiveInAnotherWindowPresentation(
@@ -2243,6 +2298,13 @@ struct AgentTerminalView: View {
                     .buttonStyle(.terminalStatusPrimary)
                 }
             }
+        } else if let snapshot = reconnectSnapshot, isTerminalRecovering {
+            TerminalReconnectSnapshotBridge(snapshot: snapshot)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+        } else if isTerminalRecovering, reconnectGrace.isQuiet {
+            TerminalReconnectSkeleton(palette: themePalette)
+                .transition(.opacity)
         } else if connectionRecoveryTitle == nil,
             let presentation = TerminalStatusPresentation(status: attach.terminalStatus)
         {

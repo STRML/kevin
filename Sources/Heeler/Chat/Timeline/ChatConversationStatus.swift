@@ -982,12 +982,8 @@ struct UnavailableCapsuleStyle: ButtonStyle {
 /// While Chat looks for the transcript and has nothing saved to show.
 struct ChatLocatingView: View {
     var body: some View {
-        ProgressView {
-            Text("Looking for the conversation…")
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("chat.locating")
+        ChatConversationSkeleton(caption: String(localized: "Looking for the conversation…"))
+            .accessibilityIdentifier("chat.locating")
     }
 }
 

@@ -68,52 +68,57 @@ struct ConsoleOfflineHostsEmptyView: View {
     }
 
     var body: some View {
-        ContentUnavailableView {
-            if showsProgress {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .controlSize(.large)
-                    Text(titleText)
-                }
-            } else {
-                Label(titleText, systemImage: systemImage)
-            }
-        } description: {
-            if !descriptionText.isEmpty {
-                Text(descriptionText)
-            }
-        } actions: {
-            if showsPrimaryIssuesAction {
-                Button("Show Host Issues") {
-                    if issues.count == 1, let issue = issues.first {
-                        onOpenHost(issue.serverID)
-                    } else {
-                        onShowIssues()
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .frame(minHeight: 44)
-                .hoverEffect(.highlight)
-            }
-            if canRetry, let onRetry {
-                Button {
-                    onRetry()
-                } label: {
-                    if isRetrying {
+        if showsProgress && !showsPrimaryIssuesAction && !canRetry {
+            ConsoleListSkeleton(caption: titleText)
+                .accessibilityIdentifier("console.offlineHostsEmpty")
+        } else {
+            ContentUnavailableView {
+                if showsProgress {
+                    VStack(spacing: 12) {
                         ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text("Retry")
+                            .controlSize(.large)
+                        Text(titleText)
                     }
+                } else {
+                    Label(titleText, systemImage: systemImage)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .frame(minWidth: 44, minHeight: 44)
-                .disabled(isRetrying)
-                .hoverEffect(.highlight)
+            } description: {
+                if !descriptionText.isEmpty {
+                    Text(descriptionText)
+                }
+            } actions: {
+                if showsPrimaryIssuesAction {
+                    Button("Show Host Issues") {
+                        if issues.count == 1, let issue = issues.first {
+                            onOpenHost(issue.serverID)
+                        } else {
+                            onShowIssues()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .frame(minHeight: 44)
+                    .hoverEffect(.highlight)
+                }
+                if canRetry, let onRetry {
+                    Button {
+                        onRetry()
+                    } label: {
+                        if isRetrying {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text("Retry")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(isRetrying)
+                    .hoverEffect(.highlight)
+                }
             }
+            .accessibilityIdentifier("console.offlineHostsEmpty")
         }
-        .accessibilityIdentifier("console.offlineHostsEmpty")
     }
 }

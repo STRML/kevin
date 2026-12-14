@@ -131,6 +131,7 @@ struct AgentChatSurfaceView: View {
     @Environment(\.isDuoInnerPortrait) private var isDuoInnerPortrait
     @State private var nextPillMaxX: CGFloat? = nil
     @State private var typingPromptPause = TypingPromptPause()
+    @State private var reconnectGrace = ReconnectVisibilityGrace()
     @Environment(\.noteUserTyping) private var noteUserTyping
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
 
@@ -240,6 +241,9 @@ struct AgentChatSurfaceView: View {
             toggleInputMode: nil,
             inputMode: .composer))
         .task { composer.open() }
+        .onChange(of: isChatQuietlyRecovering, initial: true) { _, recovering in
+            reconnectGrace.update(isRecovering: recovering)
+        }
         .sheet(item: $openCodeEditFlow) { flow in
             OpenCodePluginEditSheet(flow: flow)
         }
@@ -672,12 +676,8 @@ struct AgentChatSurfaceView: View {
     @ViewBuilder
     private var placeholder: some View {
         if chat?.isReadingSavedCopy == true, presentation != .timeline {
-            ProgressView {
-                Text("Loading conversation…")
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityIdentifier("chat.restoring-cache")
+            ChatConversationSkeleton(caption: String(localized: "Loading conversation…"))
+                .accessibilityIdentifier("chat.restoring-cache")
         } else {
             presentationPlaceholder
         }
@@ -828,7 +828,8 @@ struct AgentChatSurfaceView: View {
                     && chat?.conversation.isFromCache == true
                     && isHostConnected
                     && chat?.conversation.readFailure == nil
-                    && banners.isEmpty)
+                    && banners.isEmpty
+                    && !reconnectGrace.isQuiet)
         }
         .chatContentColumn()
         .padding(.top, banners.isEmpty ? 0 : 6)
@@ -851,15 +852,27 @@ struct AgentChatSurfaceView: View {
         var retryCountdown: ChatRetryCountdown?
     }
 
+    private var isChatQuietlyRecovering: Bool {
+        if headerStatus.recoveryTitle != nil { return true }
+        return presentation == .timeline
+            && chat?.conversation.isFromCache == true
+            && isHostConnected
+            && chat?.conversation.readFailure == nil
+    }
+
     private var bannerContent: [Banner] {
         let checking = isCheckingAntigravityConversation
+        let suppressQuietConnectBanner = presentation == .timeline && reconnectGrace.isQuiet
         let lines = ChatBannerLine.lines(
             hostStatus: console.hostStatuses[agent.hostID], conversation: chat?.conversation,
             hasPendingEchoes: !pendingEchoes.isEmpty, launchNotice: chat?.visibleLaunchNotice,
             departure: console.chatDeparture(of: agent.id)
         ).filter { line in
-            guard checking, case .unavailable(.noSession, _) = line else { return true }
-            return false
+            if checking, case .unavailable(.noSession, _) = line { return false }
+            if suppressQuietConnectBanner, case .connecting(showingSavedMessages: true) = line {
+                return false
+            }
+            return true
         }
         var banners = lines.map { line in
             var banner = Banner(
@@ -2558,7 +2571,8 @@ struct AgentChatSurfaceView: View {
             palette: themePalette,
             status: composerStatus,
             title: AgentDetailHeaderTitle(agent),
-            connectionStatusTitle: headerStatus.recoveryTitle,
+            connectionStatusTitle: reconnectGrace.isExtended ? headerStatus.recoveryTitle : nil,
+            isQuietlyReconnecting: reconnectGrace.isQuiet,
             catchUp: headerStatus.catchUp,
             sessionSettings: sessionSettings,
             sessionControls: sessionControls,
