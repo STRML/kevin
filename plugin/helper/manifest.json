@@ -115,7 +115,7 @@
     },
     {
       "path": "kevind/noise-edge.js",
-      "sha256": "e557331bdb5f3b3c818b7c47b162bb7352321a6feb9278f8fb6e99d40f63e41e"
+      "sha256": "6bb8ea5a9e9cd7bcbd2be5a315d845e87317d53f1e640c15ebeeaf0f688815ad"
     },
     {
       "path": "kevind/noise-ik.js",
@@ -135,7 +135,7 @@
     },
     {
       "path": "kevind/ws.js",
-      "sha256": "d0f61904fb8aa43c2e9ae207c6e71d9b3cee99b69387ad688bd35b9d57d34ca4"
+      "sha256": "f36d7609a3ec8b77c97bc7b18ae91f08590f5dae73a37e3bde5afc27d693a752"
     },
     {
       "path": "main.js",
@@ -399,7 +399,7 @@
     },
     {
       "path": "transcript-index/server.js",
-      "sha256": "38e567c7122df23fa25958e19c00193ce830cf77b51d31591b51ab72cf09766a"
+      "sha256": "b50cdae2728bd749d503654e07263624c7b825cc649f59fac37271311ad8680d"
     },
     {
       "path": "transcript-index/store.js",

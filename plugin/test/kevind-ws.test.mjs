@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
+import { constants as zlibConstants, deflateRawSync, inflateRawSync } from "node:zlib";
 
 import { createFrameDecoder, createWebSocketServer, encodeWebSocketFrame } from "../helper/kevind/ws.js";
 import { startTranscriptIndexServer } from "../helper/transcript-index/index.js";
@@ -814,6 +815,97 @@ suite("kevind RFC 6455 WebSocket + unread watermarks + live streams", () => {
     } finally {
       srv.close();
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("negotiates RFC 7692 permessage-deflate and compresses/decompresses frames", async () => {
+    const wss = createWebSocketServer({
+      heartbeatMs: 0,
+      onClient(client) {
+        return {
+          onText(text) {
+            client.sendJson({ echo: text, pad: "hello-kevind-ws-".repeat(80) });
+          },
+        };
+      },
+    });
+    const httpServer = http.createServer();
+    httpServer.on("upgrade", (req, socket, head) => wss.handleUpgrade(req, socket, head));
+    await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        const socket = net.createConnection({ host: "127.0.0.1", port });
+        let headersDone = false;
+        let rawBuf = Buffer.alloc(0);
+        let responseHeaders = "";
+
+        socket.once("connect", () => {
+          const key = Buffer.from("0123456789abcdef").toString("base64");
+          socket.write(
+            "GET /v1/ws HTTP/1.1\r\n" +
+              `Host: 127.0.0.1:${port}\r\n` +
+              "Upgrade: websocket\r\n" +
+              "Connection: Upgrade\r\n" +
+              `Sec-WebSocket-Key: ${key}\r\n` +
+              "Sec-WebSocket-Version: 13\r\n" +
+              "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n",
+          );
+        });
+
+        socket.on("data", (chunk) => {
+          rawBuf = Buffer.concat([rawBuf, chunk]);
+          if (!headersDone) {
+            const idx = rawBuf.indexOf("\r\n\r\n");
+            if (idx < 0) return;
+            responseHeaders = rawBuf.subarray(0, idx).toString("utf8");
+            rawBuf = rawBuf.subarray(idx + 4);
+            headersDone = true;
+
+            const rawIn = Buffer.from("compressed-client-hello-" + "z".repeat(600), "utf8");
+            const deflated = deflateRawSync(rawIn, { level: 1, finishFlush: zlibConstants.Z_SYNC_FLUSH });
+            const stripped = deflated.subarray(0, deflated.length - 4);
+            socket.write(encodeWebSocketFrame(0x1, stripped, { mask: true, rsv1: true }));
+          }
+
+          if (headersDone && rawBuf.length >= 2) {
+            const b0 = rawBuf[0];
+            const b1 = rawBuf[1];
+            const rsv1 = (b0 & 0x40) !== 0;
+            let len = b1 & 0x7f;
+            let off = 2;
+            if (len === 126) {
+              if (rawBuf.length < 4) return;
+              len = rawBuf.readUInt16BE(2);
+              off = 4;
+            }
+            if (rawBuf.length < off + len) return;
+            const payload = rawBuf.subarray(off, off + len);
+            const inflated = rsv1
+              ? inflateRawSync(Buffer.concat([payload, Buffer.from([0x00, 0x00, 0xff, 0xff])]), {
+                  finishFlush: zlibConstants.Z_SYNC_FLUSH,
+                })
+              : payload;
+            socket.end();
+            resolve({
+              responseHeaders,
+              rsv1,
+              wireLen: payload.length,
+              decoded: JSON.parse(inflated.toString("utf8")),
+            });
+          }
+        });
+        socket.once("error", reject);
+      });
+
+      assert.match(result.responseHeaders, /Sec-WebSocket-Extensions:\s*permessage-deflate/i);
+      assert.equal(result.rsv1, true);
+      assert.ok(result.wireLen < 200, `expected compressed frame < 200B, got ${result.wireLen}B`);
+      assert.equal(result.decoded.echo, "compressed-client-hello-" + "z".repeat(600));
+    } finally {
+      wss.closeAll();
+      httpServer.close();
     }
   });
 });

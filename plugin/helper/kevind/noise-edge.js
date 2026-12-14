@@ -32,7 +32,7 @@ import {
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { constants as zlibConstants, createDeflateRaw, deflateRawSync, inflateRawSync } from "node:zlib";
 
 import {
   NoiseError,
@@ -52,6 +52,7 @@ const MAX_INFLATED_FRAME_BYTES = 4 * 1024 * 1024;
 const COMPRESS_MIN_BYTES = 512;
 const FRAME_TAG_RAW = Buffer.from([0x00]);
 const FRAME_TAG_DEFLATE = Buffer.from([0x01]);
+const FRAME_TAG_STREAM_DEFLATE = Buffer.from([0x02]);
 const STANDBY_REFILL_DELAY_MS = 150;
 const CLIENT_NAME_RE = /^[A-Za-z0-9-]+$/;
 const SCRIPT_HASH_RE = /^[0-9a-f]{16}$/;
@@ -395,6 +396,11 @@ export function startFastEdgeServer({
     let scriptHash = null;
     let pythonPath = null;
     let compressEnabled = false;
+    let compressStreamEnabled = false;
+    let streamDeflater = null;
+    const streamQueue = [];
+    let streamDraining = false;
+    let endSocketAfterStream = false;
 
     const handshakeTimer = setTimeout(() => {
       if (stage !== "streaming") socket.destroy();
@@ -403,6 +409,15 @@ export function startFastEdgeServer({
 
     function cleanup() {
       clearTimeout(handshakeTimer);
+      streamQueue.length = 0;
+      if (streamDeflater !== null) {
+        try {
+          streamDeflater.destroy();
+        } catch {
+          // Ignore.
+        }
+        streamDeflater = null;
+      }
       if (child !== null) {
         const proc = child;
         child = null;
@@ -419,8 +434,53 @@ export function startFastEdgeServer({
       }
     }
 
+    function drainStreamQueue() {
+      if (streamDraining) return;
+      if (socket.destroyed || txCipher === null || streamDeflater === null) {
+        streamQueue.length = 0;
+        return;
+      }
+      const next = streamQueue.shift();
+      if (next === undefined) {
+        if (endSocketAfterStream && !socket.destroyed) socket.end();
+        return;
+      }
+      streamDraining = true;
+      const chunks = [];
+      const onData = (c) => chunks.push(c);
+      const onError = () => {
+        streamDraining = false;
+        socket.destroy();
+      };
+      streamDeflater.on("data", onData);
+      streamDeflater.once("error", onError);
+      streamDeflater.write(next);
+      streamDeflater.flush(zlibConstants.Z_SYNC_FLUSH, () => {
+        if (streamDeflater !== null) {
+          streamDeflater.off("data", onData);
+          streamDeflater.off("error", onError);
+        }
+        streamDraining = false;
+        if (socket.destroyed || txCipher === null) return;
+        try {
+          const payload = Buffer.concat([FRAME_TAG_STREAM_DEFLATE, ...chunks]);
+          const ct = txCipher.encrypt(payload);
+          socket.write(encodeFrame(ct));
+        } catch {
+          socket.destroy();
+          return;
+        }
+        drainStreamQueue();
+      });
+    }
+
     function sendEncrypted(plaintext) {
       if (socket.destroyed || txCipher === null) return;
+      if (compressStreamEnabled && streamDeflater !== null) {
+        streamQueue.push(Buffer.isBuffer(plaintext) ? plaintext : Buffer.from(plaintext));
+        drainStreamQueue();
+        return;
+      }
       try {
         const framed = encodeTransportPayload(plaintext, compressEnabled);
         const ct = txCipher.encrypt(framed);
@@ -430,10 +490,18 @@ export function startFastEdgeServer({
       }
     }
 
+    function endEncrypted() {
+      if (compressStreamEnabled && (streamDraining || streamQueue.length > 0)) {
+        endSocketAfterStream = true;
+        return;
+      }
+      if (!socket.destroyed) socket.end();
+    }
+
     function launchLoop() {
       if (pythonPath === null) {
         sendEncrypted(Buffer.from('{"t":"unavailable","reason":"python_missing"}\n', "utf8"));
-        socket.end();
+        endEncrypted();
         return;
       }
       child = claimOrSpawnLoop({ pythonPath, scriptHash, client: clientName });
@@ -442,7 +510,7 @@ export function startFastEdgeServer({
       });
       child.on("close", () => {
         child = null;
-        if (!socket.destroyed) socket.end();
+        endEncrypted();
       });
       child.on("error", () => {
         child = null;
@@ -492,13 +560,23 @@ export function startFastEdgeServer({
           clientName = req.client;
           scriptHash = req.script_hash;
           compressEnabled = req.compress === true;
+          compressStreamEnabled = compressEnabled && req.compress_stream === true;
+          if (compressStreamEnabled) {
+            streamDeflater = createDeflateRaw({ level: 1 });
+          }
           pythonPath = findPython();
           const hasCachedScript = cachedLoopModulePath(cacheDir, scriptHash) !== null;
 
           let msg2;
           try {
             const ack = Buffer.from(
-              JSON.stringify({ v: 1, ok: true, script_cached: hasCachedScript, compress: compressEnabled }),
+              JSON.stringify({
+                v: 1,
+                ok: true,
+                script_cached: hasCachedScript,
+                compress: compressEnabled,
+                compress_stream: compressStreamEnabled,
+              }),
               "utf8",
             );
             msg2 = responder.writeMessage2(ack);

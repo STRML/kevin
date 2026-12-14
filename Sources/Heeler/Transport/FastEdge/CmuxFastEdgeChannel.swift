@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Network
 import Synchronization
+import zlib
 
 /// Encrypted Noise IK (`Noise_IK_25519_ChaChaPoly_SHA256`) bidirectional byte
 /// channel over TCP (via `NWConnection` for direct routes or a dialed file
@@ -19,10 +20,12 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         let ts: Int64
         let scriptHash: String
         let compress: Bool
+        let compressStream: Bool
 
         enum CodingKeys: String, CodingKey {
             case v, client, ts, compress
             case scriptHash = "script_hash"
+            case compressStream = "compress_stream"
         }
     }
 
@@ -31,15 +34,93 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         let ok: Bool
         let scriptCached: Bool
         let compress: Bool?
+        let compressStream: Bool?
 
         enum CodingKeys: String, CodingKey {
             case v, ok, compress
             case scriptCached = "script_cached"
+            case compressStream = "compress_stream"
+        }
+    }
+
+    /// Persistent raw-deflate (RFC 1951, 32 KB sliding window) inflater for
+    /// `Z_SYNC_FLUSH` (`0x02`) S->C frames, reusing dictionary across frames.
+    final class StreamInflater: @unchecked Sendable {
+        private var stream = z_stream()
+        private var initialized = false
+
+        init() throws {
+            let status = inflateInit2_(
+                &stream,
+                -MAX_WBITS,
+                ZLIB_VERSION,
+                Int32(MemoryLayout<z_stream>.size))
+            guard status == Z_OK else {
+                throw TransportError.channelFailed(detail: String(localized: "Fast-edge stream inflater init failed."))
+            }
+            initialized = true
+        }
+
+        deinit {
+            if initialized {
+                inflateEnd(&stream)
+            }
+        }
+
+        func inflateChunk(_ compressed: Data, maxBytes: Int) throws -> Data {
+            guard !compressed.isEmpty else { return Data() }
+            let chunkSize = 64 * 1024
+            var dst = [UInt8](repeating: 0, count: chunkSize)
+            var output = Data()
+
+            try compressed.withUnsafeBytes { rawIn in
+                guard let inBase = rawIn.bindMemory(to: Bytef.self).baseAddress else { return }
+                stream.next_in = UnsafeMutablePointer(mutating: inBase)
+                stream.avail_in = uInt(rawIn.count)
+
+                while true {
+                    let prevIn = stream.avail_in
+                    var produced = 0
+                    let status: Int32 = dst.withUnsafeMutableBufferPointer { dstBuf in
+                        stream.next_out = dstBuf.baseAddress
+                        stream.avail_out = uInt(chunkSize)
+                        let rc = zlib.inflate(&stream, Z_SYNC_FLUSH)
+                        produced = chunkSize - Int(stream.avail_out)
+                        return rc
+                    }
+                    if produced > 0 {
+                        if output.count + produced > maxBytes {
+                            throw TransportError.channelFailed(detail: String(localized: "Fast-edge frame exceeded size limit."))
+                        }
+                        output.append(contentsOf: dst.prefix(produced))
+                    }
+                    if status == Z_STREAM_END {
+                        break
+                    }
+                    if status == Z_BUF_ERROR {
+                        if stream.avail_in == 0 && produced == 0 {
+                            break
+                        }
+                        if stream.avail_in == prevIn && produced == 0 {
+                            throw TransportError.channelFailed(detail: String(localized: "Fast-edge stream decompression stalled."))
+                        }
+                        continue
+                    }
+                    guard status == Z_OK else {
+                        throw TransportError.channelFailed(detail: String(localized: "Fast-edge stream decompression failed."))
+                    }
+                    if stream.avail_in == 0 && produced < chunkSize {
+                        break
+                    }
+                }
+            }
+            return output
         }
     }
 
     private static let frameTagRaw: UInt8 = 0x00
     private static let frameTagDeflate: UInt8 = 0x01
+    private static let frameTagStreamDeflate: UInt8 = 0x02
     private static let compressMinBytes = 512
     private static let maxInflatedFrameBytes = 4 * 1024 * 1024
 
@@ -60,7 +141,11 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         return out
     }
 
-    static func decodeTransportPayload(_ frame: Data, compress: Bool) throws -> Data {
+    static func decodeTransportPayload(
+        _ frame: Data,
+        compress: Bool,
+        streamInflater: StreamInflater? = nil
+    ) throws -> Data {
         guard compress else { return frame }
         guard let tag = frame.first else {
             throw TransportError.channelFailed(detail: String(localized: "Empty fast-edge transport frame."))
@@ -71,6 +156,11 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
             return Data(body)
         case frameTagDeflate:
             return try inflateRawBounded(Data(body), maxBytes: maxInflatedFrameBytes)
+        case frameTagStreamDeflate:
+            guard let streamInflater else {
+                throw TransportError.channelFailed(detail: String(localized: "Unexpected fast-edge stream frame."))
+            }
+            return try streamInflater.inflateChunk(Data(body), maxBytes: maxInflatedFrameBytes)
         default:
             throw TransportError.channelFailed(detail: String(localized: "Unknown fast-edge transport frame tag."))
         }
@@ -124,6 +214,7 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
     private let backend: StreamBackend
     private let ioQueue: DispatchQueue
     private let compressEnabled: Bool
+    private let streamInflater: StreamInflater?
     private var txCipher: NoiseIK.CipherState
     private var rxCipher: NoiseIK.CipherState
     private var frameDecoder: NoiseIK.LengthFrameDecoder
@@ -134,6 +225,7 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         backend: StreamBackend,
         ioQueue: DispatchQueue,
         compressEnabled: Bool,
+        streamInflater: StreamInflater?,
         txCipher: NoiseIK.CipherState,
         rxCipher: NoiseIK.CipherState,
         frameDecoder: NoiseIK.LengthFrameDecoder,
@@ -142,6 +234,7 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         self.backend = backend
         self.ioQueue = ioQueue
         self.compressEnabled = compressEnabled
+        self.streamInflater = streamInflater
         self.txCipher = txCipher
         self.rxCipher = rxCipher
         self.frameDecoder = frameDecoder
@@ -184,7 +277,8 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
                 client: client,
                 ts: Int64(Date().timeIntervalSince1970 * 1000),
                 scriptHash: scriptHash,
-                compress: true)
+                compress: true,
+                compressStream: true)
             let reqData = try JSONEncoder().encode(req)
             let msg1 = try initiator.writeMessage1(payload: reqData)
             let msg1Frame = try NoiseIK.encodeFrame(msg1)
@@ -218,6 +312,9 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
             }
 
             let compressEnabled = ack.compress ?? false
+            let streamInflater: StreamInflater? = (compressEnabled && (ack.compressStream ?? false))
+                ? try StreamInflater()
+                : nil
             var tx = result.txCipher
             var rx = result.rxCipher
             if !ack.scriptCached {
@@ -229,13 +326,15 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
             var initialPlain = Data()
             for frame in extraFrames {
                 let decrypted = try rx.decrypt(ciphertext: frame)
-                initialPlain.append(try Self.decodeTransportPayload(decrypted, compress: compressEnabled))
+                initialPlain.append(
+                    try Self.decodeTransportPayload(decrypted, compress: compressEnabled, streamInflater: streamInflater))
             }
 
             return CmuxFastEdgeChannel(
                 backend: backend,
                 ioQueue: queue,
                 compressEnabled: compressEnabled,
+                streamInflater: streamInflater,
                 txCipher: tx,
                 rxCipher: rx,
                 frameDecoder: decoder,
@@ -288,7 +387,8 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
                 let frames = try frameDecoder.push(chunk)
                 for frame in frames {
                     let decrypted = try rxCipher.decrypt(ciphertext: frame)
-                    pendingPlaintext.append(try Self.decodeTransportPayload(decrypted, compress: compressEnabled))
+                    pendingPlaintext.append(
+                        try Self.decodeTransportPayload(decrypted, compress: compressEnabled, streamInflater: streamInflater))
                 }
             } catch {
                 closeNow()

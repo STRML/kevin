@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import zlib
 
 @testable import Heeler
 
@@ -158,6 +159,43 @@ struct NoiseIKTests {
         #expect(throws: Error.self) {
             _ = try CmuxFastEdgeChannel.decodeTransportPayload(Data([0x7f, 0x01, 0x02]), compress: true)
         }
+    }
+
+    @Test func streamInflaterReusesDictionaryAcrossZSyncFlushFrames() throws {
+        var deflater = z_stream()
+        #expect(deflateInit2_(&deflater, 1, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK)
+        defer { deflateEnd(&deflater) }
+
+        func deflateFlush(_ input: Data) -> Data {
+            var out = [UInt8](repeating: 0, count: input.count + 256)
+            var produced = 0
+            input.withUnsafeBytes { rawIn in
+                deflater.next_in = UnsafeMutablePointer(mutating: rawIn.bindMemory(to: Bytef.self).baseAddress)
+                deflater.avail_in = uInt(rawIn.count)
+                out.withUnsafeMutableBufferPointer { dst in
+                    deflater.next_out = dst.baseAddress
+                    deflater.avail_out = uInt(dst.count)
+                    let rc = zlib.deflate(&deflater, Z_SYNC_FLUSH)
+                    #expect(rc == Z_OK)
+                    produced = dst.count - Int(deflater.avail_out)
+                }
+            }
+            return Data(out.prefix(produced))
+        }
+
+        let inflater = try CmuxFastEdgeChannel.StreamInflater()
+        let frame1 = Data(String(repeating: #"{"t":"grid","surface":"abc-123","fg":7,"text":"alpha beta gamma"}"# + "\n", count: 40).utf8)
+        let frame2 = Data(String(repeating: #"{"t":"grid","surface":"abc-123","fg":7,"text":"alpha beta delta"}"# + "\n", count: 40).utf8)
+
+        let c1 = deflateFlush(frame1)
+        let c2 = deflateFlush(frame2)
+        // Frame 2 reuses frame 1's sliding dictionary and shrinks dramatically.
+        #expect(c2.count < c1.count)
+
+        let decoded1 = try CmuxFastEdgeChannel.decodeTransportPayload(Data([0x02]) + c1, compress: true, streamInflater: inflater)
+        let decoded2 = try CmuxFastEdgeChannel.decodeTransportPayload(Data([0x02]) + c2, compress: true, streamInflater: inflater)
+        #expect(decoded1 == frame1)
+        #expect(decoded2 == frame2)
     }
 }
 

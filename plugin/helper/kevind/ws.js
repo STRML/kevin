@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { constants as zlibConstants, deflateRawSync, inflateRawSync } from "node:zlib";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const OPCODE_CONTINUATION = 0x0;
@@ -13,12 +14,56 @@ const DEFAULT_HIGH_WATER_BYTES = 512 * 1024;
 const DEFAULT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 const DEFAULT_HEARTBEAT_MS = 25_000;
 const DEFAULT_PONG_TIMEOUT_MS = 10_000;
+const DEFLATE_THRESHOLD_BYTES = 512;
+const DEFLATE_TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
+
+function clientOffersPerMessageDeflate(headerValue) {
+  if (typeof headerValue !== "string" || headerValue.length === 0) return false;
+  for (const offer of headerValue.split(",")) {
+    const parts = offer
+      .split(";")
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+    if (parts[0] === "permessage-deflate") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function deflateWebSocketMessage(data) {
+  const out = deflateRawSync(data, {
+    level: 1,
+    finishFlush: zlibConstants.Z_SYNC_FLUSH,
+  });
+  if (
+    out.length >= 4 &&
+    out[out.length - 4] === 0x00 &&
+    out[out.length - 3] === 0x00 &&
+    out[out.length - 2] === 0xff &&
+    out[out.length - 1] === 0xff
+  ) {
+    return out.subarray(0, out.length - 4);
+  }
+  return out;
+}
+
+function inflateWebSocketMessage(data, maxMessageBytes) {
+  return inflateRawSync(Buffer.concat([data, DEFLATE_TAIL]), {
+    finishFlush: zlibConstants.Z_SYNC_FLUSH,
+    maxOutputLength: maxMessageBytes,
+  });
+}
 
 export function computeWebSocketAccept(secWebSocketKey) {
   return createHash("sha1").update(`${secWebSocketKey.trim()}${WS_GUID}`).digest("base64");
 }
 
-export function encodeWebSocketFrame(opcode, payload = Buffer.alloc(0), { fin = true, mask = false } = {}) {
+export function encodeWebSocketFrame(
+  opcode,
+  payload = Buffer.alloc(0),
+  { fin = true, mask = false, rsv1 = false } = {},
+) {
   const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, "utf8");
   const len = data.length;
   let headerLen = 2;
@@ -27,7 +72,7 @@ export function encodeWebSocketFrame(opcode, payload = Buffer.alloc(0), { fin = 
   if (mask) headerLen += 4;
 
   const header = Buffer.allocUnsafe(headerLen);
-  header[0] = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+  header[0] = (fin ? 0x80 : 0x00) | (rsv1 ? 0x40 : 0x00) | (opcode & 0x0f);
 
   let offset = 2;
   if (len < 126) {
@@ -68,6 +113,7 @@ function encodeClosePayload(code = 1000, reason = "") {
  */
 export function createFrameDecoder({
   requireMask = true,
+  allowPerMessageDeflate = false,
   maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES,
   onMessage,
   onControl,
@@ -75,8 +121,25 @@ export function createFrameDecoder({
 } = {}) {
   let buffer = Buffer.alloc(0);
   let fragOpcode = null;
+  let fragCompressed = false;
   let fragChunks = [];
   let fragBytes = 0;
+
+  function deliverMessage(opcode, payload, compressed) {
+    if (!compressed) {
+      onMessage(opcode, payload);
+      return true;
+    }
+    try {
+      const inflated = inflateWebSocketMessage(payload, maxMessageBytes);
+      onMessage(opcode, inflated);
+      return true;
+    } catch (error) {
+      const code = error?.code === "ERR_BUFFER_TOO_LARGE" ? 1009 : 1007;
+      onError(code, "invalid compressed message");
+      return false;
+    }
+  }
 
   function push(chunk) {
     if (!chunk || chunk.length === 0) return;
@@ -87,12 +150,15 @@ export function createFrameDecoder({
       const b1 = buffer[1];
       const fin = (b0 & 0x80) !== 0;
       const rsv = b0 & 0x70;
+      const rsv1 = (b0 & 0x40) !== 0;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
       let len = b1 & 0x7f;
       let offset = 2;
 
-      if (rsv !== 0) {
+      const isDataStart = opcode === OPCODE_TEXT || opcode === OPCODE_BINARY;
+      const rsvAllowed = allowPerMessageDeflate && isDataStart && (rsv & 0x30) === 0;
+      if (rsv !== 0 && !rsvAllowed) {
         onError(1002, "unexpected RSV bits");
         return;
       }
@@ -163,10 +229,12 @@ export function createFrameDecoder({
         if (fin) {
           const full = fragChunks.length === 1 ? fragChunks[0] : Buffer.concat(fragChunks, fragBytes);
           const op = fragOpcode;
+          const wasCompressed = fragCompressed;
           fragOpcode = null;
+          fragCompressed = false;
           fragChunks = [];
           fragBytes = 0;
-          onMessage(op, full);
+          if (!deliverMessage(op, full, wasCompressed)) return;
         }
         continue;
       }
@@ -187,6 +255,7 @@ export function createFrameDecoder({
           return;
         }
         fragOpcode = opcode;
+        fragCompressed = rsv1;
         fragChunks = [payload];
         fragBytes = payload.length;
       } else {
@@ -194,7 +263,7 @@ export function createFrameDecoder({
           onError(1009, "message exceeds max size");
           return;
         }
-        onMessage(opcode, payload);
+        if (!deliverMessage(opcode, payload, rsv1)) return;
       }
     }
   }
@@ -240,13 +309,29 @@ export function createWebSocketServer({
     }
 
     const accept = computeWebSocketAccept(key);
+    const perMessageDeflate = clientOffersPerMessageDeflate(req.headers["sec-websocket-extensions"]);
     socket.setNoDelay?.(true);
     socket.write(
       "HTTP/1.1 101 Switching Protocols\r\n" +
         "Upgrade: websocket\r\n" +
         "Connection: Upgrade\r\n" +
-        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        `Sec-WebSocket-Accept: ${accept}\r\n` +
+        (perMessageDeflate
+          ? "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n"
+          : "") +
+        "\r\n",
     );
+
+    const encodeDataFrame = (opcode, payload) => {
+      const raw = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, "utf8");
+      if (perMessageDeflate && raw.length >= DEFLATE_THRESHOLD_BYTES) {
+        const deflated = deflateWebSocketMessage(raw);
+        if (deflated.length < raw.length) {
+          return encodeWebSocketFrame(opcode, deflated, { rsv1: true });
+        }
+      }
+      return encodeWebSocketFrame(opcode, raw);
+    };
 
     let closed = false;
     let closeSent = false;
@@ -318,10 +403,10 @@ export function createWebSocketServer({
         return { ...stats, queuedCoalesced: coalescedQueue.size };
       },
       sendText(text) {
-        return writeRawFrame(encodeWebSocketFrame(OPCODE_TEXT, text));
+        return writeRawFrame(encodeDataFrame(OPCODE_TEXT, text));
       },
       sendJson(value) {
-        return writeRawFrame(encodeWebSocketFrame(OPCODE_TEXT, JSON.stringify(value)));
+        return writeRawFrame(encodeDataFrame(OPCODE_TEXT, JSON.stringify(value)));
       },
       /**
        * Pushes an event frame; under socket backpressure (>= highWaterBytes),
@@ -333,7 +418,7 @@ export function createWebSocketServer({
       sendRawEvent(ch, ev, rawDataJson, coalesceKey = `${ch}:${ev}`) {
         if (closed || socket.destroyed) return false;
         const text = `{"ch":${JSON.stringify(ch)},"ev":${JSON.stringify(ev)},"data":${rawDataJson}}`;
-        const frame = encodeWebSocketFrame(OPCODE_TEXT, text);
+        const frame = encodeDataFrame(OPCODE_TEXT, text);
         if (socket.writableLength >= highWaterBytes) {
           if (coalescedQueue.has(coalesceKey)) {
             stats.coalescedEvents += 1;
@@ -367,6 +452,7 @@ export function createWebSocketServer({
 
     const decoder = createFrameDecoder({
       requireMask: true,
+      allowPerMessageDeflate: perMessageDeflate,
       maxMessageBytes,
       onMessage(opcode, payload) {
         if (closed) return;

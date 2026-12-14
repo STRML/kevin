@@ -17,7 +17,7 @@ import { StoreHttpError, createTranscriptStore } from "./store.js";
 import { SwarmHttpError, createSwarmSummarizer } from "./swarm.js";
 
 const PROTOCOL_VERSION = 1;
-const GZIP_THRESHOLD_BYTES = 1024;
+const GZIP_THRESHOLD_BYTES = 512;
 const GZIP_ACCEPT_RE = /\bgzip\b/i;
 const MAX_POST_BODY_BYTES = 256 * 1024;
 
@@ -37,7 +37,7 @@ function sendPayload(req, res, status, contentType, payload, extraHeaders = null
   const rawBuf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, "utf8");
   const acceptEncoding = req.headers["accept-encoding"] ?? "";
   const shouldGzip = rawBuf.length >= GZIP_THRESHOLD_BYTES && GZIP_ACCEPT_RE.test(acceptEncoding);
-  const outBuf = shouldGzip ? gzipSync(rawBuf) : rawBuf;
+  const outBuf = shouldGzip ? gzipSync(rawBuf, { level: 1 }) : rawBuf;
 
   const headers = {
     "Content-Type": contentType,
