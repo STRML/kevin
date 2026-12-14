@@ -1510,7 +1510,10 @@ final class TerminalSessionCallbackBridge {
             deferredSize = (columns, rows)
             return
         }
-        guard canDeliverSizeReport?() != false else { return }
+        guard canDeliverSizeReport?() != false else {
+            clearDeliveredGridSize()
+            return
+        }
         onSizeChanged?(columns, rows)
         if onSizeChanged != nil {
             lastDeliveredGridSize = TerminalGridSize(columns: columns, rows: rows)
@@ -1604,7 +1607,10 @@ final class TerminalSessionCallbackBridge {
     }
 
     private func deliverSize(_ size: (columns: Int, rows: Int)) {
-        guard canDeliverSizeReport?() != false else { return }
+        guard canDeliverSizeReport?() != false else {
+            clearDeliveredGridSize()
+            return
+        }
         if let suppressedSize = suppressesDuplicateSize {
             suppressesDuplicateSize = nil
             if suppressedSize.columns == size.columns,
@@ -4535,7 +4541,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
             height: CGFloat(size.cellHeightPixels) / scale)
         syncHistoryScrollMetrics()
         finishFitMetrics()
-        if callbackBridge.gridReportPhase == .deferring {
+        if callbackBridge.gridReportPhase != .live {
             callbackBridge.provideAuthoritativeDeferredSize(
                 columns: Int(size.columns),
                 rows: Int(size.rows))

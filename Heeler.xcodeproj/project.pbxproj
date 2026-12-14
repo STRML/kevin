@@ -7524,7 +7524,7 @@
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -7596,7 +7596,7 @@
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -7787,7 +7787,7 @@
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

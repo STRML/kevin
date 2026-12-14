@@ -2464,6 +2464,21 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertEqual(attachment.size, (80, 33))
         self.assertIsNone(attachment.nudge_target)
 
+    def test_duplicate_viewport_for_same_target_preserves_stall_timer(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
+        attachment = loop.attached[ONE]
+        earlier = attachment.size_changed_at - 1.5
+        attachment.size_changed_at = earlier
+        attachment.mismatch_nudges = 1
+
+        # A convergence retry for the exact same size must keep size_changed_at and mismatch_nudges
+        # intact so promote_mobile_size_policy's 1.2s recovery nudge is never starved.
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": False})
+        self.assertEqual(attachment.size_changed_at, earlier)
+        self.assertEqual(attachment.mismatch_nudges, 1)
+
     def test_it_revokes_nothing_the_user_has_reopened(self):
         first, attachment = self.sized()
         self.fake.disconnect_on_mac(ONE, attachment.participant)

@@ -847,4 +847,32 @@ struct TerminalWindowResizeCoalescingTests {
         }
         try? await rotateScene(to: originalOrientation)
     }
+
+    @MainActor
+    @Test func blockedSizeDeliveryClearsLastDeliveredSoReappearingViewDelivers() {
+        var delivered: [TerminalGridSize] = []
+        var canDeliver = true
+        let bridge = TerminalSessionCallbackBridge(
+            onSizeChanged: { cols, rows in
+                delivered.append(TerminalGridSize(columns: cols, rows: rows))
+            },
+            onViewportTextChanged: nil,
+            onSend: nil,
+            onScroll: nil,
+            onPaste: nil)
+        bridge.canDeliverSizeReport = { canDeliver }
+
+        bridge.reportSettledSize(columns: 114, rows: 52)
+        #expect(bridge.lastDeliveredGridSize == TerminalGridSize(columns: 114, rows: 52))
+
+        canDeliver = false
+        bridge.reportSettledSize(columns: 160, rows: 38)
+        #expect(bridge.lastDeliveredGridSize == nil)
+        #expect(delivered == [TerminalGridSize(columns: 114, rows: 52)])
+
+        canDeliver = true
+        bridge.reportSettledSize(columns: 160, rows: 38)
+        #expect(bridge.lastDeliveredGridSize == TerminalGridSize(columns: 160, rows: 38))
+        #expect(delivered == [TerminalGridSize(columns: 114, rows: 52), TerminalGridSize(columns: 160, rows: 38)])
+    }
 }

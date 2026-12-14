@@ -208,7 +208,8 @@ import Testing
         #expect(program.contains("attachment.mismatch_nudges"))
         #expect(program.contains("attachment.nudge_deadline = max(attachment.nudge_deadline, attachment.nudge_restore_at + 0.5)"))
         #expect(program.contains("and got_cols == want_cols"))
-        #expect(program.contains("and target[1] != prev_size[1]"))
+        #expect(program.contains("and target[1] > prev_size[1]"))
+        #expect(program.contains("if was_asserting and attachment.size == target and (now - attachment.size_changed_at) < 6.0:"))
     }
 
     @Test func hostLoopNormalizesSpinnerTitlesAndTracksLiveProgramStatusAndOmpOutput() {

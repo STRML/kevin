@@ -138,6 +138,12 @@ targets:
           - CFBundleURLName: com.samuelreed.kevin
             CFBundleURLSchemes:
               - kevin
+        # Single-window only: prevents Live Activities, BGContinuedProcessingTask
+        # banners, or TestFlight upgrades from spawning a second UIWindowScene on
+        # multi-window devices (unfolded iPhone Duo, iPad).
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
     entitlements:
       path: Sources/Heeler/Heeler.entitlements
       properties:
@@ -174,7 +180,7 @@ targets:
         # iPhone and iPad. App Store Connect derives device support from the build.
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: NO
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         # ActivityKit starts Live Activities from the app; HeelerWidgets renders them.

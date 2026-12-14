@@ -46,6 +46,7 @@ struct HeelerApp: App {
                 }
             #endif
         }
+        .handlesExternalEvents(matching: ["*"])
         .commands { ConsoleCommands() }
         // Keeps the Usage widgets current while the app is closed.
         .backgroundTask(.appRefresh(AgentUsageBackgroundRefresh.identifier)) { [pushDelegate] in

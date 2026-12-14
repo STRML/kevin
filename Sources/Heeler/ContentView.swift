@@ -149,12 +149,11 @@ struct ContentView: View {
                 incomingActivityRoute = route
             }
         }
-        // An existing window prefers Heeler's own links, so a Live Activity
-        // tap lands in a window that is already open instead of spawning
-        // one. A dragged row's activity is not a `kevin://` link, so it
-        // still gets the new window it was dropped to create.
+        // Every external event (Live Activity taps, BGContinuedProcessingTask
+        // banners, widgets, notifications, and `kevin://` links) reuses the
+        // single existing window instead of spawning a second scene.
         .handlesExternalEvents(
-            preferring: [Self.linkEventPrefix], allowing: ["*"])
+            preferring: ["*"], allowing: ["*"])
         #if KEVIN_LOCATION_KEEPALIVE
         .sheet(
             isPresented: $isShowingKeepAliveIntro,
@@ -165,11 +164,12 @@ struct ContentView: View {
         #endif
     }
 
-    private static let linkEventPrefix = "\(AgentActivityLink.scheme)://"
-
     /// Counts only a newly opened window's first activation as the user
     /// working in it.
     private func sceneDidBecomeActive() {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            dismissSurplusSceneSessions()
+        }
         #if KEVIN_LOCATION_KEEPALIVE
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
             app.backgroundKeepAlive.settings.shouldShowPost89Intro,
@@ -180,6 +180,22 @@ struct ContentView: View {
         #endif
         guard activation.sceneDidBecomeActive() else { return }
         app.sceneDirectory.sceneDidBecomeActive(sceneID: sceneID)
+    }
+
+    /// Cleans up any surplus persisted scene sessions left over from an earlier
+    /// multi-scene build so only one window of Kevin remains in the switcher.
+    private func dismissSurplusSceneSessions() {
+        let application = UIApplication.shared
+        let openSessions = application.openSessions
+        guard openSessions.count > 1 else { return }
+        let keepSession = window.window?.windowScene?.session
+            ?? application.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first(where: { $0.activationState == .foregroundActive })?.session
+            ?? openSessions.first
+        for session in openSessions where session !== keepSession {
+            application.requestSceneSessionDestruction(session, options: nil)
+        }
     }
 
     /// Applies the restoration precedence once, on the window's first

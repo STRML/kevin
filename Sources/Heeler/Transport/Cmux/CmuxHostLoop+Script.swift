@@ -2557,6 +2557,7 @@ class Loop:
             self.require_owner(attachment)
         self.authorize(attachment)
         self.still_wanted()
+        was_asserting = attachment.asserting
         if take:
             # The viewer who took last holds the pane's size, on this loop and every other.
             self.state.write("claim-" + attachment.surface, attachment.participant)
@@ -2569,6 +2570,16 @@ class Loop:
         if attachment.nudge_target == target and now < attachment.nudge_deadline:
             attachment.forced = True
             attachment.poll_at = 0.0
+            attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            return {"surface_id": attachment.surface}
+        if was_asserting and attachment.size == target and (now - attachment.size_changed_at) < 6.0:
+            # Convergence retries for the same target must not reset size_changed_at or
+            # mismatch_nudges, otherwise promote_mobile_size_policy's 1.2s stall-recovery
+            # nudge gets starved while cmux settles.
+            attachment.forced = True
+            attachment.poll_at = 0.0
+            if (now - attachment.size_changed_at) >= 0.5:
+                attachment.renew_at = min(attachment.renew_at, now)
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface}
         attachment.nudge_target = None
@@ -2584,7 +2595,7 @@ class Loop:
         prev_size = prev_alt if prev_alt is not None else (attachment.size if attachment.screens == 0 else None)
         if (prev_size is not None
                 and prev_size[0] == target[0]
-                and target[1] != prev_size[1]
+                and target[1] > prev_size[1]
                 and target[0] > 20):
             attachment.size = (target[0] - 1, target[1])
             attachment.nudge_target = target

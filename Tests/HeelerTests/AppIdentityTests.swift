@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -28,6 +29,13 @@ struct AppIdentityTests {
 
         let tasks = try #require(info["BGTaskSchedulerPermittedIdentifiers"] as? [String])
         #expect(tasks.contains(AgentUsageBackgroundRefresh.identifier))
+    }
+
+    @MainActor @Test func infoPlistDisablesMultipleScenes() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        let manifest = try #require(info["UIApplicationSceneManifest"] as? [String: Any])
+        #expect(manifest["UIApplicationSupportsMultipleScenes"] as? Bool == false)
+        #expect(!UIApplication.shared.supportsMultipleScenes)
     }
 
     @Test func hostHelperNamesDoNotCollideWithTheStockHelper() {
