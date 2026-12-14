@@ -1190,4 +1190,79 @@ struct CmuxChatTypingTests {
         #expect(pane.writes == ["1"])
         #expect(reads == 0)
     }
+
+    @Test func agyChatSendWaitsForPastedDraftBeforePressingEnter() async throws {
+        let empty = try ScreenFixture.text("agy-02-idle-empty-120x40")
+        let draft = try ScreenFixture.text("agy-14-idle-draft-oneline-120x40")
+        let pane = Pane()
+        pane.program = .agy
+        pane.paint = empty
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+
+        var postPasteReads = 0
+        pane.readDelay = {
+            guard pane.writes == ["Always allow isn't consistently working again in agy"] else { return }
+            postPasteReads += 1
+            if postPasteReads >= 3 {
+                pane.paint = draft
+            }
+        }
+        pane.afterWrite = {
+            if pane.writes.last == "enter" {
+                pane.paint = empty
+            }
+        }
+
+        let outcome = await typing.send("Always allow isn't consistently working again in agy", route: .chat, attach: nil)
+        #expect(outcome == .submitted)
+        #expect(postPasteReads == 3)
+        #expect(pane.writes == ["Always allow isn't consistently working again in agy", "enter"])
+    }
+
+    @Test func agyChatSendRetriesEnterOnceIfDraftStaysInComposerBox() async throws {
+        let empty = try ScreenFixture.text("agy-02-idle-empty-120x40")
+        let draft = try ScreenFixture.text("agy-14-idle-draft-oneline-120x40")
+        let pane = Pane()
+        pane.program = .agy
+        pane.paint = empty
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+
+        var enterCount = 0
+        pane.echo = { _ in draft }
+        pane.afterWrite = {
+            if pane.writes.last == "enter" {
+                enterCount += 1
+                // First Enter swallowed by Bubbletea; second Enter submits and clears box.
+                if enterCount >= 2 {
+                    pane.paint = empty
+                }
+            }
+        }
+
+        let outcome = await typing.send("hello agy", route: .chat, attach: nil)
+        #expect(outcome == .submitted)
+        #expect(pane.writes == ["hello agy", "enter", "enter"])
+    }
+
+    @Test func agyChatSendRefusesInsteadOfClaimingSubmittedWhenPasteNeverAppears() async throws {
+        let empty = try ScreenFixture.text("agy-02-idle-empty-120x40")
+        let pane = Pane()
+        pane.program = .agy
+        pane.paint = empty
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+
+        // Paste never shows up in agy's composer box -> must refuse, not press Enter or lie `.submitted`.
+        let outcome = await typing.send("dropped paste", route: .chat, attach: nil)
+        guard case .refused(.notSubmitted) = outcome else {
+            Issue.record("Expected .refused(.notSubmitted) when agy paste never landed, got \(outcome)")
+            return
+        }
+        #expect(pane.writes == ["dropped paste"])
+    }
 }

@@ -1075,4 +1075,30 @@ struct AgyDialogParserTests {
         #expect(dialog.options.map(\.role) == [.trust, .exitProgram])
         #expect(dialog.focus.focusedOrdinal == 1)
     }
+
+    @Test func classifiesAlwaysGrantAndProjectPersistOptionsAsPersistent() throws {
+        let screen = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mCommand\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 70) + SGR.reset,
+            "",
+            "\(SGR.bold)Requesting permission for:\(SGR.reset)",
+            "   make kevin-testflight BUILD=114",
+            "",
+            "\(SGR.bold)Run this command?\(SGR.reset)",
+            "> 1. Yes, run command",
+            "  2. Yes, and always grant permission for 'make kevin-testflight' in this conversation",
+            "  3. Yes, and always grant permission for 'make kevin-testflight' (Persist to kevin)",
+            "  4. No, cancel",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate",
+            "esc to cancel",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyCommand)
+        #expect(dialog.options.map(\.role) == [.approve, .approvePersistent, .approvePersistent, .decline])
+        #expect(
+            dialog.options[2].persistenceNote(program: .agy)
+                == "Saves a rule for this project in Antigravity CLI, so this isn't asked again.")
+    }
 }

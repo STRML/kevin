@@ -275,7 +275,7 @@ extension ConsoleView {
                     .navigationBarTitleDisplayMode(usesSidebarNavigation ? .inline : .automatic)
                     .toolbar { toolbar(for: tab) }
                     .toolbar(removing: usesSidebarNavigation ? .title : nil)
-                    .bottomBar {
+                    .bottomBar(isShown: usesSidebarNavigation || horizontalSizeClass == .regular) {
                         if usesSidebarNavigation {
                             sidebarFooter(for: tab)
                         } else if horizontalSizeClass == .regular {

@@ -1654,6 +1654,9 @@ extension DialogOption {
         case .agy where folded.contains(DialogRowScanner.comparable("persist to settings.json")):
             return String(
                 localized: "Saves a rule in Antigravity CLI's settings, so commands that start this way aren't asked about again.")
+        case .agy where folded.contains(DialogRowScanner.comparable("persist to ")):
+            return String(
+                localized: "Saves a rule for this project in Antigravity CLI, so this isn't asked again.")
         case .agy where folded.contains(DialogRowScanner.comparable("in this conversation")):
             return String(
                 localized: "Antigravity CLI won't ask again in this conversation for commands that start this way.")

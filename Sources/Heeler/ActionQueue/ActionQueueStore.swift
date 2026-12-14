@@ -580,6 +580,7 @@ final class ActionQueueStore {
         let plan: DialogActionPlan
         let answerKind: BlockedAnswerKind
         var savedProjectTarget: AgyProjectConfigStore.Target?
+        var postPersistMerge: (@Sendable () async -> Void)?
         do {
             switch freshResult {
             case .dialog(let freshDialog):
@@ -608,6 +609,14 @@ final class ActionQueueStore {
                     } catch {
                         executions[agentID] = .failed(error.localizedDescription)
                         return false
+                    }
+                    if AgyProjectPermissionRule.needsPostPersistMerge(
+                        ordinal: approveOrdinal, in: freshDialog, for: projectRules)
+                    {
+                        postPersistMerge = {
+                            try? await Task.sleep(for: .milliseconds(600))
+                            _ = try? await save(projectRules, context, agent)
+                        }
                     }
                 } else {
                     guard let ordinal = choice.ordinal,
@@ -654,6 +663,9 @@ final class ActionQueueStore {
         io.playSuccessHaptic()
         sentFingerprints[agentID] = freshFingerprint
         executions[agentID] = .sent(label: choice.label)
+        if let postPersistMerge {
+            Task { await postPersistMerge() }
+        }
         return true
     }
 

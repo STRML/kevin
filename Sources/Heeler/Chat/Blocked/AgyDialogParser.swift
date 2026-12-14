@@ -297,17 +297,18 @@ enum AgyDialogParser {
         "never allow", "disallow", "refuse", "block",
     ]
     private static let approvePhrases = [
-        "yes", "allow", "always allow", "always approve", "always accept", "approve", "accept",
-        "proceed", "permit",
+        "yes", "allow", "always allow", "always approve", "always accept", "always grant",
+        "approve", "accept", "proceed", "permit",
     ]
     private static let agyModeSwitchPhrases = [
         "switch to auto mode", "switch to accept edits", "use auto mode", "auto-accept edits",
         "bypass permissions",
     ]
     private static let agyPersistentPhrases = [
-        "don't ask again", "always allow", "always approve", "always accept", "for this session",
-        "in this conversation", "for this conversation", "from this project", "allow this host",
-        "keep allowing", "in the future", "persist to settings", "for this server", "for this tool",
+        "don't ask again", "always allow", "always approve", "always accept", "always grant",
+        "for this session", "in this conversation", "for this conversation", "from this project",
+        "allow this host", "keep allowing", "in the future", "persist to ", "for this server",
+        "for this tool",
     ]
 
     private static func matchesPrefixOrExact(_ folded: String, phrases: [String]) -> Bool {

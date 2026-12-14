@@ -206,7 +206,50 @@ struct BackgroundKeepAliveStatus: Equatable, Sendable {
     let workingCount: Int
     let blockedCount: Int
     let doneCount: Int
-    let urgentSessionTitle: String?
+    /// Ordered, deduplicated titles of sessions currently needing the user's attention.
+    let attentionSessionTitles: [String]
+
+    var urgentSessionTitle: String? { attentionSessionTitles.first }
+
+    init(
+        connectedHostCount: Int,
+        primaryHostName: String?,
+        workingCount: Int,
+        blockedCount: Int,
+        doneCount: Int,
+        attentionSessionTitles: [String]
+    ) {
+        self.connectedHostCount = connectedHostCount
+        self.primaryHostName = primaryHostName
+        self.workingCount = workingCount
+        self.blockedCount = blockedCount
+        self.doneCount = doneCount
+        var seen: Set<String> = []
+        var cleaned: [String] = []
+        for raw in attentionSessionTitles {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            cleaned.append(trimmed)
+        }
+        self.attentionSessionTitles = cleaned
+    }
+
+    init(
+        connectedHostCount: Int,
+        primaryHostName: String?,
+        workingCount: Int,
+        blockedCount: Int,
+        doneCount: Int,
+        urgentSessionTitle: String?
+    ) {
+        self.init(
+            connectedHostCount: connectedHostCount,
+            primaryHostName: primaryHostName,
+            workingCount: workingCount,
+            blockedCount: blockedCount,
+            doneCount: doneCount,
+            attentionSessionTitles: urgentSessionTitle.map { [$0] } ?? [])
+    }
 
     var hasActiveConnections: Bool { connectedHostCount > 0 }
 
@@ -236,14 +279,25 @@ struct BackgroundKeepAliveStatus: Equatable, Sendable {
         }
 
         var subtitleParts: [String] = []
-        if blockedCount > 0, let urgent = urgentSessionTitle, !urgent.isEmpty {
-            subtitleParts.append(urgent)
+        if blockedCount > 0, !attentionSessionTitles.isEmpty {
+            let shown = attentionSessionTitles.prefix(2).joined(separator: ", ")
+            let overflow = attentionSessionTitles.count - 2
+            if overflow > 0 {
+                subtitleParts.append(String(localized: "\(shown) +\(overflow) more"))
+            } else {
+                subtitleParts.append(shown)
+            }
+            if let remainingSeconds {
+                let minutes = max(1, Int((remainingSeconds / 60).rounded(.up)))
+                subtitleParts.append(String(localized: "\(minutes)m left"))
+            }
+        } else {
+            if let remainingSeconds {
+                let minutes = max(1, Int((remainingSeconds / 60).rounded(.up)))
+                subtitleParts.append(String(localized: "\(minutes)m left"))
+            }
+            subtitleParts.append(String(localized: "Stop to disconnect"))
         }
-        if let remainingSeconds {
-            let minutes = max(1, Int((remainingSeconds / 60).rounded(.up)))
-            subtitleParts.append(String(localized: "\(minutes)m left"))
-        }
-        subtitleParts.append(String(localized: "Stop to disconnect"))
         return (title, subtitleParts.joined(separator: " · "))
     }
 }
@@ -402,10 +456,14 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
         }
         if let holder = continuedTaskBox {
             continuedTaskBox = nil
-            // Complete with `false` on foreground return so iOS dismisses the
-            // Live Activity cleanly instead of keeping a completed `✓` row on
-            // the Lock Screen that stacks above the next background session.
-            holder.complete(success: false)
+            // Always complete with `success: true`: on iOS 26/27 calling
+            // `setTaskCompleted(success: false)` turns the Dynamic Island pill
+            // into a persistent orange `!` "Task failed" alert, which is
+            // misleading when the user simply returned to the app.
+            let copy = statusProvider().presentation(remainingSeconds: nil)
+            holder.update(title: copy.title, subtitle: copy.subtitle)
+            holder.markComplete()
+            holder.complete(success: true)
         }
         #if KEVIN_LOCATION_KEEPALIVE
         if isLocationUpdating {
@@ -497,9 +555,12 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
             boxedTask.task.setTaskCompleted(success: false)
             return
         }
-        // If foreground returned before launch fired, dismiss immediately.
+        // If foreground returned before launch fired, finish cleanly without
+        // surfacing a misleading "Task failed" Live Activity alert.
         guard pendingContinuedTaskID == identifier, activeMode == .liveActivity else {
-            continued.setTaskCompleted(success: false)
+            continued.progress.totalUnitCount = 1
+            continued.progress.completedUnitCount = 1
+            continued.setTaskCompleted(success: true)
             return
         }
         pendingContinuedTaskID = nil
@@ -563,7 +624,12 @@ final class BackgroundConnectionKeepAliveController: NSObject, BackgroundKeepAli
     private func handleContinuedTaskExpired(holder: ContinuedTaskHolder) {
         guard continuedTaskBox === holder else { return }
         Self.log.notice("Background Live Activity stopped or expired — disconnecting Hosts")
-        finishAndDisconnect(holder: holder, success: false)
+        let copy = statusProvider().presentation(remainingSeconds: nil)
+        holder.update(title: copy.title, subtitle: copy.subtitle)
+        holder.markComplete()
+        // Complete with `success: true` so iOS does not replace the session
+        // attention summary with a noisy orange `!` "Task failed" banner.
+        finishAndDisconnect(holder: holder, success: true)
     }
 
     private func finishAndDisconnect(holder: ContinuedTaskHolder, success: Bool) {
@@ -697,7 +763,7 @@ enum ContinuedProcessingScheduler {
             if let handler {
                 handler(boxed)
             } else {
-                task.setTaskCompleted(success: false)
+                task.setTaskCompleted(success: true)
             }
         }
         if !registered {
@@ -752,6 +818,7 @@ enum ContinuedProcessingScheduler {
 private final class ContinuedTaskHolder {
     private let updateTitleBlock: (String, String) -> Void
     private let progressBlock: (Int64, Int64) -> Void
+    private let markCompleteBlock: () -> Void
     private let completeBlock: (Bool) -> Void
     private var didComplete = false
 
@@ -763,6 +830,11 @@ private final class ContinuedTaskHolder {
         self.progressBlock = { completed, total in
             task.progress.totalUnitCount = total
             task.progress.completedUnitCount = completed
+        }
+        self.markCompleteBlock = {
+            let total = max(1, task.progress.totalUnitCount)
+            task.progress.totalUnitCount = total
+            task.progress.completedUnitCount = total
         }
         self.completeBlock = { success in
             task.setTaskCompleted(success: success)
@@ -777,6 +849,11 @@ private final class ContinuedTaskHolder {
     func setProgress(completed: Int64, total: Int64) {
         guard !didComplete else { return }
         progressBlock(completed, total)
+    }
+
+    func markComplete() {
+        guard !didComplete else { return }
+        markCompleteBlock()
     }
 
     func complete(success: Bool) {

@@ -697,4 +697,154 @@ struct TerminalWindowResizeCoalescingTests {
         }
         try? await rotateScene(to: originalOrientation)
     }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func duoRegularSplitViewRotationDeliversBothLandscapeAndPortraitToCmuxAttach() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let appWindow = try #require(scene.keyWindow)
+        let originalOrientation: UIInterfaceOrientation = {
+            if #available(iOS 26, *) { return scene.effectiveGeometry.interfaceOrientation }
+            return scene.interfaceOrientation
+        }()
+
+        func rotateScene(to desired: UIInterfaceOrientation) async throws {
+            let mask = UIInterfaceOrientationMask(rawValue: 1 << desired.rawValue)
+            var refusal: String?
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { refusal = $0.localizedDescription }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline {
+                let current: UIInterfaceOrientation = {
+                    if #available(iOS 26, *) { return scene.effectiveGeometry.interfaceOrientation }
+                    return scene.interfaceOrientation
+                }()
+                let size = appWindow.bounds.size
+                if current == desired, (size.width > size.height) == desired.isLandscape,
+                   appWindow.rootViewController?.transitionCoordinator == nil
+                {
+                    return
+                }
+                if refusal != nil { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            Issue.record("Scene did not rotate to \(desired.rawValue): refusal=\(refusal ?? "none") bounds=\(appWindow.bounds)")
+        }
+
+        @MainActor final class Recorder {
+            var viewports: [(cols: Int, rows: Int, take: Bool)] = []
+            var reportedSizes: [(cols: Int, rows: Int)] = []
+            var pane: CmuxPaneAttach?
+        }
+        let recorder = Recorder()
+        let retention = TerminalSurfaceRetention()
+        let store = AttachTerminalStore(
+            target: .agentPane("surface-duo-rot"),
+            runTerminal: { request, handler in
+                let session = await MainActor.run {
+                    let pane = CmuxPaneAttach(
+                        surfaceID: "surface-duo-rot",
+                        sizeSettle: .milliseconds(20),
+                        write: { input in
+                            if case .viewport(let cols, let rows, let take) = input {
+                                recorder.viewports.append((cols, rows, take))
+                                // Simulate cmux applying the new grid asynchronously
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .milliseconds(15))
+                                    recorder.pane?.receive(
+                                        CmuxGrid(surfaceID: "surface-duo-rot", columns: cols, rows: rows, rowSpans: []),
+                                        sequence: recorder.viewports.count + 1)
+                                }
+                            }
+                        },
+                        release: {})
+                    recorder.pane = pane
+                    let opened = pane.open(
+                        columns: request.cols, rows: request.rows,
+                        fitting: handler.takesSizeOnOpen(),
+                        openingFit: .taken)
+                    recorder.viewports.append((request.cols, request.rows, true))
+                    pane.receive(
+                        CmuxGrid(surfaceID: "surface-duo-rot", columns: request.cols, rows: request.rows, rowSpans: []),
+                        sequence: 1)
+                    return opened
+                }
+                try await handler.runEndingSession(session)
+            })
+        store.setViewed(true)
+
+        let window = UIWindow(windowScene: scene)
+        var screen = TerminalScreenView(feed: store.feed)
+        screen.retention = retention
+        screen.onSizeChanged = { cols, rows in
+            recorder.reportedSizes.append((cols, rows))
+            store.viewDidResize(cols: cols, rows: rows)
+        }
+        screen.canDeliverSizeReport = { true }
+
+        let rootView = NavigationSplitView(
+            columnVisibility: .constant(.detailOnly),
+            preferredCompactColumn: .constant(.detail)
+        ) {
+            Text("Sidebar")
+        } detail: {
+            NavigationStack {
+                AgentDetailViewport(window: window) {
+                    screen
+                        .id(store.surfaceID)
+                }
+                .usesAgentDetailToolbar()
+            }
+        }
+        .navigationSplitViewStyle(.automatic)
+        let host = UIHostingController(rootView: rootView)
+        host.traitOverrides.horizontalSizeClass = .regular
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            retention.clear()
+            window.isHidden = true
+            appWindow.makeKeyAndVisible()
+            Task { @MainActor in await store.stop() }
+        }
+
+        do {
+            try await rotateScene(to: .portrait)
+            let pDeadline = ContinuousClock.now + .seconds(5)
+            while recorder.viewports.isEmpty, ContinuousClock.now < pDeadline {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let portrait = try #require(recorder.viewports.last)
+            let afterPortraitCount = recorder.viewports.count
+
+            try await rotateScene(to: .landscapeRight)
+            let lDeadline = ContinuousClock.now + .seconds(5)
+            while recorder.viewports.count == afterPortraitCount || (recorder.viewports.last?.cols ?? 0) <= portrait.cols,
+                  ContinuousClock.now < lDeadline
+            {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let landscape = try #require(recorder.viewports.last)
+            #expect(
+                landscape.cols > portrait.cols,
+                "Duo regular split portrait->landscape failed: reported=\(recorder.reportedSizes) viewports=\(recorder.viewports)")
+
+            let afterLandscapeCount = recorder.viewports.count
+            try await rotateScene(to: .portrait)
+            let rDeadline = ContinuousClock.now + .seconds(5)
+            while recorder.viewports.count == afterLandscapeCount || (recorder.viewports.last?.cols ?? 999) >= landscape.cols,
+                  ContinuousClock.now < rDeadline
+            {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let returnedPortrait = try #require(recorder.viewports.last)
+            #expect(
+                returnedPortrait.cols < landscape.cols,
+                "Duo regular split landscape->portrait failed: reported=\(recorder.reportedSizes) viewports=\(recorder.viewports)")
+        } catch {
+            try? await rotateScene(to: originalOrientation)
+            throw error
+        }
+        try? await rotateScene(to: originalOrientation)
+    }
 }

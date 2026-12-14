@@ -412,11 +412,17 @@ extension View {
     }
 
     @ViewBuilder
-    func bottomBar(@ViewBuilder _ content: () -> some View) -> some View {
-        if #available(iOS 26.0, *) {
-            safeAreaBar(edge: .bottom, content: content)
+    func bottomBar(isShown: Bool = true, @ViewBuilder _ content: () -> some View) -> some View {
+        if isShown {
+            if #available(iOS 26.0, *) {
+                safeAreaBar(edge: .bottom, content: content)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+            } else {
+                safeAreaInset(edge: .bottom) { content().background(.bar) }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+            }
         } else {
-            safeAreaInset(edge: .bottom) { content().background(.bar) }
+            self
         }
     }
 }

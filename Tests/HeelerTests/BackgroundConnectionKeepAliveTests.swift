@@ -50,7 +50,29 @@ struct BackgroundConnectionKeepAliveTests {
             urgentSessionTitle: "racing.rush.sr")
         let blockedCopy = blocked.presentation(remainingSeconds: 1_440)
         #expect(blockedCopy.title == "1 needs you · 2 working")
-        #expect(blockedCopy.subtitle == "racing.rush.sr · 24m left · Stop to disconnect")
+        #expect(blockedCopy.subtitle == "racing.rush.sr · 24m left")
+
+        let multiBlocked = BackgroundKeepAliveStatus(
+            connectedHostCount: 1,
+            primaryHostName: "mac-studio",
+            workingCount: 1,
+            blockedCount: 3,
+            doneCount: 0,
+            attentionSessionTitles: ["Kevin Fixes", "muesli-ios", "mlx-serve", "Kevin Fixes"])
+        let multiCopy = multiBlocked.presentation(remainingSeconds: 900)
+        #expect(multiCopy.title == "3 need you · 1 working")
+        #expect(multiCopy.subtitle == "Kevin Fixes, muesli-ios +1 more · 15m left")
+
+        let twoBlockedNoCountdown = BackgroundKeepAliveStatus(
+            connectedHostCount: 1,
+            primaryHostName: "mac-studio",
+            workingCount: 0,
+            blockedCount: 2,
+            doneCount: 0,
+            attentionSessionTitles: ["Kevin Fixes", "muesli-ios"])
+        let twoCopy = twoBlockedNoCountdown.presentation(remainingSeconds: nil)
+        #expect(twoCopy.title == "2 need you")
+        #expect(twoCopy.subtitle == "Kevin Fixes, muesli-ios")
 
         let idleConnected = BackgroundKeepAliveStatus(
             connectedHostCount: 2,

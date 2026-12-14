@@ -342,21 +342,65 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 guard current?() ?? true else { return withholding(before, expected: nil, accepted: nil) }
-                let read = await readSettling(lease, want, since: evidenceStarted)
+                let awaitsAgyDraft = want == nil && Self.expectsAgyPastedDraft(text: text, route: route, before: before)
+                let beforeAgyRunning = awaitsAgyDraft && AgyScreen(before.screen).showsRunningTurn
+                let read: CmuxChatSnapshot?
+                if awaitsAgyDraft {
+                    read = await readSettlingAgyDraft(lease, before: before, beforeRunning: beforeAgyRunning, since: evidenceStarted)
+                } else {
+                    read = await readSettling(lease, want, since: evidenceStarted)
+                }
+                if awaitsAgyDraft, let after = read,
+                   after.holder == before.holder, after.showsLiveRows, !after.blocked,
+                   !beforeAgyRunning, AgyScreen(after.screen).showsRunningTurn,
+                   !Self.agyDraftLanded(in: after)
+                {
+                    // Antigravity CLI already began the turn on paste; do not send a duplicate Enter.
+                    state.withheld = nil
+                    return .submitted
+                }
                 guard let after = read, after.holder == before.holder,
                       await agentHolds(before.foreground, after.foreground, text: text, verifying: verifying, current: current),
                       after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       Self.boxMatches(want, after),
+                      !awaitsAgyDraft || Self.agyDraftLanded(in: after),
                       clock.now() - evidenceStarted < Self.enterWindow else {
+                    if awaitsAgyDraft, let read, !Self.agyDraftLanded(in: read) {
+                        return .refused(.notSubmitted(Self.agyPasteNotSeen))
+                    }
                     return withholding(before, expected: want, accepted: accepted(read, want))
                 }
                 do {
                     // The screen with the draft on it, and the input counted before it.
                     // An image send must still show the very rows it was accepted on.
+                    let screenGuard: ScreenTest = if want != nil {
+                        Self.sameDraft(as: after)
+                    } else if awaitsAgyDraft {
+                        Self.sameAgyDraft(as: after)
+                    } else {
+                        Self.sameDialog(as: after)
+                    }
                     let unmoved = Self.unmoved(
                         since: after, needsPasteMode: true,
-                        screen: want == nil ? Self.sameDialog(as: after) : Self.sameDraft(as: after))
+                        screen: screenGuard)
                     try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
+                    if awaitsAgyDraft, let draftAfterPaste = AgyScreen(after.screen).composer?.draft {
+                        try? await clock.sleep(.milliseconds(150))
+                        if !Task.isCancelled,
+                           let verify = try? await lease.read(),
+                           verify.holder == before.holder,
+                           verify.foreground == after.foreground,
+                           verify.localWrites == before.localWrites,
+                           verify.showsLiveRows, !verify.blocked, verify.bracketedPaste,
+                           !AgyScreen(verify.screen).showsRunningTurn,
+                           AgyScreen(verify.screen).composer?.draft == draftAfterPaste
+                        {
+                            let retryGuard = Self.unmoved(
+                                since: verify, needsPasteMode: true,
+                                screen: Self.sameAgyDraft(as: verify))
+                            try? await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, retryGuard))
+                        }
+                    }
                     state.withheld = nil
                     return .submitted
                 } catch is TypedElsewhere {
@@ -378,6 +422,10 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     /// How long after the paste was acknowledged the evidence for Enter may be
     /// read. A phone on 5G right after a photo upload is slow to read.
     static let enterWindow: Duration = .seconds(10)
+
+    /// How long Chat waits for Antigravity CLI's Bubbletea composer box to render
+    /// the pasted text before pressing Enter.
+    static let agyPasteSettleWindow: Duration = .seconds(3)
 
     /// Why Chat may not paste into the box as the fresh read shows it: a draft
     /// or a command already in it, or no box taking messages. A paste would go
@@ -419,6 +467,53 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             return false
         }
         return ClaudeBoxDraft.matches(want, rows: rows, width: ClaudeBoxDraft.width(of: snapshot.screen))
+    }
+
+    /// Whether Chat should wait for Antigravity CLI's composer box to display the
+    /// pasted text before pressing Enter. Only enabled when the pre-paste screen
+    /// actually showed an empty message box so unrecognized layouts stay unaffected.
+    private static func expectsAgyPastedDraft(
+        text: String, route: ComposerRoute, before: CmuxChatSnapshot
+    ) -> Bool {
+        guard route == .chat, before.holder.program == .agy else { return false }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard let composer = AgyScreen(before.screen).composer else { return false }
+        return composer.mode != .bash && composer.draft.isEmpty
+    }
+
+    private static func agyDraftLanded(in snapshot: CmuxChatSnapshot) -> Bool {
+        guard let composer = AgyScreen(snapshot.screen).composer else { return false }
+        return !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func sameAgyDraft(as sample: CmuxChatSnapshot) -> ScreenTest {
+        let dialogHolds = sameDialog(as: sample)
+        let draft = AgyScreen(sample.screen).composer?.draft
+        return { screen in
+            dialogHolds(screen) && AgyScreen(screen).composer?.draft == draft
+        }
+    }
+
+    private func readSettlingAgyDraft(
+        _ lease: CmuxChatAttach,
+        before: CmuxChatSnapshot,
+        beforeRunning: Bool,
+        since started: ContinuousClock.Instant
+    ) async -> CmuxChatSnapshot? {
+        var read = try? await lease.read()
+        while let current = read,
+              current.holder == before.holder,
+              current.showsLiveRows,
+              !current.blocked,
+              current.bracketedPaste,
+              !Self.agyDraftLanded(in: current),
+              !(!beforeRunning && AgyScreen(current.screen).showsRunningTurn),
+              clock.now() - started < Self.agyPasteSettleWindow
+        {
+            do { try await clock.sleep(.milliseconds(100)) } catch { return nil }
+            read = try? await lease.read()
+        }
+        return read
     }
 
     /// The pane as it reads once the box shows `want`, when it does within
@@ -565,6 +660,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private static let nothingWaiting = String(localized: "Nothing from Kevin is waiting in the input box.")
     private static let draftMoved = String(localized: "The terminal is no longer as the draft was pasted, so Kevin pressed nothing. Check the terminal.")
     private static let pastedOnly = String(localized: "The draft was pasted. Check the terminal before pressing Enter.")
+    private static let agyPasteNotSeen = String(localized: "The draft didn't appear in Antigravity CLI's input box, so Kevin did not press Enter. Check the terminal and try again.")
     private static let typedBeforePaste = String(localized: "The terminal was typed into just now, so Kevin sent nothing. Check the terminal, then send again.")
     private static let typedAfterPaste = String(localized: "The terminal was typed into after the draft was pasted, so Kevin did not press Enter. Check the draft in the terminal.")
 }

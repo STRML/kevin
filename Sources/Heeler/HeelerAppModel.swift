@@ -110,14 +110,12 @@ final class HeelerAppModel {
             var working = 0
             var blocked = 0
             var done = 0
-            var urgentTitle: String?
+            var attentionTitles: [String] = []
             for agent in console.agents {
                 switch agent.agent.status {
                 case .blocked, .error:
                     blocked += 1
-                    if urgentTitle == nil {
-                        urgentTitle = AgentTerminalView.displayTitle(for: agent)
-                    }
+                    attentionTitles.append(AgentTerminalView.displayTitle(for: agent))
                 case .working:
                     working += 1
                 case .done:
@@ -132,7 +130,7 @@ final class HeelerAppModel {
                 workingCount: working,
                 blockedCount: blocked,
                 doneCount: done,
-                urgentSessionTitle: urgentTitle)
+                attentionSessionTitles: attentionTitles)
         }
         terminalThemes = TerminalThemeSettings()
         terminalZoom = TerminalZoomSettings()

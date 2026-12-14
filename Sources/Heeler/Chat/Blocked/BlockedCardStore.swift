@@ -1265,11 +1265,20 @@ final class BlockedCardStore {
         }
 
         // Step 3: Approve the currently waiting dialog in the terminal.
+        let needsPostMerge = AgyProjectPermissionRule.needsPostPersistMerge(
+            ordinal: approveOrdinal, in: freshDialog, for: cleanRules)
         progress = .ready
         let currentCard: BlockedCard? = if case .card(let current) = content { current } else { nil }
         await perform(.choose(ordinal: approveOrdinal), shownCard: currentCard)
         if let existingNotice = notice, !existingNotice.isEmpty {
             notice = String(localized: "Saved to \(savedTarget.projectID).json. \(existingNotice)")
+        } else if needsPostMerge {
+            // Re-merge idempotently after agy finishes its own project-file write so
+            // agy's narrower in-memory save cannot overwrite Kevin's broader/multi rule.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                _ = try? await save(cleanRules, context)
+            }
         }
     }
 
