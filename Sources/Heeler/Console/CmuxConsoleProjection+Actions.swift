@@ -2,7 +2,10 @@ import Foundation
 
 extension CmuxConsoleProjection {
     func availableAgentKinds() async throws -> [SupportedAgentKind] {
-        guard let services = transport?.hostServices as? any RexHostProjects else { throw CmuxFailure.notConnected }
+        guard let transport else { throw CmuxFailure.notConnected }
+        guard let services = try await transport.resolveHostServices() as? any RexHostProjects else {
+            throw CmuxFailure.notConnected
+        }
         return try await services.discoverRexAgents().kinds
     }
 
@@ -101,7 +104,8 @@ extension CmuxConsoleProjection {
         _ operation: @escaping @Sendable (any HostServices) async throws -> Value
     ) async throws -> Value {
         guard let transport else { throw CmuxFailure.notConnected }
-        return try await operation(transport.hostServices)
+        let services = try await transport.resolveHostServices()
+        return try await operation(services)
     }
 
     func withNotificationTransport<Value: Sendable>(

@@ -1,5 +1,5 @@
 {
-  "version": "0.5.33",
+  "version": "0.5.34",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -111,7 +111,15 @@
     },
     {
       "path": "kevind/index.js",
-      "sha256": "aff311a66efcb1444d0ad4f06671e2868b1b4ade97beceb33f69b91459eabaff"
+      "sha256": "374b95d018bcff62bcca19baf7a4267dbaac4532ea3fd2190ba182653f3626e7"
+    },
+    {
+      "path": "kevind/noise-edge.js",
+      "sha256": "7db8ef7e816a41b3df07124263ca000a8044a57d379c4750483b959cff653cf3"
+    },
+    {
+      "path": "kevind/noise-ik.js",
+      "sha256": "4028fc977389d343a70b4f2471ee98232192154cc5c7785cf903fbf7fffd5d57"
     },
     {
       "path": "kevind/router.js",
@@ -131,7 +139,7 @@
     },
     {
       "path": "main.js",
-      "sha256": "1b96917c75d8f70a97ac6db41d566f1adc4303562ab6a15727776e4fa4d11561"
+      "sha256": "f015f289e49eaaee087541a0ff5b60322f71f118f3b9d4e11de69c8fe02b0ac2"
     },
     {
       "path": "notifications/activity.js",
@@ -435,7 +443,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "4bcd89720dd646ce7b5547260a66401506a0f9ea34703bb8b019649d92a6e8e5"
+      "sha256": "dae7319d7af3c0d40bc53cea66b67d119d53998b920ca98053fbe97efeb918fd"
     }
   ]
 }

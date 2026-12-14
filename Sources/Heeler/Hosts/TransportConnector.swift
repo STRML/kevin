@@ -125,7 +125,22 @@ struct SSHTransportConnector: TransportConnector {
     }
 
     func connectCmux(settings: SSHTransportSettings, viewports: CmuxViewportLedger) async throws -> any CmuxTransport {
-        CmuxSSHTransport(connection: try await HeelerSSHTransport.connect(settings: settings), viewports: viewports)
+        let cacheKey = FastEdgePeerStore.cacheKey(for: settings)
+        let canUseFastEdge = settings.routes.contains { $0.jump == nil }
+        if canUseFastEdge, let peer = FastEdgePeerStore.shared.peer(for: cacheKey) {
+            if let fast = try? await CmuxFastTransport.connect(
+                settings: settings,
+                peer: peer,
+                viewports: viewports)
+            {
+                return fast
+            }
+        }
+        let connection = try await HeelerSSHTransport.connect(settings: settings)
+        if canUseFastEdge {
+            FastEdgeAutoPairer.pairInBackground(over: connection, cacheKey: cacheKey)
+        }
+        return CmuxSSHTransport(connection: connection, viewports: viewports)
     }
 
     func connectTmux(settings: SSHTransportSettings) async throws -> any TmuxTransport {

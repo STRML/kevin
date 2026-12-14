@@ -427,6 +427,7 @@ extension HostHelperStore {
                 }
                 if host.serverKind == .cmux {
                     return try await connector.connectCmux(settings: settings, viewports: CmuxViewportLedger())
+                        .resolveHostHelperConnection()
                 }
                 return try await connector.connectCore(settings: settings)
             },

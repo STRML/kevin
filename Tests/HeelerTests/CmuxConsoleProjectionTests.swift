@@ -313,7 +313,7 @@ struct CmuxConsoleProjectionTests {
     }
 }
 
-actor RecordingCmuxTransport: CmuxTransport {
+actor RecordingCmuxTransport: CmuxTransport, HostHelperConnection {
     nonisolated let routeID: UUID? = nil
     nonisolated let files = ScriptedTmuxHost()
     nonisolated var hostHelperHost: any HostHelperHost { files }

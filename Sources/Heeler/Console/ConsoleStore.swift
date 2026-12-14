@@ -2374,7 +2374,7 @@ final class ConsoleStore {
             let transport = cmux.transport,
             await transport.isConnected
         {
-            return transport.hostHelperHost as? any TranscriptIndexSocketHost
+            return (try? await transport.resolveHostHelperHost()) as? any TranscriptIndexSocketHost
         }
         if let session = (projections[hostID] as? HerdrCoreConsoleProjection)?.session,
             let live = try? await session.withTransport({ $0 }),
@@ -6236,11 +6236,13 @@ extension ConsoleStore: NotificationTransportProvider {
     ) async throws -> Value {
         if let host = catalog.first(where: { $0.id == hostID && $0.serverKind == .cmux }) {
             if let live = (projections[hostID] as? CmuxConsoleProjection)?.transport, await live.isConnected {
-                return try await operation(HostHelperFiles(host: live.hostHelperHost))
+                let helperHost = try await live.resolveHostHelperHost()
+                return try await operation(HostHelperFiles(host: helperHost))
             }
             let link = try await connectCmux(host, CmuxViewportLedger())
             do {
-                let value = try await operation(HostHelperFiles(host: link.hostHelperHost))
+                let helperHost = try await link.resolveHostHelperHost()
+                let value = try await operation(HostHelperFiles(host: helperHost))
                 try? await link.close()
                 return value
             } catch {
@@ -6396,11 +6398,15 @@ extension ConsoleStore: NotificationTransportProvider {
         _ operation: @escaping @Sendable (any HostHelperHost, any HostServices) async throws -> Value
     ) async throws -> Value {
         if let live = (projections[host.id] as? CmuxConsoleProjection)?.transport, await live.isConnected {
-            return try await operation(live.hostHelperHost, live.hostServices)
+            let helperHost = try await live.resolveHostHelperHost()
+            let services = try await live.resolveHostServices()
+            return try await operation(helperHost, services)
         }
         let link = try await connectCmux(host, CmuxViewportLedger())
         do {
-            let value = try await operation(link.hostHelperHost, link.hostServices)
+            let helperHost = try await link.resolveHostHelperHost()
+            let services = try await link.resolveHostServices()
+            let value = try await operation(helperHost, services)
             try? await link.close()
             return value
         } catch {

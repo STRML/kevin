@@ -2,15 +2,19 @@ import Foundation
 
 /// What a cmux Host offers the app, beside and never through the other
 /// transports. Connecting never starts cmux and never changes its settings.
-protocol CmuxTransport: HostHelperConnection {
+protocol CmuxTransport: Sendable {
     /// The route that won the dial; nil when there was only ever one way in.
     nonisolated var routeID: UUID? { get }
 
-    /// The Host's exec and SFTP services, on the same SSH connection.
-    nonisolated var hostServices: any HostServices { get }
+    /// Resolves the Host's exec and SFTP services (opening companion SSH lazily
+    /// if this transport started over the 2-RTT Noise IK fast edge).
+    func resolveHostServices() async throws -> any HostServices
 
-    /// This connection's exec and SFTP, for the Host Helper.
-    nonisolated var hostHelperHost: any HostHelperHost { get }
+    /// Resolves this connection's exec and SFTP for the Host Helper.
+    func resolveHostHelperHost() async throws -> any HostHelperHost
+
+    /// Resolves a `HostHelperConnection` for Host Helper installs and refreshes.
+    func resolveHostHelperConnection() async throws -> any HostHelperConnection
 
     /// Whether the SSH connection is up, whatever became of cmux.
     var isConnected: Bool { get async }
@@ -45,6 +49,12 @@ protocol CmuxTransport: HostHelperConnection {
     func probe(timeout: Duration) async -> Bool
 }
 
+extension CmuxTransport where Self: HostHelperConnection {
+    func resolveHostServices() async throws -> any HostServices { hostServices }
+    func resolveHostHelperHost() async throws -> any HostHelperHost { hostHelperHost }
+    func resolveHostHelperConnection() async throws -> any HostHelperConnection { self }
+}
+
 extension CmuxTransport {
     @discardableResult
     func send(_ command: CmuxCommand, generation: Int?, withdrawal: CmuxCancellation?) async throws -> CmuxReply {
@@ -74,7 +84,7 @@ protocol CmuxHostConnection: CmuxHostExec, HostServices, HostHelperHost {
 }
 
 /// cmux over SSH exec: one program that talks to cmux's socket on the Host.
-actor CmuxSSHTransport: CmuxTransport {
+actor CmuxSSHTransport: CmuxTransport, HostHelperConnection {
     nonisolated let routeID: UUID?
     nonisolated var hostServices: any HostServices { connection }
     nonisolated var hostHelperHost: any HostHelperHost { connection }

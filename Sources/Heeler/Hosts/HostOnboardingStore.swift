@@ -467,7 +467,10 @@ final class HostOnboardingStore {
             } catch {
                 if !Task.isCancelled { report = failureReport(error) }
             }
-            if !Task.isCancelled, let confirmation = await hostHelper?.beginRefresh(over: transport) {
+            if !Task.isCancelled,
+               let helperConnection = try? await transport.resolveHostHelperConnection(),
+               let confirmation = await hostHelper?.beginRefresh(over: helperConnection),
+               !Task.isCancelled {
                 hostHelperConfirmation = Task { await confirmation(); try? await transport.close() }
             } else {
                 try? await transport.close()
@@ -565,6 +568,7 @@ final class HostOnboardingStore {
                 }
                 if host.serverKind == .cmux {
                     return try await connector.connectCmux(settings: settings, viewports: CmuxViewportLedger())
+                        .resolveHostHelperConnection()
                 }
                 return try await connector.connectCore(settings: settings)
             },

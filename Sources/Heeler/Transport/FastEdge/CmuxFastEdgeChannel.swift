@@ -1,0 +1,461 @@
+import Darwin
+import Foundation
+import Network
+import Synchronization
+
+/// Encrypted Noise IK (`Noise_IK_25519_ChaChaPoly_SHA256`) bidirectional byte
+/// channel over TCP (via `NWConnection` for direct routes or a dialed file
+/// descriptor for in-app overlay routes), conforming to `WindowsTerminalExecChannel`.
+actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
+    enum StreamBackend: Sendable {
+        case network(NWConnection)
+        case descriptor(Int32, release: @Sendable () -> Void)
+    }
+
+    private struct HandshakeRequest: Encodable {
+        let v: Int
+        let client: String
+        let ts: Int64
+        let scriptHash: String
+
+        enum CodingKeys: String, CodingKey {
+            case v, client, ts
+            case scriptHash = "script_hash"
+        }
+    }
+
+    private struct HandshakeAck: Decodable {
+        let v: Int
+        let ok: Bool
+        let scriptCached: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case v, ok
+            case scriptCached = "script_cached"
+        }
+    }
+
+    private let backend: StreamBackend
+    private let ioQueue: DispatchQueue
+    private var txCipher: NoiseIK.CipherState
+    private var rxCipher: NoiseIK.CipherState
+    private var frameDecoder: NoiseIK.LengthFrameDecoder
+    private var pendingPlaintext = Data()
+    private var closed = false
+
+    private init(
+        backend: StreamBackend,
+        ioQueue: DispatchQueue,
+        txCipher: NoiseIK.CipherState,
+        rxCipher: NoiseIK.CipherState,
+        frameDecoder: NoiseIK.LengthFrameDecoder,
+        initialPlaintext: Data
+    ) {
+        self.backend = backend
+        self.ioQueue = ioQueue
+        self.txCipher = txCipher
+        self.rxCipher = rxCipher
+        self.frameDecoder = frameDecoder
+        self.pendingPlaintext = initialPlaintext
+    }
+
+    /// Connects TCP + completes the 2-RTT Noise IK handshake (including sending
+    /// the compressed script payload on a host cache miss) within `timeout`.
+    static func connect(
+        host: String,
+        port: UInt16,
+        overlay: OverlayRoute?,
+        peer: FastEdgePeer,
+        client: String,
+        deviceKey: NoiseIK.KeyPair,
+        scriptHash: String = CmuxHostLoop.programHash,
+        compressedScriptPayload: Data = CmuxHostLoop.compressedPayloadLine,
+        timeout: Duration = .milliseconds(1500)
+    ) async throws -> CmuxFastEdgeChannel {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let queue = DispatchQueue(label: "com.samuelreed.kevin.fast-edge.io", qos: .userInitiated)
+        let backend: StreamBackend
+        if let overlay {
+            let remaining = max(.milliseconds(100), ContinuousClock.now.duration(to: deadline))
+            let dialed = try await overlay.dial(host, port, remaining)
+            var one: Int32 = 1
+            _ = setsockopt(dialed.descriptor, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
+            backend = .descriptor(dialed.descriptor, release: dialed.release)
+        } else {
+            let connection = try await openNWConnection(host: host, port: port, queue: queue, until: deadline)
+            backend = .network(connection)
+        }
+
+        do {
+            var initiator = try NoiseIK.Initiator(
+                localStatic: deviceKey,
+                remoteStaticPublicKey: peer.serverPublicKey)
+            let req = HandshakeRequest(
+                v: 1,
+                client: client,
+                ts: Int64(Date().timeIntervalSince1970 * 1000),
+                scriptHash: scriptHash)
+            let reqData = try JSONEncoder().encode(req)
+            let msg1 = try initiator.writeMessage1(payload: reqData)
+            let msg1Frame = try NoiseIK.encodeFrame(msg1)
+            try await sendRaw(msg1Frame, over: backend, queue: queue, until: deadline)
+
+            var decoder = NoiseIK.LengthFrameDecoder()
+            var msg2Frame: Data?
+            var extraFrames: [Data] = []
+            while msg2Frame == nil {
+                guard let chunk = try await receiveRaw(over: backend, queue: queue, until: deadline),
+                      !chunk.isEmpty
+                else {
+                    throw TransportError.sshUnreachable(detail: String(localized: "Fast-edge connection closed during handshake."))
+                }
+                let frames = try decoder.push(chunk)
+                if let first = frames.first {
+                    msg2Frame = first
+                    if frames.count > 1 {
+                        extraFrames.append(contentsOf: frames.dropFirst())
+                    }
+                }
+            }
+
+            guard let msg2 = msg2Frame else {
+                throw TransportError.sshUnreachable(detail: String(localized: "Missing fast-edge handshake response."))
+            }
+            let result = try initiator.readMessage2(msg2)
+            let ack = try JSONDecoder().decode(HandshakeAck.self, from: result.payload)
+            guard ack.v == 1, ack.ok else {
+                throw TransportError.sshUnreachable(detail: String(localized: "Fast-edge handshake refused."))
+            }
+
+            var tx = result.txCipher
+            var rx = result.rxCipher
+            if !ack.scriptCached {
+                let scriptFrame = try NoiseIK.encodeFrame(try tx.encrypt(plaintext: compressedScriptPayload))
+                try await sendRaw(scriptFrame, over: backend, queue: queue, until: deadline)
+            }
+
+            var initialPlain = Data()
+            for frame in extraFrames {
+                initialPlain.append(try rx.decrypt(ciphertext: frame))
+            }
+
+            return CmuxFastEdgeChannel(
+                backend: backend,
+                ioQueue: queue,
+                txCipher: tx,
+                rxCipher: rx,
+                frameDecoder: decoder,
+                initialPlaintext: initialPlain)
+        } catch {
+            Self.closeBackend(backend)
+            throw error
+        }
+    }
+
+    var isOpen: Bool { !closed }
+
+    func write(_ data: Data, timeout: Duration) async throws {
+        guard !closed else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The fast-edge channel is closed."))
+        }
+        guard !data.isEmpty else { return }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let framed: Data
+        do {
+            let ct = try txCipher.encrypt(plaintext: data)
+            framed = try NoiseIK.encodeFrame(ct)
+        } catch {
+            closeNow()
+            throw TransportError.channelFailed(detail: String(localized: "Fast-edge encryption failed."))
+        }
+        do {
+            try await Self.sendRaw(framed, over: backend, queue: ioQueue, until: deadline)
+        } catch {
+            closeNow()
+            throw error
+        }
+    }
+
+    func read(maximumBytes: Int, timeout: Duration) async throws -> Data? {
+        if !pendingPlaintext.isEmpty {
+            return drainPending(maximumBytes: maximumBytes)
+        }
+        guard !closed else { return nil }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while pendingPlaintext.isEmpty {
+            guard !closed else { return nil }
+            guard let chunk = try await Self.receiveRaw(over: backend, queue: ioQueue, until: deadline) else {
+                closeNow()
+                return nil
+            }
+            if chunk.isEmpty { continue }
+            do {
+                let frames = try frameDecoder.push(chunk)
+                for frame in frames {
+                    pendingPlaintext.append(try rxCipher.decrypt(ciphertext: frame))
+                }
+            } catch {
+                closeNow()
+                throw TransportError.channelFailed(detail: String(localized: "Fast-edge decryption failed."))
+            }
+        }
+        return drainPending(maximumBytes: maximumBytes)
+    }
+
+    func exitStatus(timeout: Duration) async throws -> Int32 {
+        0
+    }
+
+    func close(timeout: Duration) async throws {
+        closeNow()
+    }
+
+    func abandon() {
+        closeNow()
+    }
+
+    private func drainPending(maximumBytes: Int) -> Data {
+        let count = min(max(1, maximumBytes), pendingPlaintext.count)
+        let slice = Data(pendingPlaintext.prefix(count))
+        pendingPlaintext.removeFirst(count)
+        return slice
+    }
+
+    private func closeNow() {
+        guard !closed else { return }
+        closed = true
+        Self.closeBackend(backend)
+    }
+
+    private static func closeBackend(_ backend: StreamBackend) {
+        switch backend {
+        case .network(let connection):
+            connection.cancel()
+        case .descriptor(_, let release):
+            release()
+        }
+    }
+
+    // MARK: - Raw TCP / NWConnection I/O
+
+    private static func openNWConnection(
+        host: String,
+        port: UInt16,
+        queue: DispatchQueue,
+        until deadline: ContinuousClock.Instant
+    ) async throws -> NWConnection {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw TransportError.sshUnreachable(detail: String(localized: "Invalid fast-edge port."))
+        }
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 10
+        tcp.keepaliveInterval = 2
+        tcp.keepaliveCount = 3
+        let params = NWParameters(tls: nil, tcp: tcp)
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+
+        let gate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let finished = Mutex<Bool>(false)
+        @Sendable func resolve(_ result: Result<Void, any Error>) {
+            let cont: CheckedContinuation<Void, any Error>? = finished.withLock { done in
+                guard !done else { return nil }
+                done = true
+                return gate.withLock { c in
+                    defer { c = nil }
+                    return c
+                }
+            }
+            cont?.resume(with: result)
+        }
+
+        let timeoutTask = Task {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            if remaining > .zero {
+                try? await Task.sleep(for: remaining)
+            }
+            connection.cancel()
+            resolve(.failure(TransportError.timedOut))
+        }
+        defer { timeoutTask.cancel() }
+
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    let alreadyDone = finished.withLock { done -> Bool in
+                        if !done { gate.withLock { $0 = continuation } }
+                        return done
+                    }
+                    if alreadyDone {
+                        continuation.resume(throwing: TransportError.timedOut)
+                        return
+                    }
+                    connection.stateUpdateHandler = { state in
+                        switch state {
+                        case .ready:
+                            connection.stateUpdateHandler = nil
+                            resolve(.success(()))
+                        case .failed(let err):
+                            connection.stateUpdateHandler = nil
+                            resolve(.failure(TransportError.sshUnreachable(detail: err.localizedDescription)))
+                        case .cancelled:
+                            connection.stateUpdateHandler = nil
+                            resolve(.failure(TransportError.cancelled))
+                        default:
+                            break
+                        }
+                    }
+                    connection.start(queue: queue)
+                }
+            } onCancel: {
+                connection.cancel()
+                resolve(.failure(TransportError.cancelled))
+            }
+        } catch {
+            connection.cancel()
+            throw error
+        }
+        return connection
+    }
+
+    private static func sendRaw(
+        _ data: Data,
+        over backend: StreamBackend,
+        queue: DispatchQueue,
+        until deadline: ContinuousClock.Instant
+    ) async throws {
+        switch backend {
+        case .network(let connection):
+            try await withDeadline(deadline, onTimeout: { connection.cancel() }) {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    connection.send(content: data, completion: .contentProcessed { error in
+                        if let error {
+                            continuation.resume(throwing: TransportError.sshUnreachable(detail: error.localizedDescription))
+                        } else {
+                            continuation.resume()
+                        }
+                    })
+                }
+            }
+        case .descriptor(let fd, _):
+            try await withDeadline(deadline, onTimeout: {}) {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    queue.async {
+                        var offset = 0
+                        let total = data.count
+                        let result: Result<Void, any Error> = data.withUnsafeBytes { raw in
+                            guard let base = raw.baseAddress else { return .success(()) }
+                            while offset < total {
+                                if ContinuousClock.now >= deadline {
+                                    return .failure(TransportError.timedOut)
+                                }
+                                let wrote = Darwin.write(fd, base.advanced(by: offset), total - offset)
+                                if wrote > 0 {
+                                    offset += wrote
+                                } else if wrote < 0, errno == EINTR {
+                                    continue
+                                } else if wrote < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+                                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                                    let waitMs = max(1, min(200, Self.remainingMillis(until: deadline)))
+                                    _ = Darwin.poll(&pfd, 1, Int32(waitMs))
+                                } else {
+                                    return .failure(TransportError.sshUnreachable(detail: "Fast-edge write failed (errno \(errno))."))
+                                }
+                            }
+                            return .success(())
+                        }
+                        continuation.resume(with: result)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func receiveRaw(
+        over backend: StreamBackend,
+        queue: DispatchQueue,
+        until deadline: ContinuousClock.Instant
+    ) async throws -> Data? {
+        switch backend {
+        case .network(let connection):
+            return try await withDeadline(deadline, onTimeout: { connection.cancel() }) {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, any Error>) in
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { content, _, isComplete, error in
+                        if let error {
+                            continuation.resume(throwing: TransportError.sshUnreachable(detail: error.localizedDescription))
+                        } else if let content, !content.isEmpty {
+                            continuation.resume(returning: content)
+                        } else if isComplete {
+                            continuation.resume(returning: nil)
+                        } else {
+                            continuation.resume(returning: Data())
+                        }
+                    }
+                }
+            }
+        case .descriptor(let fd, _):
+            return try await withDeadline(deadline, onTimeout: {}) {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, any Error>) in
+                    queue.async {
+                        var buf = [UInt8](repeating: 0, count: 64 * 1024)
+                        while true {
+                            if ContinuousClock.now >= deadline {
+                                continuation.resume(throwing: TransportError.timedOut)
+                                return
+                            }
+                            let n = Darwin.read(fd, &buf, buf.count)
+                            if n > 0 {
+                                continuation.resume(returning: Data(buf.prefix(n)))
+                                return
+                            } else if n == 0 {
+                                continuation.resume(returning: nil)
+                                return
+                            } else if errno == EINTR {
+                                continue
+                            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                                let waitMs = max(1, min(200, Self.remainingMillis(until: deadline)))
+                                _ = Darwin.poll(&pfd, 1, Int32(waitMs))
+                            } else {
+                                continuation.resume(throwing: TransportError.sshUnreachable(detail: "Fast-edge read failed (errno \(errno))."))
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func remainingMillis(until deadline: ContinuousClock.Instant) -> Int {
+        let rem = ContinuousClock.now.duration(to: deadline)
+        let c = rem.components
+        return max(0, Int(c.seconds * 1000 + c.attoseconds / 1_000_000_000_000_000))
+    }
+
+    private static func withDeadline<T: Sendable>(
+        _ deadline: ContinuousClock.Instant,
+        onTimeout: @escaping @Sendable () -> Void,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        guard remaining > .zero else {
+            onTimeout()
+            throw TransportError.timedOut
+        }
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: remaining)
+                onTimeout()
+                throw TransportError.timedOut
+            }
+            guard let first = try await group.next() else {
+                throw TransportError.timedOut
+            }
+            group.cancelAll()
+            return first
+        }
+    }
+}

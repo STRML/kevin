@@ -405,6 +405,8 @@ targets:
       # Relay's Node tests. No Swift test reads it; every vector is bundled.
       - path: plugin/test-vectors/push-token-v1.json
         buildPhase: resources
+      - path: plugin/test-vectors/noise-ik-v1.json
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

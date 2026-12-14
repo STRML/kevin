@@ -24,10 +24,11 @@ extension CmuxConsoleProjection {
         return CmuxChatForeground(pid: pid, kind: kind)
     }
 
-    private func binder(_ id: String, program: ChatProgram) throws -> HerdrCoreSessionBinder {
-        guard let services = transport?.hostServices,
+    private func binder(_ id: String, program: ChatProgram) async throws -> HerdrCoreSessionBinder {
+        guard let transport,
               let tty = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })?.tty,
               !tty.isEmpty else { throw CmuxFailure.notConnected }
+        let services = try await transport.resolveHostServices()
         return HerdrCoreSessionBinder(program: program, processes: { try await services.readProcesses($0) },
                                       files: chatHostFiles(), clearLabels: { _ in }, hostSystem: .macOS,
                                       processScope: .cmux(surfaceID: id, tty: tty))
@@ -39,7 +40,7 @@ extension CmuxConsoleProjection {
         }
         let epoch = connectionID
         guard let record = try? chatRecord(paneID, program: program) else { return .unavailable(chatCannotTell(program)) }
-        let reader = try binder(paneID, program: program)
+        let reader = try await binder(paneID, program: program)
         let result = try await AsyncDeadline.run(for: chatDeadline) { try await reader.check(record) }
         guard epoch == connectionID else {
             throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection restarted."))
@@ -52,7 +53,7 @@ extension CmuxConsoleProjection {
         guard status == .connected, let freshRecord = try? chatRecord(paneID, program: program) else {
             throw TransportError.sshUnreachable(detail: String(localized: "The cmux pane changed while reading its session."))
         }
-        let retryReader = try binder(paneID, program: program)
+        let retryReader = try await binder(paneID, program: program)
         let retryResult = try await AsyncDeadline.run(for: chatDeadline) { try await retryReader.check(freshRecord) }
         guard epoch == connectionID, freshRecord == (try? chatRecord(paneID, program: program)) else {
             throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection changed while reading its session."))
@@ -63,7 +64,7 @@ extension CmuxConsoleProjection {
     func chatInputTarget(paneID: String, program: ChatProgram) async throws -> DroidDialogTarget? {
         guard program.pinsComposerToSession, let scope = chatCacheScope, let record = try? chatRecord(paneID, program: program) else { return nil }
         let epoch = connectionID
-        let reader = try binder(paneID, program: program)
+        let reader = try await binder(paneID, program: program)
         let answer = try await AsyncDeadline.run(for: chatDeadline) {
             try await reader.droidDialogTarget(record, scope: scope + "/" + paneID)
         }
@@ -83,7 +84,7 @@ extension CmuxConsoleProjection {
         if let cacheKey, let cached = verifiedClaudePermissionLaunches[cacheKey] {
             return cached
         }
-        let binder = try binder(paneID, program: .claude)
+        let binder = try await binder(paneID, program: .claude)
         let ask = HerdrCoreSessionBinder.ProcessAsk(namesOf: [ChatTranscriptOffVariable.childSession.rawValue],
                                                    arguments: ClaudePermissionMode.argumentWords, preservesArgumentOrder: true)
         guard let tree = try await binder.readTerminalProcesses(of: record, ask: ask),

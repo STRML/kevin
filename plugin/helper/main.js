@@ -14,6 +14,7 @@ import { keepLogBounded } from "./shared/delivery/log-trim.js";
 import { combineTmuxListeners, followStoredTmuxServers } from "./tmux/follower.js";
 import { tmuxPipeReaderListener } from "./tmux/pipe-reader.js";
 import { tmuxTranscriptListener } from "./tmux/transcript-watcher.js";
+import { startFastEdgeServer } from "./kevind/noise-edge.js";
 import { startTranscriptIndexServer } from "./transcript-index/index.js";
 import { usageSessions } from "./usage/layout.js";
 import { rexUsageListener, tmuxUsageListener, usageListener } from "./usage/recorder.js";
@@ -36,7 +37,15 @@ if (process.platform !== "win32") {
 }
 keepLogBounded(directory);
 keepApnsStatus({ directory, log });
-if (process.platform === "darwin") followCmux({ directory, log });
+let fastEdge = null;
+if (process.platform === "darwin") {
+  followCmux({ directory, log });
+  try {
+    fastEdge = startFastEdgeServer({ directory, log });
+  } catch (error) {
+    log(`fast-edge startup skipped: ${error?.message ?? error}`);
+  }
+}
 followRegisteredSessions({
   directory,
   log,
@@ -71,6 +80,7 @@ followRexServer({
 // A stop asked for is a clean exit, so the service's result stays success.
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => {
+    fastEdge?.close();
     transcriptIndex?.close();
     process.exit(0);
   });
