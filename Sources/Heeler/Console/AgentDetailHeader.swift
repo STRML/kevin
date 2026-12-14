@@ -2216,22 +2216,38 @@ struct AgentStatusBarScrim: View {
     }
 }
 
+/// Pure hardware-panel checks for iPhone Duo's unique native resolutions
+/// (`1398 × 2034` cover display, `2007 × 2853` unfolded inner display).
+/// Unfolded Duo inner panels can report `.pad` user-interface idiom on iOS 27,
+/// so inner-panel detection must not require `.phone`.
+enum AgentDuoDisplay {
+    static func isOuterDisplay(nativePixelSize size: CGSize, idiom: UIUserInterfaceIdiom) -> Bool {
+        let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
+        return idiom == .phone && coverPanel
+    }
+
+    static func isInnerDisplay(nativePixelSize size: CGSize, idiom: UIUserInterfaceIdiom) -> Bool {
+        let innerPanel = min(size.width, size.height) == 2007 && max(size.width, size.height) == 2853
+        return (idiom == .phone || idiom == .pad) && innerPanel
+    }
+}
+
 extension UIWindow {
     /// Whether the window is on the Duo cover panel. Native pixels identify the active panel across rotation and
     /// Display Zoom.
     var isDuoOuterDisplay: Bool {
         guard let display = windowScene?.screen else { return false }
-        let size = display.nativeBounds.size
-        let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
-        return traitCollection.userInterfaceIdiom == .phone && coverPanel
+        return AgentDuoDisplay.isOuterDisplay(
+            nativePixelSize: display.nativeBounds.size,
+            idiom: traitCollection.userInterfaceIdiom)
     }
 
     /// Whether the window is on the unfolded Duo inner panel (2007 x 2853 native pixels).
     var isDuoInnerDisplay: Bool {
         guard let display = windowScene?.screen else { return false }
-        let size = display.nativeBounds.size
-        let innerPanel = min(size.width, size.height) == 2007 && max(size.width, size.height) == 2853
-        return traitCollection.userInterfaceIdiom == .phone && innerPanel
+        return AgentDuoDisplay.isInnerDisplay(
+            nativePixelSize: display.nativeBounds.size,
+            idiom: traitCollection.userInterfaceIdiom)
     }
 }
 
@@ -2307,22 +2323,31 @@ private struct AgentDetailToolbar: ViewModifier {
             .environment(\.detailTopChromeInset, portraitHeaderFrame.map { AgentDetailHeader.contentClearance(top: $0.minY) } ?? nativeInset)
             .toolbarVerticalBehavior(.disabled)
             .background {
-                WindowReader(onWindow: mounted.attach, onLayout: {
+                WindowReader(onWindow: { window in
+                    mounted.attach(window)
+                    Task { @MainActor in
+                        syncDisplayTraits(from: window)
+                    }
+                }, onLayout: {
                     guard let window = mounted.window else { return }
-                    let outer = window.isDuoOuterDisplay
-                    if outerDisplay != outer { outerDisplay = outer }
-                    let inner = window.isDuoInnerDisplay
-                    let isInnerPort = inner && window.bounds.height > window.bounds.width
-                    let isInnerLand = inner && window.bounds.width > window.bounds.height
-                    if innerPortrait != isInnerPort { innerPortrait = isInnerPort }
-                    if innerLandscape != isInnerLand { innerLandscape = isInnerLand }
-                    let frame = outer && window.bounds.height > window.bounds.width ? Self.statusBandRow(in: window) : nil
-                    if portraitHeaderFrame != frame { portraitHeaderFrame = frame }
+                    syncDisplayTraits(from: window)
                 })
                 if outerDisplay && portraitHeaderFrame == nil {
                     NavigationBarTopReader { band = $0 }
                 }
             }
+    }
+
+    private func syncDisplayTraits(from window: UIWindow) {
+        let outer = window.isDuoOuterDisplay
+        if outerDisplay != outer { outerDisplay = outer }
+        let inner = window.isDuoInnerDisplay
+        let isInnerPort = inner && window.bounds.height > window.bounds.width
+        let isInnerLand = inner && window.bounds.width > window.bounds.height
+        if innerPortrait != isInnerPort { innerPortrait = isInnerPort }
+        if innerLandscape != isInnerLand { innerLandscape = isInnerLand }
+        let frame = outer && window.bounds.height > window.bounds.width ? Self.statusBandRow(in: window) : nil
+        if portraitHeaderFrame != frame { portraitHeaderFrame = frame }
     }
 
     /// UIKit's bar region leaves room for the live status items on the cover display.
@@ -2348,11 +2373,13 @@ struct AgentDetailViewport<Content: View>: View {
     let window: UIWindow?
     @ViewBuilder let content: () -> Content
     @Environment(\.fitsAgentDetailToWindow) private var fitsWindow
+    @Environment(\.isDuoInnerPortrait) private var isDuoInnerPortrait
     @Environment(\.isDuoInnerLandscape) private var isDuoInnerLandscape
     @Environment(\.layoutDirection) private var direction
 
     var body: some View {
-        let ignoredEdges: Edge.Set = fitsWindow ? .all : (isDuoInnerLandscape ? .horizontal : [])
+        let ignoredEdges: Edge.Set =
+            fitsWindow ? .all : (isDuoInnerLandscape ? .horizontal : (isDuoInnerPortrait ? .top : []))
         GeometryReader { proxy in
             let frame = proxy.frame(in: .global)
             let safe = fitsWindow ? window.map { $0.bounds.inset(by: $0.safeAreaInsets) } : nil

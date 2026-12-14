@@ -1905,6 +1905,7 @@ class Loop:
                     and grid.get("columns") == attachment.size[0]
                     and grid.get("rows") == attachment.size[1]):
                 attachment.nudge_restore_at = now + 0.42
+                attachment.nudge_deadline = max(attachment.nudge_deadline, attachment.nudge_restore_at + 0.5)
                 attachment.poll_at = min(attachment.poll_at, now + 0.05)
             self.promote_mobile_size_policy(surface, attachment, result, grid, now)
         if self.attached.get(surface) is not attachment or self.leaving():
@@ -1928,6 +1929,27 @@ class Loop:
         if got_cols == want_cols and got_rows == want_rows:
             attachment.mismatch_nudges = 0
             return
+        # When an alternate-screen TUI (such as agy) is already at the exact target column
+        # width but a different row count (e.g. unfolding Duo onto a 114x64 Mac pane or
+        # dismissing the keyboard from 114x25 -> 114x52), arm the (cols - 1, rows) -> target
+        # nudge immediately while still letting priority policy promotion run below on the
+        # very same poll.
+        if (grid.get("active_screen") == "alternate"
+                and got_cols == want_cols
+                and got_rows != want_rows
+                and attachment.nudge_target is None
+                and attachment.mismatch_nudges == 0
+                and want_cols > 20):
+            attachment.mismatch_nudges += 1
+            attachment.size = (want_cols - 1, want_rows)
+            attachment.nudge_target = (want_cols, want_rows)
+            attachment.nudge_restore_at = None
+            attachment.nudge_deadline = now + 2.0
+            attachment.size_changed_at = now
+            attachment.renew_at = attachment.poll_at = 0.0
+            attachment.forced = True
+            attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            want_cols = want_cols - 1
         # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
         # Keep polling briskly and re-asserting briefly so the resized grid lands
@@ -1939,14 +1961,14 @@ class Loop:
         size_state = result.get("size_state")
         if not isinstance(size_state, dict):
             if (attachment.nudge_target is None
-                    and attachment.mismatch_nudges < 2
+                    and attachment.mismatch_nudges < 4
                     and now - attachment.size_changed_at >= 1.2
                     and want_cols > 20):
                 attachment.mismatch_nudges += 1
                 attachment.size = (want_cols - 1, want_rows)
                 attachment.nudge_target = (want_cols, want_rows)
                 attachment.nudge_restore_at = None
-                attachment.nudge_deadline = now + 1.0
+                attachment.nudge_deadline = now + 2.0
                 attachment.size_changed_at = now
                 attachment.renew_at = attachment.poll_at = 0.0
                 attachment.forced = True
@@ -1983,7 +2005,7 @@ class Loop:
                 attachment.poll_at = 0.0
                 attachment.renew_at = 0.0
             elif (attachment.nudge_target is None
-                  and attachment.mismatch_nudges < 2
+                  and attachment.mismatch_nudges < 4
                   and now - attachment.size_changed_at >= 1.2
                   and want_cols > 20):
                 # Priority is already held, yet cmux kept returning an older grid size
@@ -1993,7 +2015,7 @@ class Loop:
                 attachment.size = (want_cols - 1, want_rows)
                 attachment.nudge_target = (want_cols, want_rows)
                 attachment.nudge_restore_at = None
-                attachment.nudge_deadline = now + 1.0
+                attachment.nudge_deadline = now + 2.0
                 attachment.size_changed_at = now
                 attachment.renew_at = attachment.poll_at = 0.0
                 attachment.forced = True
@@ -2553,17 +2575,18 @@ class Loop:
         attachment.mismatch_nudges = 0
         # Differential alternate-screen TUIs (such as agy) can skip redrawing newly revealed
         # rows on a vertical-only resize where columns stay identical (e.g. dismissing the
-        # phone keyboard). Briefly nudging columns by -1 forces a full-screen TUI repaint
-        # immediately, then restores the exact requested column width once cmux's 400 ms
-        # viewport governor window clears.
+        # phone keyboard or switching to a Mac pane of the same column width). Briefly
+        # nudging columns by -1 forces a full-screen TUI repaint immediately, then restores
+        # the exact requested column width once cmux's 400 ms viewport governor window clears.
         prev_alt = attachment.last_alt_size
-        if (prev_alt is not None
-                and prev_alt[0] == target[0]
-                and target[1] > prev_alt[1]
+        prev_size = prev_alt if prev_alt is not None else (attachment.size if attachment.screens == 0 else None)
+        if (prev_size is not None
+                and prev_size[0] == target[0]
+                and target[1] != prev_size[1]
                 and target[0] > 20):
             attachment.size = (target[0] - 1, target[1])
             attachment.nudge_target = target
-            attachment.nudge_deadline = now + 1.0
+            attachment.nudge_deadline = now + 2.0
         else:
             attachment.size = target
         attachment.size_changed_at = now

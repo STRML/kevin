@@ -1080,6 +1080,22 @@ struct AgentDetailHeaderUsageTests {
         #expect(AgentSessionContextText.resolve(terminalStatusText: nil, transcriptContextTokens: nil) == nil)
     }
 
+    @MainActor @Test func duoInnerPanelMatchesBothPhoneAndPadIdiomsWhileCoverStaysPhoneOnly() {
+        let innerPortrait = CGSize(width: 2007, height: 2853)
+        let innerLandscape = CGSize(width: 2853, height: 2007)
+        let outerCover = CGSize(width: 1398, height: 2034)
+        let regularIPad = CGSize(width: 2064, height: 2752)
+
+        #expect(AgentDuoDisplay.isInnerDisplay(nativePixelSize: innerPortrait, idiom: .phone))
+        #expect(AgentDuoDisplay.isInnerDisplay(nativePixelSize: innerPortrait, idiom: .pad))
+        #expect(AgentDuoDisplay.isInnerDisplay(nativePixelSize: innerLandscape, idiom: .pad))
+        #expect(!AgentDuoDisplay.isInnerDisplay(nativePixelSize: regularIPad, idiom: .pad))
+        #expect(!AgentDuoDisplay.isInnerDisplay(nativePixelSize: outerCover, idiom: .phone))
+
+        #expect(AgentDuoDisplay.isOuterDisplay(nativePixelSize: outerCover, idiom: .phone))
+        #expect(!AgentDuoDisplay.isOuterDisplay(nativePixelSize: innerPortrait, idiom: .phone))
+    }
+
     @MainActor @Test func statusBarScrimStyleAdaptsBetweenRegularPhoneAndDuo() {
         // Regular iPhone / iPad: full-width frosted top band over the status bar.
         #expect(
