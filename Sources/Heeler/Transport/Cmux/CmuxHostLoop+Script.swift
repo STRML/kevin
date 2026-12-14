@@ -1,26 +1,25 @@
 extension CmuxHostLoop {
     /// Runs under macOS's own Python 3.9 with the standard library alone.
     static let program = #"""
+import ctypes
 import errno
 import fcntl
 import json
-import calendar
 import math
 import os
 import pwd
-import random
 import re
 import select
-import shlex
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
-import tempfile
 import time
 import unicodedata
-import uuid
+
+_REAL_SUBPROCESS_RUN = subprocess.run
 
 TIMING = {
     "poll": 1.0 / 15,
@@ -270,7 +269,15 @@ class State:
     def create(self, text, prefix, suffix=""):
         """A new 0600 file holding `text`."""
         try:
-            descriptor, path = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=self.directory)
+            for _ in range(16):
+                path = os.path.join(self.directory, "%s%s%s" % (prefix, os.urandom(8).hex(), suffix))
+                try:
+                    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise OSError(errno.EEXIST, "could not allocate unique file")
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(text)
         except OSError as error:
@@ -372,13 +379,124 @@ def tty_name(value):
     return name if re.fullmatch(r"(?:tty[A-Za-z0-9]+|s[0-9]+|console)", name) else None
 
 
+_DARWIN_LIBC = None
+_DARWIN_ARGMAX = None
+_DARWIN_KINFO_STRIDE = 648
+_DARWIN_WDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_DARWIN_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _darwin_sysctl_handles():
+    global _DARWIN_LIBC, _DARWIN_ARGMAX
+    if _DARWIN_LIBC is False:
+        return None, 0
+    if _DARWIN_LIBC is None:
+        if sys.platform != "darwin" or ctypes.sizeof(ctypes.c_void_p) != 8:
+            _DARWIN_LIBC = False
+            return None, 0
+        try:
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            libc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            libc.proc_pidpath.restype = ctypes.c_int
+            argmax = ctypes.c_int(0)
+            argmax_sz = ctypes.c_size_t(ctypes.sizeof(argmax))
+            mib = (ctypes.c_int * 2)(1, 8)  # CTL_KERN, KERN_ARGMAX
+            if libc.sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(argmax_sz), None, 0) == 0 and argmax.value > 0:
+                _DARWIN_ARGMAX = min(max(argmax.value, 65536), 1048576)
+            else:
+                _DARWIN_ARGMAX = 262144
+            _DARWIN_LIBC = libc
+        except OSError:
+            _DARWIN_LIBC = False
+            return None, 0
+    return _DARWIN_LIBC, _DARWIN_ARGMAX
+
+
+def _darwin_argv0(libc, pid, arg_buf):
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    sz = ctypes.c_size_t(len(arg_buf))
+    if libc.sysctl(mib, 3, arg_buf, ctypes.byref(sz), None, 0) != 0 or sz.value <= 4:
+        return None
+    data = bytes(memoryview(arg_buf)[:min(sz.value, 8192)])
+    pos = data.find(b"\x00", 4)
+    if pos < 0:
+        return None
+    while pos < len(data) and data[pos] == 0:
+        pos += 1
+    if pos >= len(data):
+        return None
+    end = data.find(b"\x00", pos)
+    raw = data[pos:end] if end >= 0 else data[pos:]
+    return raw.decode("utf-8", "replace") if raw else None
+
+
+def _darwin_list_processes(ttys):
+    libc, argmax = _darwin_sysctl_handles()
+    if libc is None:
+        return None
+    dev_to_tty = {}
+    for raw in ttys:
+        name = tty_name(raw)
+        if not name:
+            continue
+        try:
+            dev_to_tty[os.stat("/dev/" + name).st_rdev] = name
+        except OSError:
+            pass
+    if not dev_to_tty:
+        return ""
+    mib = (ctypes.c_int * 3)(1, 14, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or size.value <= 0:
+        return None
+    buf = (ctypes.c_byte * (size.value + 65536))()
+    sz = ctypes.c_size_t(len(buf))
+    if libc.sysctl(mib, 3, buf, ctypes.byref(sz), None, 0) != 0:
+        return None
+    if sz.value % _DARWIN_KINFO_STRIDE != 0:
+        return None
+    raw = bytes(memoryview(buf)[:sz.value])
+    arg_buf = (ctypes.c_byte * argmax)()
+    path_buf = ctypes.create_string_buffer(4096)
+    lines = []
+    for off in range(0, len(raw), _DARWIN_KINFO_STRIDE):
+        tdev, tpgid = struct.unpack_from("<ii", raw, off + 572)
+        tty = dev_to_tty.get(tdev)
+        if tty is None or tpgid <= 0:
+            continue
+        pgid = struct.unpack_from("<i", raw, off + 564)[0]
+        if pgid != tpgid:
+            continue
+        pid = struct.unpack_from("<i", raw, off + 40)[0]
+        tv_sec = struct.unpack_from("<q", raw, off)[0]
+        comm = _darwin_argv0(libc, pid, arg_buf)
+        if not comm:
+            n = libc.proc_pidpath(pid, path_buf, 4096)
+            if n > 0:
+                comm = path_buf.raw[:n].decode("utf-8", "replace")
+            else:
+                comm = raw[off + 243:off + 260].split(b"\x00", 1)[0].decode("utf-8", "replace")
+        tm = time.gmtime(tv_sec)
+        lstart = "%s %s %2d %02d:%02d:%02d %04d" % (
+            _DARWIN_WDAYS[tm.tm_wday], _DARWIN_MONTHS[tm.tm_mon - 1],
+            tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_year,
+        )
+        lines.append("%d %d %d %s %s %s" % (pid, pgid, tpgid, tty, lstart, comm))
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 def list_processes(ttys=None):
-    selection = ("-axo",)
     if ttys is not None:
         names = sorted(set(filter(None, map(tty_name, ttys))))
         if not names:
             return ""
+        if subprocess.run is _REAL_SUBPROCESS_RUN:
+            fast = _darwin_list_processes(names)
+            if fast is not None:
+                return fast
         selection = ("-t", ",".join(names), "-o")
+    else:
+        selection = ("-axo",)
     completed = subprocess.run(
         ("/bin/ps", *selection, PS_COLUMNS),
         env=dict(os.environ, TZ="UTC", LC_ALL="C"), stdin=subprocess.DEVNULL,
@@ -692,6 +810,7 @@ def pane_output_at(terminal, born):
             or not born or not tty or not re.fullmatch(r"ttys[0-9]+", tty)):
         return None
     try:
+        import calendar
         info = os.lstat("/dev/" + tty)
         # ps reports process birth to the second. Writes inside that second
         # cannot be distinguished from the previous tenant's last write.
@@ -956,7 +1075,7 @@ class Attachment:
 
     def __init__(self, surface, client):
         self.surface = surface
-        self.identifier = uuid.uuid4().hex
+        self.identifier = os.urandom(16).hex()
         self.participant = participant_of(client, self.identifier)
         self.poll_at = 0.0
         self.check_at = 0.0
@@ -1044,6 +1163,7 @@ def launch_of(command, state, for_workspace=False):
         fields = {} if cwd is None else {"working_directory": cwd}
     if not arguments and not environment:
         return fields, None
+    import shlex
     shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/zsh"
     starter = shell if os.path.basename(shell) in LOGIN_SHELLS else "/bin/zsh"
     script = ["unset KEVIN_LAUNCH", 'rm -f -- "$0"']
@@ -1206,12 +1326,12 @@ class Loop:
         self.timing = timing
         self.output = output
         self.state = state
-        self.execution = uuid.uuid4().hex
+        self.execution = os.urandom(16).hex()
         self.marker_at = 0.0
         self.sweep_at = time.monotonic() + timing["sweep"]
         self.cmux = None
         # Unlike any other exec's, so a command meant for one never matches another.
-        self.generation = random.getrandbits(40) if first_generation is None else first_generation
+        self.generation = int.from_bytes(os.urandom(5), "big") if first_generation is None else first_generation
         self.attached = {}
         self.listed = {}
         self.inventory = None
@@ -1322,6 +1442,24 @@ class Loop:
             sock.settimeout(self.timing["call"])
             sock.sendall((json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8"))
             sock.setblocking(False)
+            # Opportunistically read the immediate events.stream ack so we capture boot_id
+            # without opening a third cmux socket in peek_boot().
+            buf = b""
+            ack_deadline = time.monotonic() + min(0.2, self.timing["boot_call"])
+            while b"\n" not in buf and len(buf) < 65536:
+                rem = ack_deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                r, _, _ = select.select([sock], [], [], rem)
+                if not r:
+                    break
+                try:
+                    chunk = sock.recv(65536)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    raise OSError("event stream closed before ack")
+                buf += chunk
         except (OSError, Unavailable):
             if sock is not None:
                 try:
@@ -1330,7 +1468,9 @@ class Loop:
                     pass
             return
         self.event_sock = sock
-        self.event_buffer = b""
+        self.event_buffer = buf
+        if b"\n" in self.event_buffer:
+            self._consume_event_buffer()
 
     def close_event_stream(self):
         if self.event_sock is not None:
@@ -1358,6 +1498,9 @@ class Loop:
         if len(self.event_buffer) > COMMAND_LIMIT:
             self.close_event_stream()
             return
+        self._consume_event_buffer()
+
+    def _consume_event_buffer(self):
         woke = False
         while b"\n" in self.event_buffer:
             line, self.event_buffer = self.event_buffer.split(b"\n", 1)
@@ -1371,7 +1514,11 @@ class Loop:
             if frame.get("ok") is False:
                 self.close_event_stream()
                 return
-            if frame.get("type") == "event":
+            if frame.get("type") == "ack":
+                boot = frame.get("boot_id")
+                if isinstance(boot, str) and 0 < len(boot) <= 128:
+                    self.boot = boot
+            elif frame.get("type") == "event":
                 woke = True
                 if frame.get("name") == "program_status.changed":
                     self.note_program_status_event(frame)
@@ -1476,7 +1623,9 @@ class Loop:
             self.environments_at = time.monotonic() + self.timing["environments"]
             try:
                 found = ttys_by_environment(self.environments())
-            except (OSError, subprocess.SubprocessError):
+            except Exception as error:
+                if not isinstance(error, OSError) and type(error).__module__ != "subprocess":
+                    raise
                 found = {}
             self.environment_ttys.update(
                 (surface, found[surface]) for surface in unresolved
@@ -1489,7 +1638,9 @@ class Loop:
     def read_active_processes(self):
         try:
             return list_processes(self.process_ttys)
-        except subprocess.CalledProcessError:
+        except Exception as error:
+            if type(error).__name__ != "CalledProcessError":
+                raise
             # Darwin refuses the entire -t list if one PTY closed since discovery.
             # The unscoped snapshot still contains the processes on surviving PTYs.
             table = list_processes()
@@ -1528,7 +1679,9 @@ class Loop:
             self.processes_at = now + self.timing["processes"]
             try:
                 self.front = foreground_by_tty(self.processes()) if active else {}
-            except (OSError, subprocess.SubprocessError):
+            except Exception as error:
+                if not isinstance(error, OSError) and type(error).__module__ != "subprocess":
+                    raise
                 self.front = {}
         return {surface: (tty,) + self.front.get(tty, (None, None, None)) for surface, tty in ttys.items()
                 if self.tree_ttys.get(surface) == tty or self.environment_ttys.get(surface) == tty}
@@ -2796,6 +2949,13 @@ class Loop:
             self.emit("result", id=identifier, ok=False, now=host_now(), error=failure)
         else:
             self.emit("result", id=identifier, ok=True, now=host_now(), **reply)
+            # Immediately paint the first grid on attach in the same write burst
+            # instead of waiting for a full select() flush + next work() turn.
+            if name == "attach" and not self.backlogged():
+                surface = reply.get("surface_id")
+                item = self.attached.get(surface) if surface else None
+                if item is not None and item.screens == 0 and (not item.paused or item.forced):
+                    self.poll(surface)
 
     def take_input(self, descriptor):
         """Reads what has arrived meanwhile, if anything, without waiting: a command that came in

@@ -260,6 +260,20 @@ import Testing
         let shrunk = try thirdFrame.decodeGrid(CmuxGrid.self)
         #expect(shrunk.scrollbackSpans.map { "\($0.row):\($0.text)" } == ["0:sb-3", "1:sb-4"])
     }
+
+    @Test func cachedBootstrapScriptStaysUnder2KBAndSignalsNeedScriptOnce() {
+        let cached = CmuxHostLoop.cachedScript(.loop, client: "phone")
+        #expect(cached.utf8.count < 2_000, "Cached bootstrap should fit in 1-2 TCP segments, got \(cached.utf8.count) bytes")
+        #expect(cached.contains("cmux_loop_\(CmuxHostLoop.programHash)"))
+        #expect(cached.contains("/opt/homebrew/bin/python3"))
+        #expect(cached.contains("/usr/bin/xcode-select -p"))
+
+        var reader = CmuxHostLoop.Reader()
+        let events = reader.read(Data("{\"t\":\"need_script\",\"hash\":\"\(CmuxHostLoop.programHash)\"}\n".utf8))
+        #expect(events.isEmpty)
+        #expect(reader.takeNeedsScriptPayload() == true)
+        #expect(reader.takeNeedsScriptPayload() == false)
+    }
 }
 
 /// The reader can decode all these frames before a consumer takes a single one.

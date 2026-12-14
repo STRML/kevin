@@ -100,6 +100,64 @@ struct SocketConnectorTests {
         #expect(fixture.snapshot.closedDescriptors == [100])
     }
 
+    @Test("DNS address cache skips re-resolution, prioritizes the winning family, and invalidates on connect failure")
+    func dnsAddressCachePrioritizesWinnerAndFallsBackOnFailure() async throws {
+        final class CountingResolver: SocketAddressResolving, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _calls = 0
+            let addresses: [SocketAddress]
+            init(addresses: [SocketAddress]) { self.addresses = addresses }
+            var calls: Int { lock.withLock { _calls } }
+            func resolve(_ endpoint: SSHEndpoint, until deadline: ContinuousClock.Instant) async throws -> [SocketAddress] {
+                lock.withLock { _calls += 1 }
+                return addresses
+            }
+        }
+
+        let cache = DNSAddressCache(ttl: .seconds(60))
+        let resolver = CountingResolver(addresses: FixedSocketAddressResolver.twoCandidates.addresses)
+        let endpoint = SSHEndpoint(host: "cached.example.test", port: 22)
+        let start = ContinuousClock.now
+        let deadline = start + .seconds(10)
+
+        // First connect: IPv6 rejected, IPv4 wins.
+        let firstFixture = ScriptedSocketFixture(now: start, outcomes: [.rejected, .connected])
+        let fd1 = try await SocketConnector.connect(
+            to: endpoint,
+            until: deadline,
+            resolver: resolver,
+            cache: cache,
+            operations: firstFixture.operations)
+        #expect(fd1 == 101)
+        #expect(resolver.calls == 1)
+        #expect(firstFixture.snapshot.openedFamilies == [AF_INET6, AF_INET])
+
+        // Reconnect: skips DNS (still 1 call) AND tries winning IPv4 first!
+        let secondFixture = ScriptedSocketFixture(now: start, outcomes: [.connected])
+        let fd2 = try await SocketConnector.connect(
+            to: endpoint,
+            until: deadline,
+            resolver: resolver,
+            cache: cache,
+            operations: secondFixture.operations)
+        #expect(fd2 == 100)
+        #expect(resolver.calls == 1)
+        #expect(secondFixture.snapshot.openedFamilies == [AF_INET])
+
+        // Stale cached IP fails -> cache invalidates and re-resolves cleanly.
+        let thirdFixture = ScriptedSocketFixture(
+            now: start,
+            outcomes: [.rejected, .rejected, .rejected, .connected])
+        let fd3 = try await SocketConnector.connect(
+            to: endpoint,
+            until: deadline,
+            resolver: resolver,
+            cache: cache,
+            operations: thirdFixture.operations)
+        #expect(fd3 == 103)
+        #expect(resolver.calls == 2)
+    }
+
     private func waitUntilClosed(
         _ fixture: ScriptedSocketFixture, descriptor: Int32
     ) async throws {

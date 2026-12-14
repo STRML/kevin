@@ -1339,4 +1339,28 @@ final class SteppedClock: Sendable {
         #expect(await probing.value == true)
         await session.stop()
     }
+
+    @Test func cacheMissNeedScriptWritesPayloadWithoutCorruptingLatency() async throws {
+        let started = try await start(pingInterval: .seconds(60))
+        // Bootstrap script written on open is the compact cachedScript (< 2 KB).
+        let writtenChunks = await started.channel.written
+        #expect(writtenChunks.count == 1)
+        #expect(writtenChunks[0].count < 2_000)
+
+        // Simulate host reporting cache miss -> session supplies compressedPayloadLine.
+        await started.channel.emit(#"{"t":"need_script","hash":"\#(CmuxHostLoop.programHash)"}"#)
+        try await eventually("session writes compressed payload line") {
+            await started.channel.written.count >= 2
+        }
+        let afterMiss = await started.channel.written
+        #expect(afterMiss[1] == CmuxHostLoop.compressedPayloadLine)
+
+        // Normal connected + alive proceed cleanly without recording bootstrap upload as ping RTT.
+        await started.channel.emit(Self.connected)
+        _ = try await started.next()
+        await started.channel.emit(#"{"t":"alive","now":501}"#)
+        _ = try await started.next()
+        #expect(await started.session.currentLatency == nil)
+        await started.session.stop()
+    }
 }

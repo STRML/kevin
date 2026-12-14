@@ -75,6 +75,11 @@ public final class SSHConnection: Sendable {
     /// the timeout the caller asked for.
     static let handshakeAttemptLimit = 2
 
+    /// Clears cached DNS-to-IP address mappings (call on network path switches).
+    public static func clearDNSAddressCache() {
+        DNSAddressCache.shared.clear()
+    }
+
     public static func connect(
         to endpoint: SSHEndpoint,
         timeout: Duration,

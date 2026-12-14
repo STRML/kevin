@@ -113,11 +113,19 @@ struct ForegroundProbePolicyTests {
         #expect(ForegroundProbePolicy.timeout(latency: .seconds(2)) == ForegroundProbePolicy.ceiling)
     }
 
-    @Test func noMeasuredLatencyWaitsTheCeiling() {
-        #expect(ForegroundProbePolicy.timeout(latency: nil) == ForegroundProbePolicy.ceiling)
+    @Test func noMeasuredLatencyUsesUnknownLatencyBudget() {
+        #expect(ForegroundProbePolicy.timeout(latency: nil) == ForegroundProbePolicy.unknownLatencyTimeout)
+        #expect(ForegroundProbePolicy.unknownLatencyTimeout <= ForegroundProbePolicy.ceiling)
     }
 
     @Test func theFloorIsBelowTheCeiling() {
         #expect(ForegroundProbePolicy.floor < ForegroundProbePolicy.ceiling)
+    }
+
+    @Test func hedgeDelayStaysStrictlyBelowTimeout() {
+        #expect(ForegroundProbePolicy.hedgeDelay(latency: .milliseconds(20)) == .milliseconds(200))
+        #expect(ForegroundProbePolicy.hedgeDelay(latency: .milliseconds(100)) == .milliseconds(300))
+        #expect(ForegroundProbePolicy.hedgeDelay(latency: .seconds(1)) == .milliseconds(450))
+        #expect(ForegroundProbePolicy.hedgeDelay(latency: nil) < ForegroundProbePolicy.timeout(latency: nil))
     }
 }

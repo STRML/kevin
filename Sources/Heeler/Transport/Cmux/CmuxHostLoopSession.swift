@@ -82,6 +82,8 @@ actor CmuxHostLoopSession {
         /// Set by the caller to take back a line that has not started out. One
         /// started is left to finish whole, so the channel never sees half a line.
         var withdrawal: CmuxCancellation?
+        /// True for the one-shot cache-miss script payload (not a ping).
+        var isBootstrapPayload = false
     }
 
     private struct HostClock {
@@ -193,7 +195,7 @@ actor CmuxHostLoopSession {
         if let live { await close(live.id) }
         await closing?.value
         guard isWanted(opening) else { throw CancellationError() }
-        let script = CmuxHostLoop.script(.loop, client: viewports.client)
+        let script = CmuxHostLoop.cachedScript(.loop, client: viewports.client)
         let channel = try await exec.openCmuxHostLoop(Data(script.utf8))
         guard isWanted(opening) else {
             await shut(channel)
@@ -368,7 +370,7 @@ actor CmuxHostLoopSession {
             let writeStartedAt = ContinuousClock.now
             if let id = next.id {
                 current.pending[id]?.sentAt = writeStartedAt
-            } else {
+            } else if !next.isBootstrapPayload {
                 current.lastPingSentAt = writeStartedAt
             }
             let writing = Task { [channel = current.channel] in
@@ -431,6 +433,14 @@ actor CmuxHostLoopSession {
         }
     }
 
+    private func supplyScriptPayload(of session: UUID) {
+        guard let current = live, current.id == session else { return }
+        let expiry = now().advanced(by: replyLimit)
+        write(
+            Outgoing(id: nil, line: CmuxHostLoop.compressedPayloadLine, expiry: expiry, isBootstrapPayload: true),
+            to: current)
+    }
+
     private func ping(_ session: UUID) {
         guard let current = live, current.id == session,
             !current.unwritten.contains(where: { $0.id == nil })
@@ -456,6 +466,9 @@ actor CmuxHostLoopSession {
                     }
                     if !bytes.isEmpty { await self?.noteBytesReceived(of: id) }
                     let events = reader.read(bytes)
+                    if reader.takeNeedsScriptPayload() {
+                        await self?.supplyScriptPayload(of: id)
+                    }
                     if let time = reader.takeHostTime() { await self?.observe(hostTime: time, of: id) }
                     for event in events {
                         guard let told = await self?.receive(event, of: id) else { continue }

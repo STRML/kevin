@@ -1,4 +1,5 @@
 import Foundation
+import HeelerSSH
 import Observation
 import UIKit
 
@@ -107,6 +108,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private let onActivityChange: @MainActor @Sendable () -> Void
     private var run: Task<Void, Never>?
     private var revalidationTask: Task<Void, Never>?
+    private var speculativeConnectTask: Task<any CmuxTransport, any Error>?
     private var staleRowsExpiry: Task<Void, Never>?
     private var activation = UUID()
     private var ended = false
@@ -379,7 +381,18 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             var opened: (any CmuxTransport)?
             let failure: TransportError
             do {
-                let link = try await connect()
+                let link: any CmuxTransport
+                if let speculative = speculativeConnectTask {
+                    speculativeConnectTask = nil
+                    do {
+                        link = try await speculative.value
+                    } catch {
+                        guard activation == token, !Task.isCancelled else { return }
+                        link = try await connect()
+                    }
+                } else {
+                    link = try await connect()
+                }
                 opened = link
                 guard activation == token, !Task.isCancelled else { try? await link.close(); return }
                 transport = link
@@ -404,7 +417,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             let delay: Duration
             if attempt == 1 && hadHealthyInventory {
                 hadHealthyInventory = false
-                delay = .milliseconds(100)
+                delay = .zero
             } else {
                 delay = ReconnectPolicy.default.delay(beforeAttempt: attempt)
             }
@@ -413,7 +426,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if let opened { await opened.abandon() }
             guard activation == token, !Task.isCancelled else { return }
             guard failure.isRetryable else { run = nil; return }
-            do { try await Task.sleep(for: delay) } catch { return }
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
         }
     }
 
@@ -810,6 +825,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     func handleNetworkPathChange() async {
+        SSHConnection.clearDNSAddressCache()
         switch status {
         case .connected:
             startRevalidation(timeout: effectiveRevalidationProbeTimeout)
@@ -820,20 +836,51 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
     }
 
+    private func cancelSpeculativeConnect() {
+        guard let task = speculativeConnectTask else { return }
+        speculativeConnectTask = nil
+        task.cancel()
+        Task {
+            if let link = try? await task.value {
+                await link.abandon()
+            }
+        }
+    }
+
     private func startRevalidation(timeout: Duration) {
         guard let link = transport, status == .connected else { return }
         let token = activation
         revalidationTask?.cancel()
+        cancelSpeculativeConnect()
+        let hedgeDelay = ForegroundProbePolicy.hedgeDelay(latency: latency)
+        let connectFn = connect
         revalidationTask = Task { [weak self] in
             let started = ContinuousClock.now
+            var hedgeTask: Task<Void, Never>?
+            if hedgeDelay < timeout {
+                hedgeTask = Task { [weak self] in
+                    do { try await Task.sleep(for: hedgeDelay) } catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.activation == token, self.status == .connected else { return }
+                    self.speculativeConnectTask = Task { try await connectFn() }
+                }
+            }
             let alive = await link.probe(timeout: timeout)
+            hedgeTask?.cancel()
             let elapsed = started.duration(to: .now)
-            guard !Task.isCancelled, let self else { return }
-            guard self.activation == token, self.status == .connected else { return }
+            guard !Task.isCancelled, let self else {
+                self?.cancelSpeculativeConnect()
+                return
+            }
+            guard self.activation == token, self.status == .connected else {
+                self.cancelSpeculativeConnect()
+                return
+            }
             if alive {
+                self.cancelSpeculativeConnect()
                 self.latency = elapsed
             } else {
-                self.abandonAndRetry()
+                self.abandonAndRetry(preservingSpeculativeConnect: true)
             }
         }
     }
@@ -842,11 +889,14 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func cancelConnecting() async { await stop(.suspended) }
     func retry() async { abandonAndRetry() }
 
-    private func abandonAndRetry() {
+    private func abandonAndRetry(preservingSpeculativeConnect: Bool = false) {
         let old = transport
         activation = UUID()
         revalidationTask?.cancel()
         revalidationTask = nil
+        if !preservingSpeculativeConnect {
+            cancelSpeculativeConnect()
+        }
         run?.cancel()
         run = nil
         transport = nil
@@ -865,6 +915,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         activation = UUID()
         revalidationTask?.cancel()
         revalidationTask = nil
+        cancelSpeculativeConnect()
         run?.cancel()
         run = nil
         transport = nil
@@ -883,6 +934,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         activation = UUID()
         revalidationTask?.cancel()
         revalidationTask = nil
+        cancelSpeculativeConnect()
         run?.cancel()
         run = nil
         transport = nil

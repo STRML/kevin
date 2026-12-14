@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The loop that mirrors a cmux Host. One script in one long exec: it follows
@@ -35,12 +36,11 @@ enum CmuxHostLoop {
         return """
             {
             p=
-            if /usr/bin/xcode-select -p >/dev/null 2>&1 && [ -x \(quoted(systemPython)) ]; then
-            p=\(quoted(systemPython))
-            else
             for c in \(others.isEmpty ? "''" : others); do
             if [ -x "$c" ]; then p=$c; break; fi
             done
+            if [ -z "$p" ] && /usr/bin/xcode-select -p >/dev/null 2>&1 && [ -x \(quoted(systemPython)) ]; then
+            p=\(quoted(systemPython))
             fi
             if [ -z "$p" ]; then
             printf '%s\\n' '{"t":"unavailable","reason":"python_missing"}'
@@ -52,15 +52,91 @@ enum CmuxHostLoop {
             """
     }
 
+    /// 16-hex-character SHA-256 content tag of `program`, used to cache the host
+    /// loop script and its compiled `.pyc` bytecode on the Mac so reconnects ship
+    /// ~1 KB instead of 43 KB and skip decompression + 128 KB AST compilation.
+    static let programHash: String = {
+        let digest = SHA256.hash(data: Data(program.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }()
+
+    /// Single-line raw-deflate + base64 payload sent only on a host cache miss
+    /// (first connect or after an app update changes `programHash`).
+    static let compressedPayloadLine: Data = Data((compressedBase64 + "\n").utf8)
+
+    /// Compact (~1 KB) `/bin/sh -s` launcher that executes the content-hashed cached
+    /// `.py` (and Python's automatic `__pycache__/*.pyc`) on hit, or emits
+    /// `{"t":"need_script"}` and reads `compressedPayloadLine` from stdin once on miss.
+    static func cachedScript(
+        _ mode: Mode = .loop,
+        client: String,
+        systemPython: String = systemPython,
+        otherPythons: [String] = otherPythons
+    ) -> String {
+        let others = otherPythons.map(quoted).joined(separator: " ")
+        let mod = "cmux_loop_\(programHash)"
+        let hitRunner = "import sys;sys.path.insert(0,sys.argv[1]);import \(mod) as m;raise SystemExit(m.main(sys.argv[2:]))"
+        let missRunner = """
+            import base64,os,py_compile,sys,zlib
+            d,f=sys.argv[1],sys.argv[2]
+            sys.stdout.write('{"t":"need_script","hash":"\(programHash)"}\\n');sys.stdout.flush()
+            b=sys.stdin.buffer.readline()
+            if not b: raise SystemExit(0)
+            raw=zlib.decompress(base64.b64decode(b),-15)
+            try:
+             os.makedirs(d,mode=0o700,exist_ok=True)
+             t=f+'.tmp.'+str(os.getpid())
+             fd=os.open(t,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+             try: os.write(fd,raw)
+             finally: os.close(fd)
+             os.replace(t,f)
+             py_compile.compile(f,doraise=False)
+             for n in os.listdir(d):
+              if n.startswith('cmux_loop_') and n.endswith('.py') and n!='\(mod).py':
+               try: os.unlink(os.path.join(d,n))
+               except OSError: pass
+            except OSError: pass
+            ns={'__name__':'\(mod)'}
+            exec(compile(raw,f,'exec'),ns)
+            raise SystemExit(ns['main'](sys.argv[3:]))
+            """
+        return """
+            {
+            p=
+            for c in \(others.isEmpty ? "''" : others); do
+            if [ -x "$c" ]; then p=$c; break; fi
+            done
+            if [ -z "$p" ] && /usr/bin/xcode-select -p >/dev/null 2>&1 && [ -x \(quoted(systemPython)) ]; then
+            p=\(quoted(systemPython))
+            fi
+            if [ -z "$p" ]; then
+            printf '%s\\n' '{"t":"unavailable","reason":"python_missing"}'
+            exit 0
+            fi
+            d="${XDG_STATE_HOME:-$HOME/.local/state}/kevin/loop-cache"
+            f="$d/\(mod).py"
+            if [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ]; then
+            exec "$p" -I -u -c \(quoted(hitRunner)) "$d" \(mode.rawValue) \(quoted(client))
+            fi
+            exec "$p" -I -u -c \(quoted(missRunner)) "$d" "$f" \(mode.rawValue) \(quoted(client))
+            }
+
+            """
+    }
+
+    private static let compressedBase64: String = {
+        let raw = Data(program.utf8)
+        guard let compressed = try? (raw as NSData).compressed(using: .zlib) as Data else {
+            return ""
+        }
+        return compressed.base64EncodedString()
+    }()
+
     /// Raw-deflate + base64 launcher built once from `program` so SSH connect/reconnect
     /// ships a compact payload while `program` remains readable in-process for tests.
     private static let compressedLauncher: String = {
-        let raw = Data(program.utf8)
-        guard let compressed = try? (raw as NSData).compressed(using: .zlib) as Data else {
-            return program
-        }
-        let b64 = compressed.base64EncodedString()
-        return "import base64,zlib;exec(zlib.decompress(base64.b64decode(\"\(b64)\"),-15))"
+        guard !compressedBase64.isEmpty else { return program }
+        return "import base64,zlib;exec(zlib.decompress(base64.b64decode(\"\(compressedBase64)\"),-15))"
     }()
 
     private static func quoted(_ value: String) -> String {
@@ -78,6 +154,7 @@ enum CmuxHostLoop {
         private var buffer = Data()
         private var discarding = false
         private var hostTime: Double?
+        private var needsScriptPayload = false
         private var lastInventory: CmuxInventory?
         private var lastGridByAttachment: [CmuxAttachment: any Sendable] = [:]
         private let gridDecoder: GridDecoder?
@@ -90,10 +167,20 @@ enum CmuxHostLoop {
             let now: Double
         }
 
+        private struct ControlTag: Decodable {
+            let t: String
+        }
+
         /// The Host's clock as the lines read since the last call last gave it.
         mutating func takeHostTime() -> Double? {
             defer { hostTime = nil }
             return hostTime
+        }
+
+        /// True once when the cached launcher requested the script payload on a cache miss.
+        mutating func takeNeedsScriptPayload() -> Bool {
+            defer { needsScriptPayload = false }
+            return needsScriptPayload
         }
 
         mutating func read(_ bytes: Data) -> [CmuxEvent] {
@@ -140,6 +227,9 @@ enum CmuxHostLoop {
                         if case .grid = event {} else if let clock = try? JSONDecoder().decode(Clock.self, from: line) {
                             hostTime = clock.now
                         }
+                    } else if let tag = try? JSONDecoder().decode(ControlTag.self, from: line),
+                              tag.t == "need_script" {
+                        needsScriptPayload = true
                     }
                 }
                 discarding = false

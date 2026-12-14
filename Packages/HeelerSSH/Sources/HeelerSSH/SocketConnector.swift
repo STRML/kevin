@@ -122,6 +122,7 @@ enum SocketConnector {
             to: endpoint,
             until: deadline,
             resolver: DNSServiceAddressResolver(),
+            cache: .shared,
             operations: .live())
     }
 
@@ -135,6 +136,7 @@ enum SocketConnector {
             to: endpoint,
             until: deadline,
             resolver: resolver,
+            cache: nil,
             operations: .live(makeSocket: makeSocket))
     }
 
@@ -147,6 +149,7 @@ enum SocketConnector {
         to endpoint: SSHEndpoint,
         until deadline: ContinuousClock.Instant,
         resolver: any SocketAddressResolving,
+        cache: DNSAddressCache? = nil,
         operations: Operations,
         stagger: Duration = happyEyeballsStagger
     ) async throws -> Int32 {
@@ -155,13 +158,62 @@ enum SocketConnector {
         }
 
         try checkProgress(until: deadline, now: operations.now())
+        let isNumeric = SocketAddress.isNumericLiteral(endpoint.host)
+        if let cache, !isNumeric,
+           let cached = cache.lookup(endpoint, now: operations.now()),
+           !cached.isEmpty
+        {
+            do {
+                let won = try await connectCandidateAddresses(
+                    cached,
+                    until: deadline,
+                    operations: operations,
+                    stagger: stagger)
+                cache.store(
+                    prioritizing: won.address,
+                    among: cached,
+                    for: endpoint,
+                    now: operations.now())
+                return won.fd
+            } catch SSHError.cancelled {
+                throw SSHError.cancelled
+            } catch {
+                cache.invalidate(endpoint)
+                if operations.now() >= deadline {
+                    throw error
+                }
+            }
+        }
+
         let addresses = try await resolver.resolve(endpoint, until: deadline)
         guard !addresses.isEmpty else { throw SSHError.connectionFailed }
+        let won = try await connectCandidateAddresses(
+            addresses,
+            until: deadline,
+            operations: operations,
+            stagger: stagger)
+        if let cache, !isNumeric {
+            cache.store(
+                prioritizing: won.address,
+                among: addresses,
+                for: endpoint,
+                now: operations.now())
+        }
+        return won.fd
+    }
+
+    private static func connectCandidateAddresses(
+        _ addresses: [SocketAddress],
+        until deadline: ContinuousClock.Instant,
+        operations: Operations,
+        stagger: Duration
+    ) async throws -> (fd: Int32, address: SocketAddress) {
         if addresses.count == 1 {
-            return try await connect(
+            let fd = try await connect(
                 to: addresses[0],
                 until: deadline,
                 operations: operations)
+            return (fd, addresses[0])
         }
         return try await connectHappyEyeballs(
             addresses: addresses,
@@ -171,7 +223,7 @@ enum SocketConnector {
     }
 
     private enum RaceOutcome: Sendable {
-        case won(Int32)
+        case won(Int32, SocketAddress)
         case failed(SSHError)
         case cancelled
     }
@@ -229,7 +281,7 @@ enum SocketConnector {
                         to: address,
                         until: deadline,
                         operations: operations)
-                    if !self.won(fd) {
+                    if !self.won(fd, address: address) {
                         operations.closeSocket(fd)
                     }
                 } catch let error as SSHError {
@@ -261,9 +313,9 @@ enum SocketConnector {
             scheduleStaggerIfNeeded()
         }
 
-        private func won(_ fd: Int32) -> Bool {
+        private func won(_ fd: Int32, address: SocketAddress) -> Bool {
             guard !isDecided else { return false }
-            decide(.won(fd))
+            decide(.won(fd, address))
             return true
         }
 
@@ -299,7 +351,7 @@ enum SocketConnector {
         until deadline: ContinuousClock.Instant,
         operations: Operations,
         stagger: Duration
-    ) async throws -> Int32 {
+    ) async throws -> (fd: Int32, address: SocketAddress) {
         let coordinator = HappyEyeballsCoordinator(
             addresses: addresses,
             deadline: deadline,
@@ -313,8 +365,8 @@ enum SocketConnector {
             Task { await coordinator.cancel() }
         }
         switch outcome {
-        case .won(let fd):
-            return fd
+        case .won(let fd, let address):
+            return (fd, address)
         case .failed(let error):
             throw error
         case .cancelled:
@@ -368,4 +420,91 @@ struct SocketAddress: Sendable, Equatable {
     let type: Int32
     let `protocol`: Int32
     let bytes: Data
+
+    static func isNumericLiteral(_ host: String) -> Bool {
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 { return true }
+        var ipv6 = in6_addr()
+        return inet_pton(AF_INET6, host, &ipv6) == 1
+    }
+}
+
+/// Short-lived in-memory cache of resolved socket addresses, placing the
+/// last-winning address first so reconnects skip DNS resolution, the 50 ms
+/// dual-stack delay, and Happy Eyeballs stagger on unreachable IP families.
+/// Any connect failure immediately invalidates the entry and re-resolves.
+final class DNSAddressCache: @unchecked Sendable {
+    static let shared = DNSAddressCache()
+    static let defaultTTL: Duration = .seconds(300)
+    private static let maxEntries = 64
+
+    private struct Key: Hashable {
+        let host: String
+        let port: UInt16
+
+        init(_ endpoint: SSHEndpoint) {
+            host = endpoint.host
+            port = endpoint.port
+        }
+    }
+
+    private struct Entry {
+        let addresses: [SocketAddress]
+        let expiresAt: ContinuousClock.Instant
+    }
+
+    private let lock = NSLock()
+    private let ttl: Duration
+    private var entries: [Key: Entry] = [:]
+
+    init(ttl: Duration = defaultTTL) {
+        self.ttl = ttl
+    }
+
+    func lookup(
+        _ endpoint: SSHEndpoint,
+        now: ContinuousClock.Instant = ContinuousClock.now
+    ) -> [SocketAddress]? {
+        let key = Key(endpoint)
+        return lock.withLock {
+            guard let entry = entries[key] else { return nil }
+            guard now < entry.expiresAt else {
+                entries.removeValue(forKey: key)
+                return nil
+            }
+            return entry.addresses
+        }
+    }
+
+    func store(
+        prioritizing winner: SocketAddress,
+        among candidates: [SocketAddress],
+        for endpoint: SSHEndpoint,
+        now: ContinuousClock.Instant = ContinuousClock.now
+    ) {
+        var ordered = [winner]
+        ordered.reserveCapacity(candidates.count)
+        for address in candidates where address != winner {
+            ordered.append(address)
+        }
+        let key = Key(endpoint)
+        lock.withLock {
+            if entries.count >= Self.maxEntries, entries[key] == nil {
+                entries = entries.filter { now < $0.value.expiresAt }
+                if entries.count >= Self.maxEntries, let oldest = entries.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+                    entries.removeValue(forKey: oldest)
+                }
+            }
+            entries[key] = Entry(addresses: ordered, expiresAt: now.advanced(by: ttl))
+        }
+    }
+
+    func invalidate(_ endpoint: SSHEndpoint) {
+        let key = Key(endpoint)
+        lock.withLock { _ = entries.removeValue(forKey: key) }
+    }
+
+    func clear() {
+        lock.withLock { entries.removeAll() }
+    }
 }
