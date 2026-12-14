@@ -1,3 +1,4 @@
+import Compression
 import Darwin
 import Foundation
 import Network
@@ -17,9 +18,10 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         let client: String
         let ts: Int64
         let scriptHash: String
+        let compress: Bool
 
         enum CodingKeys: String, CodingKey {
-            case v, client, ts
+            case v, client, ts, compress
             case scriptHash = "script_hash"
         }
     }
@@ -28,15 +30,100 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         let v: Int
         let ok: Bool
         let scriptCached: Bool
+        let compress: Bool?
 
         enum CodingKeys: String, CodingKey {
-            case v, ok
+            case v, ok, compress
             case scriptCached = "script_cached"
         }
     }
 
+    private static let frameTagRaw: UInt8 = 0x00
+    private static let frameTagDeflate: UInt8 = 0x01
+    private static let compressMinBytes = 512
+    private static let maxInflatedFrameBytes = 4 * 1024 * 1024
+
+    static func encodeTransportPayload(_ data: Data, compress: Bool) -> Data {
+        guard compress else { return data }
+        if data.count >= compressMinBytes,
+           let deflated = try? (data as NSData).compressed(using: .zlib) as Data,
+           deflated.count + 1 < data.count
+        {
+            var out = Data(capacity: 1 + deflated.count)
+            out.append(frameTagDeflate)
+            out.append(deflated)
+            return out
+        }
+        var out = Data(capacity: 1 + data.count)
+        out.append(frameTagRaw)
+        out.append(data)
+        return out
+    }
+
+    static func decodeTransportPayload(_ frame: Data, compress: Bool) throws -> Data {
+        guard compress else { return frame }
+        guard let tag = frame.first else {
+            throw TransportError.channelFailed(detail: String(localized: "Empty fast-edge transport frame."))
+        }
+        let body = frame.dropFirst()
+        switch tag {
+        case frameTagRaw:
+            return Data(body)
+        case frameTagDeflate:
+            return try inflateRawBounded(Data(body), maxBytes: maxInflatedFrameBytes)
+        default:
+            throw TransportError.channelFailed(detail: String(localized: "Unknown fast-edge transport frame tag."))
+        }
+    }
+
+    private static func inflateRawBounded(_ compressed: Data, maxBytes: Int) throws -> Data {
+        let dummy = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        defer { dummy.deallocate() }
+        var stream = compression_stream(
+            dst_ptr: dummy,
+            dst_size: 0,
+            src_ptr: dummy,
+            src_size: 0,
+            state: nil)
+        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            throw TransportError.channelFailed(detail: String(localized: "Fast-edge decompression init failed."))
+        }
+        defer { compression_stream_destroy(&stream) }
+
+        let chunkSize = 64 * 1024
+        let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { dstBuffer.deallocate() }
+
+        var output = Data()
+        try compressed.withUnsafeBytes { rawBuf in
+            let srcBase = rawBuf.bindMemory(to: UInt8.self).baseAddress ?? UnsafePointer(dummy)
+            stream.src_ptr = srcBase
+            stream.src_size = rawBuf.count
+            while true {
+                stream.dst_ptr = dstBuffer
+                stream.dst_size = chunkSize
+                let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = chunkSize - stream.dst_size
+                if produced > 0 {
+                    if output.count + produced > maxBytes {
+                        throw TransportError.channelFailed(detail: String(localized: "Fast-edge frame exceeded size limit."))
+                    }
+                    output.append(dstBuffer, count: produced)
+                }
+                if status == COMPRESSION_STATUS_END {
+                    break
+                }
+                if status != COMPRESSION_STATUS_OK {
+                    throw TransportError.channelFailed(detail: String(localized: "Fast-edge decompression failed."))
+                }
+            }
+        }
+        return output
+    }
+
     private let backend: StreamBackend
     private let ioQueue: DispatchQueue
+    private let compressEnabled: Bool
     private var txCipher: NoiseIK.CipherState
     private var rxCipher: NoiseIK.CipherState
     private var frameDecoder: NoiseIK.LengthFrameDecoder
@@ -46,6 +133,7 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
     private init(
         backend: StreamBackend,
         ioQueue: DispatchQueue,
+        compressEnabled: Bool,
         txCipher: NoiseIK.CipherState,
         rxCipher: NoiseIK.CipherState,
         frameDecoder: NoiseIK.LengthFrameDecoder,
@@ -53,6 +141,7 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
     ) {
         self.backend = backend
         self.ioQueue = ioQueue
+        self.compressEnabled = compressEnabled
         self.txCipher = txCipher
         self.rxCipher = rxCipher
         self.frameDecoder = frameDecoder
@@ -94,7 +183,8 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
                 v: 1,
                 client: client,
                 ts: Int64(Date().timeIntervalSince1970 * 1000),
-                scriptHash: scriptHash)
+                scriptHash: scriptHash,
+                compress: true)
             let reqData = try JSONEncoder().encode(req)
             let msg1 = try initiator.writeMessage1(payload: reqData)
             let msg1Frame = try NoiseIK.encodeFrame(msg1)
@@ -127,21 +217,25 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
                 throw TransportError.sshUnreachable(detail: String(localized: "Fast-edge handshake refused."))
             }
 
+            let compressEnabled = ack.compress ?? false
             var tx = result.txCipher
             var rx = result.rxCipher
             if !ack.scriptCached {
-                let scriptFrame = try NoiseIK.encodeFrame(try tx.encrypt(plaintext: compressedScriptPayload))
+                let encoded = Self.encodeTransportPayload(compressedScriptPayload, compress: compressEnabled)
+                let scriptFrame = try NoiseIK.encodeFrame(try tx.encrypt(plaintext: encoded))
                 try await sendRaw(scriptFrame, over: backend, queue: queue, until: deadline)
             }
 
             var initialPlain = Data()
             for frame in extraFrames {
-                initialPlain.append(try rx.decrypt(ciphertext: frame))
+                let decrypted = try rx.decrypt(ciphertext: frame)
+                initialPlain.append(try Self.decodeTransportPayload(decrypted, compress: compressEnabled))
             }
 
             return CmuxFastEdgeChannel(
                 backend: backend,
                 ioQueue: queue,
+                compressEnabled: compressEnabled,
                 txCipher: tx,
                 rxCipher: rx,
                 frameDecoder: decoder,
@@ -162,7 +256,8 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         let framed: Data
         do {
-            let ct = try txCipher.encrypt(plaintext: data)
+            let payload = Self.encodeTransportPayload(data, compress: compressEnabled)
+            let ct = try txCipher.encrypt(plaintext: payload)
             framed = try NoiseIK.encodeFrame(ct)
         } catch {
             closeNow()
@@ -192,7 +287,8 @@ actor CmuxFastEdgeChannel: WindowsTerminalExecChannel {
             do {
                 let frames = try frameDecoder.push(chunk)
                 for frame in frames {
-                    pendingPlaintext.append(try rxCipher.decrypt(ciphertext: frame))
+                    let decrypted = try rxCipher.decrypt(ciphertext: frame)
+                    pendingPlaintext.append(try Self.decodeTransportPayload(decrypted, compress: compressEnabled))
                 }
             } catch {
                 closeNow()

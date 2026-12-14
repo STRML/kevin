@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
-import { deflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
@@ -212,7 +212,58 @@ suite("Noise IK crypto and fast-edge server", () => {
       assert.equal(second.ack.script_cached, true);
       second.close();
 
-      // 4. Exact replay of msg 1 is rejected.
+      // 4. Negotiated compress: true compresses large outbound frames (0x01) and leaves tiny ones raw (0x00).
+      const largePayload = JSON.stringify({ t: "inventory", pad: "x".repeat(4000) }) + "\n";
+      const compressedResult = await new Promise((resolve, reject) => {
+        const s = createConnection({ host: "127.0.0.1", port });
+        const dec = createLengthFrameDecoder();
+        const init = new NoiseIKInitiator({ localStatic: authorized, remoteStaticPub: server.publicKey });
+        let ack = null;
+        let rx = null;
+        const rawTags = [];
+        let decodedText = "";
+        const timer = setTimeout(() => {
+          s.destroy();
+          reject(new Error("compressed test timeout"));
+        }, 5000);
+        s.once("connect", () => {
+          const m1 = init.writeMessage1(
+            Buffer.from(JSON.stringify({ v: 1, client: "phone", ts: Date.now(), script_hash: scriptHash, compress: true }), "utf8"),
+          );
+          s.write(encodeFrame(m1));
+        });
+        s.on("data", (chunk) => {
+          for (const f of dec.push(chunk)) {
+            if (ack === null) {
+              const res = init.readMessage2(f);
+              ack = JSON.parse(res.payload.toString("utf8"));
+              rx = res.rxCipher;
+              // Emit a large stdout frame from the latest spawned mock process.
+              const latest = spawned[spawned.length - 1];
+              latest.proc.stdout.write(largePayload);
+              continue;
+            }
+            const plain = rx.decrypt(f);
+            rawTags.push(plain[0]);
+            const body = plain[0] === 0x01 ? inflateRawSync(plain.subarray(1)) : plain.subarray(1);
+            decodedText += body.toString("utf8");
+            if (decodedText.includes('"t":"inventory"')) {
+              clearTimeout(timer);
+              s.end();
+              resolve({ ack, rawTags, decodedText });
+            }
+          }
+        });
+        s.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      assert.equal(compressedResult.ack.compress, true);
+      assert.ok(compressedResult.rawTags.includes(0x01), "expected compressed tag 0x01 for large payload");
+      assert.ok(compressedResult.decodedText.includes(largePayload));
+
+      // 5. Exact replay of msg 1 is rejected.
       const fixedEphemeral = generateKeyPair();
       const makeMsg1 = () => {
         const init = new NoiseIKInitiator({

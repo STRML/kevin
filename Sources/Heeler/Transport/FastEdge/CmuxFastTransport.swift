@@ -199,6 +199,7 @@ actor CmuxFastTransport: CmuxTransport {
     private var closed = false
 
     static let fastConnectTimeout: Duration = .milliseconds(1500)
+    private static let secondaryRouteStagger: Duration = .milliseconds(120)
 
     static func connect(
         settings: SSHTransportSettings,
@@ -207,19 +208,32 @@ actor CmuxFastTransport: CmuxTransport {
         deviceKeyStore: FastEdgeDeviceKeyStore = .shared,
         timeout: Duration = fastConnectTimeout
     ) async throws -> CmuxFastTransport {
-        let candidateRoute: SSHRoute? = await selectRoute(for: settings)
-        guard let route = candidateRoute, route.jump == nil else {
+        let candidates = settings.routes.enumerated().filter { $0.element.jump == nil }
+        guard !candidates.isEmpty else {
             throw TransportError.sshUnreachable(detail: String(localized: "No direct fast-edge route available."))
         }
+        let preferredIndex: Int?
+        if let lease = settings.routeLease,
+           let preferred = await lease.leases.lastWinningRoute(for: lease.host),
+           candidates.contains(where: { $0.offset == preferred })
+        {
+            preferredIndex = preferred
+        } else {
+            preferredIndex = nil
+        }
+
         let deviceKey = deviceKeyStore.keyPair()
-        let channel = try await CmuxFastEdgeChannel.connect(
-            host: route.host,
-            port: peer.port,
-            overlay: route.overlay,
+        let (winningIndex, route, channel) = try await raceRoutes(
+            candidates: candidates.map { ($0.offset, $0.element) },
+            preferredIndex: preferredIndex,
             peer: peer,
             client: viewports.client,
             deviceKey: deviceKey,
             timeout: timeout)
+
+        if let lease = settings.routeLease {
+            await lease.leases.move(lease.host, to: winningIndex)
+        }
         let companion = LazySSHCompanion(settings: settings)
         // Warm SSH silently in the background AFTER fast-edge is already live.
         await companion.warmInBackground()
@@ -238,15 +252,69 @@ actor CmuxFastTransport: CmuxTransport {
             companionSSH: companion)
     }
 
-    private static func selectRoute(for settings: SSHTransportSettings) async -> SSHRoute? {
-        if let lease = settings.routeLease,
-           let preferred = await lease.leases.lastWinningRoute(for: lease.host),
-           settings.routes.indices.contains(preferred),
-           settings.routes[preferred].jump == nil
-        {
-            return settings.routes[preferred]
+    private static func raceRoutes(
+        candidates: [(Int, SSHRoute)],
+        preferredIndex: Int?,
+        peer: FastEdgePeer,
+        client: String,
+        deviceKey: NoiseIK.KeyPair,
+        timeout: Duration
+    ) async throws -> (Int, SSHRoute, CmuxFastEdgeChannel) {
+        if candidates.count == 1, let only = candidates.first {
+            let channel = try await CmuxFastEdgeChannel.connect(
+                host: only.1.host,
+                port: peer.port,
+                overlay: only.1.overlay,
+                peer: peer,
+                client: client,
+                deviceKey: deviceKey,
+                timeout: timeout)
+            return (only.0, only.1, channel)
         }
-        return settings.routes.first { $0.jump == nil }
+
+        let ordered: [(Int, SSHRoute)] = if let preferredIndex {
+            candidates.filter { $0.0 == preferredIndex } + candidates.filter { $0.0 != preferredIndex }
+        } else {
+            candidates
+        }
+
+        return try await withThrowingTaskGroup(of: (Int, SSHRoute, CmuxFastEdgeChannel).self) { group in
+            for (rank, entry) in ordered.enumerated() {
+                let delay: Duration = (preferredIndex != nil && rank > 0) ? secondaryRouteStagger : .zero
+                group.addTask {
+                    if delay > .zero {
+                        try await Task.sleep(for: delay)
+                    }
+                    let channel = try await CmuxFastEdgeChannel.connect(
+                        host: entry.1.host,
+                        port: peer.port,
+                        overlay: entry.1.overlay,
+                        peer: peer,
+                        client: client,
+                        deviceKey: deviceKey,
+                        timeout: timeout)
+                    return (entry.0, entry.1, channel)
+                }
+            }
+
+            var lastError: any Error = TransportError.sshUnreachable(
+                detail: String(localized: "Fast-edge routes unavailable."))
+            while let result = await group.nextResult() {
+                switch result {
+                case .success(let winner):
+                    group.cancelAll()
+                    while let extra = await group.nextResult() {
+                        if case .success(let loser) = extra {
+                            await loser.2.abandon()
+                        }
+                    }
+                    return winner
+                case .failure(let error):
+                    lastError = error
+                }
+            }
+            throw lastError
+        }
     }
 
     private init(

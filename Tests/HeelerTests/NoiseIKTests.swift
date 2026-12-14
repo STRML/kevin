@@ -132,6 +132,32 @@ struct NoiseIKTests {
         #expect(script.contains("fast-edge.json"))
         #expect(script.contains("fast-edge-clients.json"))
         #expect(script.contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="))
+        // Pre-registers device key into fast-edge-clients.json before checking fast-edge.json.
+        let clientsIdx = script.range(of: "fast-edge-clients.json")!.lowerBound
+        let descIdx = script.range(of: "fast-edge.json")!.lowerBound
+        #expect(clientsIdx < descIdx)
+    }
+
+    @Test func transportFrameCompressionRoundTripsSmallAndLargePayloads() throws {
+        let small = Data("{\"t\":\"connected\"}\n".utf8)
+        let smallEncoded = CmuxFastEdgeChannel.encodeTransportPayload(small, compress: true)
+        #expect(smallEncoded.first == 0x00)
+        #expect(try CmuxFastEdgeChannel.decodeTransportPayload(smallEncoded, compress: true) == small)
+
+        let large = Data(String(repeating: "{\"t\":\"grid\",\"text\":\"hello world 1234567890\"}\n", count: 200).utf8)
+        let largeEncoded = CmuxFastEdgeChannel.encodeTransportPayload(large, compress: true)
+        #expect(largeEncoded.first == 0x01)
+        #expect(largeEncoded.count < large.count / 4)
+        #expect(try CmuxFastEdgeChannel.decodeTransportPayload(largeEncoded, compress: true) == large)
+
+        // Backwards-compatible uncompressed mode passes bytes through verbatim.
+        #expect(CmuxFastEdgeChannel.encodeTransportPayload(large, compress: false) == large)
+        #expect(try CmuxFastEdgeChannel.decodeTransportPayload(large, compress: false) == large)
+
+        // Unknown tag is rejected.
+        #expect(throws: Error.self) {
+            _ = try CmuxFastEdgeChannel.decodeTransportPayload(Data([0x7f, 0x01, 0x02]), compress: true)
+        }
     }
 }
 

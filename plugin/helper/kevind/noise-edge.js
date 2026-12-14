@@ -32,7 +32,7 @@ import {
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { inflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 import {
   NoiseError,
@@ -48,8 +48,34 @@ const HANDSHAKE_TIMEOUT_MS = 5_000;
 const REPLAY_WINDOW_MS = 5 * 60_000;
 const MAX_HANDSHAKE_BYTES = 64 * 1024;
 const MAX_SCRIPT_PAYLOAD_BYTES = 512 * 1024;
+const MAX_INFLATED_FRAME_BYTES = 4 * 1024 * 1024;
+const COMPRESS_MIN_BYTES = 512;
+const FRAME_TAG_RAW = Buffer.from([0x00]);
+const FRAME_TAG_DEFLATE = Buffer.from([0x01]);
+const STANDBY_REFILL_DELAY_MS = 150;
 const CLIENT_NAME_RE = /^[A-Za-z0-9-]+$/;
 const SCRIPT_HASH_RE = /^[0-9a-f]{16}$/;
+
+function encodeTransportPayload(data, compressEnabled) {
+  if (!compressEnabled) return data;
+  if (data.length >= COMPRESS_MIN_BYTES) {
+    const deflated = deflateRawSync(data, { level: 1 });
+    if (deflated.length + 1 < data.length) {
+      return Buffer.concat([FRAME_TAG_DEFLATE, deflated]);
+    }
+  }
+  return Buffer.concat([FRAME_TAG_RAW, data]);
+}
+
+function decodeTransportPayload(plain, compressEnabled) {
+  if (!compressEnabled) return plain;
+  if (plain.length === 0) throw new NoiseError("bad_frame", "empty transport frame");
+  const tag = plain[0];
+  const body = plain.subarray(1);
+  if (tag === 0x00) return body;
+  if (tag === 0x01) return inflateRawSync(body, { maxOutputLength: MAX_INFLATED_FRAME_BYTES });
+  throw new NoiseError("bad_frame", "unknown transport frame tag");
+}
 
 const PYTHON_CANDIDATES = [
   "/opt/homebrew/bin/python3",
@@ -208,6 +234,36 @@ function spawnCachedLoop({ pythonPath, cacheDir, scriptHash, client, env }) {
   });
 }
 
+function spawnStandbyLoop({ pythonPath, cacheDir, scriptHash, env }) {
+  const mod = `cmux_loop_${scriptHash}`;
+  const runner = `import sys;sys.path.insert(0,sys.argv[1]);import ${mod} as m;line=sys.stdin.readline().strip();raise SystemExit(m.main(["loop",line]) if line else 0)`;
+  return spawn(pythonPath, ["-I", "-u", "-c", runner, cacheDir], {
+    stdio: ["pipe", "pipe", "ignore"],
+    env,
+  });
+}
+
+function findLatestCachedHash(cacheDir) {
+  try {
+    let best = null;
+    let bestMtime = -1;
+    for (const name of readdirSync(cacheDir)) {
+      const m = /^cmux_loop_([0-9a-f]{16})\.py$/.exec(name);
+      if (!m) continue;
+      const p = cachedLoopModulePath(cacheDir, m[1]);
+      if (!p) continue;
+      const st = statSync(p);
+      if (st.mtimeMs > bestMtime) {
+        bestMtime = st.mtimeMs;
+        best = m[1];
+      }
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
 function listenTcp(server, port, host) {
   return new Promise((resolve, reject) => {
     const onError = (err) => {
@@ -240,6 +296,74 @@ export function startFastEdgeServer({
   const seenEphemerals = new Map();
   let closed = false;
   let boundPort = null;
+  const useStandby = spawnLoop === spawnCachedLoop;
+  let standby = null; // { scriptHash, child }
+  let standbyTimer = null;
+
+  function dropStandby() {
+    if (standbyTimer !== null) {
+      clearTimeout(standbyTimer);
+      standbyTimer = null;
+    }
+    if (standby !== null) {
+      const proc = standby.child;
+      standby = null;
+      try {
+        proc.stdin?.end();
+      } catch {
+        // Ignore.
+      }
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  function warmStandby(targetHash) {
+    if (!useStandby || closed || !SCRIPT_HASH_RE.test(targetHash)) return;
+    if (standby !== null && standby.scriptHash === targetHash && standby.child.exitCode === null && !standby.child.killed) {
+      return;
+    }
+    const py = findPython();
+    if (!py || cachedLoopModulePath(cacheDir, targetHash) === null) return;
+    dropStandby();
+    const proc = spawnStandbyLoop({ pythonPath: py, cacheDir, scriptHash: targetHash, env });
+    const entry = { scriptHash: targetHash, child: proc };
+    standby = entry;
+    proc.on("exit", () => {
+      if (standby === entry) standby = null;
+    });
+    proc.on("error", () => {
+      if (standby === entry) standby = null;
+    });
+  }
+
+  function scheduleStandbyRefill(targetHash) {
+    if (!useStandby || closed) return;
+    if (standbyTimer !== null) clearTimeout(standbyTimer);
+    standbyTimer = setTimeout(() => {
+      standbyTimer = null;
+      warmStandby(targetHash);
+    }, STANDBY_REFILL_DELAY_MS);
+    standbyTimer.unref?.();
+  }
+
+  function claimOrSpawnLoop({ pythonPath: py, scriptHash: hash, client }) {
+    if (useStandby && standby !== null && standby.scriptHash === hash) {
+      const proc = standby.child;
+      standby = null;
+      if (proc.exitCode === null && !proc.killed && proc.stdin && !proc.stdin.destroyed) {
+        proc.stdin.write(`${client}\n`);
+        scheduleStandbyRefill(hash);
+        return proc;
+      }
+    }
+    const proc = spawnLoop({ pythonPath: py, cacheDir, scriptHash: hash, client, env });
+    scheduleStandbyRefill(hash);
+    return proc;
+  }
 
   function checkAndRecordReplay(ephemeralPub, timestampMs) {
     const current = now();
@@ -270,6 +394,7 @@ export function startFastEdgeServer({
     let clientName = null;
     let scriptHash = null;
     let pythonPath = null;
+    let compressEnabled = false;
 
     const handshakeTimer = setTimeout(() => {
       if (stage !== "streaming") socket.destroy();
@@ -297,7 +422,8 @@ export function startFastEdgeServer({
     function sendEncrypted(plaintext) {
       if (socket.destroyed || txCipher === null) return;
       try {
-        const ct = txCipher.encrypt(plaintext);
+        const framed = encodeTransportPayload(plaintext, compressEnabled);
+        const ct = txCipher.encrypt(framed);
         socket.write(encodeFrame(ct));
       } catch {
         socket.destroy();
@@ -310,7 +436,7 @@ export function startFastEdgeServer({
         socket.end();
         return;
       }
-      child = spawnLoop({ pythonPath, cacheDir, scriptHash, client: clientName, env });
+      child = claimOrSpawnLoop({ pythonPath, scriptHash, client: clientName });
       child.stdout.on("data", (chunk) => {
         sendEncrypted(chunk);
       });
@@ -365,13 +491,14 @@ export function startFastEdgeServer({
           }
           clientName = req.client;
           scriptHash = req.script_hash;
+          compressEnabled = req.compress === true;
           pythonPath = findPython();
           const hasCachedScript = cachedLoopModulePath(cacheDir, scriptHash) !== null;
 
           let msg2;
           try {
             const ack = Buffer.from(
-              JSON.stringify({ v: 1, ok: true, script_cached: hasCachedScript }),
+              JSON.stringify({ v: 1, ok: true, script_cached: hasCachedScript, compress: compressEnabled }),
               "utf8",
             );
             msg2 = responder.writeMessage2(ack);
@@ -395,7 +522,7 @@ export function startFastEdgeServer({
 
         let plain;
         try {
-          plain = rxCipher.decrypt(frame);
+          plain = decodeTransportPayload(rxCipher.decrypt(frame), compressEnabled);
         } catch {
           socket.destroy();
           return;
@@ -452,6 +579,8 @@ export function startFastEdgeServer({
         log(`fast-edge descriptor write failed: ${error?.message ?? error}`);
       }
       log(`fast-edge listening on ${host}:${boundPort}`);
+      const initialHash = findLatestCachedHash(cacheDir);
+      if (initialHash) warmStandby(initialHash);
     }
     return { port: boundPort, publicKey: keyPair.publicKey.toString("base64") };
   })();
@@ -459,6 +588,7 @@ export function startFastEdgeServer({
   function close() {
     if (closed) return;
     closed = true;
+    dropStandby();
     try {
       server.closeAllConnections?.();
       server.close();

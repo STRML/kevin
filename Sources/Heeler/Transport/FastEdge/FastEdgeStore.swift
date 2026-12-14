@@ -140,10 +140,17 @@ enum FastEdgeAutoPairer {
     ) {
         let pubBase64 = deviceKey.keyPair().publicKeyBytes.base64EncodedString()
         Task.detached(priority: .utility) {
-            guard let peer = try? await pair(over: connection, devicePublicKeyBase64: pubBase64) else {
+            if let peer = try? await pair(over: connection, devicePublicKeyBase64: pubBase64) {
+                peerStore.setPeer(peer, for: cacheKey)
                 return
             }
-            peerStore.setPeer(peer, for: cacheKey)
+            // If the Mac Host Helper is mid-upgrade (e.g. 0.5.33 -> 0.5.35),
+            // retry once shortly after over the same live SSH connection so
+            // fast-edge pairs without waiting for another SSH reconnect.
+            try? await Task.sleep(for: .seconds(6))
+            if let peer = try? await pair(over: connection, devicePublicKeyBase64: pubBase64) {
+                peerStore.setPeer(peer, for: cacheKey)
+            }
         }
     }
 
@@ -170,11 +177,8 @@ enum FastEdgeAutoPairer {
             import json, os, sys, time
             pub = sys.argv[1]
             root = os.path.expanduser("~/Library/Application Support/kevin/host-helper")
-            desc_path = os.path.join(root, "fast-edge.json")
-            if not os.path.isfile(desc_path):
+            if not os.path.isdir(root):
                 raise SystemExit(0)
-            with open(desc_path, "r", encoding="utf-8") as f:
-                desc = json.load(f)
             clients_path = os.path.join(root, "fast-edge-clients.json")
             try:
                 with open(clients_path, "r", encoding="utf-8") as f:
@@ -192,6 +196,11 @@ enum FastEdgeAutoPairer {
                 finally:
                     os.close(fd)
                 os.replace(tmp, clients_path)
+            desc_path = os.path.join(root, "fast-edge.json")
+            if not os.path.isfile(desc_path):
+                raise SystemExit(0)
+            with open(desc_path, "r", encoding="utf-8") as f:
+                desc = json.load(f)
             sys.stdout.write(json.dumps(desc))
             """
         let quotedPy = "'" + py.replacingOccurrences(of: "'", with: "'\\''") + "'"

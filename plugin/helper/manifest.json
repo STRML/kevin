@@ -1,5 +1,5 @@
 {
-  "version": "0.5.34",
+  "version": "0.5.35",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -115,7 +115,7 @@
     },
     {
       "path": "kevind/noise-edge.js",
-      "sha256": "7db8ef7e816a41b3df07124263ca000a8044a57d379c4750483b959cff653cf3"
+      "sha256": "e557331bdb5f3b3c818b7c47b162bb7352321a6feb9278f8fb6e99d40f63e41e"
     },
     {
       "path": "kevind/noise-ik.js",
@@ -443,7 +443,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "dae7319d7af3c0d40bc53cea66b67d119d53998b920ca98053fbe97efeb918fd"
+      "sha256": "8342762e571882f6330c26a46a1a4dc618703fd677df3a3674bc4fd8b0d939d3"
     }
   ]
 }
