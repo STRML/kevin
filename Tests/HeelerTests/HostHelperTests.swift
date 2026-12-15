@@ -1759,7 +1759,7 @@ struct HostHelperResumeTests {
         "b/big2.js": Data((String(repeating: "b", count: 40_000) + "\n").utf8),
     ])
     private let app = "\(ScriptedHelperHost.helperDirectory)/app"
-    private var installer: HostHelperInstaller { HostHelperInstaller(host: host) }
+    private var installer: HostHelperInstaller { HostHelperInstaller(host: host, scriptBytes: 64 * 1_024) }
     private var staging: String { HostHelperFixture.staging(bundle) }
 
     private func install(
@@ -2048,5 +2048,41 @@ struct HostHelperResumeTests {
             #expect(stage.contains("[ ! -h '\(link)' ]"), "\(link)")
         }
         #expect(stage.contains("[ -O '/h/app/sub/two.js' ]"))
+    }
+
+    @MainActor
+    @Test func productionBundledHelperInstallsInOneCompressedBatchWithoutHealthGapBlock() async throws {
+        let realBundle = try HostHelperBundle.load()
+        let helper = await ScriptedHelperHost.macOS()
+        let core = ScriptedCoreHost(helper: helper, channel: .refused)
+        let healthGaps = OSAllocatedUnfairLock(initialState: 0)
+        let store = HostHelperStore(
+            connect: { core.transport() },
+            bundle: { realBundle },
+            healthGap: { healthGaps.withLock { $0 += 1 } })
+        await store.refresh()
+        await helper.configure { $0.clearLog() }
+
+        await store.install()
+
+        #expect(store.failure == nil)
+        #expect(store.status == .installed(version: HostHelperCompatibility.bundled, updateAvailable: false))
+        #expect(healthGaps.withLock { $0 } == 0)
+
+        let steps = await helper.steps
+        let stageSteps = steps.filter {
+            if case .stageFiles = $0 { true } else { false }
+        }
+        let hashSteps = steps.filter {
+            if case .hashTree = $0 { true } else { false }
+        }
+        #expect(stageSteps.count == 1)
+        #expect(hashSteps.count == 1)
+        #expect(steps.count <= 11)
+
+        let stageScripts = await helper.scripts.filter { $0.contains("__HEELER_ARCHIVE_") }
+        #expect(stageScripts.count == 1)
+        let archiveScriptBytes = try #require(stageScripts.first?.utf8.count)
+        #expect(archiveScriptBytes < 420_000)
     }
 }

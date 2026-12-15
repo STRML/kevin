@@ -129,6 +129,9 @@ struct HostHelperInstaller: Sendable {
     var bundle: @Sendable () throws -> HostHelperBundle = { try HostHelperBundle.load() }
     /// The wait between two reads of a LaunchAgent's health.
     var healthGap: @Sendable () async throws -> Void = { try await Task.sleep(for: HostHelperLaunchAgent.healthGap) }
+    /// Maximum raw bytes packed into a single `stageFiles` script before splitting
+    /// across resumable batches. Compressed inline batches shrink ~3.7x on the wire.
+    var scriptBytes: Int = HostHelperInstaller.defaultScriptBytes
 
     /// What Host detail and the install sheet show: the Helper's health as far
     /// as this Host can tell, which on a Mac takes reads over ten seconds apart.
@@ -265,29 +268,50 @@ struct HostHelperInstaller: Sendable {
                 throw error
             }
         }
+        var pendingWrites: [(contents: Data, path: String, directory: String?, step: String)] = []
         if let tmuxPaths = plan.tmuxPaths, let tmuxPathsFile = plan.tmuxPathsFile {
             let folder = (tmuxPathsFile as NSString).deletingLastPathComponent
-            try await write(
-                TmuxClaudeCodeHooks.storedPaths(tmuxPaths), to: tmuxPathsFile, in: folder,
-                step: String(localized: "Writing the stored Tmux paths"))
+            pendingWrites.append((
+                TmuxClaudeCodeHooks.storedPaths(tmuxPaths), tmuxPathsFile, folder,
+                String(localized: "Writing the stored Tmux paths")))
         }
         if let rexSocket = plan.rexSocket, let rexSocketFile = plan.rexSocketFile,
             let contents = HostHelperScript.storedRexSocket(rexSocket)
         {
             let folder = (rexSocketFile as NSString).deletingLastPathComponent
-            try await write(
-                contents, to: rexSocketFile, in: folder,
-                step: String(localized: "Writing the stored Rex socket path"))
+            pendingWrites.append((
+                contents, rexSocketFile, folder,
+                String(localized: "Writing the stored Rex socket path")))
         }
         for file in plan.extensionFiles {
-            try await write(extensionText, to: file, in: nil, step: String(localized: "Placing the Pi and Oh My Pi extensions"))
+            pendingWrites.append((
+                extensionText, file, nil,
+                String(localized: "Placing the Pi and Oh My Pi extensions")))
         }
         switch layout.manager {
         case .systemd:
-            try await write(Data(plan.unitText.utf8), to: layout.unit, in: nil, step: String(localized: "Writing the service unit"))
+            pendingWrites.append((
+                Data(plan.unitText.utf8), layout.unit, nil,
+                String(localized: "Writing the service unit")))
+            try await writeAll(pendingWrites)
             try await startService()
         case .launchd:
-            try await startLaunchAgent(plan)
+            let list: Data
+            do {
+                list = try plan.launchAgentPropertyList()
+            } catch {
+                throw HostHelperError.stepFailed(step: String(localized: "Writing the property list"), detail: "\(error)")
+            }
+            pendingWrites.append((
+                Data(), layout.log, layout.directory,
+                String(localized: "Creating the log")))
+            pendingWrites.append((
+                list, layout.launchAgent, nil,
+                String(localized: "Writing the property list")))
+            try await writeAll(pendingWrites)
+            let alreadyStopped = plan.replacesHelper && reading.probe?.health?.isLoaded == true
+            let needsBootOut = reading.probe?.health?.isLoaded == true && !alreadyStopped
+            try await startLaunchAgent(plan, needsBootOut: needsBootOut)
         }
 
         let after = try await read()
@@ -456,12 +480,27 @@ struct HostHelperInstaller: Sendable {
         let staging = "\(layout.directory)/\(bundle.stagingName)"
         let wanted = try Self.pending(bundle)
         let expected = Dictionary(wanted.map { ($0.path, $0.sha256) }) { first, _ in first }
-        try await check(
+        let prepareScript = HostHelperScript(
             .prepareStaging(
                 directory: layout.directory, staging: staging, folders: bundle.folders.map { "\(staging)/\($0)" }),
-            step: String(localized: "Preparing the upload"))
-
-        let staged = try await stagingTree(staging)
+            nonce: nonce())
+        let prepareResult = try await host.runHostHelperScript(prepareScript)
+        guard prepareResult.exitStatus == 0 else {
+            throw HostHelperError.stepFailed(
+                step: String(localized: "Preparing the upload"), detail: Self.detail(of: prepareResult))
+        }
+        let prepareLines = (try? HostHelperProbe.framedLines(stdout: prepareResult.stdout, nonce: prepareScript.nonce)) ?? []
+        if prepareLines.contains("hash-tool-missing") {
+            throw HostHelperError.noHashTool
+        }
+        let staged: HostHelperProbe.StagingTree
+        if prepareLines.contains(HostHelperScript.stagingFreshLine) {
+            staged = HostHelperProbe.StagingTree(
+                hashes: [:], foreign: [],
+                scanStatuses: Array(repeating: "0", count: HostHelperScript.stagingScanCount))
+        } else {
+            staged = try await stagingTree(staging)
+        }
         let extras = staged.hashes.keys.filter { expected[$0] == nil }.sorted()
         if !extras.isEmpty {
             try await check(
@@ -483,7 +522,7 @@ struct HostHelperInstaller: Sendable {
             sends += copies.filter { refused.contains($0.path) }
         }
         let scripted = sends.filter { HostHelperScript.StagedFile.canTravelInScript($0.data) }
-        for batch in Self.batches(scripted) {
+        for batch in Self.batches(scripted, maxBytes: scriptBytes) {
             let refused = try await stage(
                 batch.map { HostHelperScript.StagedFile(path: $0.path, sha256: $0.sha256, source: .inline($0.data)) },
                 staging: staging, app: layout.app)
@@ -515,7 +554,6 @@ struct HostHelperInstaller: Sendable {
         }
         try await stopRunningCopy(plan, over: reading)
         try await check(.promote(staging: staging, app: layout.app), step: String(localized: "Putting the Host Helper in place"))
-        _ = try? await run(.removeStaging(directory: layout.directory))
     }
 
     /// The Helper's files and its manifest, each with its hash. A path that
@@ -545,18 +583,18 @@ struct HostHelperInstaller: Sendable {
         return hashes
     }
 
-    /// Files for one script, up to about this many bytes of text each, and a
-    /// larger file alone. The shell reads a whole script before it runs any of it,
-    /// so a link lost while one is sent loses that script's files, and no more
-    /// than this is sent again.
-    private static let scriptBytes = 64 * 1_024
+    /// Default raw byte budget per `stageFiles` script. Because inline batches of
+    /// four or more files travel gzip-compressed (~3.7x smaller), a 1 MiB raw budget
+    /// sends the entire bundled Host Helper (~922 KiB raw -> ~244 KiB gzip) in one
+    /// exec while still splitting multi-megabyte bundles into resumable scripts.
+    static let defaultScriptBytes = 1_024 * 1_024
 
-    private static func batches(_ files: [Pending]) -> [[Pending]] {
+    private static func batches(_ files: [Pending], maxBytes: Int) -> [[Pending]] {
         var batches: [[Pending]] = []
         var current: [Pending] = []
         var size = 0
         for file in files {
-            if !current.isEmpty, size + file.data.count > scriptBytes {
+            if !current.isEmpty, size + file.data.count > maxBytes {
                 batches.append(current)
                 current = []
                 size = 0
@@ -634,23 +672,15 @@ struct HostHelperInstaller: Sendable {
         try await systemctl(["restart", HostHelperScript.unitName], step: String(localized: "Starting the service"))
     }
 
-    /// The property list with the Node.js the Host has now, and an empty log
-    /// that is private from the start and stays so as launchd appends to it.
-    /// `bootout` then `bootstrap`, and never `kickstart`, which blocked for minutes
-    /// in the VM when the agent could not run (ADR 0033). The `bootout` has nothing
-    /// to stop on a first install, and whatever else keeps a copy loaded shows in
-    /// the `bootstrap`'s answer.
-    private func startLaunchAgent(_ plan: HostHelperInstallPlan) async throws {
+    /// Bootstraps the LaunchAgent into `user/<uid>`. `bootout` then `bootstrap`, and
+    /// never `kickstart`, which blocked for minutes in the VM when the agent could not
+    /// run (ADR 0033). Skips `bootout` when nothing was loaded or `stopRunningCopy`
+    /// already booted it out.
+    private func startLaunchAgent(_ plan: HostHelperInstallPlan, needsBootOut: Bool) async throws {
         let layout = plan.layout
-        try await write(Data(), to: layout.log, in: layout.directory, step: String(localized: "Creating the log"))
-        let list: Data
-        do {
-            list = try plan.launchAgentPropertyList()
-        } catch {
-            throw HostHelperError.stepFailed(step: String(localized: "Writing the property list"), detail: "\(error)")
+        if needsBootOut {
+            _ = try await run(.launchctl(["bootout", HostHelperLaunchAgent.service(uid: plan.uid)]))
         }
-        try await write(list, to: layout.launchAgent, in: nil, step: String(localized: "Writing the property list"))
-        _ = try await run(.launchctl(["bootout", HostHelperLaunchAgent.service(uid: plan.uid)]))
         let result = try await run(
             .launchctl(["bootstrap", HostHelperLaunchAgent.domain(uid: plan.uid), layout.launchAgent]))
         guard result.exitStatus == 0 else {
@@ -659,6 +689,25 @@ struct HostHelperInstaller: Sendable {
                 detail += String(localized: " launchd answers this for more than one cause, such as another copy already loaded.")
             }
             throw HostHelperError.stepFailed(step: String(localized: "Starting the service"), detail: detail)
+        }
+    }
+
+    private func writeAll(
+        _ writes: [(contents: Data, path: String, directory: String?, step: String)]
+    ) async throws {
+        guard writes.count > 1 else {
+            if let only = writes.first {
+                try await write(only.contents, to: only.path, in: only.directory, step: only.step)
+            }
+            return
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for item in writes {
+                group.addTask {
+                    try await write(item.contents, to: item.path, in: item.directory, step: item.step)
+                }
+            }
+            try await group.waitForAll()
         }
     }
 

@@ -192,7 +192,7 @@ final class HostHelperStore {
         await perform(.install) { installer, reading, bundle, _ in
             let paths = await readPaths()
             let socket = await readSocket()
-            _ = try await installer.install(
+            return try await installer.install(
                 over: reading, bundle: try bundle(), tmuxPaths: paths, rexSocket: socket, progress: report)
         }
     }
@@ -202,10 +202,10 @@ final class HostHelperStore {
         let readSocket = rexSocket
         let report = progressReporter()
         await perform(.install) { installer, reading, bundle, _ in
-            guard reading.installAction == .update || (repairing && reading.installAction == .repair) else { return }
+            guard reading.installAction == .update || (repairing && reading.installAction == .repair) else { return nil }
             let paths = await readPaths()
             let socket = await readSocket()
-            _ = try await installer.install(
+            return try await installer.install(
                 over: reading, bundle: try bundle(), tmuxPaths: paths, rexSocket: socket, progress: report)
         }
     }
@@ -216,6 +216,7 @@ final class HostHelperStore {
             try await installer.remove(over: reading) {
                 try await self.undoEditsGoingWithTheHelper(over: services)
             }
+            return nil
         }
         if failure == nil { failure = editsLeft }
     }
@@ -227,6 +228,7 @@ final class HostHelperStore {
     func turnOnLinger() async {
         await perform(.turnOnLinger) { installer, reading, _, _ in
             try await installer.turnOnLinger(over: reading)
+            return nil
         }
     }
 
@@ -292,13 +294,15 @@ final class HostHelperStore {
     }
 
     /// Works from what the Host says now, not what the sheet last read: another
-    /// device may have installed a newer Helper since. The Host is read again
-    /// afterwards either way, since a failed step may have changed it.
+    /// device may have installed a newer Helper since. When `work` returns a fresh
+    /// reading (as `install` does after verifying the installed tree and starting
+    /// the service), it is adopted directly instead of running a duplicate probe and
+    /// blocking on launchd's eleven-second confirmation gap.
     private func perform(
         _ action: Action,
         _ work: @escaping @Sendable (
             HostHelperInstaller, HostHelperReading, @Sendable () throws -> HostHelperBundle, any HostServices
-        ) async throws -> Void
+        ) async throws -> HostHelperReading?
     ) async {
         guard running == nil else { return }
         running = action
@@ -316,13 +320,36 @@ final class HostHelperStore {
             return
         }
         let installer = installer(transport)
+        let startedAt = ContinuousClock.now
+        var completedReading: HostHelperReading?
         do {
-            try await work(installer, try await installer.read(), bundle, transport.hostServices)
+            completedReading = try await work(installer, try await installer.read(), bundle, transport.hostServices)
+            let elapsedMs = startedAt.duration(to: .now) / .milliseconds(1)
+            AppLog.event(
+                .info, .hostHelper, "Host Helper action completed",
+                fields: [
+                    "action": "\(action)",
+                    "elapsedMs": String(format: "%.0f", elapsedMs),
+                    "status": completedReading.map { "\($0.status)" } ?? "re-reading",
+                ])
         } catch {
+            let elapsedMs = startedAt.duration(to: .now) / .milliseconds(1)
             failure = Self.message(for: error)
+            AppLog.event(
+                .error, .hostHelper, "Host Helper action failed",
+                fields: [
+                    "action": "\(action)",
+                    "elapsedMs": String(format: "%.0f", elapsedMs),
+                    "error": AppLog.describeError(error),
+                    "message": failure ?? "",
+                ])
         }
         actionsDone += 1
-        await read(over: transport)
+        if let completedReading {
+            adopt(completedReading)
+        } else {
+            await read(over: transport)
+        }
         try? await transport.close()
         onChanged?()
     }

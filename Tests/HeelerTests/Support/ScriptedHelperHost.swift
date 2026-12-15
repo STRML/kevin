@@ -325,6 +325,7 @@ actor ScriptedHelperHost: HostHelperHost {
                 files[path] = nil
                 folders[path] = nil
             }
+            let wasFresh = folders[staging] == nil && files[staging] == nil && !linkPaths.contains(staging)
             for folder in [staging] + subfolders {
                 var current = staging
                 folders[staging] = 0o700
@@ -332,6 +333,11 @@ actor ScriptedHelperHost: HostHelperHost {
                     current += "/\(component)"
                     folders[current] = 0o700
                 }
+            }
+            if hashToolMissing {
+                lines.append("hash-tool-missing")
+            } else if wasFresh {
+                lines.append(HostHelperScript.stagingFreshLine)
             }
         case .hashTree(let root, let forInstall):
             lines = hashLines(root: root, forInstall: forInstall)
@@ -345,6 +351,13 @@ actor ScriptedHelperHost: HostHelperHost {
         case .promote(let staging, let app):
             removeTree(app)
             move(staging, to: app)
+            let parent = (staging as NSString).deletingLastPathComponent
+            for path in Array(files.keys) + Array(folders.keys)
+                where path.hasPrefix("\(parent)/\(HostHelperScript.stagingPrefix)")
+            {
+                files[path] = nil
+                folders[path] = nil
+            }
         case .systemctl(let arguments):
             if let failure = systemctlFailure, arguments.first != "reset-failed" {
                 status = 1

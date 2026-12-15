@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(zlib)
+import zlib
+#endif
 
 /// One exec's worth of Host Helper work (ADR 0033): the POSIX script, and the
 /// step it carries out, so a scripted Host can act on the step while the script
@@ -123,6 +126,9 @@ struct HostHelperScript: Sendable, Equatable {
     static let appFolderName = "app"
     static let manifestFileName = "manifest.json"
     static let stagingPrefix = "staging-"
+    /// Emitted by `.prepareStaging` when the staging folder did not exist before
+    /// `mkdir`, so the caller knows it is empty and owned by this user.
+    static let stagingFreshLine = "staging-fresh"
     /// A shell pattern for the one staging folder name an install resumes: its
     /// prefix and the 64 hex digits of its manifest's SHA-256. Any other
     /// `staging-*` is what an earlier app version left, and is cleared.
@@ -204,7 +210,11 @@ struct HostHelperScript: Sendable, Equatable {
                 "rm -rf -- \(dir)/\(appFolderName).old-*",
                 "if [ -h \(folder) ] || { [ -e \(folder) ] && [ ! -d \(folder) ]; }; then "
                     + "printf '%s\\n' 'The staging folder is not a plain folder.' >&2; exit 1; fi",
+                "if [ ! -e \(folder) ]; then __h_fresh=1; else __h_fresh=0; fi",
                 "mkdir -p -- \(([staging] + folders).map(quote).joined(separator: " ")) || exit 1",
+                pickHashTool,
+                "if [ -z \"$__h_sum\" ]; then printf 'hash-tool-missing\\n'; "
+                    + "elif [ \"$__h_fresh\" = 1 ]; then printf '\(stagingFreshLine)\\n'; fi",
             ]
         case .hashTree(let root, let forInstall):
             lines = hashes(under: quote(root), forInstall: forInstall)
@@ -214,11 +224,12 @@ struct HostHelperScript: Sendable, Equatable {
             lines = ["rm -rf -- \(quote(directory))/\(stagingPrefix)*"]
         case .promote(let staging, let app):
             let old = quote("\(app).old-\(nonce)")
+            let parent = quote((staging as NSString).deletingLastPathComponent)
             lines = [
                 "if [ -e \(quote(app)) ]; then mv -- \(quote(app)) \(old) || exit 1; fi",
                 "if ! mv -- \(quote(staging)) \(quote(app)); then "
                     + "[ ! -e \(old) ] || mv -- \(old) \(quote(app)); exit 1; fi",
-                "rm -rf -- \(old)",
+                "rm -rf -- \(old) \(parent)/\(stagingPrefix)*",
             ]
         case .systemctl(let arguments):
             lines = ["LC_ALL=C; export LC_ALL", systemctlCommand(arguments)]
@@ -656,10 +667,16 @@ struct HostHelperScript: Sendable, Equatable {
         return chain.map { "[ ! -h \(quote($0)) ]" }.joined(separator: " && ")
     }
 
-    /// The script of `stageFiles`. Each file lands under a part name and is
-    /// renamed once its hash is the one asked for. A function, so that no path
-    /// ends the script before its closing frame.
+    /// The script of `stageFiles`. Each file lands under a private temp path and is
+    /// renamed into place only once its hash matches. Batches of four or more files
+    /// pack inline files into a gzipped POSIX ustar archive keyed by integer index
+    /// and verify the entire batch in one `$__h_sum` invocation instead of forking
+    /// a hash process per file. A function wraps the whole script so a truncated
+    /// transfer stages nothing.
     private static func stageFiles(staging: String, app: String, files: [StagedFile], nonce: String) -> [String] {
+        if files.count >= 4 {
+            return stageFilesBatched(staging: staging, app: app, files: files, nonce: nonce)
+        }
         var lines = [
             "umask 077",
             "__h_land() {",
@@ -701,6 +718,136 @@ struct HostHelperScript: Sendable, Equatable {
             }
         }
         return lines + ["}", "__h_stage_all", ":"]
+    }
+
+    private static func stageFilesBatched(
+        staging: String, app: String, files: [StagedFile], nonce: String
+    ) -> [String] {
+        let tmp = quote("\(staging)/.batch-\(nonce)")
+        var lines = [
+            "umask 077",
+            "__h_stage_all() {",
+            pickHashTool,
+            "if [ -z \"$__h_sum\" ]; then printf 'hash-tool-missing\\n'; return 0; fi",
+            "__h_tmp=\(tmp)",
+            "rm -rf -- \"$__h_tmp\"",
+            "mkdir -p -- \"$__h_tmp\" || return 1",
+        ]
+        var inlineEntries: [(name: String, data: Data)] = []
+        for (index, file) in files.enumerated() {
+            if case .inline(let data) = file.source {
+                inlineEntries.append((name: "\(index)", data: data))
+            }
+        }
+        if !inlineEntries.isEmpty {
+            let tarData = ustarArchive(entries: inlineEntries)
+            let gzipped = gzipCompress(tarData)
+            let payload = (gzipped ?? tarData).base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+            let tarFlags = gzipped != nil ? "-xzf" : "-xf"
+            let delimiter = "__HEELER_ARCHIVE_\(nonce)"
+            lines.append("if base64 -d </dev/null >/dev/null 2>&1; then __h_b64='base64 -d'; else __h_b64='base64 -D'; fi")
+            lines.append("$__h_b64 <<'\(delimiter)' | tar \(tarFlags) - -C \"$__h_tmp\" 2>/dev/null")
+            lines.append(payload)
+            lines.append(delimiter)
+        }
+        for (index, file) in files.enumerated() {
+            let stagedItem = "\"$__h_tmp/\(index)\""
+            switch file.source {
+            case .inline:
+                break
+            case .installed:
+                let source = quote("\(app)/\(file.path)")
+                lines.append(
+                    "if [ -f \(source) ] && [ -O \(source) ] && \(noLinks(from: app, to: file.path)) "
+                        + "&& cp -- \(source) \(stagedItem) 2>/dev/null; then :; "
+                        + "else printf 'mismatch %s\\n' \(quote(file.path)); fi")
+            case .uploaded:
+                let upload = quote("\(staging)/\(file.path)\(uploadSuffix)")
+                lines.append(
+                    "if [ -f \(upload) ] && [ ! -h \(upload) ] && mv -f -- \(upload) \(stagedItem) 2>/dev/null; then :; "
+                        + "else rm -f -- \(upload); printf 'mismatch %s\\n' \(quote(file.path)); fi")
+            }
+        }
+        lines.append(
+            "(cd \"$__h_tmp\" && find . -maxdepth 1 -type f -exec $__h_sum {} + 2>/dev/null) "
+                + "| while read -r __h_got __h_idx; do")
+        lines.append("  __h_idx=${__h_idx#./}")
+        lines.append("  case \"$__h_idx\" in")
+        for (index, file) in files.enumerated() {
+            let target = quote("\(staging)/\(file.path)")
+            lines.append(
+                "  \(index)) if [ \"$__h_got\" = \(quote(file.sha256)) ] && mv -f -- \"$__h_tmp/\(index)\" \(target); "
+                    + "then printf 'staged %s\\n' \(quote(file.path)); else printf 'mismatch %s\\n' \(quote(file.path)); fi ;;")
+        }
+        lines.append("  esac")
+        lines.append("done")
+        lines.append("rm -rf -- \"$__h_tmp\"")
+        return lines + ["}", "__h_stage_all", ":"]
+    }
+
+    private static func ustarArchive(entries: [(name: String, data: Data)]) -> Data {
+        var out = Data()
+        for (name, data) in entries {
+            var header = [UInt8](repeating: 0, count: 512)
+            let nameBytes = Array(name.utf8.prefix(100))
+            header.replaceSubrange(0..<nameBytes.count, with: nameBytes)
+            func writeASCII(_ text: String, at offset: Int) {
+                let bytes = Array(text.utf8)
+                header.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+            }
+            writeASCII("0000600\0", at: 100)
+            writeASCII("0000000\0", at: 108)
+            writeASCII("0000000\0", at: 116)
+            writeASCII(String(format: "%011llo\0", UInt64(data.count)), at: 124)
+            writeASCII("00000000000\0", at: 136)
+            for i in 148..<156 { header[i] = 0x20 }
+            header[156] = 0x30
+            writeASCII("ustar\0", at: 257)
+            writeASCII("00", at: 263)
+            let checksum = header.reduce(0) { $0 + Int($1) }
+            writeASCII(String(format: "%06o\0 ", checksum), at: 148)
+            out.append(contentsOf: header)
+            out.append(data)
+            let remainder = data.count % 512
+            if remainder != 0 {
+                out.append(Data(repeating: 0, count: 512 - remainder))
+            }
+        }
+        out.append(Data(repeating: 0, count: 1024))
+        return out
+    }
+
+    private static func gzipCompress(_ data: Data) -> Data? {
+        #if canImport(zlib)
+        var stream = z_stream()
+        let initStatus = deflateInit2_(
+            &stream,
+            Z_DEFAULT_COMPRESSION,
+            Z_DEFLATED,
+            MAX_WBITS + 16,
+            8,
+            Z_DEFAULT_STRATEGY,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size))
+        guard initStatus == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+        var output = Data(count: max(Int(deflateBound(&stream, uLong(data.count))) + 32, 64))
+        let status: Int32 = data.withUnsafeBytes { inputPtr in
+            output.withUnsafeMutableBytes { outputPtr in
+                stream.next_in = UnsafeMutablePointer<Bytef>(
+                    mutating: inputPtr.bindMemory(to: Bytef.self).baseAddress)
+                stream.avail_in = uInt(data.count)
+                stream.next_out = outputPtr.bindMemory(to: Bytef.self).baseAddress
+                stream.avail_out = uInt(outputPtr.count)
+                return deflate(&stream, Z_FINISH)
+            }
+        }
+        guard status == Z_STREAM_END else { return nil }
+        output.count = Int(stream.total_out)
+        return output
+        #else
+        return nil
+        #endif
     }
 
     private static let helperParentWord =
