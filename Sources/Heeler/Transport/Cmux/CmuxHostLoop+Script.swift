@@ -673,8 +673,14 @@ ANIMATED_SPINNER_GLYPHS = frozenset(
     + [0x2722, 0x2726, 0x2727, 0x2731, 0x2733, 0x2736, 0x273B, 0x273D]
 )
 HARNESS_TITLE_PREFIX = re.compile(r"^(OC \||π(?:-\S+)?)\s+(.*)$")
+OMP_TITLE_PREFIX = re.compile(r"^π(?:-\S+)?(?:\s|$)")
 OMP_PROGRAMS = frozenset({"omp", "oh-my-pi", "oh_my_pi", "pi"})
 OUTPUT_ACTIVITY_PROGRAMS = OMP_PROGRAMS | frozenset({"codex"})
+
+
+def is_omp_title(title):
+    stripped = strip_title_spinners(title)
+    return isinstance(stripped, str) and bool(OMP_TITLE_PREFIX.match(stripped))
 
 
 def _is_title_glyph_boundary(text, index):
@@ -1091,6 +1097,8 @@ class Attachment:
         self.size_changed_at = 0.0
         self.renew_at = 0.0
         self.last_alt_size = None
+        self.seen_primary = False
+        self.alt_borrow_until = 0.0
         self.nudge_target = None
         self.nudge_restore_at = None
         self.nudge_deadline = 0.0
@@ -1309,6 +1317,7 @@ class Loop:
         self.program_statuses = {}
         self.program_status_occupants = {}
         self.omp_output_activity = {}
+        self.omp_surfaces = set()
         self.git_repos = {}
         self.summary_sent_at = -math.inf
         self.missing_ttys = {}
@@ -1808,6 +1817,9 @@ class Loop:
         self.git_repos[cwd] = (now + self.timing["git_cache"], info)
         return info
 
+    def is_omp_surface(self, surface):
+        return surface in self.omp_surfaces
+
     def publish(self, listing):
         inventory = inventory_of(listing)
         started = [t["id"] for w in inventory["workspaces"] for t in w["terminals"] if t["is_ready"]]
@@ -1815,12 +1827,17 @@ class Loop:
         if self.cmux is None:
             return
         self.refresh_summaries()
+        omp_surfaces = set()
         for workspace in inventory["workspaces"]:
             workspace_dir = workspace.get("current_directory")
             for terminal in workspace["terminals"]:
                 tty, pid, command, born = found.get(terminal["id"], (None, None, None, None))
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command, foreground_start=born)
                 raw_title = terminal.get("title") or ""
+                src_low = (terminal.get("agent_source") or "").lower()
+                exe_low = os.path.basename(command or "").lower()
+                if src_low in OMP_PROGRAMS or exe_low in OMP_PROGRAMS or is_omp_title(raw_title):
+                    omp_surfaces.add(terminal["id"])
                 has_title_spinner = title_has_spinner(raw_title)
                 if raw_title:
                     stripped_title = strip_title_spinners(raw_title)
@@ -1885,6 +1902,7 @@ class Loop:
         self.fast_list_deadlines = [t for t in self.fast_list_deadlines if t > now]
         if self.fast_list_deadlines:
             self.list_at = min(self.list_at, self.fast_list_deadlines[0])
+        self.omp_surfaces = omp_surfaces
         self.listed = surfaces_of(inventory)
         if inventory != self.inventory:
             # A summary changing alone is not worth a screenful of rows more than once in a while.
@@ -1966,6 +1984,8 @@ class Loop:
     def yield_if_claimed(self, attachment):
         if attachment.asserting and self.state.read("claim-" + attachment.surface) != attachment.participant:
             attachment.asserting = False
+            attachment.last_alt_size = None
+            attachment.alt_borrow_until = 0.0
             attachment.nudge_target = None
             attachment.nudge_restore_at = None
             attachment.nudge_deadline = 0.0
@@ -2054,6 +2074,7 @@ class Loop:
                 attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
             return
         grid = result.get("render_grid")
+        promoted = False
         if attachment.asserting and attachment.size is not None and isinstance(grid, dict):
             if (attachment.nudge_target is not None
                     and attachment.nudge_restore_at is None
@@ -2062,8 +2083,11 @@ class Loop:
                 attachment.nudge_restore_at = now + 0.42
                 attachment.nudge_deadline = max(attachment.nudge_deadline, attachment.nudge_restore_at + 0.5)
                 attachment.poll_at = min(attachment.poll_at, now + 0.05)
-            self.promote_mobile_size_policy(surface, attachment, result, grid, now)
+            promoted = bool(self.promote_mobile_size_policy(surface, attachment, result, grid, now))
         if self.attached.get(surface) is not attachment or self.leaving():
+            return
+        if promoted and attachment.screens > 0:
+            # Skip emitting the stale pre-promotion clamped grid; the promoted poll runs immediately.
             return
         if self.paint(surface, attachment, grid, params["max_scrollback_rows"]):
             if first:
@@ -2084,12 +2108,15 @@ class Loop:
         if got_cols == want_cols and got_rows == want_rows:
             attachment.mismatch_nudges = 0
             return
-        # When an alternate-screen TUI (such as agy) is already at the exact target column
-        # width but a different row count (e.g. unfolding Duo onto a 114x64 Mac pane or
+        # When a persistent alternate-screen TUI (such as agy) is already at the exact target
+        # column width but a different row count (e.g. unfolding Duo onto a 114x64 Mac pane or
         # dismissing the keyboard from 114x25 -> 114x52), arm the (cols - 1, rows) -> target
         # nudge immediately while still letting priority policy promotion run below on the
-        # very same poll.
+        # very same poll. Never fire this on inline TUIs such as omp, which temporarily borrow
+        # the alternate screen for ~100 ms while reflowing a resize.
         if (grid.get("active_screen") == "alternate"
+                and not self.is_omp_surface(surface)
+                and not attachment.seen_primary
                 and got_cols == want_cols
                 and got_rows != want_rows
                 and attachment.nudge_target is None
@@ -2206,10 +2233,25 @@ class Loop:
         attachment.forced = True
         attachment.poll_at = 0.0
         attachment.renew_at = 0.0
+        return True
 
     def paint(self, surface, attachment, grid, scrollback_limit):
         if not isinstance(grid, dict):
             return
+        now = time.monotonic()
+        is_alt = grid.get("active_screen") == "alternate"
+        is_inline_tui = self.is_omp_surface(surface) or attachment.seen_primary
+        if is_alt and is_inline_tui:
+            # Inline TUIs such as omp borrow the alternate screen for ~100 ms while reflowing
+            # a resize, then leave it and repaint the primary screen. Hold back that transient
+            # alternate frame briefly during a resize so iOS does not perform two full resets.
+            if attachment.size_changed_at > 0.0 and (now - attachment.size_changed_at) < 1.5:
+                if attachment.alt_borrow_until == 0.0:
+                    attachment.alt_borrow_until = now + 0.25
+                if now < attachment.alt_borrow_until:
+                    attachment.poll_at = min(attachment.poll_at, now + 0.04)
+                    attachment.boost_until = max(attachment.boost_until, attachment.alt_borrow_until + 0.1)
+                    return False
         # A cmux that did not take the anchor says nothing of it: its rows may be scrolled back.
         grid = dict(grid, anchor=grid.get("anchor") or "viewport")
         revision = tuple(grid.get(k) for k in ("render_revision", "terminal_theme_revision", "state_seq"))
@@ -2220,15 +2262,17 @@ class Loop:
                 return True
         else:
             revision = None
-        if (grid.get("active_screen") == "alternate"
+        if (is_alt
+                and not is_inline_tui
                 and isinstance(grid.get("columns"), int)
                 and isinstance(grid.get("rows"), int)):
             attachment.last_alt_size = (grid["columns"], grid["rows"])
-        else:
+        elif not is_alt:
+            attachment.seen_primary = True
             attachment.last_alt_size = None
+            attachment.alt_borrow_until = 0.0
         content = {key: value for key, value in grid.items() if key not in CAPTURE_COUNTERS}
         if attachment.forced or content != attachment.painted:
-            now = time.monotonic()
             if (not attachment.forced and not attachment.backfill and now < attachment.boost_until
                     and now < attachment.emitted_at + self.timing["boost_emit"]):
                 # Not marked as painted: the next poll sends it, and the last change is never lost.
@@ -2739,14 +2783,19 @@ class Loop:
         attachment.nudge_restore_at = None
         attachment.nudge_deadline = 0.0
         attachment.mismatch_nudges = 0
+        attachment.alt_borrow_until = 0.0
         # Differential alternate-screen TUIs (such as agy) can skip redrawing newly revealed
         # rows on a vertical-only resize where columns stay identical (e.g. dismissing the
         # phone keyboard or switching to a Mac pane of the same column width). Briefly
         # nudging columns by -1 forces a full-screen TUI repaint immediately, then restores
         # the exact requested column width once cmux's 400 ms viewport governor window clears.
+        # Skip for inline TUIs such as omp, which redraw every row on resize and would only
+        # suffer a double alt-screen borrow and reflow from a width nudge.
         prev_alt = attachment.last_alt_size
         prev_size = prev_alt if prev_alt is not None else (attachment.size if attachment.screens == 0 else None)
-        if (prev_size is not None
+        if (not self.is_omp_surface(attachment.surface)
+                and not attachment.seen_primary
+                and prev_size is not None
                 and prev_size[0] == target[0]
                 and target[1] > prev_size[1]
                 and target[0] > 20):
@@ -2770,6 +2819,8 @@ class Loop:
             attachment.size = None
             attachment.asserting = False
             attachment.policy_set = False
+            attachment.last_alt_size = None
+            attachment.alt_borrow_until = 0.0
             attachment.nudge_target = None
             attachment.nudge_restore_at = None
             attachment.nudge_deadline = 0.0

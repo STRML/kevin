@@ -1218,6 +1218,51 @@ suite("omp program status mirroring", () => {
     assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
   });
 
+  test("delivers done push on OMP OSC 7501 working -> done without a cmux notice and deduplicates a follow-up Completed notice", async () => {
+    cmux.addPane("a", { source: "omp", title: "π kevin" });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+    assert.deepEqual(sent, []);
+
+    cmux.program("a", "done");
+    await settle();
+    assert.equal(statusOf(), "idle");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+
+    // A matching Completed notice arriving right after OSC 7501 done must not double-push.
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+  });
+
+  test("resolves OMP by π title when agent_source is null and pushes on OSC 7501 blocked and done", async () => {
+    cmux.addPane("a", { source: null, title: "π-work kevin" });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    cmux.program("a", "working");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.program("a", "blocked");
+    await settle();
+    assert.equal(statusOf(), "blocked");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["blocked"]);
+
+    cmux.program("a", "done");
+    await settle();
+    assert.equal(statusOf(), "idle");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["blocked", "done"]);
+  });
+
   test("wakes immediately on programState transitions without waiting for pollMs", async () => {
     cmux.addPane("a", { source: null });
     helper = start({

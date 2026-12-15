@@ -185,6 +185,51 @@ suite("openAgyToolCalls and screen prompt detection", () => {
     assert.equal(plan.kind, "plan");
     assert.deepEqual(plan.detail, { k: "plan", text: "Approve plan" });
 
+    const fileAccess1 = detectAgyScreenPrompt(
+      [
+        "File access",
+        "──────────────────────────────────────────────────",
+        "Read: /work/demo-repo/.git/review-gate/",
+        "feat_747-phase7-estimate-sync/preflight-run.log",
+        "Allow access to this file?",
+        "> 1. Yes, allow access",
+        "  2. No, deny access",
+        "↑/↓ Navigate · ctrl+r Review",
+      ].join("\n"),
+    );
+    const fileAccess2 = detectAgyScreenPrompt(
+      [
+        "File access",
+        "──────────────────────────────────────────────────",
+        "Read: /work/demo-repo/.git/review-gate/",
+        "feat_747-phase7-estimate-sync/preflight-run.log",
+        "Allow access to this file?",
+        "  1. Yes, allow access",
+        "> 2. No, deny access",
+        "↑/↓ Navigate · ctrl+r Review",
+      ].join("\n"),
+    );
+    const fileAccessOther = detectAgyScreenPrompt(
+      [
+        "File access",
+        "──────────────────────────────────────────────────",
+        "Read: /work/demo-repo/.env",
+        "Allow access to this file?",
+        "> 1. Yes, allow access",
+        "  2. No, deny access",
+        "↑/↓ Navigate · ctrl+r Review",
+      ].join("\n"),
+    );
+    assert.equal(fileAccess1.kind, "permission");
+    assert.equal(fileAccess1.category, "file_access");
+    assert.deepEqual(fileAccess1.detail, {
+      k: "permission",
+      head: "File access",
+      text: "Read: /work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync/preflight-run.log",
+    });
+    assert.equal(fileAccess1.fingerprint, fileAccess2.fingerprint);
+    assert.notEqual(fileAccess1.fingerprint, fileAccessOther.fingerprint);
+
     const subagent = detectAgyScreenPrompt(
       [
         "│ self needs approval for Bash",

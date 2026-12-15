@@ -89,7 +89,7 @@ struct ConsoleView: View {
     @State var pendingSavedChatRemoval: ConsoleAgent? = nil
     @State var listPresentation = ConsoleListPresentationStore()
     @State var keyboardHandoff = TerminalKeyboardHandoff(hardwareKeyboard: .system)
-    @State private var tabKeyboards = ConsoleKeyboardNavigation()
+    @State var tabKeyboards = ConsoleKeyboardNavigation()
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State var keyboardInset = TerminalKeyboardInset()
     @State var splitVisibilities: [ConsoleTab: ConsoleSplitVisibilityState] = [:]

@@ -57,6 +57,9 @@ enum BlockedDialogKind: String, Sendable, Hashable, CaseIterable {
     /// Antigravity CLI's `Allow creation of this file?`, which herdr 0.9.5
     /// reports idle.
     case agyFileCreate
+    /// Antigravity CLI's `File access` dialog (`Allow access to this file?`),
+    /// shown for protected or out-of-workspace reads, writes, or edits.
+    case agyFileAccess
     /// One page of Antigravity CLI's questions, single-select or
     /// multi-select, with its `Write-in...` row.
     case agyQuestion
@@ -88,7 +91,7 @@ enum BlockedDialogKind: String, Sendable, Hashable, CaseIterable {
             .grok
         case .openCodePermission, .openCodeQuestion:
             .opencode
-        case .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agyWorkspaceTrust, .agySubagentApproval:
+        case .agyCommand, .agyFileEdit, .agyFileCreate, .agyFileAccess, .agyQuestion, .agyWorkspaceTrust, .agySubagentApproval:
             .agy
         }
     }

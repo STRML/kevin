@@ -309,16 +309,30 @@ export class CmuxTurnState {
     } else if (state === "working") {
       this.phase = "working";
       this.#settledIdle = false;
+    } else if (state === "done") {
+      if (this.phase === "working" || this.phase === "blocked") {
+        this.finish(at);
+        if (at <= since) this.seen = this.turn;
+      } else if (this.phase === "done" || this.phase === "error") {
+        return;
+      } else if (at > since) {
+        this.finish(at);
+      } else {
+        this.phase = null;
+        this.#settledIdle = true;
+      }
     } else if (this.phase === "blocked") {
       this.phase = null;
-      this.#settledIdle = state === "done" || state === "idle";
+      this.#settledIdle = state === "idle";
     } else if (state === "clear") {
       this.phase = null;
       this.#settledIdle = false;
-    } else if (state === "done" || state === "idle") {
+    } else if (state === "idle") {
       if (this.phase === "done" || this.phase === "error") return;
+      // Settle to idle without pushing this.since past a concurrent Completed notice.
       this.phase = null;
       this.#settledIdle = true;
+      return;
     } else {
       return;
     }

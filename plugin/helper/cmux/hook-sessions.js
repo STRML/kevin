@@ -181,11 +181,30 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
     }
   }
 
+  async function ompSessionDirs() {
+    const dirs = [join(home, ".omp", "agent", "kevin-session"), join(home, ".pi", "agent", "kevin-session")];
+    for (const root of [join(home, ".omp", "profiles"), join(home, ".pi", "profiles")]) {
+      let entries;
+      try {
+        entries = await readdir(root, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === "default" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(entry.name)) {
+          continue;
+        }
+        dirs.push(join(root, entry.name, "agent", "kevin-session"));
+      }
+    }
+    return dirs;
+  }
+
   async function readOmpSessions(surfaces, alreadySeeded) {
     const missing = surfaces.filter((surface) => !alreadySeeded.has(surface));
     if (missing.length === 0) return [];
     const wantedSurfaces = new Set(missing);
-    const dirs = [join(home, ".omp", "agent", "kevin-session"), join(home, ".pi", "agent", "kevin-session")];
+    const dirs = await ompSessionDirs();
     const records = [];
     for (const dir of dirs) {
       let names;
@@ -208,9 +227,19 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
           const { bytesRead } = await file.read(buf, 0, stat.size, 0);
           const doc = JSON.parse(buf.subarray(0, bytesRead).toString("utf8"));
           if (!isRecord(doc) || !isSessionId(doc.session) || doc.pid !== pid) continue;
+          const rawStart = typeof doc.start === "string" ? doc.start.trim() : "";
+          const parsedStart = rawStart
+            ? /(?:Z|[+-]\d\d:?\d\d|GMT|UTC)$/i.test(rawStart)
+              ? Date.parse(rawStart)
+              : Date.parse(`${rawStart} UTC`)
+            : NaN;
+          const startedAt = Number.isFinite(parsedStart) ? Math.floor(parsedStart / 1000) : null;
           records.push({
             pid,
             id: doc.session,
+            cwd: typeof doc.cwd === "string" && doc.cwd.startsWith("/") ? doc.cwd : null,
+            surface: typeof doc.surface === "string" && doc.surface !== "" ? doc.surface.toUpperCase() : null,
+            startedAt,
             transcript: typeof doc.file === "string" && doc.file.startsWith("/") ? doc.file : null,
             updatedAt: Math.round(stat.mtimeMs),
           });
@@ -223,18 +252,38 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
     }
     if (records.length === 0) return [];
     const pids = [...new Set(records.map((r) => r.pid))];
-    let alive;
-    try {
-      alive = await starts(pids);
-    } catch {
-      return [];
+    const wantedPids = pids.filter((pid) => !(now() - (proofs.get(pid)?.at ?? -Infinity) < PROOF_LIFE_MS));
+    if (wantedPids.length > 0) {
+      let alive;
+      try {
+        alive = await starts(wantedPids);
+      } catch {
+        return [];
+      }
+      const checkedAt = now();
+      for (const pid of wantedPids) {
+        const alone = alive.get(pid) ?? { start: null, isForeground: false };
+        let surface = null;
+        if (alone.start == null) {
+          surfaceCache.delete(pid);
+        } else if (alone.isForeground) {
+          const cached = surfaceCache.get(pid);
+          if (cached && cached.start === alone.start) {
+            surface = cached.surface;
+          } else {
+            surface = ((await surfaceOf(pid).catch(() => null)) ?? null)?.toUpperCase() ?? null;
+            if (surface !== null) surfaceCache.set(pid, { start: alone.start, surface });
+          }
+        }
+        proofs.set(pid, { at: checkedAt, ...alone, surface });
+      }
     }
-    const at = now();
     const matched = [];
     for (const rec of records) {
-      const info = alive.get(rec.pid);
+      const info = proofs.get(rec.pid);
       if (!info?.start || !info.isForeground) continue;
-      const surface = ((await surfaceOf(rec.pid).catch(() => null)) ?? null)?.toUpperCase() ?? null;
+      if (rec.startedAt !== null && Math.abs(info.start - rec.startedAt) > START_SLACK_S) continue;
+      const surface = info.surface ?? rec.surface;
       if (!surface || !wantedSurfaces.has(surface)) continue;
       matched.push({
         surface,
@@ -242,10 +291,10 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
           kind: "omp",
           id: rec.id,
           pid: rec.pid,
-          cwd: null,
+          cwd: rec.cwd,
           transcript: rec.transcript,
           updatedAt: rec.updatedAt,
-          provenAt: at,
+          provenAt: info.at,
           lastBody: "",
           lastSubtitle: "",
           lifecycle: "",
@@ -296,7 +345,9 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
 }
 
 /** Whether a seed names the pane's session: no hook has named one since the entry last changed. */
-export const takesSeed = (pane, seed) => !(pane.session && pane.sessionAt >= seed.updatedAt);
+export const takesSeed = (pane, seed) =>
+  (seed.kind === "omp" && pane.kind !== null && pane.kind !== "omp") ||
+  !(pane.session && pane.sessionAt >= seed.updatedAt);
 
 /**
  * `pane` as the book holds it, with the session of a live hook entry in place of

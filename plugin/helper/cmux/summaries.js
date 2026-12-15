@@ -36,6 +36,7 @@ const HEARTBEAT_MS = 30_000;
 // How soon a pane that is working is read again, and how long a pane with no
 // transcript is left alone.
 const WORKING_EVERY_MS = 5000;
+const OMP_RECHECK_MS = 10_000;
 const MISSING_FOR_MS = 30_000;
 // A message may not be written yet when the pane first reads as finished.
 const TRIES_WHEN_EMPTY = 4;
@@ -75,11 +76,14 @@ function typedPrompt(entry) {
 // the transcript's open question counts.
 const GENERIC_ASK_BODIES = /^(antigravity has a question for you|.*needs your attention\.?)$/i;
 
-function askedWords(detail, notice, entry, agyPrompt) {
+function askedWords(detail, notice, entry, agyPrompt, programAt = 0) {
   if (detail === null) return null;
   const first = (detail.text ?? "").split("\n")[0];
   const text = detail.k === "permission" && detail.head ? `${detail.head}: ${first}`.replace(/: $/, "") : first || detail.head;
-  const at = agyPrompt?.at && agyPrompt.at > (notice?.createdAt ?? 0) ? agyPrompt.at : (notice?.createdAt ?? agyPrompt?.at ?? entry?.updatedAt);
+  const at =
+    agyPrompt?.at && agyPrompt.at > (notice?.createdAt ?? 0)
+      ? agyPrompt.at
+      : (notice?.createdAt ?? agyPrompt?.at ?? (programAt > 0 ? programAt : undefined) ?? entry?.updatedAt);
   return wordsOf("ask", text, at);
 }
 
@@ -203,7 +207,7 @@ function ompWords({ status, entries, mtimeMs }) {
   const isSaid = (entry) => entry.message?.role === "assistant" && ompText(entry.message.content).trim() !== "";
   const said = after.findLast(isSaid) ?? (status === "working" ? undefined : stamped.findLast(isSaid));
   if (said !== undefined) return wordsOf("said", plain(ompText(said.message.content)), said.at);
-  if (isAtWork(status) && promptAt >= 0) {
+  if ((isAtWork(status) || status === "unknown") && promptAt >= 0) {
     const prompt = ompText(stamped[promptAt].message.content);
     return prompt && !isHarnessText(prompt) ? wordsOf("prompt", prompt, stamped[promptAt].at) : null;
   }
@@ -230,11 +234,13 @@ const READERS = {
   claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },
   codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
   omp: {
+    stepsBackWhenWorking: true,
     tail: (pane, home, known, bytes) =>
       ompTail({
         ompHome: pane.homes?.omp || join(home, ".omp", "agent"),
         home,
         sessionId: pane.session.id,
+        transcriptPath: pane.entry?.transcript ?? null,
         cwd: pane.session.cwd ?? pane.cwd ?? null,
         known,
         bytes,
@@ -414,7 +420,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
           ? wordsOf("ask", plain(pane.notice.body), pane.notice.createdAt)
           : null;
       // No request or open question found: the last thing it said, which is what it waits on.
-      return askedWords(detail, pane.notice, pane.entry, pane.agyPrompt) ?? agyAsk ?? (pane.session?.id ? transcriptWords(item, state) : null);
+      return askedWords(detail, pane.notice, pane.entry, pane.agyPrompt, pane.programAt) ?? agyAsk ?? (pane.session?.id ? transcriptWords(item, state) : null);
     }
     return pane.session?.id && ["working", "idle", "error", "unknown"].includes(status)
       ? transcriptWords(item, state)
@@ -427,7 +433,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   const isDue = (state) =>
     state.words === undefined ||
     (now() - state.readAt >= WORKING_EVERY_MS &&
-      (state.isWorking || (isProvisional(state.words) && state.tries < TRIES_WHEN_EMPTY)));
+      (state.isWorking || (isProvisional(state.words) && state.tries < TRIES_WHEN_EMPTY))) ||
+    (state.isOmp && now() - state.readAt >= OMP_RECHECK_MS);
 
   // Only a report that names a session says the pane still holds it: any other can come from a replacement process.
   const newsOf = ({ pane }) => JSON.stringify([pane.session?.id, pane.sessionPid, pane.sessionAt]);
@@ -436,7 +443,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     Boolean(pane.session?.id) || (pane.kind === "agy" && status === "blocked" && Boolean(pane.agyPrompt));
 
   const keyOf = ({ status, counters, pane }) =>
-    [pane.session?.id ?? "", pane.session?.workstream ?? "", pane.sessionPid, status, pane.notice?.id, pane.agyPrompt?.key ?? "", pane.strongAt, pane.requestAt, ...counters].join("\u0000");
+    [pane.session?.id ?? "", pane.session?.workstream ?? "", pane.sessionPid, status, pane.notice?.id, pane.agyPrompt?.key ?? "", pane.strongAt, pane.requestAt, pane.programAt ?? 0, ...counters].join("\u0000");
 
   async function summarize(item) {
     const { surface, status, pane } = item;
@@ -448,10 +455,12 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const key = keyOf(item);
     let state = memory.get(surface);
     if (state?.key !== key) {
+      if (pane.session?.id) missing.delete(pane.session.id);
       state = fresh(key);
       memory.set(surface, state);
     }
     state.isWorking = status === "working";
+    state.isOmp = pane.kind === "omp";
     if (!isDue(state)) return state.words;
     let words = null;
     if (!hasMovedOn(pane)) {

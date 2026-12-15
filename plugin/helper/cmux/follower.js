@@ -13,7 +13,7 @@ import { hookSessions, statusOfEntry, takesSeed, withSeed } from "./hook-session
 import { processInspector, processStarts, processSurface, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
-import { agentKindNamed, holdsDialog, isDialog, noticesBySurface, paneSignal } from "./signals.js";
+import { agentKindNamed, holdsDialog, isDialog, isOmpTitle, noticesBySurface, paneSignal } from "./signals.js";
 import { isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 import { cmuxStatuses, cmuxSummaries } from "./summaries.js";
 
@@ -110,6 +110,17 @@ async function adoptSeeds(seeds, { book, judged, boot }) {
   }
 }
 
+function resolvedKind(pane, terminal) {
+  const explicit = pane.session
+    ? (pane.kind ?? agentKindNamed(terminal.agent_source))
+    : (agentKindNamed(terminal.agent_source) ?? pane.kind);
+  if (explicit !== null) return explicit;
+  if (pane.programState != null && pane.programState !== "clear" && isOmpTitle(terminal.title)) {
+    return "omp";
+  }
+  return null;
+}
+
 function paneRecords({ terminals, notices, userPresent }, book, requests, seedOf, agyStateOf) {
   // A detail is worth no more than the alert's one second, and no connection.
   const feed = () => requests.request("feed.list", { pending_only: true }, { giveUpMs: 1000 });
@@ -121,7 +132,7 @@ function paneRecords({ terminals, notices, userPresent }, book, requests, seedOf
     records.set(terminal.id, {
       ...pane,
       // The Agent goes with the session in force, a hook's or a live entry's, whatever cmux's own label says.
-      kind: pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind),
+      kind: resolvedKind(pane, terminal),
       cwd: terminal.current_directory || null,
       title: terminal.title,
       notice: notices.get(surface) ?? null,
@@ -475,7 +486,7 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
       for (const terminal of state.terminals) {
         const surface = terminal.id.toUpperCase();
         const pane = withSeed(book.paneFor(surface), seeds.get(surface));
-        const kind = pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind);
+        const kind = resolvedKind(pane, terminal);
         if (activeTerminals.get(terminal.id)?.turns?.phase === "blocked") activeBlocked.add(surface);
         if (kind === "agy") agyCandidates.push({ ...pane, kind, surface, terminalId: terminal.id });
       }
@@ -490,7 +501,7 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
         const surface = terminal.id.toUpperCase();
         if (agyStates.get(surface)?.agyPrompt != null) return true;
         const pane = withSeed(book.paneFor(surface), seeds.get(surface));
-        const kind = pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind);
+        const kind = resolvedKind(pane, terminal);
         return holdsDialog({ ...pane, kind });
       });
       const hasPendingDone = state.terminals.some((terminal) => {
@@ -500,7 +511,7 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
         const pane = withSeed(book.paneFor(surface), seeds.get(surface));
         const since = turns?.since ?? 0;
         if (pane.stopAt > since) return true;
-        if (pane.programState === "idle" && (pane.programAt ?? 0) > since) return true;
+        if ((pane.programState === "idle" || pane.programState === "done") && (pane.programAt ?? 0) > since) return true;
         if (pane.entry?.hookEvent === "Stop" && (pane.entry?.updatedAt ?? 0) > since) return true;
         return false;
       });

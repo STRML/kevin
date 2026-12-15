@@ -122,6 +122,9 @@ export class PaneBook {
       if (boot !== this.#book.boot) return;
       judgedPid = judged?.pid ?? null;
       if (judged !== null) {
+        if (kind !== null && pane.kind !== null && kind !== pane.kind && (session === null || session === undefined)) {
+          Object.assign(pane, { session: null, sessionPid: null, sessionAt: 0 });
+        }
         pane.excluded = !judged.eligible;
         pane.unsure = judged.unsure === true;
         if (judged.eligible) {
@@ -133,7 +136,7 @@ export class PaneBook {
         }
       } else if (kind !== null && pane.kind !== null && kind !== pane.kind) {
         // What was learned of another Agent's process says nothing of this one.
-        Object.assign(pane, { pid: null, excluded: false, unsure: false, excludedPid: null });
+        Object.assign(pane, { pid: null, excluded: false, unsure: false, excludedPid: null, session: null, sessionPid: null, sessionAt: 0 });
       }
     } else if (programState !== undefined && pane.excluded && !pane.unsure) {
       const priorPid = pane.excludedPid ?? pane.sessionPid ?? pane.pid;

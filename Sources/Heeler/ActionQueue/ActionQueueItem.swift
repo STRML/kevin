@@ -359,7 +359,7 @@ enum ActionQueuePromptExtractor {
         .ompApproval,
         .grokPermission,
         .openCodePermission,
-        .agyCommand, .agyFileEdit, .agyFileCreate, .agySubagentApproval,
+        .agyCommand, .agyFileEdit, .agyFileCreate, .agyFileAccess, .agySubagentApproval,
         .devinPermission, .droidPermission,
     ]
 

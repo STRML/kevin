@@ -94,6 +94,10 @@ struct AgyToolCall: Sendable {
     /// it as any edit.
     static let editTools: Set<String> = ["edit_file", "replace_file_content", "multi_replace_file_content"]
 
+    /// The tools that read a file, which can ask in agy's `File access` dialog
+    /// for protected (e.g. `.git/`) or out-of-workspace paths.
+    static let readTools: Set<String> = ["read_file", "view_file"]
+
     /// The tools that write a whole file, asked about in `Create file` for a
     /// new one.
     static let writeTools: Set<String> = ["write_file", "write_to_file"]

@@ -53,7 +53,11 @@ enum AgyProjectPermissionRule {
             return inferCommand(command)
         case .agyFileEdit, .agyFileCreate:
             let rawPath = BlockedRequestMatch.agyRequest(on: dialog, call: request)
-            return inferFileWrite(rawPath, agentDirectory: agentDirectory, projectRoot: projectRoot)
+            return inferFileAccess(rawPath, ruleKind: "write_file", agentDirectory: agentDirectory, projectRoot: projectRoot)
+        case .agyFileAccess:
+            let rawPath = BlockedRequestMatch.agyRequest(on: dialog, call: request)
+            let ruleKind = Self.fileAccessRuleKind(for: dialog.subject.toolName)
+            return inferFileAccess(rawPath, ruleKind: ruleKind, agentDirectory: agentDirectory, projectRoot: projectRoot)
         case .agyQuestion, .agyWorkspaceTrust:
             return nil
         default:
@@ -120,7 +124,7 @@ enum AgyProjectPermissionRule {
         switch dialog.kind {
         case .agyCommand where dialog.subject.toolName == "call_mcp_tool":
             return unwrapRule(rule, kind: "mcp") != agyPrefix
-        case .agyFileEdit, .agyFileCreate:
+        case .agyFileEdit, .agyFileCreate, .agyFileAccess:
             let saved = unwrapRule(rule, kind: "write_file") ?? unwrapRule(rule, kind: "read_file")
             return saved.map(normalizePath) != normalizePath(agyPrefix)
         default:
@@ -169,7 +173,7 @@ enum AgyProjectPermissionRule {
                 }
                 return agyPrefix.hasPrefix(saved + "/")
             }
-        case .agyFileEdit, .agyFileCreate:
+        case .agyFileEdit, .agyFileCreate, .agyFileAccess:
             let normalizedAgy = normalizePath(agyPrefix)
             let savedPaths = rules.compactMap { unwrapRule($0, kind: "write_file") ?? unwrapRule($0, kind: "read_file") }
                 .map(normalizePath)
@@ -838,8 +842,17 @@ enum AgyProjectPermissionRule {
         return Inference(primary: primary, alternatives: alts)
     }
 
-    private static func inferFileWrite(
-        _ rawPath: String, agentDirectory: String?, projectRoot: String?
+    static func fileAccessRuleKind(for action: String?) -> String {
+        switch action?.lowercased() {
+        case "write", "edit", "create", "delete", "remove":
+            "write_file"
+        default:
+            "read_file"
+        }
+    }
+
+    private static func inferFileAccess(
+        _ rawPath: String, ruleKind: String, agentDirectory: String?, projectRoot: String?
     ) -> Inference? {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("…") else { return nil }
@@ -859,51 +872,82 @@ enum AgyProjectPermissionRule {
         let normalizedProjectRoot = projectRoot.map(normalizePath)
         let parentDir = parentDirectory(of: absolutePath)
 
-        // Inside the project root -> whitelist the project root itself (recursive in agy).
+        // Inside the project root: for writes, whitelist the project root itself
+        // (recursive in agy). For reads inside the project root (e.g. protected
+        // `.git/` or `.env`), agy already allows ordinary workspace reads, so keep
+        // the grant scoped to the gated subdirectory or exact file instead of
+        // broadening to the whole repo root.
         if let root = normalizedProjectRoot,
             absolutePath == root || absolutePath.hasPrefix(root + "/")
         {
-            let primary = Suggestion(
-                rules: ["write_file(\(root))"],
-                label: "write_file(\((root as NSString).lastPathComponent))",
-                isExactFallback: false)
-            var alts: [Suggestion] = []
-            if let parentDir, parentDir != root {
-                alts.append(Suggestion(rules: ["write_file(\(parentDir))"], label: "write_file(\((parentDir as NSString).lastPathComponent))", isExactFallback: false))
+            if ruleKind == "write_file" {
+                let primary = Suggestion(
+                    rules: ["\(ruleKind)(\(root))"],
+                    label: "\(ruleKind)(\((root as NSString).lastPathComponent))",
+                    isExactFallback: false)
+                var alts: [Suggestion] = []
+                if let parentDir, parentDir != root {
+                    alts.append(Suggestion(
+                        rules: ["\(ruleKind)(\(parentDir))"],
+                        label: "\(ruleKind)(\((parentDir as NSString).lastPathComponent))",
+                        isExactFallback: false))
+                }
+                alts.append(Suggestion(
+                    rules: ["\(ruleKind)(\(absolutePath))"],
+                    label: String(localized: "This file only"),
+                    isExactFallback: true))
+                return Inference(primary: primary, alternatives: alts)
             }
-            alts.append(Suggestion(rules: ["write_file(\(absolutePath))"], label: String(localized: "This file only"), isExactFallback: true))
-            return Inference(primary: primary, alternatives: alts)
+            if let parentDir, parentDir != root, !isTooBroadDirectory(parentDir) {
+                let primary = Suggestion(
+                    rules: ["\(ruleKind)(\(parentDir))"],
+                    label: "\(ruleKind)(\((parentDir as NSString).lastPathComponent))",
+                    isExactFallback: false)
+                let exact = Suggestion(
+                    rules: ["\(ruleKind)(\(absolutePath))"],
+                    label: String(localized: "This file only"),
+                    isExactFallback: true)
+                return Inference(primary: primary, alternatives: [exact])
+            }
+            return Suggestion(
+                rules: ["\(ruleKind)(\(absolutePath))"],
+                label: "\(ruleKind)(\((absolutePath as NSString).lastPathComponent))",
+                isExactFallback: true
+            ).asInference()
         }
 
         // Outside the project root: prefer a safe directory scope (never `/`, `/tmp`, `/private/tmp`, `/Users/<u/>`).
         if let appSupportScope = applicationSupportScope(for: absolutePath) {
             let primary = Suggestion(
-                rules: ["write_file(\(appSupportScope))"],
-                label: "write_file(\((appSupportScope as NSString).lastPathComponent))",
+                rules: ["\(ruleKind)(\(appSupportScope))"],
+                label: "\(ruleKind)(\((appSupportScope as NSString).lastPathComponent))",
                 isExactFallback: false)
             var alts: [Suggestion] = []
             if let parentDir, parentDir != appSupportScope {
-                alts.append(Suggestion(rules: ["write_file(\(parentDir))"], label: parentDir, isExactFallback: false))
+                alts.append(Suggestion(rules: ["\(ruleKind)(\(parentDir))"], label: parentDir, isExactFallback: false))
             }
-            alts.append(Suggestion(rules: ["write_file(\(absolutePath))"], label: String(localized: "This file only"), isExactFallback: true))
+            alts.append(Suggestion(
+                rules: ["\(ruleKind)(\(absolutePath))"],
+                label: String(localized: "This file only"),
+                isExactFallback: true))
             return Inference(primary: primary, alternatives: alts)
         }
 
         if let parentDir, !isTooBroadDirectory(parentDir) {
             let primary = Suggestion(
-                rules: ["write_file(\(parentDir))"],
-                label: "write_file(\((parentDir as NSString).lastPathComponent))",
+                rules: ["\(ruleKind)(\(parentDir))"],
+                label: "\(ruleKind)(\((parentDir as NSString).lastPathComponent))",
                 isExactFallback: false)
             let exact = Suggestion(
-                rules: ["write_file(\(absolutePath))"],
+                rules: ["\(ruleKind)(\(absolutePath))"],
                 label: String(localized: "This file only"),
                 isExactFallback: true)
             return Inference(primary: primary, alternatives: [exact])
         }
 
         return Suggestion(
-            rules: ["write_file(\(absolutePath))"],
-            label: "write_file(\((absolutePath as NSString).lastPathComponent))",
+            rules: ["\(ruleKind)(\(absolutePath))"],
+            label: "\(ruleKind)(\((absolutePath as NSString).lastPathComponent))",
             isExactFallback: true
         ).asInference()
     }

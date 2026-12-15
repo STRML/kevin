@@ -2347,7 +2347,7 @@ final class BlockedCardStore {
 
     /// Antigravity CLI's permissions, each the only dialog its call shows.
     /// A question's call shows a page per question.
-    private static let answersOneCall: Set<BlockedDialogKind> = [.agyCommand, .agyFileEdit, .agyFileCreate]
+    private static let answersOneCall: Set<BlockedDialogKind> = [.agyCommand, .agyFileEdit, .agyFileCreate, .agyFileAccess]
 
     /// The open call `dialog` on screen asks about.
     private func matchingRequest(for dialog: BlockedDialog) -> ChatPendingRequest? {
@@ -2559,7 +2559,7 @@ final class BlockedCardStore {
         guard readsIdleTrust || readsUnknownTrust || readsWorkingTrust || readsLaunchAutoTrust else { return observation }
         switch observation.result.dialog?.kind {
         case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
-             .agyCommand, .agyFileEdit, .agyFileCreate, .agyQuestion, .agySubagentApproval:
+             .agyCommand, .agyFileEdit, .agyFileCreate, .agyFileAccess, .agyQuestion, .agySubagentApproval:
             return observation
         default:
             return observation.withoutDialog

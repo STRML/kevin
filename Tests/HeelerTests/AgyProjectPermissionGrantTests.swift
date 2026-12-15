@@ -358,6 +358,53 @@ struct AgyProjectPermissionGrantTests {
                 in: editWithPersist,
                 for: ["write_file(/Users/sam/Library/Application Support/kevin)"]))
 
+        // File access Read inside a protected subpath (.git) scopes to its directory instead of the whole repo root
+        var readGitSubject = DialogSubject()
+        readGitSubject.toolName = "Read"
+        readGitSubject.filePath =
+            "/work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync/preflight-run.log"
+        let readGitDialog = BlockedDialog(
+            kind: .agyFileAccess, title: "Allow access to this file?", sourceSuffix: nil, positionLabel: nil,
+            body: ["Read: \(readGitSubject.filePath ?? "")"], progress: nil,
+            options: [
+                DialogOption(ordinal: 1, number: 1, label: "Yes, allow access", role: .approve, isFocused: true),
+                DialogOption(ordinal: 2, number: 2, label: "No, deny access", role: .decline),
+            ],
+            rows: 0..<5,
+            fingerprint: DialogFingerprint(
+                program: .agy, kind: .agyFileAccess, title: "Allow access to this file?", sourceSuffix: nil,
+                body: ["Read: \(readGitSubject.filePath ?? "")"], progress: nil, options: []),
+            focus: DialogFocusState(focusedOrdinal: 1),
+            subject: readGitSubject)
+        let readGitInference = try #require(
+            AgyProjectPermissionRule.infer(
+                for: readGitDialog,
+                agentDirectory: "/work/demo-repo",
+                projectRoot: "/work/demo-repo"))
+        #expect(
+            readGitInference.primary.rules
+                == ["read_file(/work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync)"])
+        #expect(
+            readGitInference.alternatives.contains {
+                $0.rules == ["read_file(/work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync/preflight-run.log)"]
+            })
+
+        // File access Read for a protected dotfile directly in project root scopes to that exact file
+        var readEnvSubject = DialogSubject()
+        readEnvSubject.toolName = "Read"
+        readEnvSubject.filePath = "/work/demo-repo/.env"
+        let readEnvDialog = BlockedDialog(
+            kind: .agyFileAccess, title: "Allow access to this file?", sourceSuffix: nil, positionLabel: nil,
+            body: ["Read: /work/demo-repo/.env"], progress: nil,
+            options: readGitDialog.options, rows: 0..<5,
+            fingerprint: readGitDialog.fingerprint, focus: readGitDialog.focus, subject: readEnvSubject)
+        let readEnvInference = try #require(
+            AgyProjectPermissionRule.infer(
+                for: readEnvDialog,
+                agentDirectory: "/work/demo-repo",
+                projectRoot: "/work/demo-repo"))
+        #expect(readEnvInference.primary.rules == ["read_file(/work/demo-repo/.env)"])
+
         // Compound command rules still match agy's narrower project persist option and trigger post-merge
         let compoundDialog = try Self.makeCommandDialog(
             command: "xcodegen generate && make archive BUILD=114",

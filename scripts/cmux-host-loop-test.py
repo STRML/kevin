@@ -2479,6 +2479,64 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertEqual(attachment.size_changed_at, earlier)
         self.assertEqual(attachment.mismatch_nudges, 1)
 
+    def test_omp_surface_skips_vertical_nudge_and_holds_transient_alt_resize_borrow(self):
+        self.fake.workspaces = [workspace(WORKSPACE, [terminal(ONE, "π kevin", agent_source="omp"), terminal(TWO, "two")])]
+        self.fake.active_screen = "primary"
+        loop = self.start()
+        self.assertTrue(loop.is_omp_surface(ONE))
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        attachment = loop.attached[ONE]
+
+        # Pre-paint vertical growth on an OMP surface must NOT arm a cols-1 nudge.
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 11, "take": True})
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": False})
+        self.assertEqual(attachment.size, (80, 33))
+        self.assertIsNone(attachment.nudge_target)
+
+        # Paint settled primary screen at (80, 33).
+        loop.poll(ONE)
+        self.assertEqual(attachment.screens, 1)
+        self.assertTrue(attachment.seen_primary)
+        self.assertIsNone(attachment.last_alt_size)
+
+        # Resize vertically (keyboard open) while OMP borrows the alternate screen for ~100 ms.
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 18, "take": False})
+        self.assertEqual(attachment.size, (80, 18))
+        self.assertIsNone(attachment.nudge_target)
+        self.fake.active_screen = "alternate"
+        # Even if cmux briefly returns the previous row count on the borrowed alternate screen,
+        # promote_mobile_size_policy must not fire a cols-1 nudge, and paint must hold the borrow.
+        loop.promote_mobile_size_policy(
+            ONE, attachment, {}, {"active_screen": "alternate", "columns": 80, "rows": 33}, time.monotonic()
+        )
+        self.assertIsNone(attachment.nudge_target)
+        loop.poll(ONE)
+        self.assertEqual(attachment.screens, 1)
+        self.assertGreater(attachment.alt_borrow_until, 0.0)
+        self.assertIsNone(attachment.last_alt_size)
+
+        # Once OMP settles back to primary, the settled frame paints immediately.
+        self.fake.active_screen = "primary"
+        loop.poll(ONE)
+        self.assertEqual(attachment.screens, 2)
+        self.assertEqual(attachment.alt_borrow_until, 0.0)
+        self.assertIsNone(attachment.last_alt_size)
+
+        # A genuine fullscreen OMP overlay (alt screen lasting past the borrow holdback) still paints.
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": False})
+        self.fake.active_screen = "alternate"
+        loop.poll(ONE)
+        self.assertEqual(attachment.screens, 2)
+        attachment.alt_borrow_until = time.monotonic() - 0.01
+        loop.poll(ONE)
+        self.assertEqual(attachment.screens, 3)
+        self.assertIsNone(attachment.last_alt_size)
+
+        # Clearing viewport resets transient resize-borrow state cleanly.
+        loop.clear_viewport({"surface_id": ONE, "attachment": identifier})
+        self.assertIsNone(attachment.last_alt_size)
+        self.assertEqual(attachment.alt_borrow_until, 0.0)
+
     def test_it_revokes_nothing_the_user_has_reopened(self):
         first, attachment = self.sized()
         self.fake.disconnect_on_mac(ONE, attachment.participant)

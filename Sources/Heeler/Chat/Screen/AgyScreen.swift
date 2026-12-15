@@ -742,7 +742,8 @@ struct AgyScreen: Sendable {
     /// wraps at 40 columns), read near the bottom.
     private static let dialogQuestions = [
         "Accept this file edit?", "Run this command?", "Run this command outside the sandbox?",
-        "Allow this command?", "Allow creation of this file?", "Approve plan?", "Approve this plan?",
+        "Allow this command?", "Allow creation of this file?", "Allow access to this file?",
+        "Approve plan?", "Approve this plan?",
         "Allow this MCP tool?", "Allow this tool?", "Do you trust the contents of this",
     ]
 

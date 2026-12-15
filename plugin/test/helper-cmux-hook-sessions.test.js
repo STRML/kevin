@@ -446,4 +446,75 @@ suite("omp kevin-session breadcrumb seeding", () => {
     assert.equal(seed?.pid, 4242);
     assert.equal(seed?.transcript, "/work/repo/.omp/session.jsonl");
   });
+
+  test("seeds OMP from a profile directory using doc.surface fallback when surfaceOf returns null", async () => {
+    const profileDir = join(home, ".omp", "profiles", "work", "agent", "kevin-session");
+    mkdirSync(profileDir, { recursive: true });
+    writeFileSync(
+      join(profileDir, "5151.json"),
+      JSON.stringify({
+        pid: 5151,
+        session: OTHER,
+        file: "/work/repo/.omp/profile-session.jsonl",
+        surface: SURFACE,
+        cwd: "/work/repo",
+        start: "2026-12-06T07:53:20Z",
+      }),
+    );
+    const startSec = Math.floor(Date.parse("2026-12-06T07:53:20Z") / 1000);
+    alive.set(5151, startSec);
+    const seen = hookSessions({
+      home,
+      now: () => clock,
+      starts: async (pids) => new Map(pids.filter((pid) => alive.has(pid)).map((pid) => [pid, { start: alive.get(pid), isForeground: true }])),
+      surfaceOf: async () => null,
+    });
+    const result = await seen.read(wanted());
+    const seed = result.get(SURFACE);
+    assert.equal(seed?.kind, "omp");
+    assert.equal(seed?.id, OTHER);
+    assert.equal(seed?.pid, 5151);
+    assert.equal(seed?.cwd, "/work/repo");
+    assert.equal(seed?.transcript, "/work/repo/.omp/profile-session.jsonl");
+  });
+
+  test("rejects an OMP breadcrumb whose recorded start timestamp disagrees with the live PID", async () => {
+    const ompDir = join(home, ".omp", "agent", "kevin-session");
+    mkdirSync(ompDir, { recursive: true });
+    writeFileSync(
+      join(ompDir, "4242.json"),
+      JSON.stringify({
+        pid: 4242,
+        session: ID,
+        surface: SURFACE,
+        start: "2020-01-01T00:00:00Z",
+      }),
+    );
+    alive.set(4242, 1_796_100_000);
+    const result = await sessions().read(wanted());
+    assert.equal(result.get(SURFACE), undefined);
+  });
+
+  test("lets a live foreground OMP seed supersede a prior non-OMP hook session on the same pane", () => {
+    const claudePane = {
+      kind: "claude",
+      session: { id: OTHER, workstream: "ws", cwd: "/work/api" },
+      sessionPid: 77,
+      sessionAt: 5_000_000,
+    };
+    const ompSeed = {
+      kind: "omp",
+      id: ID,
+      pid: 4242,
+      cwd: "/work/api",
+      updatedAt: 2_000_000,
+      provenAt: 3_000_000,
+      transcript: "/work/api/session.jsonl",
+    };
+    const updated = withSeed(claudePane, ompSeed);
+    assert.equal(updated.kind, "omp");
+    assert.equal(updated.session?.id, ID);
+    assert.equal(updated.sessionPid, 4242);
+    assert.equal(updated.entry?.transcript, "/work/api/session.jsonl");
+  });
 });

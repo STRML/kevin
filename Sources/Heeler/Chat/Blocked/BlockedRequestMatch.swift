@@ -113,6 +113,27 @@ enum BlockedRequestMatch {
         case .agyFileCreate:
             return AgyToolCall.writeTools.contains(request.toolName)
                 && agyShowsPath(request.summary, subject.filePath, subject)
+        case .agyFileAccess:
+            let tools: Set<String>
+            switch subject.toolName?.lowercased() {
+            case "write", "create":
+                tools = AgyToolCall.writeTools
+            case "edit":
+                tools = AgyToolCall.editTools.union(AgyToolCall.writeTools)
+            case "read", "view":
+                tools = AgyToolCall.readTools
+            case "list":
+                tools = ["list_dir"]
+            case "search", "grep", "glob":
+                tools = ["grep_search", "find_by_name", "codebase_search"]
+            default:
+                tools = AgyToolCall.readTools
+                    .union(AgyToolCall.editTools)
+                    .union(AgyToolCall.writeTools)
+                    .union(["list_dir", "grep_search", "find_by_name", "codebase_search"])
+            }
+            return tools.contains(request.toolName)
+                && agyShowsPath(request.summary, subject.filePath, subject)
         case .agyQuestion:
             return request.toolName == "ask_question" && asks(request, subject.question ?? dialog.title)
         case .claudeWorkspaceTrust, .codexWorkspaceTrust, .codexNetwork, .grokCancelTurn, .grokFork,

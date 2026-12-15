@@ -467,4 +467,33 @@ struct AgyDialogPlannerTests {
             try AgyDialogPlanner(dialog: dialog).plan(.dismiss)
         }
     }
+
+    @Test func fileAccessPlansDigitsAndEscLikePermissionsAndRejectsAmend() throws {
+        let screen = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mFile access\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 66) + SGR.reset,
+            "",
+            "Read: /work/demo-repo/.git/review-gate/",
+            "feat_747-phase7-estimate-sync/preflight-run.log",
+            "",
+            "\(SGR.bold)Allow access to this file?\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;12m> 1. Yes, allow access\(SGR.reset)",
+            "  2. No, deny access",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)ctrl+r\(SGR.reset) Review",
+        ])
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyFileAccess)
+
+        let allow = try DialogActionPlanner.plan(.choose(ordinal: 1), for: dialog, toolUseID: nil)
+        let deny = try DialogActionPlanner.plan(.choose(ordinal: 2), for: dialog, toolUseID: nil)
+        let dismiss = try DialogActionPlanner.plan(.dismiss, for: dialog, toolUseID: nil)
+
+        #expect(allow == DialogActionPlan(steps: [.keys(["1"])], confirmation: .fingerprintChange, focusesComposer: false))
+        #expect(deny == DialogActionPlan(steps: [.keys(["2"])], confirmation: .fingerprintChange, focusesComposer: true))
+        #expect(dismiss == DialogActionPlan(steps: [.keys(["esc"])], confirmation: .fingerprintChange, focusesComposer: true))
+        #expect(throws: DialogPlanError.self) {
+            try AgyDialogPlanner(dialog: dialog).plan(.amend(ordinal: 1, note: "why"))
+        }
+    }
 }

@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { AGY_AGENT_TOOLS, openAgyToolCalls, questionIndexIn } from "./agy-prompt.js";
-import { noticeClass } from "./signals.js";
+import { isDialog, noticeClass } from "./signals.js";
 import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeEntries, codexEntries, ompTail } from "./transcript.js";
 
 // A request and the notification that shows it are made about together.
@@ -325,6 +325,9 @@ function ompActiveBranch(entries) {
     leaf = typeof node.parentId === "string" ? node.parentId : null;
   }
   chain.reverse();
+  if (!chain.some((entry) => entry?.type === "message") && entries.some((entry) => entry?.type === "message")) {
+    return entries;
+  }
   return chain;
 }
 
@@ -342,9 +345,36 @@ export function ompConversation(entries, fallbackAt = null, turn = null) {
   return beforeNextTurn(stamped, turn, (entry) => entry.message?.role === "user");
 }
 
+function ompOpenToolCalls(entries) {
+  const closed = new Set();
+  for (const entry of entries) {
+    if (entry.message?.role === "toolResult" && typeof entry.message.toolCallId === "string") {
+      closed.add(entry.message.toolCallId);
+    }
+  }
+  const open = [];
+  for (const entry of entries) {
+    if (entry.message?.role !== "assistant") continue;
+    for (const block of listIn(entry.message.content)) {
+      if (block?.type === "toolCall" && typeof block.name === "string") {
+        if (typeof block.id === "string" && closed.has(block.id)) continue;
+        open.push(block);
+      }
+    }
+  }
+  return open;
+}
+
 const OMP_READERS = {
-  blocked() {
-    return null;
+  blocked(entries) {
+    const open = ompOpenToolCalls(entries);
+    const ask = open.findLast((call) => call.name === "ask");
+    if (ask !== undefined) {
+      const questions = ask.arguments?.questions;
+      return questionDetail(questions, "question") ?? questionDetail(questions, "prompt");
+    }
+    const call = open.at(-1);
+    return call === undefined ? null : permissionDetail(call.name, call.arguments);
   },
   done(entries) {
     const last = entries.findLast(
@@ -375,6 +405,7 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
       ompHome,
       home,
       sessionId,
+      transcriptPath: pane.entry?.transcript ?? null,
       cwd: pane.session?.cwd ?? pane.cwd ?? null,
     });
     if (tail === null) return null;
@@ -490,13 +521,19 @@ export async function cmuxDetail({ status, pane, notice, feed, current = () => p
   const hasNotice = NOTICE_CLASSES[status]?.includes(notice?.class) === true;
   const asksByHook = status === "blocked" && pane.entry?.lifecycle === "needsInput" && pane.entry?.hookEvent !== "Stop";
   const asksByAgy = status === "blocked" && pane.kind === "agy" && Boolean(pane.agyPrompt);
-  if (!hasNotice && !asksByHook && !asksByAgy) return null;
+  const fromProgram =
+    pane.kind === "omp" &&
+    (pane.programAt ?? 0) > 0 &&
+    ((status === "done" && pane.programState === "done") ||
+      (status === "error" && (pane.programState === "error" || pane.programState === "failed")) ||
+      (status === "blocked" && isDialog(pane.programState)));
+  if (!hasNotice && !asksByHook && !asksByAgy && !fromProgram) return null;
   const effectiveNotice =
     asksByAgy && hasNotice && (pane.agyPrompt.at ?? 0) > latestOf(notice.createdAt) ? null : notice;
   const hasEffectiveNotice = NOTICE_CLASSES[status]?.includes(effectiveNotice?.class) === true;
   const at = hasEffectiveNotice
-    ? Math.max(effectiveNotice.createdAt, asksByAgy ? (pane.agyPrompt.at ?? 0) : 0)
-    : (pane.agyPrompt?.at ?? pane.entry?.updatedAt ?? 0);
+    ? Math.max(effectiveNotice.createdAt, asksByAgy ? (pane.agyPrompt.at ?? 0) : 0, fromProgram ? (pane.programAt ?? 0) : 0)
+    : (pane.agyPrompt?.at ?? (fromProgram ? pane.programAt : undefined) ?? pane.entry?.updatedAt ?? 0);
   const start = pane.strongAt <= at ? (pane.strongAt ?? 0) : 0;
   const turn = { start, end: at, latest: latestOf(at) };
   // Another session, a prompt since the notification or a later question has

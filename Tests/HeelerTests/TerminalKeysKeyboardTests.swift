@@ -320,4 +320,58 @@ struct KeyboardRideTests {
         #expect(motion.coverage(at: 100) == 0)
         #expect(motion.isSettled(at: 100 + KeyboardRideMotion.spring.settlingDuration))
     }
+
+    @Test func frameInWindowTracksPresentationAndClearsOnDismiss() async throws {
+        let center = NotificationCenter()
+        let clock = ManualClock()
+        let frame = CGRect(x: 0, y: 611, width: 669, height: 340)
+        let inset = TerminalKeyboardInset(
+            notificationCenter: center,
+            measure: { _ in 320 },
+            sleep: clock.parkedSleep(for:),
+            handoffSleep: clock.parkedSleep(for:))
+        center.post(
+            name: UIResponder.keyboardWillShowNotification, object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: frame,
+                UIResponder.keyboardAnimationDurationUserInfoKey: 0.25,
+            ])
+        try #require(await clock.pass(TerminalKeyboardInset.coalesceDelay))
+        for _ in 0..<20 where inset.height == 0 {
+            await Task.yield()
+        }
+        #expect(inset.height == 320)
+        #expect(inset.frameInWindow == frame)
+
+        center.post(
+            name: UIResponder.keyboardWillHideNotification, object: nil,
+            userInfo: [UIResponder.keyboardAnimationDurationUserInfoKey: 0.25])
+        #expect(inset.height == 0)
+        #expect(inset.frameInWindow == .zero)
+    }
+
+    @Test func sidebarOcclusionMatchesOverlappingKeyboardAndIgnoresNonOverlappingFloatingKeyboard() {
+        // Duo portrait sidebar overlay on the left (380pt wide, 951pt window, 20pt home indicator).
+        let sidebar = CGRect(x: 0, y: 0, width: 380, height: 951)
+        let dockedDuoKeyboard = CGRect(x: 0, y: 611, width: 669, height: 340)
+        #expect(TerminalKeyboardInset.occlusion(
+            of: sidebar, safeBottomY: 931, keyboardHeight: 320, keyboardFrame: dockedDuoKeyboard) == 320)
+
+        // Regular-width with a visible 49pt tab bar above the 20pt home indicator (safeBottomY = 882).
+        #expect(TerminalKeyboardInset.occlusion(
+            of: sidebar, safeBottomY: 882, keyboardHeight: 320, keyboardFrame: dockedDuoKeyboard) == 271)
+
+        // Floating iPad keyboard parked on the detail column to the right does not occlude the sidebar.
+        let floatingRightKeyboard = CGRect(x: 420, y: 500, width: 320, height: 280)
+        #expect(TerminalKeyboardInset.occlusion(
+            of: sidebar, safeBottomY: 931, keyboardHeight: 280, keyboardFrame: floatingRightKeyboard) == 0)
+
+        // Hidden keyboard yields zero occlusion even with a stale frame.
+        #expect(TerminalKeyboardInset.occlusion(
+            of: sidebar, safeBottomY: 931, keyboardHeight: 0, keyboardFrame: dockedDuoKeyboard) == 0)
+
+        // Unmeasured column frame falls back to keyboardHeight so first layout does not jump.
+        #expect(TerminalKeyboardInset.occlusion(
+            of: .zero, safeBottomY: 0, keyboardHeight: 320, keyboardFrame: dockedDuoKeyboard) == 320)
+    }
 }

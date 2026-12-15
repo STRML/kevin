@@ -411,18 +411,130 @@ extension View {
         contentShape(.hoverEffect, .circle).hoverEffect(.highlight)
     }
 
+    func bottomBar(
+        isShown: Bool = true,
+        keyboardInset: TerminalKeyboardInset? = nil,
+        @ViewBuilder _ content: @escaping () -> some View
+    ) -> some View {
+        modifier(SidebarBottomBar(
+            isShown: isShown,
+            keyboardInset: keyboardInset,
+            barContent: content))
+    }
+}
+
+private struct SidebarColumnBounds: Equatable {
+    let frame: CGRect
+    let safeBottomY: CGFloat
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        abs(lhs.frame.minX - rhs.frame.minX) <= 0.5
+            && abs(lhs.frame.minY - rhs.frame.minY) <= 0.5
+            && abs(lhs.frame.width - rhs.frame.width) <= 0.5
+            && abs(lhs.frame.height - rhs.frame.height) <= 0.5
+            && abs(lhs.safeBottomY - rhs.safeBottomY) <= 0.5
+    }
+}
+
+/// Attaches the sidebar's bottom bar while ignoring SwiftUI's two-stage
+/// keyboard safe area (which can strand `safeAreaBar`'s veil mid-screen on
+/// Duo after dismissal) and explicitly shrinking the column container when the
+/// live keyboard frame occludes it so the list scrolls cleanly to its bottom.
+private struct SidebarBottomBar<BarContent: View>: ViewModifier {
+    let isShown: Bool
+    let keyboardInset: TerminalKeyboardInset?
+    @ViewBuilder let barContent: () -> BarContent
+    @State private var columnBounds: SidebarColumnBounds?
+
+    private var keyboardOcclusion: CGFloat {
+        guard let keyboardInset else { return 0 }
+        return TerminalKeyboardInset.occlusion(
+            of: columnBounds?.frame ?? .zero,
+            safeBottomY: columnBounds?.safeBottomY ?? 0,
+            keyboardHeight: keyboardInset.height,
+            keyboardFrame: keyboardInset.frameInWindow)
+    }
+
     @ViewBuilder
-    func bottomBar(isShown: Bool = true, @ViewBuilder _ content: () -> some View) -> some View {
+    func body(content: Content) -> some View {
         if isShown {
-            if #available(iOS 26.0, *) {
-                safeAreaBar(edge: .bottom, content: content)
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-            } else {
-                safeAreaInset(edge: .bottom) { content().background(.bar) }
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
+            Group {
+                if #available(iOS 26.0, *) {
+                    content.safeAreaBar(edge: .bottom, content: barContent)
+                } else {
+                    content.safeAreaInset(edge: .bottom) { barContent().background(.bar) }
+                }
             }
+            .padding(.bottom, keyboardOcclusion)
+            .background {
+                SidebarColumnFrameReader { bounds in
+                    if columnBounds != bounds { columnBounds = bounds }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         } else {
-            self
+            content
+        }
+    }
+}
+
+private struct SidebarColumnFrameReader: UIViewRepresentable {
+    let onChange: @MainActor (SidebarColumnBounds) -> Void
+
+    func makeUIView(context: Context) -> ReaderView {
+        ReaderView(onChange: onChange)
+    }
+
+    func updateUIView(_ view: ReaderView, context: Context) {
+        view.onChange = onChange
+        view.reportIfNeeded()
+    }
+
+    final class ReaderView: UIView {
+        var onChange: @MainActor (SidebarColumnBounds) -> Void
+        private var reported: SidebarColumnBounds?
+
+        init(onChange: @escaping @MainActor (SidebarColumnBounds) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is unavailable")
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            reported = nil
+            reportIfNeeded()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            reportIfNeeded()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            reportIfNeeded()
+        }
+
+        func reportIfNeeded() {
+            guard let window, bounds.width > 0, bounds.height > 0 else { return }
+            let frameInWindow = convert(bounds, to: window)
+            let safeFrame = convert(safeAreaLayoutGuide.layoutFrame, to: window)
+            let next = SidebarColumnBounds(frame: frameInWindow, safeBottomY: safeFrame.maxY)
+            guard next != reported else { return }
+            reported = next
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.reported == next else { return }
+                self.onChange(next)
+            }
         }
     }
 }

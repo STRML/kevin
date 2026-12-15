@@ -546,7 +546,24 @@ async function reportToRex(program, path) {
             swept = true;
             await sweepRexSessions(folder).catch(() => {});
           }
-          const value = { session, ...(file ? { file } : {}), pid: process.pid, start: ownStart };
+          const surface = process.env.CMUX_SURFACE_ID?.trim();
+          const cwd = surface
+            ? (() => {
+                try {
+                  return process.cwd();
+                } catch {
+                  return "";
+                }
+              })()
+            : "";
+          const value = {
+            session,
+            ...(file ? { file } : {}),
+            pid: process.pid,
+            start: ownStart,
+            ...(surface ? { surface } : {}),
+            ...(cwd ? { cwd } : {}),
+          };
           // Whole or not at all: Chat may read at any moment.
           await writeFile(`${path}.tmp`, JSON.stringify(value), { mode: 0o600 });
           if (quit) return rm(`${path}.tmp`, { force: true });

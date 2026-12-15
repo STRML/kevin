@@ -351,60 +351,84 @@ function ompCandidateFolders(sessions, home, cwd) {
   return folders;
 }
 
+function ompTranscriptTarget(transcriptPath, sessionId) {
+  if (typeof transcriptPath !== "string" || !transcriptPath.startsWith("/")) return null;
+  const name = basename(transcriptPath);
+  if (name !== `${sessionId}.jsonl` && !name.endsWith(`_${sessionId}.jsonl`)) return null;
+  const projectDir = dirname(transcriptPath);
+  const sessionsDir = dirname(projectDir);
+  if (basename(sessionsDir) !== "sessions") return null;
+  return { root: sessionsDir, path: transcriptPath };
+}
+
 /**
- * Oh My Pi's session log under `~/.omp/agent/sessions/<project>/`, matched by
- * `sessionId` across `cwd`'s project folders (both absolute and home-relative)
- * and remaining project folders.
+ * Oh My Pi's session log under `~/.omp/agent/sessions/<project>/` (or an explicit
+ * seeded `transcriptPath` from `kevin-session/<pid>.json`), matched by `sessionId`
+ * across `cwd`'s project folders (both absolute and home-relative) and remaining
+ * project folders.
  */
-export async function ompTail({ ompHome, home = null, sessionId, cwd = null, known = null, bytes }) {
+export async function ompTail({ ompHome, home = null, sessionId, transcriptPath = null, cwd = null, known = null, bytes }) {
   if (!isSessionId(sessionId)) return null;
   const sessions = join(ompHome, "sessions");
-  const read = async (path, stamp) => {
-    const tail = await readTail(sessions, path, { known: stamp, bytes });
+  const read = async (root, path, stamp) => {
+    const tail = await readTail(root, path, { known: stamp, bytes });
     return tail === null ? null : { ...tail, path };
   };
   if (known?.path) {
-    const again = await read(known.path, known.stamp);
+    const knownTarget = ompTranscriptTarget(known.path, sessionId);
+    const again = await read(knownTarget?.root ?? sessions, known.path, known.stamp);
     if (again !== null) return again;
   }
-
-  const projectFolders = ompCandidateFolders(sessions, home, cwd);
-  const visited = new Set();
-  const queue = [];
-  for (const dir of projectFolders) {
-    if (!visited.has(dir)) {
-      visited.add(dir);
-      queue.push(dir);
-    }
-  }
-  const others = await folderNames(sessions);
-  for (const name of others.slice(0, PROJECT_LIMIT)) {
-    const dir = join(sessions, name);
-    if (!visited.has(dir)) {
-      visited.add(dir);
-      queue.push(dir);
-    }
+  const direct = ompTranscriptTarget(transcriptPath, sessionId);
+  if (direct !== null) {
+    const found = await read(direct.root, direct.path, null);
+    if (found !== null) return found;
   }
 
-  const sessionsReal = await realpath(sessions).catch(() => null);
-  if (sessionsReal === null) return null;
-  for (const dir of queue) {
-    let entries;
-    try {
-      const targetDir = join(sessionsReal, relative(sessions, dir));
-      if ((await reached(sessionsReal, targetDir)) === null) continue;
-      entries = await readdir(targetDir, { withFileTypes: true });
-    } catch {
-      continue;
+  const sessionRoots = [sessions];
+  if (typeof home === "string" && home !== "") {
+    const piSessions = join(home, ".pi", "agent", "sessions");
+    if (piSessions !== sessions) sessionRoots.push(piSessions);
+  }
+
+  for (const root of sessionRoots) {
+    const sessionsReal = await realpath(root).catch(() => null);
+    if (sessionsReal === null) continue;
+    const projectFolders = ompCandidateFolders(root, home, cwd);
+    const visited = new Set();
+    const queue = [];
+    for (const dir of projectFolders) {
+      if (!visited.has(dir)) {
+        visited.add(dir);
+        queue.push(dir);
+      }
     }
-    const match = entries.find(
-      (entry) =>
-        entry.isFile() &&
-        (entry.name === `${sessionId}.jsonl` || entry.name.endsWith(`_${sessionId}.jsonl`)),
-    );
-    if (match !== undefined) {
-      const found = await read(join(dir, match.name), null);
-      if (found !== null) return found;
+    const others = await folderNames(root);
+    for (const name of others.slice(0, PROJECT_LIMIT)) {
+      const dir = join(root, name);
+      if (!visited.has(dir)) {
+        visited.add(dir);
+        queue.push(dir);
+      }
+    }
+    for (const dir of queue) {
+      let entries;
+      try {
+        const targetDir = join(sessionsReal, relative(root, dir));
+        if ((await reached(sessionsReal, targetDir)) === null) continue;
+        entries = await readdir(targetDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      const match = entries.find(
+        (entry) =>
+          entry.isFile() &&
+          (entry.name === `${sessionId}.jsonl` || entry.name.endsWith(`_${sessionId}.jsonl`)),
+      );
+      if (match !== undefined) {
+        const found = await read(root, join(dir, match.name), null);
+        if (found !== null) return found;
+      }
     }
   }
   return null;

@@ -26,8 +26,12 @@ const NOTICE_WORDS = [
 const AGENT_KINDS = new Map([
   ["claude", "claude"],
   ["claude_code", "claude"],
+  ["claude-code", "claude"],
   ["codex", "codex"],
   ["omp", "omp"],
+  ["oh-my-pi", "omp"],
+  ["oh_my_pi", "omp"],
+  ["pi", "omp"],
   ["antigravity", "agy"],
   ["agy", "agy"],
 ]);
@@ -67,7 +71,14 @@ function hookActivity(payload) {
   return HOOK_ACTIVITY.get(payload.hook_event_name) ?? null;
 }
 
-export const agentKindNamed = (name) => AGENT_KINDS.get(name) ?? null;
+export const agentKindNamed = (name) =>
+  typeof name === "string" ? (AGENT_KINDS.get(name.toLowerCase()) ?? null) : null;
+
+const OMP_TITLE_PREFIX =
+  /^[\s\u2800-\u28ff\u2726\u2727\u2733\u2734\u273b\u273d\u25cf\u25cb\u25c6\u25c7\u25a0\u25a1\u25b6\u25b8\u25cc\u25ef\u2b24\u2b58\u276f\u203a\u23f3\u23f1\u23f2\u26a0\u2713\u2714\u2717\u2718\u2757\u2753•·◦▪▫▸▹►▻★☆✦✧✱✳✴✵✶✷✸✹✺✻✼✽✾✿❀❁❂❃❄❅❆❇❈❉❊❋●○◆◇■□▶▷◀◁▲△▼▽⏳⌛⏱⏲⚠✓✔✕✖✗✘❗❓!]*π(?:-[^\s:]+)?(?:\s|$)/u;
+
+/** Whether a terminal title carries Oh My Pi's `π` / `π-<profile>` harness prefix. */
+export const isOmpTitle = (title) => typeof title === "string" && OMP_TITLE_PREFIX.test(title);
 
 const BODY_NOTICE_PATTERNS = [
   [/\b(?:needs? your permission|permission required|requires? permission|approval required|needs? approval|approve )\b/i, "permission"],

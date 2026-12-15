@@ -543,6 +543,18 @@ private struct BlockedDialogCard: View {
             if !lines.isEmpty {
                 BlockedChangeBox(lines: lines, marksChanges: true, isCompact: isCompactLayout)
             }
+        case .agyFileAccess:
+            let path = BlockedRequestMatch.agyRequest(on: dialog, call: card.request)
+            let display: String = if let action = subject.toolName, !action.isEmpty, !path.hasPrefix("\(action): ") {
+                "\(action): \(path)"
+            } else {
+                path
+            }
+            BlockedCodeBox(text: display, isCompact: isCompactLayout)
+            let notes = Array(dialog.body.dropFirst())
+            if !notes.isEmpty {
+                BlockedCardText(notes.joined(separator: "\n"))
+            }
         case .codexNetwork:
             EmptyView()
         }
@@ -1380,6 +1392,7 @@ private struct BlockedDialogCard: View {
     private var agyDefaultRuleWrapper: String {
         switch dialog.kind {
         case .agyFileEdit, .agyFileCreate: "write_file"
+        case .agyFileAccess: AgyProjectPermissionRule.fileAccessRuleKind(for: dialog.subject.toolName)
         case .agyCommand where dialog.subject.toolName == "call_mcp_tool": "mcp"
         default: "command"
         }
@@ -1736,6 +1749,8 @@ extension BlockedDialog {
             subject.command != nil ? "terminal" : "hand.raised"
         case .claudeFileEdit, .claudeFileCreate, .codexPatch, .agyFileEdit, .agyFileCreate: "pencil"
         case .claudeFileRead: "doc.text"
+        case .agyFileAccess:
+            AgyProjectPermissionRule.fileAccessRuleKind(for: subject.toolName) == "write_file" ? "pencil" : "doc.text"
         case .claudeFetch, .codexNetwork: "globe"
         case .claudePlan, .devinPlan, .droidSpec, .droidSpecAutonomy, .droidSpecFeedback: "list.bullet"
         case .claudeQuestion, .claudeQuestionReview, .codexQuestion, .codexAsyncCollapsed, .codexAsyncQuestion,

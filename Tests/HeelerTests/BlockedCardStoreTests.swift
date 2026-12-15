@@ -5190,5 +5190,31 @@ struct BlockedRequestMatchTests {
         let mcpOther = request("m2", "call_mcp_tool", "linear / delete_issue", kind: .other)
         #expect(BlockedRequestMatch.request(for: mcpDialog, in: [mcpOther, mcpReq])?.callID == "m1")
         #expect(BlockedRequestMatch.request(for: mcpDialog, in: [mcpOther]) == nil)
+
+        let fileAccessScreen = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mFile access\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 66) + SGR.reset,
+            "",
+            "Read: /work/demo-repo/.git/review-gate/",
+            "feat_747-phase7-estimate-sync/preflight-run.log",
+            "",
+            "\(SGR.bold)Allow access to this file?\(SGR.reset)",
+            "> 1. Yes, allow access",
+            "  2. No, deny access",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)ctrl+r\(SGR.reset) Review",
+        ])
+        let fileAccessDialog = try #require(AgyDialogParser.parse(fileAccessScreen).dialog)
+        let readReq = request(
+            "r1", "read_file",
+            "/work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync/preflight-run.log",
+            kind: .fileRead)
+        let writeSamePath = request(
+            "w1", "write_file",
+            "/work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync/preflight-run.log",
+            kind: .fileWrite)
+        let otherRead = request("r2", "read_file", "/work/demo-repo/README.md", kind: .fileRead)
+        #expect(BlockedRequestMatch.request(for: fileAccessDialog, in: [otherRead, writeSamePath, readReq])?.callID == "r1")
+        #expect(BlockedRequestMatch.request(for: fileAccessDialog, in: [otherRead, writeSamePath]) == nil)
     }
 }

@@ -274,6 +274,8 @@ suite("the extension in a Rex terminal", () => {
     assert.equal(report.file, program.sessionFile);
     assert.equal(report.pid, process.pid);
     assert.equal(report.start, startOfThisProcess());
+    assert.equal(report.surface, "surface-42");
+    assert.equal(report.cwd, process.cwd());
   });
 
   for (const [name, change] of [

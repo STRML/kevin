@@ -279,6 +279,36 @@ export function detectAgyScreenPrompt(text) {
   const subagentPrompt = detectSubagentApprovalPrompt(tail, -1);
   if (subagentPrompt !== null) return subagentPrompt;
 
+  const fileAccessIdx = tail.findLastIndex((line) => /Allow access to this file\?/i.test(line));
+  if (fileAccessIdx >= 0 && (hasFooter || hasNumberedChoicesBelow(tail, fileAccessIdx))) {
+    const headerIdx = tail.findLastIndex((line, index) => index < fileAccessIdx && /^File access\b/i.test(line));
+    const start = headerIdx >= 0 ? headerIdx : Math.max(0, fileAccessIdx - 4);
+    const targetLines = tail
+      .slice(headerIdx >= 0 ? headerIdx + 1 : start, fileAccessIdx)
+      .map((line) => line.replace(LEADING_CHROME, "").trim())
+      .filter((line) => line !== "" && !COMPOSER_RULE.test(line));
+    let summary = "";
+    for (const line of targetLines) {
+      if (summary === "") {
+        summary = line;
+      } else {
+        const direct = summary.endsWith("/") || summary.endsWith("\\") || summary.endsWith("-") || line.startsWith("/");
+        summary += direct ? line : ` ${line}`;
+      }
+    }
+    return {
+      kind: "permission",
+      category: "file_access",
+      questionIndex: 0,
+      fingerprint: fingerprintOf("file_access", tail.slice(start)),
+      detail: {
+        k: "permission",
+        head: "File access",
+        text: summary || tail[fileAccessIdx].replace(LEADING_CHROME, "").trim(),
+      },
+    };
+  }
+
   const permPatterns = [
     ["permission", /Requesting permission for:\s*(.*)$/i],
     ["command", /Run this command\?/i],

@@ -1101,4 +1101,76 @@ struct AgyDialogParserTests {
             dialog.options[2].persistenceNote(program: .agy)
                 == "Saves a rule for this project in Antigravity CLI, so this isn't asked again.")
     }
+
+    // MARK: File access
+
+    @Test func readsFileAccessDialogWithWrappedPathAndCtrlRHint() throws {
+        let screen = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)\u{1B}[38;5;3mFile access\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8m" + String(repeating: "─", count: 66) + SGR.reset,
+            "",
+            "Read: /work/demo-repo/.git/review-gate/",
+            "feat_747-phase7-estimate-sync/preflight-run.log",
+            "",
+            "\(SGR.bold)Allow access to this file?\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;12m> 1. Yes, allow access\(SGR.reset)",
+            "  2. No, deny access",
+            "",
+            "  \(SGR.bold)\u{1B}[38;5;12m↑/↓\(SGR.reset)\u{1B}[38;5;8m Navigate · \(SGR.reset)\(SGR.bold)\u{1B}[38;5;12mctrl+r\(SGR.reset)\u{1B}[38;5;8m Review\(SGR.reset)",
+            "\(SGR.reset)\u{1B}[38;5;8mesc to cancel\(SGR.reset)",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyFileAccess)
+        #expect(dialog.title == "Allow access to this file?")
+        #expect(dialog.subject.toolName == "Read")
+        #expect(
+            dialog.subject.filePath
+                == "/work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync/preflight-run.log")
+        #expect(!dialog.subject.isRequestCut)
+        #expect(
+            dialog.body
+                == ["Read: /work/demo-repo/.git/review-gate/feat_747-phase7-estimate-sync/preflight-run.log"])
+        #expect(dialog.options.map(\.label) == ["Yes, allow access", "No, deny access"])
+        #expect(dialog.options.map(\.role) == [.approve, .decline])
+        #expect(dialog.focus.focusedOrdinal == 1)
+        #expect(dialog.symbol == "doc.text")
+    }
+
+    @Test func fileAccessHandlesColorlessSpacedPathsWriteActionAndPersistentOptions() throws {
+        let spaced = ScreenFixture.synthetic([
+            "\(SGR.reset)\(SGR.bold)File access\(SGR.reset)",
+            String(repeating: "─", count: 62),
+            "",
+            "Write: /var/app/Application",
+            "Support/kevin/host-helper/config.json",
+            "",
+            "\(SGR.bold)Allow access to this file?\(SGR.reset)",
+            "> 1. Yes, allow access",
+            "  2. Yes, and always allow access to '/var/app/Application Support/kevin' (Persist to kevin)",
+            "  3. No, deny access",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)ctrl+r\(SGR.reset) Review",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(spaced).dialog)
+        #expect(dialog.kind == .agyFileAccess)
+        #expect(dialog.subject.toolName == "Write")
+        #expect(dialog.subject.filePath == "/var/app/Application Support/kevin/host-helper/config.json")
+        #expect(dialog.options.map(\.role) == [.approve, .approvePersistent, .decline])
+        #expect(dialog.symbol == "pencil")
+
+        // AgyScreen recognizes the File access question even when the hint row is clipped.
+        let clippedHint = ScreenFixture.synthetic([
+            "\(SGR.bold)File access\(SGR.reset)",
+            String(repeating: "─", count: 62),
+            "",
+            "Read: /tmp/secret.log",
+            "",
+            "\(SGR.bold)Allow access to this file?\(SGR.reset)",
+            "> 1. Yes, allow access",
+            "  2. No, deny access",
+        ])
+        #expect(AgyScreen(clippedHint).showsDialog)
+    }
 }

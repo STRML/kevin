@@ -759,4 +759,76 @@ suite("an OMP pane", () => {
     await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
     assert.deepEqual(written().panes, {});
   });
+
+  test("reads OMP transcript directly via pane.entry.transcript under a profile directory", async () => {
+    const profileFolder = join(home, ".omp", "profiles", "work", "agent", "sessions", "--work-api--");
+    mkdirSync(profileFolder, { recursive: true });
+    const file = join(profileFolder, `${sessionId}.jsonl`);
+    writeFileSync(file, lines([
+      { type: "session", version: 3, id: sessionId, timestamp: at(0), cwd },
+      { type: "message", id: "m1", parentId: null, timestamp: at(1), message: { role: "user", content: "audit perf" } },
+      { type: "message", id: "m2", parentId: "m1", timestamp: at(6), message: { role: "assistant", content: [{ type: "text", text: "Cut latency by 40%." }], stopReason: "stop" } },
+    ]));
+    const pane = paneOf({
+      kind: "omp",
+      cwd,
+      session: { id: sessionId, workstream: workstream(sessionId), cwd },
+      entry: { transcript: file },
+    });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "unknown", counters: [0, 0], pane }]);
+    assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "said", text: "Cut latency by 40%.", at: START + 6000 });
+  });
+
+  test("shows OMP prompt when status is unknown, updates on programAt, and shows ask when blocked via OSC 7501", async () => {
+    const writer = summaries();
+    writeOmp(`${sessionId}.jsonl`, [
+      { type: "session", version: 3, id: sessionId, timestamp: at(0), cwd },
+      { type: "message", id: "m1", parentId: null, timestamp: at(1), message: { role: "user", content: "first prompt" } },
+    ]);
+    const pane = paneOf({ kind: "omp", cwd, session: { id: sessionId, workstream: workstream(sessionId), cwd }, programAt: START + 1000 });
+    await writer.refresh(BOOT, [{ surface: "ABC", status: "unknown", counters: [0, 0], pane }]);
+    assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "prompt", text: "first prompt", at: START + 1000 });
+
+    // Assistant asks a question and signals OSC 7501 blocked (no cmux notice).
+    writeOmp(`${sessionId}.jsonl`, [
+      { type: "session", version: 3, id: sessionId, timestamp: at(0), cwd },
+      { type: "message", id: "m1", parentId: null, timestamp: at(1), message: { role: "user", content: "first prompt" } },
+      {
+        type: "message",
+        id: "m2",
+        parentId: "m1",
+        timestamp: at(4),
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "tc-1", name: "ask", arguments: { questions: [{ question: "Deploy to staging?" }] } }],
+          stopReason: "toolUse",
+        },
+      },
+    ]);
+    const blockedPane = paneOf({ kind: "omp", cwd, session: { id: sessionId, workstream: workstream(sessionId), cwd }, programState: "blocked", programAt: START + 4000 });
+    await writer.refresh(BOOT, [{ surface: "ABC", status: "blocked", counters: [0, 0], pane: blockedPane }]);
+    assert.deepEqual(written().panes.ABC, { session: sessionId, pid: PID, k: "ask", text: "Deploy to staging?", at: START + 4000 });
+  });
+
+  test("re-checks an initially empty OMP session after OMP_RECHECK_MS once the first turn lands", async () => {
+    const writer = summaries();
+    const pane = paneOf({ kind: "omp", cwd, session: { id: sessionId, workstream: workstream(sessionId), cwd } });
+    // Session file exists with header only (no turns yet).
+    writeOmp(`${sessionId}.jsonl`, [{ type: "session", version: 3, id: sessionId, timestamp: at(0), cwd }]);
+    for (let i = 0; i < 5; i += 1) {
+      clock += 2000;
+      await writer.refresh(BOOT, [{ surface: "ABC", status: "unknown", counters: [0, 0], pane }]);
+    }
+    assert.deepEqual(written().panes, {});
+
+    // Turn 1 arrives later without a cmux counter bump.
+    writeOmp(`${sessionId}.jsonl`, [
+      { type: "session", version: 3, id: sessionId, timestamp: at(0), cwd },
+      { type: "message", id: "m1", parentId: null, timestamp: at(20), message: { role: "user", content: "hello omp" } },
+      { type: "message", id: "m2", parentId: "m1", timestamp: at(25), message: { role: "assistant", content: [{ type: "text", text: "Ready to help." }], stopReason: "stop" } },
+    ]);
+    clock += 11_000;
+    await writer.refresh(BOOT, [{ surface: "ABC", status: "unknown", counters: [0, 0], pane }]);
+    assert.equal(written().panes.ABC?.text, "Ready to help.");
+  });
 });

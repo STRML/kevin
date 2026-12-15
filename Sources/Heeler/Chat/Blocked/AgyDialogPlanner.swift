@@ -21,7 +21,7 @@ struct AgyDialogPlanner {
 
     func plan(_ action: DialogAction) throws(DialogPlanError) -> DialogActionPlan {
         switch dialog.kind {
-        case .agyCommand, .agyFileEdit, .agyFileCreate:
+        case .agyCommand, .agyFileEdit, .agyFileCreate, .agyFileAccess:
             try permission(action)
         case .agyQuestion:
             try question(action)

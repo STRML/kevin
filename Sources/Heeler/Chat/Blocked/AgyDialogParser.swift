@@ -51,6 +51,8 @@ enum AgyDialogParser {
             parsed = fileChange(frame, rows, kind: .agyFileEdit)
         } else if frame.title == "Create file" {
             parsed = fileChange(frame, rows, kind: .agyFileCreate)
+        } else if Self.isFileAccessTitle(frame.title) {
+            parsed = fileAccess(frame, rows)
         } else if frame.title == "Question" {
             parsed = question(frame, rows)
         } else if frame.title == trustTitle {
@@ -92,6 +94,12 @@ enum AgyDialogParser {
         let folded = title.lowercased()
         return folded == "plan" || folded == "approve plan" || folded == "plan approval"
             || folded == "implementation plan" || folded == "review plan"
+    }
+
+    private static func isFileAccessTitle(_ title: String) -> Bool {
+        let folded = title.lowercased()
+        return folded == "file access" || folded.hasPrefix("file access ") || folded.hasPrefix("file access:")
+            || folded == "read file"
     }
 
     private static func isCommandHeader(_ text: String) -> Bool {
@@ -270,6 +278,78 @@ enum AgyDialogParser {
     private static let editQuestion = "Accept this file edit?"
     private static let createQuestion = "Allow creation of this file?"
     private static let autoApproveHint = "shift+tab"
+
+    /// `File access` dialog: `<Action>: <path>` (e.g. `Read: /path/to/file`,
+    /// wrapped across rows), optional explanation lines, `Allow access to this
+    /// file?`, and numbered permission options (`Yes, allow access`, `No, deny
+    /// access`, etc.).
+    private static func fileAccess(_ frame: AgyDialogFrame, _ rows: [ScreenRow]) -> BlockedDialog? {
+        let content = frame.content
+        guard let firstOption = content.firstIndex(where: {
+            DialogRowScanner.numberedOption(in: rows[$0], pointer: ">")?.number == 1
+        }),
+            let sheet = AgyOptionSheet(rows, in: firstOption..<frame.hintRow, amendable: false),
+            let options = permissionOptions(sheet),
+            let (questionStart, asked) = questionBlock(in: rows, from: content.lowerBound, before: firstOption),
+            questionStart > content.lowerBound
+        else { return nil }
+        let blocks = Array(content.lowerBound..<questionStart).split { rows[$0].isBlank }.filter { !$0.isEmpty }
+        guard let targetBlock = blocks.first, let firstRowIndex = targetBlock.first else { return nil }
+
+        let (action, firstRemainder) = Self.splitFileAccessAction(rows[firstRowIndex].trimmedText)
+        var pathPieces: [(text: String, row: ScreenRow)] = [(firstRemainder, rows[firstRowIndex])]
+        for rowIndex in targetBlock.dropFirst() {
+            pathPieces.append((rows[rowIndex].trimmedText, rows[rowIndex]))
+        }
+        let path = Self.joinWrappedPath(pathPieces, edge: frame.edge)
+        guard !path.isEmpty else { return nil }
+
+        let extraBlocks = blocks.dropFirst().map { block in
+            block.map { rows[$0].trimmedText }.filter { !$0.isEmpty }.joined(separator: " ")
+        }.filter { !$0.isEmpty }
+
+        var subject = DialogSubject()
+        subject.toolName = action
+        subject.filePath = path
+        subject.isRequestCut = path.contains("…")
+        let summaryLine = action.map { "\($0): \(path)" } ?? path
+        return dialog(
+            .agyFileAccess, title: asked, body: [summaryLine] + extraBlocks, progress: nil, options: options,
+            focus: sheet.focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
+    }
+
+    private static let fileAccessActions: Set<String> = [
+        "read", "view", "write", "edit", "create", "delete", "remove",
+        "list", "search", "glob", "grep", "access", "file", "path",
+    ]
+
+    private static func splitFileAccessAction(_ text: String) -> (action: String?, path: String) {
+        guard let colon = text.firstIndex(of: ":") else { return (nil, text) }
+        let rawAction = text[..<colon].trimmingCharacters(in: .whitespaces)
+        guard rawAction.count >= 2, fileAccessActions.contains(rawAction.lowercased()) else {
+            return (nil, text)
+        }
+        let remainder = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        return (rawAction, remainder)
+    }
+
+    private static func joinWrappedPath(_ pieces: [(text: String, row: ScreenRow)], edge: Int) -> String {
+        var result = ""
+        var previousRow: ScreenRow?
+        for (piece, row) in pieces {
+            guard !piece.isEmpty else { continue }
+            if result.isEmpty {
+                result = piece
+            } else if let prev = previousRow {
+                let joinsDirectly = result.hasSuffix("/") || result.hasSuffix("\\") || result.hasSuffix("-")
+                    || piece.hasPrefix("/") || piece.hasPrefix("\\")
+                    || (edge > 0 && prev.contentWidth >= edge - 1)
+                result += joinsDirectly ? piece : " " + piece
+            }
+            previousRow = row
+        }
+        return result
+    }
 
     /// What an Antigravity CLI permission option does, supporting both
     /// `Yes`/`No` labels and verb labels (`Allow`, `Allow once`, `Always allow`,

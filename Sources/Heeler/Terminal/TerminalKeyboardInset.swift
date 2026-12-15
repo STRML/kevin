@@ -23,6 +23,9 @@ import UIKit
 final class TerminalKeyboardInset {
     /// How much of the terminal's bottom edge the keyboard stack covers.
     private(set) var height: CGFloat = 0
+    /// The visible keyboard frame in the owning window's coordinates, or `.zero`
+    /// while no keyboard covers the window.
+    private(set) var frameInWindow: CGRect = .zero
     /// The last complete keyboard footprint. It survives dismissal so an
     /// in-app keyboard can replace UIKit's keyboard without changing layout.
     private(set) var lastPresentedHeight: CGFloat = 0
@@ -79,6 +82,8 @@ final class TerminalKeyboardInset {
     @ObservationIgnored private var coalesceTask: Task<Void, Never>?
     /// The height ``coalesceTask`` applies, while it is pending.
     @ObservationIgnored private var coalescingHeight: CGFloat = 0
+    /// The window-space keyboard frame ``coalesceTask`` applies, while pending.
+    @ObservationIgnored private var coalescingFrame: CGRect = .zero
     /// Waits out the keyboard's own timing: a presentation's coalesce, a
     /// will-hide's confirmation, and the tools-dock exit. These measure gaps
     /// between UIKit's keyboard notifications.
@@ -274,6 +279,35 @@ final class TerminalKeyboardInset {
             contentBottomInset: Self.contentBottomInset(of: contentAnchor, in: window))
     }
 
+    private func measureFrame(_ endFrame: CGRect, height: CGFloat) -> CGRect {
+        guard height > 0 else { return .zero }
+        guard let window else {
+            return measureOverride != nil ? endFrame : .zero
+        }
+        guard let scene = window.windowScene,
+            Self.windowOwnsKeyboard(
+                isKeyWindow: window.isKeyWindow,
+                isSceneKeyWindow: scene.keyWindow === window,
+                activationState: scene.activationState)
+        else { return .zero }
+        let visible = window.bounds.intersection(
+            window.convert(endFrame, from: window.screen.coordinateSpace))
+        return visible.isEmpty ? .zero : visible
+    }
+
+    private func measureWindowKeyboardFrame() -> CGRect {
+        guard let window,
+            let scene = window.windowScene,
+            Self.windowOwnsKeyboard(
+                isKeyWindow: window.isKeyWindow,
+                isSceneKeyWindow: scene.keyWindow === window,
+                activationState: scene.activationState),
+            let guideFrame = Self.keyboardLayoutGuideFrame(in: window)
+        else { return .zero }
+        let visible = window.bounds.intersection(guideFrame)
+        return visible.isEmpty ? .zero : visible
+    }
+
     private nonisolated static func keyboardAnimates(_ userInfo: [AnyHashable: Any]?) -> Bool {
         (userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval) != 0
     }
@@ -290,6 +324,7 @@ final class TerminalKeyboardInset {
             }
             return
         }
+        let frame = measureFrame(endFrame, height: height)
         reconcileTask?.cancel()
         reconcileTask = nil
         missedPresentationFrame = false
@@ -299,12 +334,13 @@ final class TerminalKeyboardInset {
         rideKeyboard(height: height, animates: animates)
         coalesceTask?.cancel()
         coalescingHeight = height
+        coalescingFrame = frame
         let sleep = sleep
         coalesceTask = Task { [weak self] in
             try? await sleep(Self.coalesceDelay)
             guard !Task.isCancelled else { return }
             guard let self else { return }
-            self.apply(self.coalescingHeight)
+            self.apply(self.coalescingHeight, frame: self.coalescingFrame)
         }
     }
 
@@ -318,8 +354,9 @@ final class TerminalKeyboardInset {
         }
         coalesceTask?.cancel()
         coalesceTask = nil
+        coalescingFrame = .zero
         rideKeyboard(height: 0, animates: animates)
-        apply(0)
+        apply(0, frame: .zero)
         confirmDismissalIfUnanswered()
     }
 
@@ -478,7 +515,7 @@ final class TerminalKeyboardInset {
         capturesPresentedHeight = false
         guard coalesceTask != nil else { return }
         coalesceTask?.cancel()
-        apply(coalescingHeight)
+        apply(coalescingHeight, frame: coalescingFrame)
     }
 
     func resumeHeightCapture() {
@@ -704,10 +741,24 @@ final class TerminalKeyboardInset {
         }
     }
 
-    private func apply(_ height: CGFloat) {
+    private func apply(_ height: CGFloat, frame: CGRect? = nil) {
         coalesceTask = nil
         if height > 0 {
             lastPresentedHeight = height
+        }
+        let nextFrame: CGRect
+        if height > 0 {
+            if let frame {
+                nextFrame = frame
+            } else {
+                let measured = measureWindowKeyboardFrame()
+                nextFrame = measured.isEmpty ? self.frameInWindow : measured
+            }
+        } else {
+            nextFrame = .zero
+        }
+        if nextFrame != self.frameInWindow {
+            self.frameInWindow = nextFrame
         }
         // A keyboard that arrived without a presentation to ride, such as an
         // inherited one, is already where it is going.
@@ -901,6 +952,24 @@ final class TerminalKeyboardInset {
 
     nonisolated static func insetHeight(covered: CGFloat, bottomSafeArea: CGFloat) -> CGFloat {
         max(0, covered - bottomSafeArea)
+    }
+
+    /// How many points a visible keyboard occludes the bottom of a column whose
+    /// un-shrunk frame is `containerFrame` and whose bottom safe-area edge sits
+    /// at `safeBottomY` (both in window coordinates). Returns zero when the
+    /// keyboard is hidden or does not horizontally overlap the column (such as
+    /// a floating iPad keyboard parked over the opposite column).
+    nonisolated static func occlusion(
+        of containerFrame: CGRect,
+        safeBottomY: CGFloat,
+        keyboardHeight: CGFloat,
+        keyboardFrame: CGRect
+    ) -> CGFloat {
+        guard keyboardHeight > 0 else { return 0 }
+        guard !containerFrame.isEmpty, !keyboardFrame.isEmpty else { return keyboardHeight }
+        let overlap = containerFrame.intersection(keyboardFrame)
+        guard !overlap.isEmpty, overlap.width > 0, overlap.height > 0 else { return 0 }
+        return max(0, safeBottomY - keyboardFrame.minY)
     }
 
     /// Normalizes docked keyboard frames to the content edge above the home
