@@ -65,8 +65,10 @@ function hookActivity(payload) {
     return payload.tool_name === "ask_question" || payload.tool_name === "AskUserQuestion" ? "request" : null;
   }
   if (payload.hook_event_name === "Notification") {
-    const kind = typeof payload.notification_type === "string" ? payload.notification_type.toLowerCase() : "";
-    return kind === "idle_prompt" ? null : "request";
+    const kind = typeof payload.notification_type === "string" ? payload.notification_type.trim().toLowerCase() : "";
+    // cmux redacts extra_fields (where notification_type lives) on event stream
+    // hooks, so an untyped Notification cannot tell idle_prompt from a prompt.
+    return kind === "" || kind === "idle_prompt" ? null : "request";
   }
   return HOOK_ACTIVITY.get(payload.hook_event_name) ?? null;
 }

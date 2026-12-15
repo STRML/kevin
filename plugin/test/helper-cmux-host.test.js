@@ -356,6 +356,109 @@ suite("cmux turn order", () => {
     });
     assert.equal(turns.agentStatus, "idle");
   });
+
+  test("does not treat redacted agent.hook.Notification as a request, and suppresses idle_prompt even with stale requestAt", () => {
+    const surface = "2977E6D7-1A6F-4078-B069-4038C3D1ABB4";
+    const redacted = paneSignal({
+      name: "agent.hook.Notification",
+      occurred_at: "2026-12-15T20:24:26.515Z",
+      surface_id: surface,
+      payload: {
+        _source: "claude",
+        _ppid: 54267,
+        hook_event_name: "Notification",
+        extra_fields: null,
+        redacted_fields: ["extra_fields"],
+        phase: "received",
+        surface_id: surface,
+      },
+    });
+    assert.equal(redacted.activity, null);
+
+    const explicitPermission = paneSignal({
+      name: "agent.hook.Notification",
+      occurred_at: "2026-12-15T20:24:26.515Z",
+      surface_id: surface,
+      payload: {
+        _source: "claude",
+        _ppid: 54267,
+        hook_event_name: "Notification",
+        notification_type: "permission_prompt",
+        phase: "received",
+        surface_id: surface,
+      },
+    });
+    assert.equal(explicitPermission.activity, "request");
+
+    // Even if requestAt was bumped, explicit idle reminder body never enters blocked.
+    const turns = new CmuxTurnState();
+    const t0 = Date.parse("2026-12-15T20:23:25Z");
+    turns.noteSample({ kind: "claude", notice: { id: "done-1", class: "completed", createdAt: t0, read: false } });
+    turns.noteSample({
+      kind: "claude",
+      strongAt: t0 - 30_000,
+      stopAt: t0,
+      requestAt: t0 + 60_500,
+      notice: {
+        id: "idle-1",
+        class: "waiting",
+        createdAt: t0 + 60_000,
+        read: false,
+        body: "Claude is waiting for your input",
+      },
+    });
+    assert.equal(turns.agentStatus, "idle");
+
+    // Restored stuck blocked state heals to idle when current notice is idle_prompt and pane settled idle.
+    const stuck = CmuxTurnState.restore({
+      phase: "blocked",
+      since: t0 + 60_000,
+      turn: 7,
+      seen: 6,
+      episode: 17,
+      announced: "blocked:17",
+      noticeId: "idle-1",
+      asked: t0 + 60_515,
+    });
+    stuck.noteSample({
+      kind: "claude",
+      strongAt: t0 - 30_000,
+      weakAt: t0 - 10_000,
+      stopAt: t0,
+      programState: "done",
+      programAt: t0 + 500,
+      entry: { lifecycle: "idle", hookEvent: "Stop", updatedAt: t0 },
+      requestAt: t0 + 60_515,
+      notice: {
+        id: "idle-1",
+        class: "waiting",
+        createdAt: t0 + 60_000,
+        read: false,
+        body: "Claude is waiting for your input",
+      },
+    });
+    assert.equal(stuck.agentStatus, "idle");
+    assert.equal(CmuxTurnState.restore(stuck.toJSON()).isSettledIdle, true);
+
+    // Fresh turn state after restart ignores a Needs input idle reminder carrying the last reply when Stop is newer than work.
+    const fresh = new CmuxTurnState();
+    fresh.noteSample({
+      kind: "claude",
+      strongAt: t0 - 30_000,
+      weakAt: t0 - 10_000,
+      stopAt: t0,
+      entry: { lifecycle: "idle", hookEvent: "Stop", updatedAt: t0 },
+      requestAt: t0 - 60_000,
+      notice: {
+        id: "needs-input-echo",
+        class: "waiting",
+        createdAt: t0 + 60_000,
+        read: false,
+        body: "move-agy-session is installed and works.",
+      },
+    });
+    assert.equal(fresh.agentStatus, "idle");
+  });
 });
 
 suite("cmux episodes", () => {

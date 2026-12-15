@@ -1377,6 +1377,41 @@ suite("claude code working and idle status mirroring", () => {
     assert.equal(statusOf(), "idle");
   });
 
+  test("ignores Claude 60s idle_prompt Notification with redacted extra_fields after Stop and Completed", async () => {
+    cmux.addPane("a", { source: "claude_code" });
+    startHelper();
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    const statusOf = () => JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")]?.status;
+
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    assert.equal(statusOf(), "working");
+
+    cmux.hook("a", "Stop");
+    cmux.program("a", "done");
+    cmux.notify("a", "Completed", { body: "All done." });
+    await settle();
+    assert.equal(statusOf(), "idle");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+
+    // 60s later Claude fires idle_prompt: cmux emits redacted Notification hook plus
+    // "Needs input · ..." (with last reply) and "Waiting" ("Claude is waiting for your input").
+    cmux.notify("a", "Needs input · <bash-stdout>(Bash completed)</bash-stdout>", { body: "All done." });
+    cmux.hook("a", "Notification", 100, "claude", { extra_fields: null, redacted_fields: ["extra_fields"] });
+    cmux.notify("a", "Waiting", { body: "Claude is waiting for your input" });
+    await settle();
+    assert.equal(statusOf(), "idle");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+
+    // A genuine AskUserQuestion after Stop still transitions to blocked and pushes.
+    cmux.hook("a", "AskUserQuestion", 100, "claude", { tool_name: "AskUserQuestion" });
+    cmux.notify("a", "Waiting", { body: "Which option do you prefer?" });
+    await settle();
+    assert.equal(statusOf(), "blocked");
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done", "blocked"]);
+  });
+
   test("clears stale excluded state when an earlier excluded worker exited and a new agent emits OSC 7501", async () => {
     cmux.addPane("a", { source: null });
     processes[700] = "headless";

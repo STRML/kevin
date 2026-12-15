@@ -24,17 +24,37 @@ const precedes = (createdAt, since) =>
 const IDLE_REMINDER_BODY =
   /^(?:claude is waiting for your input\.?|waiting on:\s*this session is being continued from a previous conversation\b)/i;
 
+const isIdleReminderNotice = (notice) =>
+  notice?.class === "waiting" &&
+  typeof notice.body === "string" &&
+  IDLE_REMINDER_BODY.test(notice.body.trim());
+
+function latestIdleAtOf(sample) {
+  if (!sample || sample.kind === "omp" || sample.kind === "agy" || sample.kind === null) return 0;
+  const entryAt = sample.entry?.updatedAt ?? 0;
+  const entryStatus = sample.entry ? statusOfEntry(sample.entry) : "unknown";
+  const programIsIdle = sample.programState === "done" || sample.programState === "idle";
+  return Math.max(
+    sample.stopAt ?? 0,
+    programIsIdle ? (sample.programAt ?? 0) : 0,
+    entryStatus === "idle" ? entryAt : 0,
+  );
+}
+
 const NOTICE_MOVES = {
   permission: (turns) => turns.enterAttention("blocked"),
   question: (turns) => turns.enterAttention("blocked"),
   error: (turns) => turns.enterAttention("error"),
   completed: (turns, { createdAt }) => turns.finish(createdAt),
-  // cmux also says Waiting as the idle reminder after a finished turn or /compact,
-  // where only a question/permission request asked since then makes it a prompt.
-  waiting: (turns, notice, requestAt) => {
-    const bodyIsIdleReminder = typeof notice?.body === "string" && IDLE_REMINDER_BODY.test(notice.body.trim());
+  // cmux also says Waiting / Needs input as the idle reminder after a finished turn
+  // or /compact, where only a question/permission request asked since then makes it a prompt.
+  waiting: (turns, notice, requestAt, sample) => {
+    const idleAt = latestIdleAtOf(sample);
+    const sampleIsIdle = idleAt > Math.max(sample?.strongAt ?? 0, sample?.weakAt ?? 0);
     const isReminder =
-      requestAt <= turns.since && (turns.phase === "done" || turns.isSettledIdle || bodyIsIdleReminder);
+      isIdleReminderNotice(notice) ||
+      (requestAt <= Math.max(turns.since, idleAt) &&
+        (turns.phase === "done" || turns.isSettledIdle || sampleIsIdle));
     if (!isReminder && !ATTENTION.has(turns.phase)) turns.enterAttention("blocked");
   },
 };
@@ -72,10 +92,10 @@ export class CmuxTurnState {
     }
     const isNew = notice !== null && notice.id !== this.noticeId;
     const noticeFirst = isNew && precedes(notice.createdAt, Math.max(strongAt, weakAt));
-    if (noticeFirst) this.#take(notice, since, requestAt);
+    if (noticeFirst) this.#take(notice, since, requestAt, sample);
     this.#noteWork(strongAt, weakAt, held || (notice !== null && !notice.read));
-    if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
-    else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt);
+    if (isNew && !noticeFirst) this.#take(notice, since, requestAt, sample);
+    else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt, sample);
     if (sample.kind === "omp" || (sample.kind === null && sample.programState != null)) {
       this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
     } else if (sample.kind === "agy") {
@@ -257,7 +277,10 @@ export class CmuxTurnState {
     }
 
     if (this.phase === "blocked") {
-      if (stopAt > this.since && (sample.requestAt ?? 0) <= this.since) {
+      if (
+        (stopAt > this.since && (sample.requestAt ?? 0) <= this.since) ||
+        (isIdleReminderNotice(sample.notice) && latestIdleAt > Math.max(strongAt, weakAt))
+      ) {
         this.phase = null;
         this.#settledIdle = true;
       }
@@ -339,14 +362,14 @@ export class CmuxTurnState {
     this.since = at;
   }
 
-  #take(notice, since, requestAt) {
+  #take(notice, since, requestAt, sample) {
     this.noticeId = notice.id;
     if (precedes(notice.createdAt, this.since)) return;
     if (!this.#openAnother(notice, requestAt)) {
       const move = NOTICE_MOVES[notice.class];
       if (move === undefined) return;
       const { phase, episode, turn } = this;
-      move(this, notice, requestAt);
+      move(this, notice, requestAt, sample);
       if (this.phase !== phase || this.episode !== episode || this.turn !== turn) this.#begin(notice, requestAt);
     }
     // What stood before this cmux was first watched is old news.
@@ -358,8 +381,8 @@ export class CmuxTurnState {
 
   // Events can trail the snapshot: the prompt a notice answers, or the question
   // it shows, may be reported only after the notice was read.
-  #revisit(notice, since, requestAt) {
-    if (this.phase === "working") this.#take(notice, since, requestAt);
+  #revisit(notice, since, requestAt, sample) {
+    if (this.phase === "working") this.#take(notice, since, requestAt, sample);
     else this.#openAnother(notice, requestAt);
   }
 
@@ -379,7 +402,9 @@ export class CmuxTurnState {
   // A prompt answered away from the Mac can stay unread. Work since then and a
   // new question show that this notice is about another one.
   #isAnotherPrompt(notice, requestAt) {
-    const asksAgain = notice.class === "permission" || notice.class === "question" || notice.class === "waiting";
+    const asksAgain =
+      (notice.class === "permission" || notice.class === "question" || notice.class === "waiting") &&
+      !isIdleReminderNotice(notice);
     return (
       asksAgain &&
       this.phase === "blocked" &&
@@ -454,7 +479,21 @@ export class CmuxTurnState {
 
   toJSON() {
     const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog, agyPromptKey } = this;
-    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog, agyPromptKey };
+    return {
+      phase,
+      since,
+      turn,
+      seen,
+      episode,
+      announced,
+      predating,
+      noticeId,
+      passedOver,
+      asked,
+      dialog,
+      agyPromptKey,
+      ...(this.#settledIdle ? { settledIdle: true } : {}),
+    };
   }
 
   static restore(value) {
@@ -464,6 +503,7 @@ export class CmuxTurnState {
       state[field] = wholeNumber(value?.[field]);
     }
     for (const field of ["announced", "predating", "noticeId", "agyPromptKey"]) state[field] = textOrNull(value?.[field]);
+    state.#settledIdle = value?.settledIdle === true;
     return state;
   }
 }

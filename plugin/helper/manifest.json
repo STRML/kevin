@@ -31,7 +31,7 @@
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "1496fe37d375f23046921b9eb626f09880078a31452e1d125f4d6f75215e6106"
+      "sha256": "587a5fe41d9e492ff31c886757b75dd74f4c3a6b3b68d64a57b0d35369136d18"
     },
     {
       "path": "cmux/socket.js",
@@ -51,7 +51,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "097301768be52a9d76b06bf4ed415597780e52b199f18e00863214554f4606fc"
+      "sha256": "a22d7d4638fd2e7da72f6c7cf963b5b3a75917bf201b722860dd595844861099"
     },
     {
       "path": "core/agent-rule.js",
