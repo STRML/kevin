@@ -38,6 +38,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private static let remoteSyncMaxTicks = 10
     private static let remoteSyncMaxUpwardLines = 8
     private static let maxStalledRemoteSyncs = 15
+    private static let maxStalledDownwardBottomSyncs = 3
     private static let maxStalledUpwardSyncs = 3
 
     private(set) var store = TerminalRowStore()
@@ -829,12 +830,22 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             awaitingUpwardResponse = false
         }
 
+        let downwardBottomStallLimit = (!request.older && atPhoneBottom && store.remoteScrollBackLines == nil)
+            ? Self.maxStalledDownwardBottomSyncs
+            : Self.maxStalledRemoteSyncs
         if !isActivelyMoving,
            lastSyncedWindowStart == store.liveWindowStart,
            lastSyncedBodyCount == store.bodyRows.count,
            lastSyncedRemoteScrollBack == store.remoteScrollBackLines,
-           consecutiveStalledSyncs >= Self.maxStalledRemoteSyncs
+           consecutiveStalledSyncs >= downwardBottomStallLimit
         {
+            if !request.older && atPhoneBottom && store.remoteScrollBackLines == nil && store.distanceFromLiveBottom > 0 {
+                let snap = store.snapToLiveBottom()
+                if let dirty = snap.dirtyRowRange {
+                    invalidateTiles(forBodyRows: dirty)
+                }
+                layoutScrollGeometry(keepPinnedToBottom: true)
+            }
             wantsLiveBottom = false
             remoteSyncTask?.cancel()
             remoteSyncTask = nil

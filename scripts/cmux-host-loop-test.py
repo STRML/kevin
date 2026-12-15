@@ -2537,6 +2537,28 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertIsNone(attachment.last_alt_size)
         self.assertEqual(attachment.alt_borrow_until, 0.0)
 
+    def test_shell_surface_entering_persistent_alt_screen_regains_vertical_nudge(self):
+        self.fake.active_screen = "primary"
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        attachment = loop.attached[ONE]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 66, "rows": 37, "take": True})
+        loop.poll(ONE)
+        self.assertTrue(attachment.seen_primary)
+        self.assertIsNone(attachment.last_alt_size)
+
+        # User starts Claude Code fullscreen (persistent alternate screen) in the shell pane.
+        self.fake.active_screen = "alternate"
+        attachment.size_changed_at = time.monotonic() - 5.0
+        loop.poll(ONE)
+        self.assertFalse(attachment.seen_primary)
+        self.assertEqual(attachment.last_alt_size, (66, 37))
+
+        # Dismissing keyboard (vertical-only growth 37 -> 64) must arm the cols-1 nudge.
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 66, "rows": 64, "take": False})
+        self.assertEqual(attachment.size, (65, 64))
+        self.assertEqual(attachment.nudge_target, (66, 64))
+
     def test_it_revokes_nothing_the_user_has_reopened(self):
         first, attachment = self.sized()
         self.fake.disconnect_on_mac(ONE, attachment.participant)

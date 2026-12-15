@@ -23,6 +23,13 @@ enum OMPDialogParser {
             if isApprovalFooter(panel) {
                 return approval(panel, title: approvalPrefix, on: screen)
             }
+            if panel.sections.count == 1 {
+                let parsed = htmlForm(panel, progress: nil, on: screen)
+                if case .dialog = parsed { return parsed }
+            }
+            if panel.requiresTitle {
+                return .none
+            }
             return unrecognized(panel, on: screen, String(localized: "The top of Oh My Pi's panel is off screen."))
         }
         if title.hasPrefix(approvalPrefix) {
@@ -527,7 +534,9 @@ enum OMPDialogParser {
 
     private static func parseHTMLSubmit(_ line: OMPPanel.Line) -> (isFocused: Bool, Void)? {
         guard let (rest, isFocused) = pointed(line.text) else { return nil }
-        guard rest == submitTab || rest.range(of: #"^Submit\s+\d+ flagged$"#, options: .regularExpression) != nil else {
+        guard rest == submitTab
+            || rest.range(of: #"^Submit(?:\s{2,}Decline)?(?:\s{2,}Cancel)?(?:\s+\d+ flagged)?$"#, options: .regularExpression) != nil
+        else {
             return nil
         }
         // Focused `❯ Submit` sits at indent 1; unfocused `  Submit` sits at indent 3.
@@ -538,7 +547,9 @@ enum OMPDialogParser {
     /// Whether `block` is an open HTML form field (choice list, select
     /// dropdown, or single-/multi-line text bar).
     private static func isHTMLOpenFieldBlock(_ block: [OMPPanel.Line]) -> Bool {
-        block.contains(where: isHTMLChoiceStart) || block.contains(where: isHTMLBarLine)
+        if block.contains(where: isHTMLChoiceStart) { return true }
+        guard let firstBar = block.firstIndex(where: isHTMLBarLine), firstBar > 0 else { return false }
+        return parseHTMLFieldLabel(block[firstBar - 1]) != nil
     }
 
     /// An open `<select>`, `<input>`, or `<textarea>` bar row: `  │ ...`
@@ -577,7 +588,7 @@ enum OMPDialogParser {
         _ block: [OMPPanel.Line], hadScrollbar: Bool
     ) -> ParsedHTMLOpenBlock? {
         if block.contains(where: isHTMLChoiceStart) {
-            return parseHTMLChoiceBlock(block)
+            return parseHTMLChoiceBlock(block, hadScrollbar: hadScrollbar)
         }
         if let firstBar = block.firstIndex(where: isHTMLBarLine), firstBar > 0 {
             if parseHTMLSelectValue(block[firstBar]) != nil {
@@ -889,7 +900,7 @@ enum OMPDialogParser {
     private static let htmlRadioGlyphs: Set<Character> = ["◉", "○"]
     private static let htmlCheckboxGlyphs: Set<Character> = ["☑", "☐"]
 
-    private static func parseHTMLChoiceLine(_ line: OMPPanel.Line) -> HTMLChoiceRow? {
+    private static func parseHTMLChoiceLine(_ line: OMPPanel.Line, hadScrollbar: Bool = false) -> HTMLChoiceRow? {
         guard let (rest, isFocused) = pointed(line.text) else { return nil }
         guard isFocused || line.indent >= 3 else { return nil }
         guard let glyph = rest.first else { return nil }
@@ -901,7 +912,7 @@ enum OMPDialogParser {
         let isChecked = glyph == "◉" || glyph == "☑"
         let rawLabel = afterGlyph.trimmingCharacters(in: .whitespaces)
         if rawLabel.hasPrefix("Other:") {
-            let typed = typedOtherText(in: line, rawLabel: rawLabel)
+            let typed = typedOtherText(in: line, rawLabel: rawLabel, hadScrollbar: hadScrollbar)
             let label = typed.map { "Other: \($0)" } ?? otherLabel
             return HTMLChoiceRow(
                 label: label, isFocused: isFocused, isCheckbox: isCheckbox, isChecked: isChecked, isOther: true,
@@ -917,39 +928,63 @@ enum OMPDialogParser {
             typedOther: nil, hasNote: hasNote)
     }
 
+    private static func stripTrailingHTMLBorder(_ text: String, hadScrollbar: Bool) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if hadScrollbar, trimmed.hasSuffix("█ │") || trimmed.hasSuffix("│ │") {
+            return String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespaces)
+        }
+        if trimmed.hasSuffix("│") {
+            return String(trimmed.dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        return trimmed
+    }
+
     /// Reads any user-typed text from an `Other:` row, ignoring the reverse-video
     /// caret space and the dim `type your own` placeholder.
-    private static func typedOtherText(in line: OMPPanel.Line, rawLabel: String) -> String? {
+    private static func typedOtherText(in line: OMPPanel.Line, rawLabel: String, hadScrollbar: Bool) -> String? {
         // Inspect the row's runs after `Other:` so an inverted caret space and
         // dim placeholder never read as typed text.
         var seenOther = false
         var buffer = ""
         var nonPlaceholder = ""
         var hasPlaceholderOnly = false
-        for run in line.row.runs {
+        let runs = line.row.runs
+        for (runIndex, run) in runs.enumerated() {
             if !seenOther {
                 buffer += run.text
                 if let range = buffer.range(of: "Other:") {
                     seenOther = true
-                    let tail = String(buffer[range.upperBound...])
-                    if !tail.trimmingCharacters(in: .whitespaces).isEmpty {
-                        nonPlaceholder += tail
+                    var tail = String(buffer[range.upperBound...])
+                    if runIndex == runs.count - 1 {
+                        tail = stripTrailingHTMLBorder(tail, hadScrollbar: hadScrollbar)
+                    }
+                    let trimmedTail = tail.trimmingCharacters(in: .whitespaces)
+                    if trimmedTail == "type your own", run.style.foreground != nil || run.style.isDim {
+                        hasPlaceholderOnly = true
+                    } else if !trimmedTail.isEmpty {
+                        nonPlaceholder += trimmedTail
                     }
                 }
                 continue
             }
-            if run.text == "│" || run.text == "█" { break }
+            let remaining = runs[runIndex...].map(\.text).joined().trimmingCharacters(in: .whitespaces)
+            if remaining == "│" || remaining == "█"
+                || (hadScrollbar && (remaining == "█ │" || remaining == "│ │"))
+            {
+                break
+            }
             if run.style.isReverse, run.text.allSatisfy(ScreenRow.isBlank) { continue }
-            let trimmed = run.text.trimmingCharacters(in: .whitespaces)
+            var segment = run.text
+            if runIndex == runs.count - 1 {
+                segment = stripTrailingHTMLBorder(segment, hadScrollbar: hadScrollbar)
+            }
+            let trimmed = segment.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
-            // Stop at the panel's right border (or scrollbar + border).
-            let stripped = trimmed.hasSuffix("│") ? String(trimmed.dropLast()).trimmingCharacters(in: .whitespaces) : trimmed
-            if stripped.isEmpty { continue }
-            if stripped == "type your own", run.style.foreground != nil || run.style.isDim {
+            if trimmed == "type your own", run.style.foreground != nil || run.style.isDim {
                 hasPlaceholderOnly = true
                 continue
             }
-            nonPlaceholder += stripped
+            nonPlaceholder += trimmed
         }
         let typed = nonPlaceholder.trimmingCharacters(in: .whitespaces)
         if !typed.isEmpty { return typed }
@@ -967,7 +1002,7 @@ enum OMPDialogParser {
         return (text, false)
     }
 
-    private static func parseHTMLChoiceBlock(_ block: [OMPPanel.Line]) -> ParsedHTMLOpenBlock? {
+    private static func parseHTMLChoiceBlock(_ block: [OMPPanel.Line], hadScrollbar: Bool) -> ParsedHTMLOpenBlock? {
         guard let firstOptionIndex = block.firstIndex(where: isHTMLChoiceStart), firstOptionIndex > 0 else {
             return nil
         }
@@ -989,7 +1024,7 @@ enum OMPDialogParser {
                 i += 2
                 continue
             }
-            if let choice = parseHTMLChoiceLine(line) {
+            if let choice = parseHTMLChoiceLine(line, hadScrollbar: hadScrollbar) {
                 if !errorLines.isEmpty { return nil }
                 if let expected = expectedCheckbox, expected != choice.isCheckbox { return nil }
                 expectedCheckbox = choice.isCheckbox
@@ -1261,6 +1296,9 @@ private struct OMPPanel {
     /// The same sections with `nil` entries preserving blank rows inside the
     /// box (used by OMP 19.2.1's `HtmlFormDialog` to separate folded groups).
     let rawSections: [[Line?]]
+    /// True when the panel was found above a gap above the composer/status band,
+    /// where an unrecognized untitled box may be a scrollback tool rendering.
+    let requiresTitle: Bool
 
     struct Line {
         /// The text between the side borders, trimmed.
@@ -1280,7 +1318,8 @@ private struct OMPPanel {
         guard let last = rows.lastIndex(where: { !$0.isBlank }) else { return nil }
         let bottom: Int
         let requiresTitle: Bool
-        if let composerTop = PiInputBoxDetector.ompBoxedComposerTop(in: rows, bottom: last) {
+        if let composerRange = PiInputBoxDetector.ompBoxedComposerRange(in: rows), last - composerRange.bottom <= 2 {
+            let composerTop = composerRange.top
             if composerTop >= 1, isBottomBorder(rows[composerTop - 1]) {
                 bottom = composerTop - 1
                 requiresTitle = false
@@ -1312,7 +1351,7 @@ private struct OMPPanel {
         var index = bottom - 1
         while index >= 0 {
             let text = rows[index].trimmedText
-            if text.hasPrefix("╭"), text.hasSuffix("╮") { break }
+            if (text.hasPrefix("╭") && text.hasSuffix("╮")) || (text.hasPrefix("┌") && text.hasSuffix("┐")) { break }
             if text.hasPrefix("├"), text.hasSuffix("┤") {
                 rawSections.insert([], at: 0)
             } else if text.hasPrefix("│"), text.hasSuffix("│"), text.count >= 2 {
@@ -1332,24 +1371,27 @@ private struct OMPPanel {
         }
         let sections = rawSections.map { $0.compactMap { $0 } }
         guard index >= 0 else {
-            guard !requiresTitle else { return nil }
-            return OMPPanel(rows: 0..<(bottom + 1), title: nil, sections: sections, rawSections: rawSections)
+            return OMPPanel(
+                rows: 0..<(bottom + 1), title: nil, sections: sections, rawSections: rawSections,
+                requiresTitle: requiresTitle)
         }
         guard let title = title(of: rows[index].trimmedText) else { return nil }
-        return OMPPanel(rows: index..<(bottom + 1), title: title, sections: sections, rawSections: rawSections)
+        return OMPPanel(
+            rows: index..<(bottom + 1), title: title, sections: sections, rawSections: rawSections,
+            requiresTitle: requiresTitle)
     }
 
-    /// Finds an OMP 19.2.1 ask panel docked above the working-status row
-    /// above the status band (skipping at most 4 blank or status rows).
+    /// Finds an OMP 19.2.1+ ask panel docked above the working-status / widget
+    /// rows above the status band or boxed composer (skipping at most 10 rows).
     private static func dockedBottom(above bandIndex: Int, in rows: [ScreenRow]) -> Int? {
-        let lower = max(0, bandIndex - 4)
+        let lower = max(0, bandIndex - 10)
         for candidate in stride(from: bandIndex - 1, through: lower, by: -1) {
             if isBottomBorder(rows[candidate]) { return candidate }
             let trimmed = rows[candidate].trimmedText
             if trimmed.isEmpty { continue }
             // Stop before crossing another box or prompt.
-            if trimmed.hasPrefix("╭") || trimmed.hasPrefix("│") || trimmed.hasPrefix("├")
-                || trimmed.hasPrefix("╰─")
+            if trimmed.hasPrefix("╭") || trimmed.hasPrefix("┌") || trimmed.hasPrefix("│") || trimmed.hasPrefix("├")
+                || trimmed.hasPrefix("╰─") || trimmed.hasPrefix("└─")
             {
                 return nil
             }
@@ -1359,17 +1401,18 @@ private struct OMPPanel {
 
     private static func isBottomBorder(_ row: ScreenRow) -> Bool {
         let text = row.trimmedText
-        return text.hasPrefix("╰") && text.hasSuffix("╯")
+        return (text.hasPrefix("╰") && text.hasSuffix("╯")) || (text.hasPrefix("└") && text.hasSuffix("┘"))
     }
 
     /// `╭─ Title ─…╮`: exactly one rule cell, a space, then the title.
     private static func title(of border: String) -> String? {
-        guard border.hasPrefix("╭─ ") else { return nil }
+        guard border.hasPrefix("╭─ ") || border.hasPrefix("┌─ ") else { return nil }
         let rest = border.dropFirst(3)
         guard let first = rest.first, first != "─", !ScreenRow.isBlank(first) else { return nil }
         let end = rest.range(of: " ─")?.lowerBound ?? rest.index(before: rest.endIndex)
-        let title = rest[..<end].replacingOccurrences(
+        var title = rest[..<end].replacingOccurrences(
             of: #"\s*\(\d+s\)$"#, with: "", options: .regularExpression)
+        title = title.replacingOccurrences(of: #"^[‹›]+\s+"#, with: "", options: .regularExpression)
         let trimmed = title.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? nil : trimmed
     }

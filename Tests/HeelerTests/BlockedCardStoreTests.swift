@@ -2024,6 +2024,46 @@ struct BlockedCardStoreTests {
         #expect(store.content == .none)
     }
 
+    @Test func anOpenOMPAskReadsAndAnswersEvenWhenHostReportsWorking() async throws {
+        let initial = try ScreenFixture.screen("omp-38-html-form-radio-a-dialog")
+        let moved = try ScreenFixture.screen("omp-38-html-form-radio-b-after-down")
+        let done = try ScreenFixture.screen("omp-38-html-form-radio-h-cancelled")
+        let pane = FakePane(initial)
+        let store = BlockedCardStore(
+            program: .omp,
+            io: BlockedScreenIO(
+                readScreen: { try await pane.read() },
+                sendKeys: { keys in
+                    await pane.send(keys)
+                    if keys == ["down"] {
+                        await pane.show(moved)
+                    } else if keys == ["enter"] {
+                        await pane.show(done)
+                    }
+                },
+                paste: { await pane.paste($0) }),
+            clock: ManualClock().clock)
+        let request = Self.ompAsk(
+            "call_ask_working",
+            [FakeQuestionTUI.Question(header: "", text: "Teste: qual opção você escolhe?", options: ["Opção A", "Opção B", "Opção C"])])
+        store.update(transcript: Self.transcript(pending: [request]))
+        store.update(activity: .working)
+        await store.refresh()
+        guard case .card(let card) = store.content else {
+            Issue.record("Expected an OMP question card while activity is working, got \(store.content)")
+            return
+        }
+        #expect(card.dialog.kind == .ompQuestion)
+        #expect(card.request?.callID == "call_ask_working")
+
+        await store.perform(.choose(ordinal: 2))
+
+        #expect(await pane.keys == [["down"], ["enter"]])
+        #expect(store.progress == .ready)
+        #expect(store.notice == nil)
+        #expect(store.content == .none)
+    }
+
     @Test func anOMPHTMLFormSelectClosesOpenOverlayStepsRightAndSubmits() async throws {
         let open = try ScreenFixture.screen("omp-43-html-form-select-c-open")
         let closed = try ScreenFixture.screen("omp-43-html-form-select-a-closed")

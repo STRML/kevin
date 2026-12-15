@@ -1098,6 +1098,7 @@ class Attachment:
         self.renew_at = 0.0
         self.last_alt_size = None
         self.seen_primary = False
+        self.alt_since = 0.0
         self.alt_borrow_until = 0.0
         self.nudge_target = None
         self.nudge_restore_at = None
@@ -1874,10 +1875,20 @@ class Loop:
                     recent_key and cmux_cleared
                     and summary is not None and (summary.get("at", 0) / 1000.0) <= key_at
                 )
+                ask_overridden_by_prog = (
+                    prog_status == "working"
+                    and prog_at is not None
+                    and summary is not None
+                    and prog_at > (summary.get("at", 0) / 1000.0)
+                )
                 if prog_status in ("blocked", "error") and not stale_prog_status:
                     terminal["agent_state"] = prog_status
                 elif helper_status in ("blocked", "error") and not stale_helper_status:
                     terminal["agent_state"] = helper_status
+                elif (summary is not None and summary.get("k") == "ask"
+                      and not stale_summary_ask and not ask_overridden_by_prog
+                      and terminal.get("agent_state") not in ("blocked", "error", "failed")):
+                    terminal["agent_state"] = "blocked"
                 elif (prog_status == "working"
                       and not is_cmux_working_state(terminal.get("agent_state"))
                       and not is_cmux_attention_state(terminal.get("agent_state"))):
@@ -1894,9 +1905,6 @@ class Loop:
                       and not has_title_spinner and not omp_active_output
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
-                elif (summary is not None and summary.get("k") == "ask" and not stale_summary_ask
-                      and terminal.get("agent_state") not in ("blocked", "error", "failed")):
-                    terminal["agent_state"] = "blocked"
         now = time.monotonic()
         self.list_at = now + self.timing["list"]
         self.fast_list_deadlines = [t for t in self.fast_list_deadlines if t > now]
@@ -1985,6 +1993,8 @@ class Loop:
         if attachment.asserting and self.state.read("claim-" + attachment.surface) != attachment.participant:
             attachment.asserting = False
             attachment.last_alt_size = None
+            attachment.seen_primary = False
+            attachment.alt_since = 0.0
             attachment.alt_borrow_until = 0.0
             attachment.nudge_target = None
             attachment.nudge_restore_at = None
@@ -2114,9 +2124,16 @@ class Loop:
         # nudge immediately while still letting priority policy promotion run below on the
         # very same poll. Never fire this on inline TUIs such as omp, which temporarily borrow
         # the alternate screen for ~100 ms while reflowing a resize.
+        is_omp = self.is_omp_surface(surface)
+        is_transient_alt_borrow = (
+            is_omp
+            or (attachment.seen_primary
+                and attachment.size_changed_at > 0.0
+                and (now - attachment.size_changed_at) < 1.5
+                and (attachment.alt_since == 0.0 or (now - attachment.alt_since) < 0.3))
+        )
         if (grid.get("active_screen") == "alternate"
-                and not self.is_omp_surface(surface)
-                and not attachment.seen_primary
+                and not is_transient_alt_borrow
                 and got_cols == want_cols
                 and got_rows != want_rows
                 and attachment.nudge_target is None
@@ -2165,7 +2182,10 @@ class Loop:
         for participant in participants:
             if isinstance(participant, dict) and participant.get("id") == target_id:
                 priority_key = participant.get("priority_key") or participant.get("id")
-                mobile_counts = participant.get("counts") is not False
+                mobile_counts = (
+                    participant.get("counts") is not False
+                    and participant.get("effective_counts") is not False
+                )
                 break
         if not priority_key:
             # Mobile participant not yet registered in size_state (e.g. a plain replay
@@ -2240,7 +2260,13 @@ class Loop:
             return
         now = time.monotonic()
         is_alt = grid.get("active_screen") == "alternate"
-        is_inline_tui = self.is_omp_surface(surface) or attachment.seen_primary
+        is_omp = self.is_omp_surface(surface)
+        if is_alt:
+            if attachment.alt_since == 0.0:
+                attachment.alt_since = now
+        else:
+            attachment.alt_since = 0.0
+        is_inline_tui = is_omp or attachment.seen_primary
         if is_alt and is_inline_tui:
             # Inline TUIs such as omp borrow the alternate screen for ~100 ms while reflowing
             # a resize, then leave it and repaint the primary screen. Hold back that transient
@@ -2252,6 +2278,12 @@ class Loop:
                     attachment.poll_at = min(attachment.poll_at, now + 0.04)
                     attachment.boost_until = max(attachment.boost_until, attachment.alt_borrow_until + 0.1)
                     return False
+            if not is_omp:
+                # Non-OMP surface remained on alternate screen past the resize borrow window
+                # (e.g. Claude Code fullscreen or agy launched from a shell): promote it out
+                # of inline-TUI mode so vertical-only resize nudges work normally.
+                attachment.seen_primary = False
+                is_inline_tui = False
         # A cmux that did not take the anchor says nothing of it: its rows may be scrolled back.
         grid = dict(grid, anchor=grid.get("anchor") or "viewport")
         revision = tuple(grid.get(k) for k in ("render_revision", "terminal_theme_revision", "state_seq"))
@@ -2820,6 +2852,8 @@ class Loop:
             attachment.asserting = False
             attachment.policy_set = False
             attachment.last_alt_size = None
+            attachment.seen_primary = False
+            attachment.alt_since = 0.0
             attachment.alt_borrow_until = 0.0
             attachment.nudge_target = None
             attachment.nudge_restore_at = None

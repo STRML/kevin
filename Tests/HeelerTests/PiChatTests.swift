@@ -659,6 +659,18 @@ struct PiChatTests {
                         options: [ChatQuestion.Option(label: "one", detail: "First"), "two"], isMultiSelect: true,
                         recommendedIndex: 1)
                 ])
+
+        // An open ask in the latest active turn stays awaitingApproval and emits a
+        // pending request even when the host reports working (e.g. a bg task runs)
+        // or idle, while unknown/offline remains interrupted with no pending request.
+        for activity in [ChatAgentActivity.working, .idle] {
+            let openTranscript = reducer.transcript(.init(activity: activity))
+            #expect(Self.tool("c", in: openTranscript)?.status == .awaitingApproval)
+            #expect(openTranscript.pendingRequests.map(\.toolName) == ["ask"])
+        }
+        let offline = reducer.transcript(.init(activity: .unknown))
+        #expect(Self.tool("c", in: offline)?.status == .interrupted)
+        #expect(offline.pendingRequests.isEmpty)
     }
 
     @Test func ompDeniedApprovalIsDeclined() throws {

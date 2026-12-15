@@ -794,6 +794,82 @@ struct OMPDialogParserTests {
         #expect(excerpt.reason == "The top of Oh My Pi's panel is off screen.")
     }
 
+    @Test("Tall OMP HTML form with clipped top border, scrollbar, wrapped options, bg task gap, and boxed composer parses and plans")
+    func tallOffScreenHTMLFormOverBoxedComposerParsesAndPlans() throws {
+        let rows = [
+            "│ are green; mordor-tests is still running.)                        █ │",
+            "│                                                                   │ │",
+            "│ \u{1B}[1mHow should we answer chx-coordinator #17 about the target rung?\u{1B}[0m   │ │",
+            "│ ❯ ◉ Point him to #12 and explain that W8 lands in Rung 5          │ │",
+            "│     (no branch/ETA cut yet, stay on aeron/pr-a for now)           │ │",
+            "│   ○ Cut a clean aeron/rung5-data-out branch right now             │ │",
+            "│     so they can rebase immediately                                │ │",
+            "│   ○ Just re-point him to #12 and decide after merge               │ │",
+            "│   ○ Other: \u{1B}[2mtype your own\u{1B}[0m                                          │ │",
+            "│                                                                   │ │",
+            "│   Submit                                                          │ │",
+            "╰─────────────────────────────────────────────────────────────────────╯",
+            "",
+            "  ⠋ Running 1 bg task",
+            "  ⎋ Waiting for input",
+            "",
+            "  • background worker active",
+            "  • queue status: idle",
+            "╭── ⠴ 12m ▸ ◒ Model ▸ 📁 ~/repo ─15%─┃─1M─ ──╮",
+            "╰─                                            ─╯",
+            "  enter submit · ↑/↓ move · esc composer",
+        ]
+        let dialog = try #require(OMPDialogParser.parse(ScreenFixture.synthetic(rows)).dialog)
+        #expect(dialog.kind == .ompQuestion)
+        #expect(dialog.title == "How should we answer chx-coordinator #17 about the target rung?")
+        #expect(dialog.options.map(\.label) == [
+            "Point him to #12 and explain that W8 lands in Rung 5 (no branch/ETA cut yet, stay on aeron/pr-a for now)",
+            "Cut a clean aeron/rung5-data-out branch right now so they can rebase immediately",
+            "Just re-point him to #12 and decide after merge",
+            "Other (type your own)",
+        ])
+        #expect(dialog.focus.focusedOrdinal == 1)
+        let plan = try OMPDialogPlanner(dialog: dialog).plan(.choose(ordinal: 2))
+        #expect(plan.steps == [.keys(["down"]), .expect(.focus(ordinal: 2)), .keys(["enter"])])
+    }
+
+    @Test("Off-screen docked tool render box above boxed composer still returns none")
+    func offScreenDockedToolBoxReturnsNone() {
+        let rows = [
+            "│ $ gradle test                                                │",
+            "│ BUILD SUCCESSFUL in 4s                                       │",
+            "╰──────────────────────────────────────────────────────────────╯",
+            "",
+            "  ⠋ Working...",
+            "╭── ⠴ 2m ▸ ◒ Model ▸ 📁 ~/repo ─15%─┃─1M─ ──╮",
+            "╰─                                           ─╯",
+        ]
+        #expect(OMPDialogParser.parse(ScreenFixture.synthetic(rows)) == .none)
+    }
+
+    @Test("OMP HTML form handles omission title prefix, declinable Submit row, and intro bar lines")
+    func htmlFormHandlesOmissionPrefixDeclinableSubmitAndIntroBar() throws {
+        let rows = [
+            "╭─ ‹ Ask ──────────────────────────────────────────────────────╮",
+            "│ Context note                                                 │",
+            "│   │ quoted context line                                      │",
+            "│                                                              │",
+            "│ \u{1B}[1mPick a strategy?\u{1B}[0m                                             │",
+            "│ ❯ ◉ Ship now                                                 │",
+            "│   ○ Wait for CI                                              │",
+            "│                                                              │",
+            "│   Submit  Decline  Cancel                                    │",
+            "╰──────────────────────────────────────────────────────────────╯",
+            Self.band,
+            "╰─ ",
+        ]
+        let dialog = try #require(OMPDialogParser.parse(ScreenFixture.synthetic(rows)).dialog)
+        #expect(dialog.kind == .ompQuestion)
+        #expect(dialog.title == "Pick a strategy?")
+        #expect(dialog.options.map(\.label) == ["Ship now", "Wait for CI"])
+        #expect(dialog.focus.focusedOrdinal == 1)
+    }
+
     // MARK: Helpers
 
     /// An `Ask` panel with these question and option rows, ending the

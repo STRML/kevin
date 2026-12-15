@@ -85,9 +85,9 @@ enum BlockedRequestMatch {
             guard request.toolName == subject.toolName else { return false }
             return subject.command == nil || begins(request.summary, with: subject.command)
         case .ompQuestion:
-            return request.toolName == "ask" && asks(request, subject.question ?? dialog.title)
+            return ["ask", "ask_user"].contains(request.toolName) && asks(request, subject.question ?? dialog.title)
         case .ompQuestionReview:
-            return request.toolName == "ask"
+            return ["ask", "ask_user"].contains(request.toolName)
         case .grokPermission:
             // A command by its start; an edit or a new file by its name.
             if let command = subject.command {

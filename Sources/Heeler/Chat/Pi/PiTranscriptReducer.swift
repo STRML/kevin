@@ -741,8 +741,9 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
         let subtitle = target == nil && questions.isEmpty ? arguments?["i"]?.stringValue : nil
         let status: ChatToolActivity.Status =
             switch activity {
-            case .working: .running
+            case .working: kind == .question ? .awaitingApproval : .running
             case .blocked: .awaitingApproval
+            case .idle: kind == .question ? .awaitingApproval : .interrupted
             default: .interrupted
             }
         return (

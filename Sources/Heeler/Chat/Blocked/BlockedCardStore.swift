@@ -902,10 +902,23 @@ final class BlockedCardStore {
         program == .agy && hasRunningAgySubagent && activity != .unknown
     }
 
+    /// Oh My Pi can report `working` (for example while a background task runs
+    /// alongside an open `ask`, or before a fresh connection receives a
+    /// `program_status.changed` transition) or `idle` while an `ask` dialog is
+    /// still open on screen. An open `ask` / `ask_user` call in the latest turn
+    /// stands in for Blocked so Chat reads the screen and shows the question card.
+    private var readsOpenOMPQuestion: Bool {
+        program == .omp && activity != .unknown
+            && pendingRequests.contains {
+                ($0.toolName == "ask" || $0.toolName == "ask_user")
+                    && (latestTurnOpenCallIDs.isEmpty || latestTurnOpenCallIDs.contains($0.entryID))
+            }
+    }
+
     /// Whether the screen may show a dialog the card answers.
     private var readsScreen: Bool {
         let canReadPending = activity != .unknown || (program == .devin && !io.holdsDialogsWhileUnknown)
-        return delivery != nil || (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsAgySubagentApproval || readsIdleTrust || readsUnknownTrust
+        return delivery != nil || (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsAgySubagentApproval || readsOpenOMPQuestion || readsIdleTrust || readsUnknownTrust
             || readsWorkingTrust || readsLaunchAutoTrust || checksCmuxClaude || readsIdleOnce
     }
 
@@ -2556,7 +2569,9 @@ final class BlockedCardStore {
             if [.devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind) { droidStartupGuidance = nil }
         }
         if delivery != nil || transcriptClosed != nil { return observation }
-        guard readsIdleTrust || readsUnknownTrust || readsWorkingTrust || readsLaunchAutoTrust else { return observation }
+        guard activity != .blocked, !readsOpenOMPQuestion,
+            readsIdleTrust || readsUnknownTrust || readsWorkingTrust || readsLaunchAutoTrust
+        else { return observation }
         switch observation.result.dialog?.kind {
         case .claudeWorkspaceTrust, .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust,
              .agyCommand, .agyFileEdit, .agyFileCreate, .agyFileAccess, .agyQuestion, .agySubagentApproval:

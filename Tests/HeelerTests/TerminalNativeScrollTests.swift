@@ -1696,4 +1696,126 @@ struct TerminalNativeScrollTests {
         host.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: altRows, tracksMouse: true))
         #expect(!host.scrollView.showsVerticalScrollIndicator)
     }
+
+    @Test("Claude Code trailing-arrow Jump to bottom badge never leaks into bodyRows or duplicates lines on return")
+    func claudeCodeJumpToBottomBadgeNeverStampsOrDuplicatesRows() {
+        #expect(TerminalRowStore.isTransientScrollIndicator("          Jump to bottom (click) ↓"))
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("          Jump to bottom (click) ↓") == 1)
+        #expect(TerminalRowStore.isTransientScrollIndicator("Scroll to bottom ↓"))
+        #expect(TerminalRowStore.downwardScrollIndicatorLines("Scroll to bottom ↓") == 1)
+        #expect(!TerminalRowStore.isTransientScrollIndicator("Normal text mentioning ↓ without badge"))
+
+        let transcript: [String] = [
+            "Today's 11:30 run finished at 11:35 with all ok",
+            "the mini and the sync log, not just my notes.",
+            "",
+            "Between those runs nothing is re-pulled.",
+            "13:00 is not seen until 05:00 the next morning.",
+            "",
+            "One thing I noticed: 130 commits behind main",
+            "yet, and I will before changing anything.",
+            "",
+            "What do you want to change about route transfers",
+            "something in the builder itself?",
+            "",
+            "* Cooked for 14s · done 8:04 PM",
+            "",
+            "* recap: We're starting work on route transfers;",
+            "  at 05:30 and 08:00. Next, tell me what changed",
+            "  refreshes or something in the builder.",
+            "",
+        ]
+        let footer = [
+            String(repeating: "─", count: 48),
+            "> add an afternoon sync run",
+            String(repeating: "─", count: 48),
+            ">> auto mode on (shift+tab to cycle)",
+        ]
+        let bodyHeight = 12
+        let cols = 56
+        func makeFrame(top: Int, showBadge: Bool) -> CmuxGrid {
+            var visible = Array(transcript[top..<(top + bodyHeight)])
+            if showBadge {
+                visible[bodyHeight - 2] = "             Jump to bottom (click) ↓"
+            }
+            return Self.makeGrid(screen: .alternate, columns: cols, rows: visible + footer, tracksMouse: true)
+        }
+
+        var store = TerminalRowStore()
+        // Start at live bottom (top = 6), padded into a taller 28-row phone viewport.
+        _ = store.ingest(makeFrame(top: 6, showBadge: false), localColumns: cols, localRows: 28)
+        // Scroll up to top = 0 with Claude Code's `Jump to bottom (click) ↓` badge.
+        _ = store.ingest(makeFrame(top: 3, showBadge: true), localColumns: cols, localRows: 28, preserveHistoryOnUnmatched: true)
+        #expect(store.remoteScrollBackLines == 1)
+        _ = store.ingest(makeFrame(top: 0, showBadge: true), localColumns: cols, localRows: 28, preserveHistoryOnUnmatched: true)
+        #expect(!store.bodyRows.contains { $0.plainText.contains("Jump to bottom") })
+
+        // Scroll back down to bottom (badge disappears).
+        _ = store.ingest(makeFrame(top: 3, showBadge: true), localColumns: cols, localRows: 28, preserveHistoryOnUnmatched: true)
+        _ = store.ingest(makeFrame(top: 6, showBadge: false), localColumns: cols, localRows: 28, preserveHistoryOnUnmatched: false)
+        #expect(store.remoteScrollBackLines == nil)
+
+        let texts = store.bodyRows.map(\.plainText)
+        #expect(!texts.contains { $0.contains("Jump to bottom") })
+        #expect(texts.filter { $0.contains("something in the builder itself?") }.count == 1)
+        #expect(texts.filter { $0.contains("Cooked for 14s") }.count == 1)
+        #expect(texts.filter { $0.contains("at 05:30 and 08:00") }.count == 1)
+    }
+
+    @MainActor
+    @Test("Downward sync stall at phone bottom snaps stale tail rows and hides overlay cleanly")
+    func downwardSyncStallAtPhoneBottomSnapsAndHidesOverlay() async throws {
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 384))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: 16,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        let footer = [
+            String(repeating: "─", count: 40),
+            "> prompt",
+            String(repeating: "─", count: 40),
+            ">> status",
+        ]
+        let lines = (0..<24).map { "line-\($0)-unique-content" }
+        func frame(top: Int) -> CmuxGrid {
+            Self.makeGrid(screen: .alternate, columns: 48, rows: Array(lines[top..<(top + 12)]) + footer, tracksMouse: true)
+        }
+
+        host.ingest(frame(top: 12))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.ingest(frame(top: 6))
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+        #expect(!host.isHidden)
+        #expect(host.store.distanceFromLiveBottom == 6)
+
+        // Simulate the remote already stopping at bottom while `store` still has stale rows below.
+        host.scrollView.contentOffset = CGPoint(x: 0, y: host.maxOffsetY)
+        host.onRequestRemoteScroll = { _, _ in }
+        for _ in 0..<5 {
+            host.syncRemoteScrollIfNeeded()
+            if host.isHidden { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(host.store.distanceFromLiveBottom == 0)
+        #expect(host.isHidden)
+    }
+
+    @Test("bottomInputDock finds Claude Code prompt even when remote grid is much shorter than local viewport")
+    func bottomInputDockFindsPromptInPaddedShortRemoteGrid() {
+        var rows = (0..<18).map { "transcript line \($0)" }
+        rows.append(String(repeating: "─", count: 40))
+        rows.append("> add an afternoon sync run")
+        rows.append(String(repeating: "─", count: 40))
+        rows.append(">> auto mode on (shift+tab to cycle)")
+        // Pad to a 64-row phone viewport (simulating a 22-row remote pane on a 64-row phone).
+        rows.append(contentsOf: Array(repeating: "", count: 64 - rows.count))
+        let dock = TerminalRowStore.bottomInputDock(in: rows)
+        #expect(dock?.ruleRow == 18)
+        #expect(dock?.rowCount == 64 - 18)
+    }
 }

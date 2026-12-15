@@ -194,6 +194,39 @@ struct TerminalRowStore: Sendable {
         return max(0, bottomStart - liveWindowStart)
     }
 
+    /// Trims any stale rows below the live viewport and refreshes the live window
+    /// from `lastLiveRows`, used when downward remote-scroll sync confirms the
+    /// remote TUI is already resting at its real live bottom.
+    @discardableResult
+    mutating func snapToLiveBottom() -> TerminalRowStoreUpdate {
+        guard mode == .alternate, !lastLiveRows.isEmpty else { return TerminalRowStoreUpdate() }
+        let liveBody = Self.sliceBody(lastLiveRows, bands: activeBands)
+        let targetEnd = liveWindowStart + liveBody.count
+        var update = TerminalRowStoreUpdate()
+        if bodyRows.count > targetEnd {
+            bodyRows.removeSubrange(targetEnd..<bodyRows.count)
+        } else if bodyRows.count < targetEnd {
+            bodyRows.append(contentsOf: Array(repeating: .empty, count: targetEnd - bodyRows.count))
+        }
+        var firstDirty: Int?
+        var lastDirty: Int?
+        for (offset, incoming) in liveBody.enumerated() {
+            let idx = liveWindowStart + offset
+            let incomingKey = Self.rowMatchKey(incoming, columns: columns)
+            if Self.isTransientScrollIndicator(incomingKey) { continue }
+            if bodyRows[idx] != incoming {
+                bodyRows[idx] = incoming
+                firstDirty = firstDirty ?? idx
+                lastDirty = idx + 1
+            }
+        }
+        if let firstDirty, let lastDirty {
+            update.dirtyRowRange = firstDirty..<lastDirty
+        }
+        remoteScrollBackLines = nil
+        return update
+    }
+
     mutating func reset() {
         surfaceID = ""
         renderEpoch = ""
@@ -728,9 +761,27 @@ struct TerminalRowStore: Sendable {
                 + pinnedTopRows.map { Self.rowMatchKey($0, columns: columns) }.filter { !Self.isPromptPrefixLine($0) })
                 .filter { !$0.isEmpty })
         let lastBodyKey = newBody.last.map { Self.rowMatchKey($0, columns: columns) } ?? ""
+        let hasTransientBadge = remoteScrollBackLines != nil
+            || newBody.contains { Self.isTransientScrollIndicator(Self.rowMatchKey($0, columns: columns)) }
         let atLiveBottom = shift < 0
             && requiredEnd >= previousBodyCount
             && !Self.isTransientScrollIndicator(lastBodyKey)
+            && !hasTransientBadge
+        var hasSubstantiveOverlapMismatch = false
+        if !atLiveBottom {
+            for (offset, incoming) in newBody.enumerated() {
+                let idx = liveWindowStart + offset
+                if (shift > 0 && idx < newlyPrependedCount) || idx >= newlyAppendedStart { continue }
+                let incomingKey = Self.rowMatchKey(incoming, columns: columns)
+                if incomingKey.isEmpty || Self.isTransientScrollIndicator(incomingKey) { continue }
+                let existingKey = Self.rowMatchKey(bodyRows[idx], columns: columns)
+                if existingKey.isEmpty || Self.isTransientScrollIndicator(existingKey) { continue }
+                if existingKey != incomingKey {
+                    hasSubstantiveOverlapMismatch = true
+                    break
+                }
+            }
+        }
         var firstDirty: Int?
         var lastDirty: Int?
         for (offset, incoming) in newBody.enumerated() {
@@ -744,8 +795,8 @@ struct TerminalRowStore: Sendable {
             }
             let incomingKey = Self.rowMatchKey(incoming, columns: columns)
             let incomingIsBadge = Self.isTransientScrollIndicator(incomingKey)
-            // Never stamp an ephemeral `↓ NN lines` scroll badge into `bodyRows` (newly appended
-            // slots stay `.empty` and heal cleanly as soon as the real row scrolls into view).
+            // Never stamp an ephemeral `↓ NN lines` / `Jump to bottom (click) ↓` scroll badge into
+            // `bodyRows` (newly appended slots stay `.empty` and heal cleanly once scrolled past).
             if incomingIsBadge {
                 continue
             }
@@ -758,28 +809,34 @@ struct TerminalRowStore: Sendable {
                 }
                 continue
             }
-            if atLiveBottom {
-                // Live bottom is visible (streaming or returned to bottom): accept in-place
-                // updates (e.g. spinner -> completed tool summary) unless it's a scroll badge.
+            if atLiveBottom || hasSubstantiveOverlapMismatch {
+                // Live bottom is visible, or the stored canvas drifted out of alignment with
+                // the live screen: accept the authoritative live rows atomically instead of
+                // partially interleaving old and new offsets (which duplicates lines).
                 if existing != incoming {
                     bodyRows[idx] = incoming
                     firstDirty = firstDirty ?? idx
                     lastDirty = idx + 1
                 }
             } else {
-                // Overlap with already-captured history: keep clean existing text intact,
-                // refresh styles when content matches, and self-heal any earlier badge,
-                // blanked row, or leaked non-prompt chrome row.
+                // Overlap with aligned history: keep an edge row temporarily blanked next to
+                // an active scroll badge, while accepting every other real change cleanly.
                 let existingKey = Self.rowMatchKey(existing, columns: columns)
                 let existingIsBadge = Self.isTransientScrollIndicator(existingKey)
                 let existingIsBlank = existingKey.isEmpty
                 let incomingIsBlank = incomingKey.isEmpty
+                let isBadgeAdjacentBlank = hasTransientBadge
+                    && incomingIsBlank && !existingIsBlank
+                    && offset >= max(0, newBody.count - 2)
                 let existingIsLeakedChrome = pinnedPlainSet.contains(existingKey)
                     && !pinnedPlainSet.contains(incomingKey)
-                let canOverwrite = existingIsBadge
-                    || (existingIsBlank && !incomingIsBlank)
-                    || existingIsLeakedChrome
-                    || existingKey == incomingKey
+                let canOverwrite = !isBadgeAdjacentBlank
+                    && (existingIsBadge
+                        || existingIsBlank
+                        || !incomingIsBlank
+                        || existingIsLeakedChrome
+                        || existingKey == incomingKey
+                        || !hasTransientBadge)
                 if canOverwrite, existing != incoming {
                     bodyRows[idx] = incoming
                     firstDirty = firstDirty ?? idx
@@ -1189,16 +1246,28 @@ struct TerminalRowStore: Sendable {
 
     private static func isScrollBadgePhrase(_ phrase: Substring) -> Bool {
         guard !phrase.isEmpty, phrase.count <= 48 else { return false }
-        guard phrase.hasPrefix("↓") || phrase.hasPrefix("↑") else { return false }
-        let rest = phrase.dropFirst().trimmingCharacters(in: .whitespaces).lowercased()
-        guard !rest.isEmpty else { return false }
-        return rest.contains("line") || rest.contains("scroll") || rest.contains("more")
-            || rest.contains("below") || rest.contains("above") || rest.contains("bottom")
+        if phrase.hasPrefix("↓") || phrase.hasPrefix("↑") {
+            let rest = phrase.dropFirst().trimmingCharacters(in: .whitespaces).lowercased()
+            guard !rest.isEmpty else { return false }
+            return rest.contains("line") || rest.contains("scroll") || rest.contains("more")
+                || rest.contains("below") || rest.contains("above") || rest.contains("bottom")
+                || rest.contains("jump")
+        }
+        if phrase.hasSuffix("↓") || phrase.hasSuffix("↑") {
+            let body = phrase.dropLast().trimmingCharacters(in: .whitespaces).lowercased()
+            guard !body.isEmpty else { return false }
+            return body.contains("jump to bottom") || body.contains("scroll to bottom")
+                || body.contains("jump to top") || body.contains("scroll to top")
+                || body.contains("lines below") || body.contains("lines above")
+                || body.contains("more lines")
+        }
+        return false
     }
 
     /// Detects ephemeral TUI scroll-position badges painted inside or right above the footer,
-    /// including both standalone badges (`↓ 56 lines`, `↑ 12 lines`, `↓ Scroll to bottom`) and
-    /// composite status+scroll rows (`⠏ 5/6 steps · Running command... 8s          ↓ 51 lines`).
+    /// including both standalone badges (`↓ 56 lines`, `↑ 12 lines`, `↓ Scroll to bottom`,
+    /// `Jump to bottom (click) ↓`) and composite status+scroll rows
+    /// (`⠏ 5/6 steps · Running command... 8s          ↓ 51 lines`).
     static func isTransientScrollIndicator(_ plainText: String) -> Bool {
         let trimmed = stripTrailingScrollbarGlyph(plainText).trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return false }
@@ -1227,13 +1296,21 @@ struct TerminalRowStore: Sendable {
 
     /// Parses the downward scroll-back line count from a TUI scroll indicator row
     /// (e.g. `↓ 51 lines` -> `51`, `⠏ 5/6 steps ... ↓ 12 lines` -> `12`,
-    /// `↓ Scroll to bottom` -> `1`). Returns `nil` for upward indicators or normal text.
+    /// `↓ Scroll to bottom` -> `1`, `Jump to bottom (click) ↓` -> `1`).
+    /// Returns `nil` for upward indicators or normal text.
     static func downwardScrollIndicatorLines(_ plainText: String) -> Int? {
         let trimmed = stripTrailingScrollbarGlyph(plainText).trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
         func parseDownward(_ phrase: Substring) -> Int? {
-            guard phrase.hasPrefix("↓"), isScrollBadgePhrase(phrase) else { return nil }
-            let rest = phrase.dropFirst().trimmingCharacters(in: .whitespaces)
+            guard isScrollBadgePhrase(phrase) else { return nil }
+            let rest: String
+            if phrase.hasPrefix("↓") {
+                rest = phrase.dropFirst().trimmingCharacters(in: .whitespaces)
+            } else if phrase.hasSuffix("↓") {
+                rest = phrase.dropLast().trimmingCharacters(in: .whitespaces)
+            } else {
+                return nil
+            }
             var digits = ""
             for ch in rest {
                 if ch.isNumber {
@@ -1537,7 +1614,9 @@ struct TerminalRowStore: Sendable {
     static func bottomInputDock(in rows: [String]) -> BottomInputDock? {
         let count = rows.count
         guard count >= 4 else { return nil }
-        let minRuleRow = max(2, count - max(16, (count * 2) / 3))
+        let lastNonBlank = rows.lastIndex(where: { !$0.allSatisfy(\.isWhitespace) }) ?? (count - 1)
+        let effectiveCount = max(4, lastNonBlank + 1)
+        let minRuleRow = max(2, effectiveCount - max(16, (effectiveCount * 2) / 3))
         guard minRuleRow <= count - 2 else { return nil }
 
         var foundRuleRow: Int?

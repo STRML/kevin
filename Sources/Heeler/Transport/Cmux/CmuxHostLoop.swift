@@ -216,6 +216,8 @@ enum CmuxHostLoop {
                         case .grid(let frame):
                             if let decoded = frame.decodedGrid {
                                 lastGridByAttachment[frame.attachment] = decoded
+                            } else if decoder != nil {
+                                lastGridByAttachment.removeValue(forKey: frame.attachment)
                             }
                         case .detached(_, let attachment, _):
                             lastGridByAttachment.removeValue(forKey: attachment)

@@ -138,6 +138,9 @@ import Testing
         let program = CmuxHostLoop.program
         #expect(program.contains("def is_cmux_attention_state(state):"))
         #expect(program.contains(#"elif (helper_status == "working""#))
+        let askRange = program.range(of: #"summary.get("k") == "ask""#)
+        let workingRange = program.range(of: #"elif (helper_status == "working""#)
+        #expect(askRange != nil && workingRange != nil && askRange!.lowerBound < workingRange!.lowerBound)
     }
 
     @Test func readerReassemblesGridWireDeltaOffMainActor() throws {
