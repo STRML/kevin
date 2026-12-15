@@ -272,16 +272,32 @@ actor CmuxHostLoopSession {
         _ command: CmuxCommand, generation: Int? = nil, withdrawal: CmuxCancellation? = nil
     ) async throws -> CmuxReply {
         if !command.isRelease { try Task.checkCancellation() }
-        guard let current = live, let now = current.generation else { throw CmuxFailure.notConnected }
+        guard let current = live, let now = current.generation else {
+            AppLog.event(.error, .cmux, "cmux command failed: host loop not connected", fields: ["command": "\(command)"])
+            throw CmuxFailure.notConnected
+        }
         if let generation, generation != now {
+            AppLog.event(
+                .warn, .cmux, "cmux command refused: stale connection generation",
+                fields: ["command": "\(command)", "requestedGen": "\(generation)", "liveGen": "\(now)"])
             throw Self.refusal(.stale, "The command was for an earlier cmux connection")
         }
         if let attachment = command.attachmentThatMustStand,
             current.attached[attachment.surfaceID] != attachment
         {
+            AppLog.event(
+                .error, .cmux, "cmux pane unreachable: surface is not attached",
+                fields: [
+                    "command": "\(command)",
+                    "surface": attachment.surfaceID,
+                    "attachedCount": "\(current.attached.count)",
+                ])
             throw Self.refusal(.notAttached, "The terminal is not attached")
         }
         guard command.isRelease || current.pending.count < Self.pendingLimit else {
+            AppLog.event(
+                .warn, .cmux, "cmux command refused: pending command queue full",
+                fields: ["command": "\(command)", "pendingCount": "\(current.pending.count)"])
             throw Self.refusal(.busy, "Too many commands are waiting")
         }
         let session = current.id
@@ -482,6 +498,14 @@ actor CmuxHostLoopSession {
             if failure == nil, outboundExpired {
                 failure = TransportError.timedOut
             }
+            if let failure, !(failure is CancellationError) {
+                AppLog.event(
+                    .error, .cmux, "cmux host loop stream ended with error",
+                    fields: [
+                        "outboundExpired": "\(outboundExpired)",
+                        "error": AppLog.describeError(failure),
+                    ])
+            }
             await self?.close(id)
             try? await channel.close(timeout: Self.closeTimeout)
             await queue.finish(throwing: failure)
@@ -590,6 +614,7 @@ actor CmuxHostLoopSession {
                 enqueue(.clearViewport(attachment), id: current.nextID(), on: current, generation: generation)
             }
         case .unavailable:
+            AppLog.event(.warn, .cmux, "cmux host loop reported unavailable")
             current.generation = nil
             current.attached = [:]
         case .detached(_, let attachment, let reason):
@@ -603,7 +628,18 @@ actor CmuxHostLoopSession {
             if let late = current.abandoned.removeValue(forKey: id) {
                 return settle(result, ofAbandoned: late, on: current)
             }
-            if let command = current.pending[id]?.command { note(result, of: command, on: current) }
+            if let command = current.pending[id]?.command {
+                if case .failure(let cmdError) = result {
+                    AppLog.event(
+                        .error, .cmux, "cmux host command failed",
+                        fields: [
+                            "command": "\(command)",
+                            "errorCode": "\(cmdError.code)",
+                            "errorMessage": cmdError.message,
+                        ])
+                }
+                note(result, of: command, on: current)
+            }
             resolve(id, of: session, with: result.mapError(Self.failure))
             return nil
         case .alive:

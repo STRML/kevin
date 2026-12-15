@@ -209,6 +209,7 @@ final class BlockedCardStore {
     @ObservationIgnored private var newestHolder: CmuxChatHolder?
     @ObservationIgnored private var retiredConnection: UUID?
     @ObservationIgnored private var transcriptClosed: AnswerDelivery?
+    @ObservationIgnored private var lastLoggedDiagnosticKey: String?
     private(set) var headsUpAnswered = false
 
     #if DEBUG && targetEnvironment(simulator)
@@ -1662,6 +1663,17 @@ final class BlockedCardStore {
                 let note = whyBlocked(on: nil)
                 if note != unreadableNote { unreadableNote = note }
                 content = .unreadable
+                logDialogAnomalyOnce(
+                    key: "unreadable-no-screen:\(note ?? "")",
+                    level: .warn,
+                    message: "Blocked dialog unreadable: terminal screen unavailable",
+                    fields: [
+                        "program": program.rawValue,
+                        "activity": "\(activity)",
+                        "host": io.hostName ?? "",
+                        "note": note ?? "",
+                        "pendingTools": pendingRequests.map(\.toolName).joined(separator: ","),
+                    ])
                 if answerHandedTurnBack { answerHandedTurnBack = false }
             }
             if content == .none {
@@ -1769,6 +1781,20 @@ final class BlockedCardStore {
         do {
             plan = try makePlan(fresh)
         } catch {
+            let dialog = fresh.result.dialog
+            AppLog.event(
+                .error, .dialog, "Dialog action planning failed",
+                fields: [
+                    "program": program.rawValue,
+                    "host": io.hostName ?? "",
+                    "dialogKind": dialog.map { "\($0.kind)" } ?? "none",
+                    "planError": "\(error)",
+                    "planMessage": error.message,
+                    "focusedOrdinal": dialog?.focus.focusedOrdinal.map(String.init) ?? "nil",
+                    "hasTypedText": dialog.map { "\($0.hasTypedText)" } ?? "false",
+                    "optionCount": dialog.map { "\($0.options.count)" } ?? "0",
+                    "screenExcerpt": AppLog.screenExcerpt(fresh.screen),
+                ])
             finish(notice: error.message)
             return false
         }
@@ -2011,6 +2037,14 @@ final class BlockedCardStore {
                     }
                 }
             } catch {
+                AppLog.event(
+                    .error, .dialog, "Dialog answer step failed to send",
+                    fields: [
+                        "program": program.rawValue,
+                        "host": io.hostName ?? "",
+                        "error": AppLog.describeError(error),
+                        "notice": Self.sendFailure(error),
+                    ])
                 // A rejected screen check and a local queue refusal sent none of this step.
                 // An earlier successful step or an ambiguous transport error still needs a receipt.
                 if !(error is HerdrCoreChatTyping.Refusal || error is TerminalAttachInputError) {
@@ -2332,6 +2366,13 @@ final class BlockedCardStore {
                 unconfirmedFingerprint = fingerprint.merging(last)
             }
             notice = String(localized: "The Agent hasn't responded yet. Answer in the terminal if it stays.")
+            AppLog.event(
+                .warn, .dialog, "Dialog answer unconfirmed after confirmation window",
+                fields: [
+                    "program": program.rawValue,
+                    "host": io.hostName ?? "",
+                    "screenExcerpt": confirmation.last.map { AppLog.screenExcerpt($0.screen) } ?? "<no read>",
+                ])
             // A start the transcript showed while the effect was checked.
             releaseIfAWaitingCallStarted()
             return false
@@ -2419,6 +2460,14 @@ final class BlockedCardStore {
     private func stopPartWay(
         on fingerprint: DialogFingerprint, last: DialogObservation?, reason: String = BlockedCardStore.stoppedMessage
     ) {
+        AppLog.event(
+            .error, .dialog, "Dialog answer stopped part-way on unmet step expectation",
+            fields: [
+                "program": program.rawValue,
+                "host": io.hostName ?? "",
+                "reason": reason,
+                "screenExcerpt": last.map { AppLog.screenExcerpt($0.screen) } ?? "<no read>",
+            ])
         degraded = (fingerprint, reason)
         progress = .ready
         unconfirmedFingerprint = nil
@@ -2504,7 +2553,22 @@ final class BlockedCardStore {
         issuedRead += 1
         let number = issuedRead
         let readStart = clock.now()
-        guard var screen = try? await io.readScreen() else {
+        var screen: ANSIScreen
+        do {
+            screen = try await io.readScreen()
+        } catch {
+            if !(error is CancellationError) {
+                logDialogAnomalyOnce(
+                    key: "read-error:\(AppLog.describeError(error))",
+                    level: .error,
+                    message: "Failed to read terminal screen for dialog inspection",
+                    fields: [
+                        "program": program.rawValue,
+                        "activity": "\(activity)",
+                        "host": io.hostName ?? "",
+                        "error": AppLog.describeError(error),
+                    ])
+            }
             if progress == .acting, let watchID, claudeDialogWatch?.id == watchID {
                 sampleClaudeDialog(nil)
             }
@@ -2718,7 +2782,42 @@ final class BlockedCardStore {
         let note = next == .unreadable ? terminalNote ?? whyBlocked(on: observation.screen, showsDialog: observation.result.dialog != nil) : nil
         if note != unreadableNote { unreadableNote = note }
         if next != .none, answerHandedTurnBack { answerHandedTurnBack = false }
-        if next != content { content = next }
+        if next != content {
+            content = next
+            switch next {
+            case .none:
+                lastLoggedDiagnosticKey = nil
+            case .card:
+                lastLoggedDiagnosticKey = nil
+            case .unreadable:
+                logDialogAnomalyOnce(
+                    key: "unreadable:\(note ?? ""):\(observation.screen.columns)x\(observation.screen.rows.count)",
+                    level: .warn,
+                    message: "Blocked dialog unreadable on screen",
+                    fields: [
+                        "program": program.rawValue,
+                        "activity": "\(observation.activity)",
+                        "host": io.hostName ?? "",
+                        "note": note ?? "",
+                        "pendingTools": pendingRequests.map(\.toolName).joined(separator: ","),
+                        "screenExcerpt": AppLog.screenExcerpt(observation.screen),
+                    ])
+            case .generic(let excerpt):
+                logDialogAnomalyOnce(
+                    key: "generic:\(excerpt.numbered.keys.sorted()):\(degraded?.reason ?? "")",
+                    level: .warn,
+                    message: "Dialog fell back to generic card (unrecognized or degraded)",
+                    fields: [
+                        "program": program.rawValue,
+                        "activity": "\(observation.activity)",
+                        "host": io.hostName ?? "",
+                        "degradedReason": degraded?.reason ?? "",
+                        "numberedOptions": excerpt.numbered.keys.sorted().map(String.init).joined(separator: ","),
+                        "pendingTools": pendingRequests.map(\.toolName).joined(separator: ","),
+                        "screenExcerpt": AppLog.screenExcerpt(observation.screen),
+                    ])
+            }
+        }
         if case .card(let card) = content {
             maybeAutoTrust(card)
         }
@@ -2730,6 +2829,14 @@ final class BlockedCardStore {
         } else {
             visibleClaudeRun = nil
         }
+    }
+
+    private func logDialogAnomalyOnce(
+        key: String, level: AppLog.Level, message: String, fields: [String: String]
+    ) {
+        guard lastLoggedDiagnosticKey != key else { return }
+        lastLoggedDiagnosticKey = key
+        AppLog.event(level, .dialog, message, fields: fields)
     }
 
     // MARK: Launch auto-trust

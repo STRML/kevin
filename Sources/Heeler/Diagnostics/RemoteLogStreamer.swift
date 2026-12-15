@@ -1,0 +1,260 @@
+import Foundation
+import Observation
+
+/// Streams local NDJSON application logs and crash/hang/stall/memory reports
+/// to the user's chosen connected host at `~/.kevin/logs/`.
+///
+/// - App logs append incrementally to `~/.kevin/logs/kevin-YYYY-MM-DD.jsonl`
+///   so `tail -f ~/.kevin/logs/kevin-*.jsonl` works live without re-uploading
+///   earlier bytes.
+/// - Crash, hang, stall, and memory diagnostics copy once each to
+///   `~/.kevin/logs/crashes/<report.hostFileName>` (on any Unix host, macOS or Linux).
+@MainActor
+@Observable
+final class RemoteLogStreamer {
+    static let logsFolderComponents = [".kevin", "logs"]
+    static let crashesFolderComponents = [".kevin", "logs", "crashes"]
+
+    enum Status: Equatable, Sendable {
+        case disabled
+        case noHostSelected
+        case waitingForHost
+        case streaming
+        case failed(String)
+    }
+
+    private(set) var status: Status = .disabled
+    private(set) var lastSyncedAt: Date?
+    private(set) var bytesSent: UInt64 = 0
+    private(set) var crashReportsSent: Int = 0
+
+    @ObservationIgnored let settings: RemoteLogStreamSettings
+    @ObservationIgnored private let spool: AppLogSpool
+    @ObservationIgnored private let diagnostics: DiagnosticsStore
+    @ObservationIgnored private let osLogHarvester = AppOSLogHarvester()
+    @ObservationIgnored private var flushTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledFlush: Task<Void, Never>?
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var consecutiveFailures = 0
+    @ObservationIgnored private var resolvedCrashFolderByKey: [String: String] = [:]
+
+    /// Resolves `HostServices` for a currently connected target host and runs
+    /// `operation`, returning `nil` if the host is not connected right now.
+    @ObservationIgnored var withConnectedHostServices:
+        (@MainActor (Host.ID, @escaping @Sendable (any HostServices) async throws -> Bool) async throws -> Bool?)?
+
+    init(
+        settings: RemoteLogStreamSettings = .shared,
+        spool: AppLogSpool = .shared,
+        diagnostics: DiagnosticsStore = .shared
+    ) {
+        self.settings = settings
+        self.spool = spool
+        self.diagnostics = diagnostics
+        refreshIdleStatus()
+        spool.setOnNewEntry { [weak self] level in
+            Task { @MainActor [weak self] in
+                self?.scheduleFlush(urgent: level >= .error)
+            }
+        }
+    }
+
+    func settingsDidChange() {
+        consecutiveFailures = 0
+        retryTask?.cancel()
+        retryTask = nil
+        scheduledFlush?.cancel()
+        scheduledFlush = nil
+        refreshIdleStatus()
+        guard settings.isEnabled, settings.targetHostID != nil else { return }
+        scheduleFlush(urgent: true)
+    }
+
+    func hostConnected(_ hostID: Host.ID) {
+        guard settings.isEnabled, settings.targetHostID == hostID else { return }
+        consecutiveFailures = 0
+        retryTask?.cancel()
+        retryTask = nil
+        scheduleFlush(urgent: true)
+    }
+
+    func diagnosticsDidGainReports() {
+        guard settings.isEnabled, settings.targetHostID != nil else { return }
+        scheduleFlush(urgent: true)
+    }
+
+    /// Triggers an immediate flush (e.g. from Settings › Diagnostics "Flush Now").
+    func flushNow() async {
+        scheduledFlush?.cancel()
+        scheduledFlush = nil
+        retryTask?.cancel()
+        retryTask = nil
+        await performFlush()
+    }
+
+    /// Streams pending logs and crash reports directly to `services` (used both
+    /// in production and directly by unit tests).
+    @discardableResult
+    func flush(hostID: Host.ID, services: any HostServices) async -> Bool {
+        let hostKey = "remote-logs:\(hostID.uuidString)"
+        if settings.includeOSLog {
+            await osLogHarvester.harvest(into: spool)
+        }
+        await spool.flushToDisk()
+
+        var anyError: (any Error)?
+
+        // 1. Stream incremental NDJSON app log chunks.
+        while let chunk = await spool.nextPendingChunk(for: hostKey) {
+            do {
+                try await services.appendHostLog(relativePath: chunk.fileName, contents: chunk.data)
+                await spool.advanceCursor(for: hostKey, fileName: chunk.fileName, byteOffset: chunk.nextOffset)
+                bytesSent &+= UInt64(chunk.data.count)
+                lastSyncedAt = Date()
+            } catch {
+                anyError = error
+                break
+            }
+        }
+
+        // 2. Copy pending crash/hang/stall/memory reports to ~/.kevin/logs/crashes/.
+        if anyError == nil {
+            let pendingReports = diagnostics.pending(for: hostKey)
+            if !pendingReports.isEmpty {
+                do {
+                    let crashFolder = try await ensureCrashFolder(hostKey: hostKey, services: services)
+                    for report in pendingReports {
+                        do {
+                            try await services.replaceHostTextFile(
+                                path: "\(crashFolder)/\(report.hostFileName)",
+                                expected: nil,
+                                contents: report.file)
+                        } catch HostTextFileError.changedSinceRead {
+                            // Already present on the host.
+                        }
+                        diagnostics.markCopied(report, to: hostKey)
+                        crashReportsSent += 1
+                        lastSyncedAt = Date()
+                    }
+                } catch {
+                    anyError = error
+                }
+            }
+        }
+
+        if let anyError {
+            consecutiveFailures += 1
+            resolvedCrashFolderByKey.removeValue(forKey: hostKey)
+            status = .failed(Self.errorSummary(anyError))
+            return false
+        }
+        consecutiveFailures = 0
+        status = .streaming
+        return true
+    }
+
+    // MARK: - Private
+
+    private func refreshIdleStatus() {
+        guard settings.isEnabled else {
+            status = .disabled
+            return
+        }
+        guard settings.targetHostID != nil else {
+            status = .noHostSelected
+            return
+        }
+        if case .disabled = status {
+            status = .waitingForHost
+        } else if case .noHostSelected = status {
+            status = .waitingForHost
+        }
+    }
+
+    private func scheduleFlush(urgent: Bool) {
+        guard settings.isEnabled, settings.targetHostID != nil else { return }
+        if flushTask != nil { return }
+        if scheduledFlush != nil, !urgent { return }
+        scheduledFlush?.cancel()
+        let delay: Duration = urgent ? .milliseconds(400) : .seconds(3)
+        scheduledFlush = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.scheduledFlush = nil
+            await self.performFlush()
+        }
+    }
+
+    private func performFlush() async {
+        guard settings.isEnabled else {
+            status = .disabled
+            return
+        }
+        guard let hostID = settings.targetHostID else {
+            status = .noHostSelected
+            return
+        }
+        guard flushTask == nil else { return }
+        guard let provider = withConnectedHostServices else {
+            status = .waitingForHost
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await provider(hostID) { services in
+                    await self.flush(hostID: hostID, services: services)
+                }
+                guard let succeeded = result else {
+                    self.status = .waitingForHost
+                    return
+                }
+                if !succeeded {
+                    self.scheduleRetry()
+                }
+            } catch {
+                self.consecutiveFailures += 1
+                self.status = .failed(Self.errorSummary(error))
+                self.scheduleRetry()
+            }
+        }
+        flushTask = task
+        await task.value
+        flushTask = nil
+    }
+
+    private func scheduleRetry() {
+        guard settings.isEnabled, settings.targetHostID != nil, retryTask == nil else { return }
+        let seconds = min(60, 15 * max(1, consecutiveFailures))
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            await self.performFlush()
+        }
+    }
+
+    private func ensureCrashFolder(hostKey: String, services: any HostServices) async throws -> String {
+        if let cached = resolvedCrashFolderByKey[hostKey] {
+            return cached
+        }
+        let home = try await services.hostHomeDirectory()
+        var current = home
+        for component in Self.crashesFolderComponents {
+            current += "/\(component)"
+            try await services.createHostFolder(path: current)
+        }
+        resolvedCrashFolderByKey[hostKey] = current
+        return current
+    }
+
+    private static func errorSummary(_ error: any Error) -> String {
+        if let transport = error as? TransportError {
+            return transport.presentation.message
+        }
+        if let localized = error as? LocalizedError, let text = localized.errorDescription {
+            return text
+        }
+        return String(describing: error)
+    }
+}

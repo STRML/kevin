@@ -358,7 +358,11 @@ struct SettingsView: View {
 
             Section {
                 NavigationLink {
-                    DiagnosticsSettingsView(store: .shared)
+                    DiagnosticsSettingsView(
+                        store: .shared,
+                        hosts: rowLayoutHosts.isEmpty ? hosts : rowLayoutHosts,
+                        connectedHostIDs: Set(console.hostStatuses.compactMap { $0.value == .connected ? $0.key : nil }),
+                        streamer: console.remoteLogStreamer)
                 } label: {
                     Label("Diagnostics", systemImage: "waveform.path.ecg")
                 }

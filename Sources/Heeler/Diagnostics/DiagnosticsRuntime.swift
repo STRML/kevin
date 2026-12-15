@@ -61,6 +61,17 @@ enum DiagnosticsRuntime {
     }
 
     static func start() {
+        AppLogSpool.shared.startLifecycleHooks(isTestFlight: isTestFlight)
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            AppLogSpool.shared.markCleanBackgroundOrExit(reason: "didEnterBackground")
+        }
+        center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            AppLogSpool.shared.markCleanBackgroundOrExit(reason: "willTerminate")
+        }
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            AppLogSpool.shared.markActiveAgain()
+        }
         let store = DiagnosticsStore.shared
         let collector = DiagnosticsCollector(store: store)
         collector.start()

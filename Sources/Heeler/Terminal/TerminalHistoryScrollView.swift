@@ -840,7 +840,15 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
            consecutiveStalledSyncs >= downwardBottomStallLimit
         {
             if !request.older && atPhoneBottom && store.remoteScrollBackLines == nil && store.distanceFromLiveBottom > 0 {
+                let staleDistance = store.distanceFromLiveBottom
                 let snap = store.snapToLiveBottom()
+                AppLog.event(
+                    .info, .terminal, "Snapped stalled native scroll overlay back to live bottom",
+                    fields: [
+                        "staleDistance": "\(staleDistance)",
+                        "bodyRows": "\(store.bodyRows.count)",
+                        "liveWindowStart": "\(store.liveWindowStart)",
+                    ])
                 if let dirty = snap.dirtyRowRange {
                     invalidateTiles(forBodyRows: dirty)
                 }

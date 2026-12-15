@@ -307,17 +307,25 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     }
                     pasted = try await write(.paste(text), on: lease, restingOn: (before.localWrites, unmoved))
                 } catch is TypedElsewhere {
+                    logSendFailure("typedBeforePaste", route: route, snapshot: before)
                     return .refused(.inputNotReady(Self.typedBeforePaste))
                 } catch is ScreenChanged {
+                    logSendFailure("screenChangedBeforePaste", route: route, snapshot: before)
                     return .refused(.agentBlocked)
-                } catch is TerminalAttachInputError {
+                } catch let error as TerminalAttachInputError {
+                    logSendFailure("disconnectedOnPaste", route: route, snapshot: before, error: error)
                     return .failed(Self.disconnected)
                 } catch let refusal as Refusal {
+                    logSendFailure("refusedOnPaste:\(refusal.message)", route: route, snapshot: before)
                     return .refused(.inputNotReady(refusal.message))
                 } catch {
+                    logSendFailure("unknownErrorOnPaste", route: route, snapshot: before, error: error)
                     return .outcomeUnknown
                 }
-                guard pasted != .queued else { return .refused(.notSubmitted(Self.queuedPaste)) }
+                guard pasted != .queued else {
+                    logSendFailure("queuedPaste", route: route, snapshot: before)
+                    return .refused(.notSubmitted(Self.queuedPaste))
+                }
                 let want = Self.expectation(of: text, before: before)
                 if route == .terminal, want == nil, verifying == nil {
                     guard current?() ?? true, !Task.isCancelled else {
@@ -366,8 +374,10 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                       !awaitsAgyDraft || Self.agyDraftLanded(in: after),
                       clock.now() - evidenceStarted < Self.enterWindow else {
                     if awaitsAgyDraft, let read, !Self.agyDraftLanded(in: read) {
+                        logSendFailure("agyPasteNotSeen", route: route, snapshot: read)
                         return .refused(.notSubmitted(Self.agyPasteNotSeen))
                     }
+                    logSendFailure("withheldBeforeEnter", route: route, snapshot: read ?? before)
                     return withholding(before, expected: want, accepted: accepted(read, want))
                 }
                 do {
@@ -413,10 +423,33 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 }
             }
         } catch let refusal as Refusal {
+            AppLog.event(
+                .warn, .composer, "cmux chat send refused before paste",
+                fields: ["route": "\(route)", "reason": refusal.message, "textLength": "\(text.count)"])
             return .refused(.inputNotReady(refusal.message))
         } catch {
+            AppLog.event(
+                .error, .cmux, "cmux pane unreachable during chat send",
+                fields: ["route": "\(route)", "error": AppLog.describeError(error), "textLength": "\(text.count)"])
             return .failed(Self.disconnected)
         }
+    }
+
+    private func logSendFailure(
+        _ reason: String, route: ComposerRoute, snapshot: CmuxChatSnapshot, error: (any Error)? = nil
+    ) {
+        var fields: [String: String] = [
+            "reason": reason,
+            "route": "\(route)",
+            "program": snapshot.holder.program.rawValue,
+            "showsLiveRows": "\(snapshot.showsLiveRows)",
+            "blocked": "\(snapshot.blocked)",
+            "bracketedPaste": "\(snapshot.bracketedPaste)",
+            "localWrites": "\(snapshot.localWrites)",
+            "screenExcerpt": AppLog.screenExcerpt(snapshot.screen, maxRows: 18),
+        ]
+        if let error { fields["error"] = AppLog.describeError(error) }
+        AppLog.event(error != nil ? .error : .warn, .composer, "cmux chat submission did not complete", fields: fields)
     }
 
     /// How long after the paste was acknowledged the evidence for Enter may be
@@ -616,8 +649,14 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 }
             }
         } catch let refusal as Refusal {
+            AppLog.event(
+                .warn, .composer, "cmux withheld submit refused",
+                fields: ["reason": refusal.message])
             return .refused(.inputNotReady(refusal.message))
         } catch {
+            AppLog.event(
+                .error, .cmux, "cmux pane unreachable during withheld submit",
+                fields: ["error": AppLog.describeError(error)])
             return .failed(Self.disconnected)
         }
     }

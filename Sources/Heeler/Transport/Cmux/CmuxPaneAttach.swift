@@ -792,6 +792,17 @@ final class CmuxPaneAttach {
 
     func finish(throwing error: (any Error)? = nil) {
         guard !closed else { return }
+        if let error, !(error is CancellationError) {
+            AppLog.event(
+                .error, .cmux, "cmux pane attach ended with error",
+                fields: [
+                    "surface": surfaceID,
+                    "cols": "\(size?.columns ?? 0)",
+                    "rows": "\(size?.rows ?? 0)",
+                    "holdsSize": "\(holdsSize)",
+                    "error": AppLog.describeError(error),
+                ])
+        }
         closed = true
         failure = error
         scrollWake?.cancel()

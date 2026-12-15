@@ -71,6 +71,10 @@ protocol HarnessConfigFileAccess: Sendable {
 /// without going through `Transport` (ADR 0032). Its gh runs are
 /// `GitHubHostCLI`'s (ADR 0065).
 protocol HostServices: HarnessConfigFileAccess, OpenCodeReading, HostProjectReading, HostWorktreeAccess, GitHubHostCLI, DroidChatHookHost, DroidForegroundReading, DevinChatReading, AmpChatHost {
+    /// Appends UTF-8 NDJSON log bytes to `~/.kevin/logs/<relativePath>`, creating
+    /// the folder if missing. POSIX SSH transports perform an atomic `O_APPEND`
+    /// in a single exec; transports without shell exec fall back to read+replace.
+    func appendHostLog(relativePath: String, contents: Data) async throws
     nonisolated func swarmRoomsClient() -> SwarmRoomsClient?
 
     /// The swarm CLI's board in a PTY of its own on this Host (`SwarmBoardCommand`),
@@ -269,5 +273,32 @@ extension HostServices {
 
     func removeEmptyHostFolder(path: String) async throws {
         throw TransportError.hostFeatureUnavailable(feature: String(localized: "Editing Host files"))
+    }
+
+    func appendHostLog(relativePath: String, contents: Data) async throws {
+        guard !relativePath.isEmpty,
+            relativePath != ".", relativePath != "..",
+            !relativePath.contains("/"), !relativePath.contains("\\"),
+            relativePath.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F })
+        else {
+            throw TransportError.invalidDirectoryPath(path: relativePath)
+        }
+        let home = try await hostHomeDirectory()
+        let root = "\(home)/.kevin"
+        let logs = "\(root)/logs"
+        try await createHostFolder(path: root)
+        try await createHostFolder(path: logs)
+        let target = "\(logs)/\(relativePath)"
+        let existing: Data?
+        if let status = try? await fileStatus(atPath: target), let size = status.size, size > 0 {
+            let slice = try await readHostFileRange(
+                RemoteFileRange(path: target, offset: 0, maxBytes: min(Int(size), 8 * 1_024 * 1_024)))
+            existing = slice.data
+        } else {
+            existing = nil
+        }
+        var merged = existing ?? Data()
+        merged.append(contents)
+        try await replaceHostTextFile(path: target, expected: existing, contents: merged)
     }
 }

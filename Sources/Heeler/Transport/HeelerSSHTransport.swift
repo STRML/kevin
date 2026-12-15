@@ -1968,6 +1968,44 @@ actor HeelerSSHTransport: Transport {
         try await runHostFolderStep(.removeEmptyFolders([path]), path: path)
     }
 
+    func appendHostLog(relativePath: String, contents: Data) async throws {
+        guard !contents.isEmpty else { return }
+        guard relativePath.wholeMatch(of: #/[A-Za-z0-9._-]{1,128}/#) != nil,
+            relativePath != ".", relativePath != ".."
+        else {
+            throw TransportError.invalidDirectoryPath(path: relativePath)
+        }
+        try await requirePOSIXHost(feature: String(localized: "Streaming logs"))
+        var text = String(decoding: contents, as: UTF8.self)
+        if !text.hasSuffix("\n") { text += "\n" }
+        var delimiter = "__KEVIN_LOG_\(HostProcessReader.makeNonce())"
+        while text.contains(delimiter) {
+            delimiter = "__KEVIN_LOG_\(HostProcessReader.makeNonce())"
+        }
+        let quotedFile = HostHelperScript.quote(relativePath)
+        let script = """
+            umask 077
+            mkdir -p -- "$HOME/.kevin/logs" "$HOME/.kevin/logs/crashes" || exit 1
+            cat <<'\(delimiter)' >> "$HOME/.kevin/logs"/\(quotedFile)
+            \(text)\(delimiter)
+
+            """
+        let result = try await runBoundedScript(
+            Data(script.utf8),
+            feature: String(localized: "Streaming logs"),
+            deadline: .seconds(15),
+            remoteSeconds: 10,
+            timeoutMarkerPrefix: "__HEELER_LOG_STREAM_TIMEOUT_",
+            timedOut: .hostFileTimedOut)
+        guard result.exitStatus == 0 else {
+            let detail = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw TransportError.malformedResponse(
+                detail.isEmpty
+                    ? String(localized: "The Host refused to append to ~/.kevin/logs/\(relativePath).")
+                    : detail)
+        }
+    }
+
     private func runHostFolderStep(_ step: HostHelperScript.Step, path: String) async throws {
         guard RemoteFilePath.isAcceptable(path) else {
             throw TransportError.invalidDirectoryPath(path: path)

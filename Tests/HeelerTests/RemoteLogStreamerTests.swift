@@ -1,0 +1,163 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+@MainActor
+@Suite("Remote log streaming to ~/.kevin/logs")
+struct RemoteLogStreamerTests {
+    private func makeTempDir() -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "kevin-remotelog-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeDefaults() -> (UserDefaults, String) {
+        let suite = "com.samuelreed.kevin.remotelog.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        return (defaults, suite)
+    }
+
+    @Test func streamsIncrementalNDJSONAndCrashReportsToDotKevinLogsWithoutDuplicates() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "sess1234")
+        let diagFolder = DiagnosticsFolder(directory: temp.appending(path: "diag"))
+        let diagStore = DiagnosticsStore(folder: diagFolder)
+        let settings = RemoteLogStreamSettings(defaults: defaults)
+        let hostID = Host.ID()
+        settings.isEnabled = true
+        settings.targetHostID = hostID
+        settings.includeOSLog = false
+
+        let streamer = RemoteLogStreamer(settings: settings, spool: spool, diagnostics: diagStore)
+        let host = InMemoryHostFiles(home: "/home/dev")
+
+        let fixedDate = Date(timeIntervalSince1970: 1_796_100_000)
+        let expectedFile = "/home/dev/.kevin/logs/\(AppLogSpool.logFileName(for: fixedDate))"
+
+        spool.record(
+            level: .error,
+            category: .cmux,
+            message: "cmux pane unreachable",
+            fields: ["surface": "s-42", "error": "notFound"],
+            src: "CmuxHostLoopSession.swift:282",
+            timestamp: fixedDate)
+        let stall = DiagnosticReport.watchdog(date: fixedDate, stalledSeconds: 3.4, context: "Terminal")
+        diagStore.add([stall])
+
+        let firstOK = await streamer.flush(hostID: hostID, services: host)
+        #expect(firstOK)
+        #expect(streamer.status == .streaming)
+        #expect(streamer.crashReportsSent == 1)
+        #expect(streamer.bytesSent > 0)
+
+        let firstLogData = try #require(await host.files[expectedFile])
+        let firstLines = String(decoding: firstLogData, as: UTF8.self)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(firstLines.count == 1)
+        let firstEntry = try JSONDecoder().decode(AppLog.Entry.self, from: Data(firstLines[0].utf8))
+        #expect(firstEntry.cat == .cmux)
+        #expect(firstEntry.lvl == .error)
+        #expect(firstEntry.msg == "cmux pane unreachable")
+        #expect(firstEntry.fields?["surface"] == "s-42")
+        #expect(firstEntry.session == "sess1234")
+
+        let crashPath = "/home/dev/.kevin/logs/crashes/\(stall.hostFileName)"
+        #expect(await host.files[crashPath] == stall.file)
+
+        // Second flush with no new entries is a no-op (no duplicate writes).
+        let bytesAfterFirst = streamer.bytesSent
+        let secondOK = await streamer.flush(hostID: hostID, services: host)
+        #expect(secondOK)
+        #expect(streamer.bytesSent == bytesAfterFirst)
+
+        // Append a second event and confirm only the new line is appended.
+        spool.record(
+            level: .warn,
+            category: .dialog,
+            message: "Dialog action planning failed",
+            fields: ["program": "omp", "planError": "textFieldNotEmpty"],
+            src: "BlockedCardStore.swift:1771",
+            timestamp: fixedDate.addingTimeInterval(5))
+        let thirdOK = await streamer.flush(hostID: hostID, services: host)
+        #expect(thirdOK)
+
+        let updatedLogData = try #require(await host.files[expectedFile])
+        let updatedLines = String(decoding: updatedLogData, as: UTF8.self)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(updatedLines.count == 2)
+        let secondEntry = try JSONDecoder().decode(AppLog.Entry.self, from: Data(updatedLines[1].utf8))
+        #expect(secondEntry.cat == .dialog)
+        #expect(secondEntry.fields?["planError"] == "textFieldNotEmpty")
+
+        // Simulated relaunch restores persisted cursor and does not resend earlier lines.
+        let relaunchedSpool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "sess5678")
+        let relaunchedStreamer = RemoteLogStreamer(
+            settings: settings, spool: relaunchedSpool, diagnostics: DiagnosticsStore(folder: diagFolder))
+        let fourthOK = await relaunchedStreamer.flush(hostID: hostID, services: host)
+        #expect(fourthOK)
+        #expect(relaunchedStreamer.bytesSent == 0)
+        #expect(relaunchedStreamer.crashReportsSent == 0)
+    }
+
+    @Test func failedAppendPreservesCursorAndRetriesCleanly() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "retry001")
+        let diagStore = DiagnosticsStore(folder: DiagnosticsFolder(directory: temp.appending(path: "diag")))
+        let settings = RemoteLogStreamSettings(defaults: defaults)
+        let hostID = Host.ID()
+        settings.isEnabled = true
+        settings.targetHostID = hostID
+        settings.includeOSLog = false
+
+        let streamer = RemoteLogStreamer(settings: settings, spool: spool, diagnostics: diagStore)
+        let host = InMemoryHostFiles(home: "/home/dev")
+        await host.setReplaceFailure(TransportError.timedOut)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_796_100_000)
+        spool.record(
+            level: .error,
+            category: .composer,
+            message: "Composer failed to submit text",
+            fields: ["reason": "disconnected"],
+            timestamp: fixedDate)
+
+        let firstOK = await streamer.flush(hostID: hostID, services: host)
+        #expect(!firstOK)
+        if case .failed = streamer.status {} else {
+            Issue.record("Expected failed status, got \(streamer.status)")
+        }
+
+        // Next attempt succeeds and delivers the preserved event.
+        await host.setReplaceFailure(nil)
+        let secondOK = await streamer.flush(hostID: hostID, services: host)
+        #expect(secondOK)
+        #expect(streamer.status == .streaming)
+        let expectedFile = "/home/dev/.kevin/logs/\(AppLogSpool.logFileName(for: fixedDate))"
+        let content = String(decoding: try #require(await host.files[expectedFile]), as: UTF8.self)
+        #expect(content.contains("Composer failed to submit text"))
+    }
+
+    @Test func screenExcerptIncludesRowNumbersAndANSIReverseFlags() {
+        let rows = [
+            ScreenRow(index: 0, runs: [ScreenRun(text: "  1. Allow once  ", style: ScreenStyle(isReverse: true), column: 0, width: 17)]),
+            ScreenRow(index: 1, runs: [ScreenRun(text: "  2. Deny", style: .plain, column: 0, width: 9)]),
+        ]
+        let screen = ANSIScreen(rows: rows, reportedColumns: 40)
+        let excerpt = AppLog.screenExcerpt(screen, maxRows: 10)
+        #expect(excerpt.contains("grid=40x2"))
+        #expect(excerpt.contains("[R]|  1. Allow once"))
+        #expect(excerpt.contains("2. Deny"))
+    }
+}

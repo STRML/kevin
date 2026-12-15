@@ -925,7 +925,16 @@ final class AgentComposerStore: ComposerDraftOperations {
         _ result: SendResult, policy: ComposerDeliveryPolicy, retried: Message.ID? = nil
     ) -> SendResult {
         if case .refused(let refusal) = result {
-            Self.log.notice("Composer held a send: \(Self.reason(of: refusal), privacy: .public)")
+            let reason = Self.reason(of: refusal)
+            Self.log.notice("Composer held a send: \(reason, privacy: .public)")
+            AppLog.event(
+                .warn, .composer, "Composer refused text submission",
+                fields: [
+                    "route": "\(policy.route)",
+                    "refusal": "\(refusal)",
+                    "reason": reason,
+                    "agentStatus": "\(agentStatus)",
+                ])
             notice = ComposerNotice(
                 refusal: refusal, route: policy.route, conversation: policy.conversation?(), retried: retried)
         } else {
@@ -1173,6 +1182,13 @@ final class AgentComposerStore: ComposerDraftOperations {
         case .failed(let message):
             return fail(id, message: message)
         case .outcomeUnknown:
+            AppLog.event(
+                .warn, .composer, "Composer submission outcome unknown",
+                fields: [
+                    "route": "\(policy.route)",
+                    "agentStatus": "\(agentStatus)",
+                    "textLength": "\(outgoing.count)",
+                ])
             messages[index].tracksAgentProgress = false
             messages[index].state = .outcomeUnknown
             return .outcomeUnknown
@@ -1347,6 +1363,13 @@ final class AgentComposerStore: ComposerDraftOperations {
         guard let failedIndex = messages.firstIndex(where: { $0.id == id }) else {
             return .ignored
         }
+        AppLog.event(
+            .error, .composer, "Composer failed to submit text",
+            fields: [
+                "message": message,
+                "agentStatus": "\(agentStatus)",
+                "textLength": "\(messages[failedIndex].text.count)",
+            ])
         messages[failedIndex].state = .failed(message)
         return .failed
     }

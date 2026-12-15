@@ -1,14 +1,22 @@
 import SwiftUI
 
-/// Settings › Diagnostics: the crashes and hangs MetricKit reported and the stalls the
-/// watchdog noticed, each shareable as the JSON file that is also copied to a Mac Host.
+/// Settings › Diagnostics: remote log streaming to a connected host's `~/.kevin/logs`,
+/// plus the crashes and hangs MetricKit reported and the stalls the watchdog noticed.
 struct DiagnosticsSettingsView: View {
     let store: DiagnosticsStore
+    var hosts: [Host] = []
+    var connectedHostIDs: Set<Host.ID> = []
+    var streamer: RemoteLogStreamer? = nil
+
+    @State private var isFlushing = false
 
     var body: some View {
         List {
+            if let streamer {
+                remoteLogStreamSection(streamer)
+            }
             if store.reports.isEmpty {
-                Section {
+                Section("Crash & Hang Reports") {
                     Text("No crashes or hangs reported yet. iOS delivers them the next time Kevin launches.")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("diagnostics.empty")
@@ -18,6 +26,8 @@ struct DiagnosticsSettingsView: View {
                     ForEach(store.reports) { report in
                         DiagnosticReportRow(report: report, fileURL: store.url(for: report))
                     }
+                } header: {
+                    Text("Crash & Hang Reports")
                 } footer: {
                     Text("Each report is also copied to ~/Library/Logs/Kevin/diagnostics on a connected Mac.")
                 }
@@ -25,6 +35,111 @@ struct DiagnosticsSettingsView: View {
         }
         .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func remoteLogStreamSection(_ streamer: RemoteLogStreamer) -> some View {
+        @Bindable var settings = streamer.settings
+        Section {
+            Toggle("Stream App & Crash Logs", isOn: $settings.isEnabled)
+                .accessibilityIdentifier("diagnostics.stream.toggle")
+            if settings.isEnabled {
+                if hosts.isEmpty {
+                    Text("Add a host first to stream logs to ~/.kevin/logs.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("Host", selection: $settings.targetHostID) {
+                        Text("Select a Host").tag(Host.ID?.none)
+                        ForEach(hosts) { host in
+                            let connected = connectedHostIDs.contains(host.id)
+                            Text(connected ? "\(host.hostName) (Connected)" : host.hostName)
+                                .tag(Optional(host.id))
+                        }
+                    }
+                    .accessibilityIdentifier("diagnostics.stream.hostPicker")
+                }
+                Toggle("Include System Logs (OSLog)", isOn: $settings.includeOSLog)
+                    .accessibilityIdentifier("diagnostics.stream.oslogToggle")
+                LabeledContent("Destination") {
+                    Text("~/.kevin/logs")
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("Status") {
+                    statusLabel(streamer.status)
+                }
+                .accessibilityIdentifier("diagnostics.stream.status")
+                if let synced = streamer.lastSyncedAt {
+                    LabeledContent("Last Synced") {
+                        Text(synced.formatted(date: .omitted, time: .standard))
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if streamer.bytesSent > 0 || streamer.crashReportsSent > 0 {
+                    LabeledContent("Streamed") {
+                        let bytes = ByteCountFormatter.string(
+                            fromByteCount: Int64(clamping: streamer.bytesSent), countStyle: .file)
+                        let summary =
+                            streamer.crashReportsSent > 0
+                            ? "\(bytes) · \(streamer.crashReportsSent) crash reports"
+                            : bytes
+                        Text(summary)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if settings.targetHostID != nil {
+                    HStack {
+                        Button("Flush Now") {
+                            Task {
+                                isFlushing = true
+                                await streamer.flushNow()
+                                isFlushing = false
+                            }
+                        }
+                        .disabled(isFlushing)
+                        .accessibilityIdentifier("diagnostics.stream.flush")
+                        Spacer()
+                        Button("Write Test Log") {
+                            AppLog.event(
+                                .info, .app, "Diagnostic test log entry from Settings",
+                                fields: ["trigger": "manual"])
+                            Task {
+                                isFlushing = true
+                                await streamer.flushNow()
+                                isFlushing = false
+                            }
+                        }
+                        .disabled(isFlushing)
+                        .accessibilityIdentifier("diagnostics.stream.test")
+                    }
+                }
+            }
+        } header: {
+            Text("Stream Logs to Host")
+        } footer: {
+            Text("Appends structured NDJSON app logs (cmux, composer, dialog, terminal, and SSH errors) to ~/.kevin/logs/kevin-YYYY-MM-DD.jsonl and copies crash/hang/stall reports to ~/.kevin/logs/crashes/ on the selected host.")
+        }
+    }
+
+    @ViewBuilder
+    private func statusLabel(_ status: RemoteLogStreamer.Status) -> some View {
+        switch status {
+        case .disabled:
+            Text("Off").foregroundStyle(.secondary)
+        case .noHostSelected:
+            Text("Choose a host").foregroundStyle(.orange)
+        case .waitingForHost:
+            Text("Waiting for host").foregroundStyle(.secondary)
+        case .streaming:
+            Text("Streaming").foregroundStyle(.green)
+        case .failed(let message):
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.trailing)
+        }
     }
 }
 

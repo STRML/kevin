@@ -310,9 +310,13 @@ final class ConsoleStore {
     /// The Swarms tab: which Hosts have the swarm CLI, and the boards running on them.
     @ObservationIgnored lazy var swarmTab: SwarmTabStore = makeSwarmTab()
     @ObservationIgnored private lazy var diagnosticsSync: DiagnosticsHostSync = {
-        DiagnosticsStore.shared.didGainReports = { [weak self] in self?.copyDiagnosticsToConnectedHosts() }
+        DiagnosticsStore.shared.didGainReports = { [weak self] in
+            self?.copyDiagnosticsToConnectedHosts()
+            self?.remoteLogStreamer.diagnosticsDidGainReports()
+        }
         return DiagnosticsHostSync(store: .shared)
     }()
+    @ObservationIgnored lazy var remoteLogStreamer: RemoteLogStreamer = makeRemoteLogStreamer()
     @ObservationIgnored private var diagnosticsRetry: Task<Void, Never>?
     /// The connection on which each record's gh last needed the macOS
     /// desktop session, by its transport generation.
@@ -6801,6 +6805,33 @@ extension ConsoleStore {
             })
     }
 
+    private func makeRemoteLogStreamer() -> RemoteLogStreamer {
+        let streamer = RemoteLogStreamer(
+            settings: .shared,
+            spool: .shared,
+            diagnostics: .shared)
+        streamer.settings.onChanged = { [weak streamer] in
+            streamer?.settingsDidChange()
+        }
+        streamer.withConnectedHostServices = { [weak self] hostID, operation in
+            guard let self,
+                let projection = self.projections[hostID],
+                projection.status == .connected,
+                !projection.isAwaitingSnapshot
+            else { return nil }
+            if let rex = projection as? RexConsoleProjection {
+                return try await rex.session.withConnection { connection -> Bool? in
+                    guard let services = connection.transport.hostServices else { return nil }
+                    return try await operation(services)
+                }
+            }
+            return try await projection.withHostServices { services in
+                try await operation(services)
+            }
+        }
+        return streamer
+    }
+
     private func copyDiagnosticsToConnectedHosts() {
         copyDiagnostics(to: Array(projections.values))
     }
@@ -6810,6 +6841,7 @@ extension ConsoleStore {
     private func copyDiagnostics(to current: [any ConsoleHostProjection]) {
         for projection in current
         where projection.status == .connected && !projection.isAwaitingSnapshot {
+            remoteLogStreamer.hostConnected(projection.host.id)
             let hostKey = projection.host.id.uuidString
             let generation = projection.transportGeneration
             // A cmux Host is a Mac by definition; the other Servers report their kernel, and a Host
