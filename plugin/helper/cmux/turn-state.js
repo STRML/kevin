@@ -41,6 +41,13 @@ function latestIdleAtOf(sample) {
   );
 }
 
+function isHookEntrySettledIdle(sample) {
+  if (!sample || sample.kind === "omp" || sample.kind === "agy" || sample.kind === null) return false;
+  const entry = sample.entry;
+  if (!entry || statusOfEntry(entry) !== "idle") return false;
+  return latestIdleAtOf(sample) > (sample.strongAt ?? 0);
+}
+
 const NOTICE_MOVES = {
   permission: (turns) => turns.enterAttention("blocked"),
   question: (turns) => turns.enterAttention("blocked"),
@@ -54,7 +61,7 @@ const NOTICE_MOVES = {
     const isReminder =
       isIdleReminderNotice(notice) ||
       (requestAt <= Math.max(turns.since, idleAt) &&
-        (turns.phase === "done" || turns.isSettledIdle || sampleIsIdle));
+        (turns.phase === "done" || turns.isSettledIdle || sampleIsIdle || isHookEntrySettledIdle(sample)));
     if (!isReminder && !ATTENTION.has(turns.phase)) turns.enterAttention("blocked");
   },
 };
@@ -260,7 +267,9 @@ export class CmuxTurnState {
     );
 
     if (this.phase === "working") {
-      if (latestIdleAt > latestWorkAt) {
+      const hookAndProgramIdle =
+        entryIsIdle && entry?.hookEvent === "Stop" && programIsIdle && latestIdleAt > strongAt;
+      if (latestIdleAt > latestWorkAt || hookAndProgramIdle) {
         // Settle to idle without synthesizing a finished turn or pushing this.since
         // past a concurrent Completed notification's whole-second timestamp.
         this.phase = null;
@@ -277,9 +286,19 @@ export class CmuxTurnState {
     }
 
     if (this.phase === "blocked") {
+      // cmux replaces idle_prompt bodies with the last assistant reply on "Needs input · …",
+      // while leaving claude-hook-sessions.json at lifecycle "idle" + hookEvent "Stop".
+      const hookStopSettledIdle =
+        sample.notice?.class === "waiting" &&
+        entryStatus === "idle" &&
+        entry?.hookEvent === "Stop" &&
+        latestIdleAt > strongAt &&
+        programState !== "working" &&
+        !isDialog(programState);
       if (
         (stopAt > this.since && (sample.requestAt ?? 0) <= this.since) ||
-        (isIdleReminderNotice(sample.notice) && latestIdleAt > Math.max(strongAt, weakAt))
+        (isIdleReminderNotice(sample.notice) && latestIdleAt > Math.max(strongAt, weakAt)) ||
+        hookStopSettledIdle
       ) {
         this.phase = null;
         this.#settledIdle = true;

@@ -1652,6 +1652,12 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         textView.onPasteImage = onPasteImage
         let shouldFocus = isFocused
         let coordinator = context.coordinator
+        let focusChanged = coordinator.lastSwiftUIFocus != shouldFocus
+        let handoffChanged =
+            keyboardHandoffID != nil && coordinator.lastKeyboardHandoffID != keyboardHandoffID
+        coordinator.lastSwiftUIFocus = shouldFocus
+        coordinator.lastKeyboardHandoffID = keyboardHandoffID
+        guard focusChanged || handoffChanged else { return }
         coordinator.wantsFocus = shouldFocus
         guard shouldFocus != textView.isFirstResponder else { return }
         // Focus asked for before the view has a window is a keyboard
@@ -1662,7 +1668,10 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         DispatchQueue.main.async { [weak textView] in
             guard let textView else { return }
             if shouldFocus {
-                guard !textView.isFirstResponder else { return }
+                // UIKit can resign first responder (e.g. `.onDrag` while
+                // scrolling Chat) before `textViewDidEndEditing` propagates
+                // `false` back to SwiftUI. Never re-focus over that dismissal.
+                guard coordinator.wantsFocus, !textView.isFirstResponder else { return }
                 if let keyboardHandoffID {
                     guard textView.window != nil,
                           isKeyboardHandoffCurrent(keyboardHandoffID)
@@ -1710,6 +1719,11 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         /// The latest focus intent, from either SwiftUI or UIKit, so a
         /// deferred focus change can recheck it before acting.
         var wantsFocus = false
+        /// Last focus value observed from SwiftUI `updateUIView`, so an
+        /// unrelated SwiftUI re-render with a stale binding value never fights
+        /// an in-flight UIKit `resignFirstResponder` or `becomeFirstResponder`.
+        var lastSwiftUIFocus: Bool? = nil
+        var lastKeyboardHandoffID: UUID? = nil
         private var isFocused: Binding<Bool>
         private var foldedSelection: NSRange?
 
@@ -1778,6 +1792,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             wantsFocus = false
+            (textView as? AgentComposerUITextView)?.claimsKeyboardWhenReady = false
             isFocused.wrappedValue = false
             onComposingChange(textView.markedTextRange != nil)
         }

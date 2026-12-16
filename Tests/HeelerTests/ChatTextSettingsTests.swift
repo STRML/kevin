@@ -204,6 +204,92 @@ struct ChatTextSettingsTests {
         #expect(abs(editor.contentOffset.y + editor.adjustedContentInset.top) <= 1)
     }
 
+    @MainActor @Test func resigningComposerFocusDuringARacingUpdateDoesNotRepopKeyboard() async throws {
+        @MainActor final class HostState: ObservableObject {
+            @Published var hasSoftwareKeyboard = true
+            @Published var keyboardIsLeaving = false
+            @Published var focusRequest = 0
+        }
+        struct HostView: View {
+            @ObservedObject var state: HostState
+            let store: AgentComposerStore
+            @State private var presentation: AgentComposerKeyboardPresentation = .system
+            var body: some View {
+                let actions = AgentComposerActions(
+                    canBegin: true, attachLinkCount: 0, addImage: {}, addFile: nil, showAttachLinks: {},
+                    openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil,
+                    manageSnippets: {}, showSkills: nil, showWorktreeDetails: nil,
+                    renameAgent: nil, renameWorkspace: nil, closeAgent: nil, backToConsole: {})
+                AgentComposerView(
+                    store: store, status: .idle, hostTelemetry: nil, chromeColorScheme: .light,
+                    switcher: TerminalAgentSwitcher(items: [], selectedID: nil, onSelect: { _ in }, onTogglePin: { _ in }),
+                    keyboardHandoff: TerminalKeyboardHandoff(), keyboardHeight: state.hasSoftwareKeyboard ? 300 : 0,
+                    hasSoftwareKeyboard: state.hasSoftwareKeyboard, actions: actions,
+                    attachLinksPopover: AttachLinksPopover(origin: .composerChip, presentedOrigin: .constant(nil),
+                        links: [], open: { _ in }, copy: { _ in }),
+                    skills: nil, keyboardPresentation: $presentation,
+                    prepareKeyboardPresentation: { _ in },
+                    focusRequest: state.focusRequest,
+                    collapsesWithoutKeyboard: true,
+                    keyboardIsLeaving: state.keyboardIsLeaving)
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
+        }
+        let state = HostState()
+        let store = AgentComposerStore(target: "repop-test") { _ in throw CancellationError() }
+        let host = UIHostingController(rootView: HostView(state: state, store: store))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 678)
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        window.layoutIfNeeded()
+        func findEditor(in view: UIView) -> AgentComposerUITextView? {
+            if let editor = view as? AgentComposerUITextView { return editor }
+            for child in view.subviews {
+                if let editor = findEditor(in: child) { return editor }
+            }
+            return nil
+        }
+        let editor = try #require(findEditor(in: host.view))
+        try #require(editor.becomeFirstResponder())
+        for _ in 0..<20 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(editor.isFirstResponder)
+
+        // Simulate UIKit `.onDrag` resigning first responder while a simultaneous SwiftUI
+        // update (from scroll/keyboardWillHide) re-evaluates `AgentComposerTextEditor` with
+        // the still-stale `isFocused == true`.
+        state.keyboardIsLeaving = true
+        state.hasSoftwareKeyboard = false
+        _ = editor.resignFirstResponder()
+        window.layoutIfNeeded()
+
+        for _ in 0..<20 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(!editor.isFirstResponder, "Stale updateUIView after scroll dismissal must not repop the keyboard")
+
+        // A genuine subsequent focus request from SwiftUI must still focus the editor.
+        state.hasSoftwareKeyboard = true
+        state.keyboardIsLeaving = false
+        state.focusRequest += 1
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !editor.isFirstResponder, ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(editor.isFirstResponder)
+    }
+
     @MainActor private func makeWindow(hosting controller: UIViewController) throws -> UIWindow {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

@@ -34,6 +34,9 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ### Fixed
 
+- Fixed the keyboard immediately popping back up after scrolling Chat to dismiss it (`AgentComposerView` `AgentComposerTextEditor` now ignores stale unchanged SwiftUI focus values and rechecks `wantsFocus` before async `becomeFirstResponder`).
+- Bumped bundled Host Helper to `0.5.37` so Macs pick up the Claude Code 60s `idle_prompt` false-alert fix, suppressed `"Needs input · …"` idle reminders even when cmux replaces the body with the last assistant reply or a stray sidebar update lands after `Stop`, and healed pre-`0.5.37` stuck `blocked` panes back to `idle` (`plugin/helper/cmux/turn-state.js`).
+- Kept the Agents list and Queue tabs using the native vertical sidebar on iPhone Duo's outer display, matching Terminals, Swarms, and Settings (`ConsoleSidebarView`, `ActionQueueTabView`).
 - Fixed Oh My Pi ghost suggestions and autocomplete hints in an empty composer being mistaken for typed drafts, which blocked sending or inserting text from Chat (`PiInputBoxDetector`).
 - Added native parsing, approval/denial, and project-scoped permission grant support for Antigravity CLI `File access` permission dialogs (`AgyDialogParser`, `AgyDialogPlanner`, `AgyProjectPermissionGrant`, and cmux Host Helper `0.5.36`).
 - Fixed Oh My Pi multiple-choice question cards not surfacing or failing to submit when scrolled (`PiTranscriptReducer`, `BlockedCardStore`, `BlockedRequestMatch`, `OMPDialogParser`, `CmuxHostLoop+Script`).

@@ -342,7 +342,6 @@ extension ConsoleView {
                 }
             }
             .navigationSplitViewStyle(.automatic)
-            .keepsToolbarHorizontalOnOuterDisplay(when: tab == .agents)
             .environment(\.detailCrossfade, detailCrossfade)
             .onChange(of: presentation, initial: true) { _, presentation in
                 guard scenePhase != .background else { return }

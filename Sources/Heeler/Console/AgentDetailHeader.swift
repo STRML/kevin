@@ -2254,9 +2254,9 @@ extension UIWindow {
 extension View {
     /// A sheet's navigation bar goes vertical on the Duo cover display as an Agent detail's does, and the side
     /// column takes about 76 pt of the sheet's width. Keep the bar horizontal there.
-    @ViewBuilder func keepsToolbarHorizontalOnOuterDisplay(when enabled: Bool = true) -> some View {
+    @ViewBuilder func keepsToolbarHorizontalOnOuterDisplay() -> some View {
         #if compiler(>=6.4)
-        if #available(iOS 27.1, *), enabled {
+        if #available(iOS 27.1, *) {
             modifier(OuterDisplayHorizontalToolbar())
         } else { self }
         #else
