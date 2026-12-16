@@ -1878,6 +1878,106 @@ struct PiChatTests {
                 == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
     }
 
+    @Test func ompGhostSuggestionInEmptyComposerIsEmptyAndSendable() {
+        let suggestion = "any update from Q?"
+        // Dark theme (dark.json: dim=#8f97a5, text=#e5e5e7) matching the default unboxed band.
+        let darkBand =
+            "\u{1B}[48;2;18;18;18m \u{1B}[38;2;143;151;165mπ\u{1B}[39m > ◓ Gemini 4 Neon via agentgateway > 📁 ...itmex/m \u{1B}[0m"
+        let darkGhost = ANSIScreenDecoder.decode(
+            "\(darkBand)\r\n\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;143;151;165m\(suggestion)\u{1B}[39m")
+        #expect(InputBoxStateDetector.detect(darkGhost, program: .omp) == .empty(placeholder: suggestion))
+        #expect(PreSendGate.check(darkGhost, program: .omp, activity: .idle) == .send)
+
+        // OMP 18.x dim (#6b7280) with software caret `▏` in `text` color before the ghost.
+        let caretGhost = ANSIScreenDecoder.decode(
+            "\(darkBand)\r\n\u{1B}[38;2;255;148;0m╰─ \u{1B}[39m\u{1B}[38;2;229;229;231m▏\u{1B}[38;2;107;114;128m\(suggestion)\u{1B}[39m")
+        #expect(InputBoxStateDetector.detect(caretGhost, program: .omp) == .empty(placeholder: suggestion))
+
+        // SGR 2 dim ghost text and reverse-video cursor over first character of ghost text.
+        let sgrDimGhost = ANSIScreenDecoder.decode(
+            "\(darkBand)\r\n\u{1B}[38;2;204;74;52m╰─ \u{1B}[0m\(SGR.dim)\(suggestion)\(SGR.reset)")
+        #expect(InputBoxStateDetector.detect(sgrDimGhost, program: .omp) == .empty(placeholder: suggestion))
+
+        let cursorOnGhost = ANSIScreenDecoder.decode(
+            "\(darkBand)\r\n\u{1B}[38;2;204;74;52m╰─ \u{1B}[0m\(SGR.reverse)a\(SGR.reset)\u{1B}[38;2;143;151;165mny update from Q?\u{1B}[39m")
+        #expect(InputBoxStateDetector.detect(cursorOnGhost, program: .omp) == .empty(placeholder: suggestion))
+
+        // Light theme (light-catppuccin: bg=#eff1f5, text=#4c4f69, dim=#646677).
+        let lightBand =
+            "\u{1B}[48;2;239;241;245m \u{1B}[38;2;100;102;119mπ\u{1B}[39m > model > 📁 proj \u{1B}[0m"
+        let lightGhost = ANSIScreenDecoder.decode(
+            "\(lightBand)\r\n\u{1B}[38;2;100;102;119m╰─ \u{1B}[39m\u{1B}[38;2;100;102;119m\(suggestion)\u{1B}[39m")
+        #expect(InputBoxStateDetector.detect(lightGhost, program: .omp) == .empty(placeholder: suggestion))
+        let lightTyped = ANSIScreenDecoder.decode(
+            "\(lightBand)\r\n\u{1B}[38;2;100;102;119m╰─ \u{1B}[39m\u{1B}[38;2;76;79;105m\(suggestion)\u{1B}[39m")
+        #expect(InputBoxStateDetector.detect(lightTyped, program: .omp) == .text(suggestion))
+
+        // Chromatic theme (dark-retro: dim=#b78129) matched via idle `π` on the band.
+        let retroBand =
+            "\u{1B}[48;2;10;10;10m \u{1B}[38;2;183;129;41mπ\u{1B}[39m > model > 📁 proj \u{1B}[0m"
+        let retroGhost = ANSIScreenDecoder.decode(
+            "\(retroBand)\r\n\u{1B}[38;2;183;129;41m╰─ \u{1B}[39m\u{1B}[38;2;183;129;41m\(suggestion)\u{1B}[39m")
+        #expect(InputBoxStateDetector.detect(retroGhost, program: .omp) == .empty(placeholder: suggestion))
+
+        // Boxed OMP 19.x composer without a `π` segment, showing ghost suggestion vs typed text.
+        let boxedHeader = "╭── ◐ DeepSeek V3.2 (high) ▸ 📁 ~/git/oss/kevin ─7%─┃─1M─ ──╮"
+        let boxedGhost = ANSIScreenDecoder.decode(
+            "\(boxedHeader)\r\n╰─ \u{1B}[38;2;143;151;165m\(suggestion)\u{1B}[39m                                         ─╯")
+        #expect(InputBoxStateDetector.detect(boxedGhost, program: .omp) == .empty(placeholder: suggestion))
+        let boxedTyped = ANSIScreenDecoder.decode(
+            "\(boxedHeader)\r\n╰─ \u{1B}[38;2;229;229;231m\(suggestion)\u{1B}[39m                                         ─╯")
+        #expect(InputBoxStateDetector.detect(boxedTyped, program: .omp) == .text(suggestion))
+    }
+
+    @Test func ompTypedDraftsChipsAndFaintedComposersNeverReadAsGhost() {
+        let darkBand =
+            "\u{1B}[48;2;18;18;18m \u{1B}[38;2;143;151;165mπ\u{1B}[39m > ◓ Gemini 4 Neon > 📁 proj \u{1B}[0m"
+        func detect(_ prompt: String, band: String = darkBand) -> InputBoxState {
+            InputBoxStateDetector.detect(ANSIScreenDecoder.decode("\(band)\r\n\(prompt)"), program: .omp)
+        }
+
+        // Typed prefix followed by dim ghost suffix stays `.text`.
+        #expect(
+            detect("\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;229;229;231many \u{1B}[38;2;143;151;165mupdate from Q?\u{1B}[39m")
+                == .text("any update from Q?"))
+
+        // Typed text in dark `text` color (#e5e5e7) or default unstyled foreground stays `.text`.
+        #expect(
+            detect("\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;229;229;231many update from Q?\u{1B}[39m")
+                == .text("any update from Q?"))
+        #expect(detect("╰─ any update from Q?") == .text("any update from Q?"))
+
+        // Bold atom chip (`accent strong`) and saturated accent keyword never read as ghost.
+        #expect(
+            detect("\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[1m\u{1B}[38;2;143;151;165m[Image #1]\u{1B}[0m")
+                == .text("[Image #1]"))
+        #expect(
+            detect("\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;0;180;255multrathink\u{1B}[39m")
+                == .text("ultrathink"))
+
+        // Fainted composer (`term.faint` wraps `╰─ ` in SGR 2 too) keeps drafts non-sendable.
+        let fainted = ANSIScreenDecoder.decode(
+            "\(darkBand)\r\n\(SGR.dim)╰─ my draft\(SGR.reset)")
+        #expect(InputBoxStateDetector.detect(fainted, program: .omp) == .text("my draft"))
+
+        // Multiline draft with continuation row never reads as ghost.
+        let multiline = ANSIScreenDecoder.decode(
+            "\(darkBand)\r\n\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;143;151;165mfirst\u{1B}[39m\r\n   second")
+        #expect(InputBoxStateDetector.detect(multiline, program: .omp) == .text("first\nsecond"))
+
+        // Working band still holds even if ghost text is shown.
+        let workingBand = "\u{1B}[48;2;18;18;18m \u{2839} 4s > ◓ Gemini 4 Neon > 📁 proj \u{1B}[0m"
+        #expect(
+            detect("\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;143;151;165many update from Q?\u{1B}[39m", band: workingBand)
+                == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
+
+        // Overlay below ghost text still holds as overlay, with no hardHold.
+        let ghostWithOverlay = ANSIScreenDecoder.decode(
+            "\(darkBand)\r\n\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;143;151;165many update from Q?\u{1B}[39m\r\n❯ /model")
+        #expect(InputBoxStateDetector.detect(ghostWithOverlay, program: .omp) == .overlay("❯ /model"))
+        #expect(InputBoxStateDetector.hardHold(in: ghostWithOverlay, program: .omp) == nil)
+    }
+
     #if DEBUG && targetEnvironment(simulator)
         @Test(arguments: [ChatProgram.pi, .omp])
         func simulatorSamplesUseProductionLocatorFollowerAndReducer(program: ChatProgram) async throws {

@@ -34,6 +34,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ### Fixed
 
+- Fixed Oh My Pi ghost suggestions and autocomplete hints in an empty composer being mistaken for typed drafts, which blocked sending or inserting text from Chat (`PiInputBoxDetector`).
 - Added native parsing, approval/denial, and project-scoped permission grant support for Antigravity CLI `File access` permission dialogs (`AgyDialogParser`, `AgyDialogPlanner`, `AgyProjectPermissionGrant`, and cmux Host Helper `0.5.36`).
 - Fixed Oh My Pi multiple-choice question cards not surfacing or failing to submit when scrolled (`PiTranscriptReducer`, `BlockedCardStore`, `BlockedRequestMatch`, `OMPDialogParser`, `CmuxHostLoop+Script`).
 - Fixed alternate-screen vertical resize nudges for fullscreen TUIs like Claude Code opened from a shell, plus native terminal scroll overlay badge stamping, row duplication, and stuck-overlay cursor hiding (`TerminalRowStore`, `TerminalHistoryScrollView`, `CmuxHostLoop+Script`, `CmuxHostLoop`).

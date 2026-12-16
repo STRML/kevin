@@ -66,18 +66,22 @@ enum PiInputBoxDetector {
                 }
             }
             var text: [String] = []
+            var boxedNonEmptyRows: [(row: ScreenRow, runs: [ScreenRun])] = []
             for row in input {
-                var value = row.text
                 if isBox {
-                    let trimmed = value.trimmingCharacters(in: .whitespaces)
+                    let trimmed = row.text.trimmingCharacters(in: .whitespaces)
                     guard trimmed.hasPrefix("│") || trimmed.hasPrefix("╰") else {
                         return .unknown(String(localized: "The OMP editor is not recognized."))
                     }
-                    value = String(trimmed.dropFirst())
-                    if value.last == "│" || value.last == "╯" { value.removeLast() }
-                    if value.hasPrefix("─") { value.removeFirst() }
-                    if value.hasSuffix("─") { value.removeLast() }
+                    let innerRuns = ompBoxedLineRuns(row, isBottom: trimmed.hasPrefix("╰"))
+                    let value = innerRuns.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty, value != "▏" {
+                        text.append(value)
+                        boxedNonEmptyRows.append((row, innerRuns))
+                    }
+                    continue
                 }
+                var value = row.text
                 // OMP's software insertion caret is chrome, not input.
                 if program == .omp, value.trimmingCharacters(in: .whitespaces) == "▏" { value = "" }
                 let trimmed = value.trimmingCharacters(in: .whitespaces)
@@ -85,6 +89,15 @@ enum PiInputBoxDetector {
             }
             let draft = text.joined(separator: "\n")
             if draft.hasPrefix("!") { return .shellMode(draft) }
+            if program == .omp, isBox, boxedNonEmptyRows.count == 1, let only = boxedNonEmptyRows.first,
+                let ghost = ompGhostText(
+                    from: only.runs,
+                    gutterIsDim: only.row.visibleRuns.first?.style.isDim == true,
+                    bandDimColor: nil,
+                    bandIsLight: nil)
+            {
+                return .empty(placeholder: ghost)
+            }
             // Pi's empty editor is exactly one row; extra blank rows are
             // newlines the user typed.
             if draft.isEmpty, program == .pi, input.count != 1 { return .text(draft) }
@@ -114,22 +127,37 @@ enum PiInputBoxDetector {
         if !ignoringOverlay, prompt > 1, isPanelBottomBorder(rows[prompt - 2]) {
             return .overlay(rows[prompt - 2].trimmedText)
         }
-        var lines: [String] = []
-        for index in prompt..<rows.count {
+        let promptRow = rows[prompt]
+        let promptRuns = ompPromptRuns(promptRow)
+        let promptText = promptRuns.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+        var continuationLines: [String] = []
+        for index in (prompt + 1)..<rows.count {
             let row = rows[index]
-            let value = index == prompt ? String(ompPromptText(row).dropFirst(3)) : row.text
-            let text = value.trimmingCharacters(in: .whitespaces)
+            let text = row.text.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { continue }
             // Suggestions/hints are not editor continuation rows. Unknown
             // chrome, such as the shell after OMP exits, also stays
             // non-sendable rather than being discarded.
-            if index > prompt, !row.text.hasPrefix("   ") {
+            if !row.text.hasPrefix("   ") {
                 if ignoringOverlay { break }
                 return .overlay(text)
             }
             if text == "▏" { continue }
-            lines.append(text)
+            continuationLines.append(text)
         }
+        let hasPromptText = !promptText.isEmpty && promptText != "▏"
+        if continuationLines.isEmpty, hasPromptText, !promptText.hasPrefix("!"),
+            let ghost = ompGhostText(
+                from: promptRuns,
+                gutterIsDim: isOMPGutterDim(promptRow, columnLimit: 3),
+                bandDimColor: ompBandDimColor(in: band, isWorking: isWorking),
+                bandIsLight: ompBandIsLight(in: band))
+        {
+            return isWorking ? .disabled(ompWorking) : .empty(placeholder: ghost)
+        }
+        var lines: [String] = []
+        if hasPromptText { lines.append(promptText) }
+        lines.append(contentsOf: continuationLines)
         let draft = lines.joined(separator: "\n")
         if draft.hasPrefix("!") { return .shellMode(draft) }
         if !draft.isEmpty { return .text(draft) }
@@ -154,13 +182,24 @@ enum PiInputBoxDetector {
                 return .overlay(row.trimmedText)
             }
         }
-        var lines: [String] = []
+        var nonEmptyRows: [(row: ScreenRow, runs: [ScreenRun], text: String)] = []
         for index in (top + 1)...bottom {
-            let text = ompBoxedLineText(rows[index], isBottom: index == bottom)
+            let row = rows[index]
+            let runs = ompBoxedLineRuns(row, isBottom: index == bottom)
+            let text = runs.map(\.text).joined().trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty, text != "▏" else { continue }
-            lines.append(text)
+            nonEmptyRows.append((row, runs, text))
         }
-        let draft = lines.joined(separator: "\n")
+        if nonEmptyRows.count == 1, let only = nonEmptyRows.first, !only.text.hasPrefix("!"),
+            let ghost = ompGhostText(
+                from: only.runs,
+                gutterIsDim: only.row.visibleRuns.first?.style.isDim == true,
+                bandDimColor: ompBandDimColor(in: band, isWorking: isWorking),
+                bandIsLight: ompBandIsLight(in: band))
+        {
+            return isWorking ? .disabled(ompWorking) : .empty(placeholder: ghost)
+        }
+        let draft = nonEmptyRows.map(\.text).joined(separator: "\n")
         if draft.hasPrefix("!") { return .shellMode(draft) }
         if !draft.isEmpty { return .text(draft) }
         return isWorking ? .disabled(ompWorking) : .empty(placeholder: nil)
@@ -315,66 +354,256 @@ enum PiInputBoxDetector {
         return false
     }
 
-    private static func ompBoxedLineText(_ row: ScreenRow, isBottom: Bool) -> String {
-        // Strip right-aligned italic OMP hint if present before removing borders.
-        let baseText = isBottom ? ompBoxedPromptText(row) : row.text
-        var text = baseText.trimmingCharacters(in: .whitespaces)
+    /// The styled input runs of a boxed OMP row, after removing outer box
+    /// borders (`│ ... │`, `╰─ ... ─╯`, `└─ ... ─┘`) and any right-aligned
+    /// italic OMP hint on the bottom row.
+    private static func ompBoxedLineRuns(_ row: ScreenRow, isBottom: Bool) -> [ScreenRun] {
+        var runs = trimBlankRuns(row.runs)
         if isBottom {
-            if text.hasPrefix("╰") || text.hasPrefix("└") { text.removeFirst() }
-            if text.hasPrefix("─") { text.removeFirst() }
-            if text.hasSuffix("╯") || text.hasSuffix("┘") { text.removeLast() }
-            if text.hasSuffix("─") { text.removeLast() }
+            _ = dropLeadingCharacter(matching: { $0 == "╰" || $0 == "└" }, from: &runs)
+            _ = dropLeadingCharacter(matching: { $0 == "─" }, from: &runs)
+            _ = dropTrailingCharacter(matching: { $0 == "╯" || $0 == "┘" }, from: &runs)
+            _ = dropTrailingCharacter(matching: { $0 == "─" }, from: &runs)
+            runs = stripOMPRightHint(from: runs)
         } else {
-            if text.hasPrefix("│") { text.removeFirst() }
-            if text.hasSuffix("│") { text.removeLast() }
+            _ = dropLeadingCharacter(matching: { $0 == "│" }, from: &runs)
+            _ = dropTrailingCharacter(matching: { $0 == "│" }, from: &runs)
         }
-        return text.trimmingCharacters(in: .whitespaces)
+        return runs
     }
 
-    private static func ompBoxedPromptText(_ row: ScreenRow) -> String {
-        var runs = row.runs
+    /// The styled input runs of OMP's unboxed `╰─ ` prompt row, without the
+    /// 3-column gutter or a right-aligned italic hint.
+    private static func ompPromptRuns(_ row: ScreenRow) -> [ScreenRun] {
+        let withoutHint = stripOMPRightHint(from: row.runs)
+        return DialogRowScanner.runs(of: ScreenRow(index: row.index, runs: withoutHint), from: 3)
+    }
+
+    /// Drops OMP's right-aligned italic hint: before the first message,
+    /// U+F0636 U+F0312 `to change thinking effort`, or ⇧⇥ (U+21E7 U+21E5) in
+    /// the unicode preset (18.13.3). Only a known hint set apart by at least
+    /// two blanks is dropped; anything else stays part of the draft.
+    private static func stripOMPRightHint(from sourceRuns: [ScreenRun]) -> [ScreenRun] {
+        var runs = sourceRuns
         while let last = runs.last, last.text.allSatisfy(ScreenRow.isBlank) { runs.removeLast() }
-        var trailingBorder = ""
-        if let last = runs.last {
-            let trimmed = last.text.trimmingCharacters(in: .whitespaces)
-            if trimmed == "─╯" || trimmed == "╯" || trimmed == "─┘" || trimmed == "┘" {
-                trailingBorder = last.text
-                runs.removeLast()
-                while let tail = runs.last, tail.text.allSatisfy(ScreenRow.isBlank) { runs.removeLast() }
+        guard let hint = runs.last, hint.style.isItalic,
+            hint.text.range(
+                of: #"(?:to change thinking effort|to see \d+ running agents?)\s*$"#,
+                options: .regularExpression) != nil
+        else { return sourceRuns }
+        runs.removeLast()
+        var gap = 0
+        while let last = runs.popLast() {
+            var text = last.text
+            while let ch = text.last, ScreenRow.isBlank(ch) || ompHintIcons.contains(ch) {
+                gap = ScreenRow.isBlank(ch) ? gap + 1 : 0
+                text.removeLast()
+            }
+            if !text.isEmpty {
+                let width = TerminalCellWidth.width(of: text)
+                runs.append(ScreenRun(text: text, style: last.style, column: last.column, width: width))
+                break
             }
         }
-        guard let hint = runs.last, hint.style.isItalic,
-            hint.text.range(of: #"(?:to change thinking effort|to see \d+ running agents?)\s*$"#,
-                options: .regularExpression) != nil
-        else { return row.text }
-        var body = runs.dropLast().map(\.text).joined()
-        var gap = 0
-        while let last = body.last, ScreenRow.isBlank(last) || ompHintIcons.contains(last) {
-            gap = ScreenRow.isBlank(last) ? gap + 1 : 0
-            body.removeLast()
-        }
-        return gap >= 2 ? (body + trailingBorder) : row.text
+        return gap >= 2 ? runs : sourceRuns
     }
 
-    /// The prompt row without OMP's right-aligned italic hint: before the
-    /// first message, U+F0636 U+F0312 `to change thinking effort`, or ⇧⇥
-    /// (U+21E7 U+21E5) in the unicode preset (18.13.3). Only a
-    /// known hint set apart by at least two blanks is dropped; anything
-    /// else stays part of the draft.
-    private static func ompPromptText(_ row: ScreenRow) -> String {
-        var runs = row.runs
-        while let last = runs.last, last.text.allSatisfy(ScreenRow.isBlank) { runs.removeLast() }
-        guard let hint = runs.last, hint.style.isItalic,
-            hint.text.range(of: #"(?:to change thinking effort|to see \d+ running agents?)\s*$"#,
-                options: .regularExpression) != nil
-        else { return row.text }
-        var body = runs.dropLast().map(\.text).joined()
-        var gap = 0
-        while let last = body.last, ScreenRow.isBlank(last) || ompHintIcons.contains(last) {
-            gap = ScreenRow.isBlank(last) ? gap + 1 : 0
-            body.removeLast()
+    private static func trimBlankRuns(_ sourceRuns: [ScreenRun]) -> [ScreenRun] {
+        var runs = sourceRuns
+        while let first = runs.first, first.text.allSatisfy(ScreenRow.isBlank) { runs.removeFirst() }
+        if var first = runs.first {
+            var droppedWidth = 0
+            var text = first.text
+            while let ch = text.first, ScreenRow.isBlank(ch) {
+                droppedWidth += TerminalCellWidth.width(of: ch)
+                text.removeFirst()
+            }
+            if droppedWidth > 0 {
+                let width = TerminalCellWidth.width(of: text)
+                first = ScreenRun(text: text, style: first.style, column: first.column + droppedWidth, width: width)
+                runs[0] = first
+            }
         }
-        return gap >= 2 ? body : row.text
+        while let last = runs.last, last.text.allSatisfy(ScreenRow.isBlank) { runs.removeLast() }
+        if var last = runs.last {
+            var text = last.text
+            while let ch = text.last, ScreenRow.isBlank(ch) { text.removeLast() }
+            if text.count != last.text.count {
+                let width = TerminalCellWidth.width(of: text)
+                last = ScreenRun(text: text, style: last.style, column: last.column, width: width)
+                runs[runs.count - 1] = last
+            }
+        }
+        return runs
+    }
+
+    private static func dropLeadingCharacter(matching predicate: (Character) -> Bool, from runs: inout [ScreenRun]) -> Bool {
+        guard let first = runs.first, let ch = first.text.first, predicate(ch) else { return false }
+        let remaining = String(first.text.dropFirst())
+        if remaining.isEmpty {
+            runs.removeFirst()
+        } else {
+            let droppedWidth = TerminalCellWidth.width(of: ch)
+            let width = TerminalCellWidth.width(of: remaining)
+            runs[0] = ScreenRun(text: remaining, style: first.style, column: first.column + droppedWidth, width: width)
+        }
+        return true
+    }
+
+    private static func dropTrailingCharacter(matching predicate: (Character) -> Bool, from runs: inout [ScreenRun]) -> Bool {
+        guard let last = runs.last, let ch = last.text.last, predicate(ch) else { return false }
+        let remaining = String(last.text.dropLast())
+        if remaining.isEmpty {
+            runs.removeLast()
+        } else {
+            let width = TerminalCellWidth.width(of: remaining)
+            runs[runs.count - 1] = ScreenRun(text: remaining, style: last.style, column: last.column, width: width)
+        }
+        return true
+    }
+
+    /// Returns the ghost/suggestion text when every visible non-caret run in an
+    /// empty OMP composer is painted with OMP's dim ghost style
+    /// (`theme.style("dim", ghost)`, or SGR 2 on an unfainted composer).
+    /// Typing or pasting replaces ghost text and Enter never submits it, so a
+    /// ghost-only box is sendable as `.empty(placeholder:)`.
+    /// When the user has typed any prefix (such as `/compact soft ` before
+    /// dim `[focus]`), the typed prefix uses the theme's `text` foreground and
+    /// fails this check, so the box stays `.text(...)`.
+    private static func ompGhostText(
+        from runs: [ScreenRun],
+        gutterIsDim: Bool,
+        bandDimColor: ScreenColor?,
+        bandIsLight: Bool?
+    ) -> String? {
+        var contentRuns: [ScreenRun] = []
+        var visibleRuns: [ScreenRun] = []
+        for run in runs {
+            let trimmed = run.text.trimmingCharacters(in: .whitespaces)
+            if trimmed == "▏" { continue }
+            if run.style.isReverse, run.text.allSatisfy(ScreenRow.isBlank) { continue }
+            contentRuns.append(run)
+            if !run.text.allSatisfy(ScreenRow.isBlank) {
+                visibleRuns.append(run)
+            }
+        }
+        guard !visibleRuns.isEmpty else { return nil }
+
+        // A terminal may paint a hardware block cursor as a single reverse-video
+        // cell over the first character of ghost text.
+        let ghostRuns: [ScreenRun]
+        if let first = visibleRuns.first, first.style.isReverse, first.text.count == 1, visibleRuns.count >= 2 {
+            ghostRuns = Array(visibleRuns.dropFirst())
+        } else {
+            ghostRuns = visibleRuns
+        }
+
+        guard ghostRuns.allSatisfy({
+            isOMPGhostRun($0, gutterIsDim: gutterIsDim, bandDimColor: bandDimColor, bandIsLight: bandIsLight)
+        }) else {
+            return nil
+        }
+        // Ghost text uses one uniform `dim` foreground color, never a
+        // multi-color gradient (such as magic keywords).
+        let colored = Set(ghostRuns.compactMap { run -> ScreenColor? in
+            (run.style.isDim && !gutterIsDim) ? nil : run.style.foreground
+        })
+        guard colored.count <= 1 else { return nil }
+
+        let text = contentRuns.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
+    private static func isOMPGhostRun(
+        _ run: ScreenRun,
+        gutterIsDim: Bool,
+        bandDimColor: ScreenColor?,
+        bandIsLight: Bool?
+    ) -> Bool {
+        guard !run.style.isBold, !run.style.isItalic, !run.style.isReverse else { return false }
+        if run.style.isDim, !gutterIsDim { return true }
+        guard let fg = run.style.foreground else { return false }
+        return isOMPGhostColor(fg, bandDimColor: bandDimColor, bandIsLight: bandIsLight)
+    }
+
+    /// Recognizes OMP's theme `"dim"` foreground color: either an exact match
+    /// against the idle `π` segment on the status band (which uses `s: "dim"`
+    /// in every theme and color depth), or a muted mid-luminance color outside
+    /// every OMP theme's `text` luminance range (dark `text` >= 0.79, light
+    /// `text` <= 0.31; all 85 themes' `dim` fall in 0.33...0.73).
+    private static func isOMPGhostColor(
+        _ color: ScreenColor,
+        bandDimColor: ScreenColor?,
+        bandIsLight: Bool?
+    ) -> Bool {
+        if let bandDimColor, color == bandDimColor { return true }
+        if case .indexed(let index) = color {
+            if index == 8 { return true }
+            if index < 16 { return false }
+        }
+        guard let (r, g, b) = rgbComponents(of: color) else { return false }
+        let luma = relativeLuminance(r: r, g: g, b: b)
+        let maxC = max(r, max(g, b))
+        let minC = min(r, min(g, b))
+        let sat = maxC > 0 ? Double(maxC - minC) / Double(maxC) : 0
+        guard sat <= 0.45 else { return false }
+        switch bandIsLight {
+        case true?: return luma >= 0.32 && luma <= 0.55
+        case false?: return luma >= 0.35 && luma <= 0.75
+        case nil: return luma >= 0.32 && luma <= 0.75
+        }
+    }
+
+    private static func isOMPGutterDim(_ row: ScreenRow, columnLimit: Int) -> Bool {
+        row.runs.first(where: { $0.column < columnLimit && !$0.text.allSatisfy(ScreenRow.isBlank) })?.style.isDim == true
+    }
+
+    /// Extracts the theme's `"dim"` foreground color from an idle OMP status
+    /// band's `π` / U+F0D57 segment.
+    private static func ompBandDimColor(in band: ScreenRow, isWorking: Bool) -> ScreenColor? {
+        guard !isWorking else { return nil }
+        for run in band.runs {
+            let trimmed = run.text.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("π") || trimmed.hasPrefix("\u{F0D57}"),
+                !run.style.isBold, !run.style.isItalic, !run.style.isReverse,
+                let fg = run.style.foreground
+            else { continue }
+            switch fg {
+            case .rgb(229, 229, 231), .rgb(255, 255, 255), .rgb(0, 0, 0),
+                .indexed(0), .indexed(7), .indexed(15):
+                return nil
+            default:
+                return fg
+            }
+        }
+        return nil
+    }
+
+    private static func ompBandIsLight(in band: ScreenRow) -> Bool? {
+        guard let bg = band.runs.compactMap(\.style.background).first,
+            let (r, g, b) = rgbComponents(of: bg)
+        else { return nil }
+        return relativeLuminance(r: r, g: g, b: b) > 0.5
+    }
+
+    private static func rgbComponents(of color: ScreenColor) -> (UInt8, UInt8, UInt8)? {
+        switch color {
+        case .rgb(let r, let g, let b):
+            return (r, g, b)
+        case .indexed(let index):
+            guard index >= 16 else { return nil }
+            if index >= 232 {
+                let level = UInt8(8 + Int(index - 232) * 10)
+                return (level, level, level)
+            }
+            let cube: [UInt8] = [0, 95, 135, 175, 215, 255]
+            let n = Int(index) - 16
+            return (cube[n / 36], cube[(n / 6) % 6], cube[n % 6])
+        }
+    }
+
+    private static func relativeLuminance(r: UInt8, g: UInt8, b: UInt8) -> Double {
+        (0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)) / 255.0
     }
 
     private static let ompHintIcons: Set<Character> = ["\u{F0636}", "\u{F0312}", "\u{21E7}", "\u{21E5}"]
