@@ -330,8 +330,8 @@ final class CoordinatorStore {
         isHandsFreeActive = false
         stopAcceptingUtterances()
         await audio.stopListening()
-        if pendingAction == nil, voiceState == .listening {
-            voiceState = .idle
+        if voiceState == .listening {
+            voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
         }
     }
 
@@ -347,8 +347,8 @@ final class CoordinatorStore {
 
     func stopListening() async {
         await audio.stopListening()
-        if pendingAction == nil, voiceState == .listening {
-            voiceState = .idle
+        if voiceState == .listening {
+            voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
         }
     }
 
@@ -508,7 +508,14 @@ final class CoordinatorStore {
                 }
             }
         case .utteranceFinished(let settledText, let wavData):
-            guard acceptsSettledUtterance, activeTurnTask == nil else { return }
+            guard acceptsSettledUtterance else {
+                if isHandsFreeActive, activeTurnTask == nil {
+                    Task { @MainActor [weak self] in
+                        await self?.startListeningIfNeeded()
+                    }
+                }
+                return
+            }
             if let settledText {
                 let trimmed = settledText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {

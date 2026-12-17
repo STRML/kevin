@@ -3016,6 +3016,90 @@ struct CoordinatorEngineTests {
         #expect(backend.runUserTexts.contains("status report"))
     }
 
+    @Test func storeHandsFreeAcceptsUtteranceWhileTurnActive() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        audio.permission = true
+        let backend = FakeCoordinatorBackend()
+        let firstGate = AsyncGate()
+        backend.sentences = ["Working."]
+        backend.runHandler = {
+            if backend.runCalls == 1 {
+                await firstGate.wait()
+                return .completed(assistantText: "first done")
+            }
+            return .completed(assistantText: "second done")
+        }
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        await store.startHandsFree()
+        #expect(audio.isListening)
+        let first = Task { @MainActor in await store.sendUserText("first") }
+        await waitUntil { backend.runCalls == 1 && audio.enqueuedSentences.contains("Working.") }
+        audio.emit(.speechPlaybackFinished)
+        await waitUntil { audio.isListening }
+        audio.isListening = false
+        audio.emit(.utteranceFinished(settledText: "second", wavData: nil))
+        try? await Task.sleep(for: .milliseconds(20))
+        firstGate.release()
+        await first.value
+        await waitUntil { backend.runCalls == 2 && store.voiceState == .listening }
+        #expect(backend.runUserTexts == ["first", "second"])
+        #expect(store.messages.contains(where: { $0.text == "second" }))
+    }
+
+    @Test func storeStopListeningReflectsAwaitingConfirmation() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(status: .blocked, session: makeSession("s1"))
+        harness.bridge.actionQueueItems = [
+            makeBlockedItem(
+                agent: agent,
+                choices: blockedApprovalChoices(),
+                fingerprint: makeFingerprint("stop-confirmation-state"))
+        ]
+        let audio = FakeCoordinatorAudio()
+        audio.permission = true
+        let backend = FakeCoordinatorBackend()
+        backend.runHandler = {
+            let result = await harness.gate.stageBlockedApproval(
+                agentID: agent.id,
+                agentSession: makeSession("s1"),
+                choiceID: "allow")
+            if case .staged = result {
+                return .pendingUserConfirmation
+            }
+            return .failed("stage failed")
+        }
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        audio.finishSpeechQueueHook = { audio.emit(.speechPlaybackFinished) }
+        await store.startHandsFree()
+        await store.sendUserText("approve")
+        await waitUntil { audio.isListening && store.pendingAction != nil }
+        #expect(store.voiceState == .listening)
+        await store.stopListening()
+        #expect(store.pendingAction != nil)
+        #expect(store.voiceState == .awaitingConfirmation)
+        #expect(!audio.isListening)
+        await store.startListening()
+        #expect(store.voiceState == .listening)
+        await store.stopHandsFree()
+        #expect(!store.isHandsFreeActive)
+        #expect(store.pendingAction != nil)
+        #expect(store.voiceState == .awaitingConfirmation)
+        #expect(!audio.isListening)
+    }
+
     @Test func storeStudioASRErrorRecoversHandsFree() async throws {
         let harness = EngineHarness()
         let audio = FakeCoordinatorAudio()
