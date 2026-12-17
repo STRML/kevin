@@ -57,7 +57,11 @@ The rest of ADR 0036 stands.
   keeps Bluetooth A2DP output, and defaults to the speaker rather than the
   receiver, so music on a Bluetooth speaker or headphones keeps playing where
   it plays. Other audio can reach the microphone; that is accepted. The
-  hands-free call profile stays excluded, as in ADR 0036.
+  hands-free call profile stays excluded, as in ADR 0036, for Composer Voice
+  Input. The optional foreground Coordinator shares the process audio session
+  through `AppAudioSessionCoordinator`, keeps A2DP + high-quality recording by
+  default, and offers an explicit opt-in Car Bluetooth Hands-Free (HFP) toggle
+  (off by default) when a driver wants to use a car head-unit microphone.
 
 ## Considered Options
 

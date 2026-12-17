@@ -590,6 +590,11 @@ extension ConsoleView {
                     if console.isGitHubEnabled {
                         Button(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol, action: showGitHub)
                     }
+                    if coordinator?.settings.isEnabled == true {
+                        Button("Coordinator", systemImage: "waveform.circle") {
+                            isShowingCoordinatorSheet = true
+                        }
+                    }
                 }
             }
         } else if usesSidebarNavigation {
@@ -612,6 +617,19 @@ extension ConsoleView {
                 filterButton(for: tab).hoverEffect(.highlight)
             }
         }
+        if !usesSidebarNavigation, horizontalSizeClass != .regular,
+           tab == .agents, coordinator?.settings.isEnabled == true
+        {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    isShowingCoordinatorSheet = true
+                } label: {
+                    Label("Coordinator", systemImage: "waveform.circle")
+                }
+                .accessibilityIdentifier("console.agents.coordinator")
+                .hoverEffect(.highlight)
+            }
+        }
         if !usesSidebarNavigation, horizontalSizeClass != .regular, !hosts.consoleHosts.isEmpty {
             ToolbarItem(placement: .primaryAction) {
                 presentationMenu(for: tab).hoverEffect(.highlight)
@@ -620,6 +638,12 @@ extension ConsoleView {
         if usesSidebarNavigation {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 0) {
+                    if tab == .agents, coordinator?.settings.isEnabled == true {
+                        Button("Coordinator", systemImage: "waveform.circle") {
+                            isShowingCoordinatorSheet = true
+                        }
+                        .accessibilityIdentifier("console.agents.coordinator")
+                    }
                     if !hosts.consoleHosts.isEmpty { newItemButton(for: tab) }
                     Button("Hide Sidebar", systemImage: "sidebar.left") {
                         withAnimation(reduceMotion ? nil : .snappy) {
@@ -652,6 +676,12 @@ extension ConsoleView {
             Spacer(minLength: 0)
             if offersFilters(for: tab), !foldsListFilters {
                 filterButton(for: tab, arrowEdge: .bottom).roundPointerHighlight()
+            }
+            if tab == .agents, coordinator?.settings.isEnabled == true {
+                Button("Coordinator", systemImage: "waveform.circle") {
+                    isShowingCoordinatorSheet = true
+                }
+                .accessibilityIdentifier("console.agents.coordinator")
             }
             if !hosts.consoleHosts.isEmpty {
                 presentationMenu(for: tab, arrowEdge: .bottom).roundPointerHighlight()

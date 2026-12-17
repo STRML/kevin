@@ -323,8 +323,14 @@ final class VoiceInputSession {
         case needsSetup
     }
 
-    convenience init(settings: VoiceInputSettings) {
-        self.init(settings: settings, recorder: SystemVoiceRecorder(), recognizers: .system())
+    convenience init(
+        settings: VoiceInputSettings,
+        audioCoordinator: AppAudioSessionCoordinator = .shared
+    ) {
+        self.init(
+            settings: settings,
+            recorder: SystemVoiceRecorder(audioCoordinator: audioCoordinator),
+            recognizers: .system())
     }
 
     init(

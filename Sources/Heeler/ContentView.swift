@@ -51,6 +51,8 @@ struct ContentView: View {
         .environment(app.overlayNetworks)
         // The Composer's mic and Settings › Voice Input.
         .environment(app.voiceInput)
+        // Opt-in Voice Coordinator and Settings › Coordinator.
+        .environment(app.coordinator)
         // Settings › Overlay Networks adds a Host from a network's peer.
         .environment(app.hostStore)
         // The Hosts list's removal reaches app-wide state.

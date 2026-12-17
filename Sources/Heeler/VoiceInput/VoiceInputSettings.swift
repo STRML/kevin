@@ -454,7 +454,7 @@ final class VoiceInputSettings {
     }
 
     /// A key goes into an HTTP header, so nothing that could end or bend it.
-    private static func isWellFormedKey(_ key: String) -> Bool {
+    static func isWellFormedKey(_ key: String) -> Bool {
         key.unicodeScalars.allSatisfy { $0.isASCII && $0.value > 0x20 && $0.value < 0x7F }
     }
 }

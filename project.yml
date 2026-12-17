@@ -167,9 +167,10 @@ targets:
         CURRENT_PROJECT_VERSION: "43"
         # Scan to Pair (#62) reads the Pairing Code QR from the computer screen.
         INFOPLIST_KEY_NSCameraUsageDescription: "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything."
-        # Voice Input (ADRs 0036 and 0043) records only after a tap on the
-        # Composer's mic, and transcribes on device or with the user's service.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings."
+        # Voice Input (ADRs 0036 and 0043) and optional Voice Coordinator record
+        # only when you start Voice Input in the Composer or use Coordinator,
+        # and transcribe on device or with the service you chose in Settings.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Kevin records your voice when you tap the microphone in the Composer or talk to the optional Coordinator, and turns it into text on this device or with the service you chose in Settings."
         # Only exempt encryption is used: standard, published algorithms in
         # SSH (the HeelerSSH package's libssh2/OpenSSL), OS-provided
         # CryptoKit, and the overlay networks' protocols (WireGuard in

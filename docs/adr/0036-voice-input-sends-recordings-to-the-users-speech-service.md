@@ -11,7 +11,12 @@ other audio. Amended by
 [ADR 0064](0064-voice-input-recognizes-as-a-stream-where-the-service-offers-it.md):
 Volcengine is a built-in service that streams or takes the finished
 recording over a WebSocket, and a service that streams falls back to the
-whole recording.
+whole recording. Amended by Coordinator: `AppAudioSessionCoordinator` now
+owns the single process-wide `AVAudioSession` and exclusive microphone capture
+lease shared between Composer Voice Input and the optional foreground
+Coordinator; default Bluetooth routing keeps A2DP + high-quality recording,
+with an opt-in Car Bluetooth Hands-Free (HFP) toggle (off by default) for
+Coordinator driving use.
 
 [ADR 0003](0003-ios26-speechanalyzer-dictation.md) chose on-device
 SpeechAnalyzer dictation because "nothing I say to my Agents ever leaves the
