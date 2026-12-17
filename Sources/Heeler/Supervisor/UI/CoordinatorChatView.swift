@@ -7,7 +7,6 @@ import SwiftUI
 struct CoordinatorChatView: View {
     let controller: CoordinatorController
     let console: ConsoleStore
-    let hosts: [Host]
     let onOpenAgent: @MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -98,6 +97,12 @@ struct CoordinatorChatView: View {
         .onDisappear {
             Task { await controller.coordinatorDidDisappear() }
         }
+        .onChange(of: controller.settings.isEnabled) { _, enabled in
+            if !enabled {
+                isShowingDriveMode = false
+                dismiss()
+            }
+        }
         .sheet(isPresented: $isShowingSettings) {
             NavigationStack {
                 CoordinatorSettingsView(settings: controller.settings, controller: controller, isSheet: true)
@@ -107,7 +112,6 @@ struct CoordinatorChatView: View {
             CoordinatorHandOffSheet(
                 controller: controller,
                 console: console,
-                hosts: hosts,
                 onHandedOff: { agentID in
                     isShowingHandOffSheet = false
                     dismiss()
@@ -309,7 +313,7 @@ struct CoordinatorChatView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
                         Button {
-                            Task { await store.selectCandidate(index) }
+                            Task { await store.selectCandidate(index + 1) }
                         } label: {
                             HStack {
                                 Text("\(index + 1). \(candidate.spokenLabel)")
@@ -511,7 +515,6 @@ struct CoordinatorChatView: View {
 private struct CoordinatorHandOffSheet: View {
     let controller: CoordinatorController
     let console: ConsoleStore
-    let hosts: [Host]
     let onHandedOff: @MainActor (ConsoleAgent.ID) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -588,18 +591,11 @@ private struct CoordinatorHandOffSheet: View {
     }
 
     private func deliver(to agentID: ConsoleAgent.ID) async {
-        isWorking = true
-        errorMessage = nil
-        defer { isWorking = false }
-        do {
+        await performDelivery(
+            fallbackError: String(localized: "Could not stage the Coordinator record into that Agent's Composer."),
+            agentID: agentID
+        ) {
             try await controller.handOffConversation(to: agentID)
-            onHandedOff(agentID)
-        } catch let error as CoordinatorControllerError {
-            errorMessage = error.errorDescription
-        } catch let error as HandOffError {
-            errorMessage = error.message
-        } catch {
-            errorMessage = String(localized: "Could not stage the Coordinator record into that Agent's Composer.")
         }
     }
 
@@ -616,18 +612,31 @@ private struct CoordinatorHandOffSheet: View {
     }
 
     private func deliver(recordURL: URL, toStarted agentID: ConsoleAgent.ID) async {
+        await performDelivery(
+            fallbackError: String(localized: "Could not stage the Coordinator record into the new Agent."),
+            agentID: agentID
+        ) {
+            try await controller.handOffConversation(recordURL: recordURL, toStarted: agentID)
+        }
+    }
+
+    private func performDelivery(
+        fallbackError: String,
+        agentID: ConsoleAgent.ID,
+        operation: () async throws -> Void
+    ) async {
         isWorking = true
         errorMessage = nil
         defer { isWorking = false }
         do {
-            try await controller.handOffConversation(recordURL: recordURL, toStarted: agentID)
+            try await operation()
             onHandedOff(agentID)
         } catch let error as CoordinatorControllerError {
             errorMessage = error.errorDescription
         } catch let error as HandOffError {
             errorMessage = error.message
         } catch {
-            errorMessage = String(localized: "Could not stage the Coordinator record into the new Agent.")
+            errorMessage = fallbackError
         }
     }
 }

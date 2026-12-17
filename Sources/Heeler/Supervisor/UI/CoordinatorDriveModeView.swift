@@ -18,7 +18,7 @@ struct CoordinatorDriveModeView: View {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 24) {
-                topStrip(store: store)
+                topStrip
 
                 Spacer(minLength: 12)
 
@@ -39,26 +39,38 @@ struct CoordinatorDriveModeView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            controller.isDriveModeActive = true
+            controller.driveModeDidAppear()
             updateIdleTimer(for: scenePhase)
-            if !controller.store.isHandsFreeActive {
+            if controller.settings.isEnabled, !controller.store.isHandsFreeActive {
                 Task { await controller.store.startHandsFree() }
             }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            controller.isDriveModeActive = false
-            Task { await controller.store.stopHandsFree() }
+            Task { await controller.driveModeDidDisappear() }
         }
         .onChange(of: scenePhase) { _, phase in
             updateIdleTimer(for: phase)
-            if phase != .active {
+            if phase == .active {
+                if controller.settings.isEnabled {
+                    controller.driveModeDidAppear()
+                    if !controller.store.isHandsFreeActive {
+                        Task { await controller.store.startHandsFree() }
+                    }
+                }
+            } else {
                 Task { await controller.store.stopHandsFree() }
+            }
+        }
+        .onChange(of: controller.settings.isEnabled) { _, enabled in
+            if !enabled {
+                UIApplication.shared.isIdleTimerDisabled = false
+                onExit()
             }
         }
     }
 
-    private func topStrip(store: CoordinatorStore) -> some View {
+    private var topStrip: some View {
         HStack {
             HStack(spacing: 12) {
                 Label("Drive Mode", systemImage: "car.fill")
@@ -210,7 +222,7 @@ struct CoordinatorDriveModeView: View {
                 VStack(spacing: 10) {
                     ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
                         Button {
-                            Task { await store.selectCandidate(index) }
+                            Task { await store.selectCandidate(index + 1) }
                         } label: {
                             Text("\(index + 1). \(candidate.spokenLabel)")
                                 .font(.headline)

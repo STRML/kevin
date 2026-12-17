@@ -14,6 +14,7 @@ private final class UIFakeBridge: CoordinatorConsoleBridge {
     var capabilitiesByHost: [Host.ID: HostCapabilities] = [:]
     var portPreviewHostIDs: Set<Host.ID> = []
     var focusedAgents: [(ConsoleAgent.ID, AgentDetailSurface?)] = []
+    var deliveredPrompts: [(prompt: String, agentID: ConsoleAgent.ID)] = []
 
     func capabilities(for hostID: Host.ID) -> HostCapabilities {
         capabilitiesByHost[hostID] ?? HostCapabilities(serverKind: .herdrTUI)
@@ -35,7 +36,11 @@ private final class UIFakeBridge: CoordinatorConsoleBridge {
     func isLocallyDismissedInActionQueue(_ agentID: ConsoleAgent.ID) -> Bool { false }
     func recentChatTail(for agentID: ConsoleAgent.ID, maxEntries: Int, maxBytes: Int) -> [CoordinatorTranscriptSnippet]? { nil }
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen { ANSIScreen(rows: []) }
-    func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome { .sent(agentID) }
+
+    func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
+        deliveredPrompts.append((prompt: prompt, agentID: agentID))
+        return .sent(agentID)
+    }
 
     func launchAgentSession(
         on hostID: Host.ID,
@@ -94,9 +99,13 @@ private actor UIFakeTransport: StudioTransport {
     let models: [StudioModelInfo]
     private(set) var listModelsCalls = 0
     private(set) var cancelCalls = 0
+    private var holdStreamContinuation: CheckedContinuation<Void, Never>?
+    private var holdSynthContinuation: CheckedContinuation<Void, Never>?
+    private let holdCalls: Bool
 
-    init(models: [StudioModelInfo] = [StudioModelInfo(id: "DeepSeek-V4.1-Flash")]) {
+    init(models: [StudioModelInfo] = [StudioModelInfo(id: "DeepSeek-V4.1-Flash")], holdCalls: Bool = false) {
         self.models = models
+        self.holdCalls = holdCalls
     }
 
     func listModels() async throws -> [StudioModelInfo] {
@@ -111,18 +120,37 @@ private actor UIFakeTransport: StudioTransport {
         disableReasoning: Bool,
         onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
     ) async throws {
+        if holdCalls {
+            await withCheckedContinuation { holdStreamContinuation = $0 }
+            throw StudioAPIError.cancelled
+        }
         await onEvent(.textDelta("All clear."))
         await onEvent(.finished(finishReason: "stop"))
     }
 
     func transcribeAudio(wavData: Data, model: String, prompt: String?) async throws -> String { "hello" }
-    func synthesizeSpeech(text: String, model: String, voice: String, speed: Double) async throws -> Data { Data() }
-    func cancelInFlightRequests() async { cancelCalls += 1 }
+
+    func synthesizeSpeech(text: String, model: String, voice: String, speed: Double) async throws -> Data {
+        if holdCalls {
+            await withCheckedContinuation { holdSynthContinuation = $0 }
+            throw StudioAPIError.cancelled
+        }
+        return Data()
+    }
+
+    func cancelInFlightRequests() async {
+        cancelCalls += 1
+        holdStreamContinuation?.resume()
+        holdStreamContinuation = nil
+        holdSynthContinuation?.resume()
+        holdSynthContinuation = nil
+    }
 }
 
 @MainActor
 private final class UIFakeBackend: CoordinatorBackend {
     var replyText: String
+    var onRun: (@MainActor () -> CoordinatorTurnResult)?
 
     init(replyText: String = "Status looks good.") {
         self.replyText = replyText
@@ -135,6 +163,9 @@ private final class UIFakeBackend: CoordinatorBackend {
         onSentence: @escaping @MainActor (String) -> Void,
         onToolActivity: @escaping @MainActor (String) -> Void
     ) async -> CoordinatorTurnResult {
+        if let onRun {
+            return onRun()
+        }
         onSentence(replyText)
         return .completed(assistantText: replyText)
     }
@@ -152,7 +183,13 @@ private func makeTestHost(name: String, id: Host.ID = UUID()) -> Host {
 }
 
 @MainActor
-private func makeTestAgent(host: Host, paneID: String, title: String, status: AgentStatus = .idle) -> ConsoleAgent {
+private func makeTestAgent(
+    host: Host,
+    paneID: String,
+    title: String,
+    status: AgentStatus = .idle,
+    revision: Int = 1
+) -> ConsoleAgent {
     ConsoleAgent(
         hostID: host.id,
         hostName: host.displayName,
@@ -165,7 +202,7 @@ private func makeTestAgent(host: Host, paneID: String, title: String, status: Ag
             tabID: "tab-\(paneID)",
             paneID: paneID,
             cwd: "/tmp/repo",
-            revision: 1),
+            revision: revision),
         workspaceLabel: "repo",
         repositoryCheckout: nil)
 }
@@ -272,6 +309,8 @@ struct CoordinatorUITests {
             handOffDirectory: tempDir,
             backend: backend)
 
+        settings.isEnabled = true
+
         // Empty conversation fails closed.
         await #expect(throws: CoordinatorControllerError.handOffEmpty) {
             try await controller.handOffConversation(to: agent.id)
@@ -293,7 +332,7 @@ struct CoordinatorUITests {
         #expect(written.contains(CoordinatorSafetyGate.redactedUntrustedOutput))
     }
 
-    @Test func transportRouterFailsClosedWithoutConsentAndSucceedsWithDirectHTTPSConsent() async throws {
+    @Test func transportRouterFailsClosedWhenDisabledOrUnconsentedAndCancelsAllConcurrentClients() async throws {
         let (settings, defaults, suite) = makeIsolatedSettings()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -312,35 +351,171 @@ struct CoordinatorUITests {
             audio: UIFakeAudio(),
             transportRouter: router)
 
-        settings.isEnabled = true
         settings.endpointMode = .directHTTPS
         settings.directBaseURL = "https://models.example.com/v1"
         let destination = try #require(settings.destinationID)
         try settings.setAPIKey("sk-test-token-value-1234567890", for: destination)
+        settings.recordConsent(for: destination)
 
-        // Without consent, refreshModels fails closed without calling transport.
+        // Disabled Coordinator fails closed even when consent + key exist.
+        settings.isEnabled = false
         await controller.refreshModels()
         #expect(controller.availableModels.isEmpty)
         #expect(controller.modelsError != nil)
         #expect(await fakeTransport.listModelsCalls == 0)
 
-        // With consent, models load sorted and auto-select chatModelID when empty.
+        // Revoked consent fails closed even when enabled.
+        settings.isEnabled = true
+        settings.revokeConsent(for: destination)
+        await controller.refreshModels()
+        #expect(controller.availableModels.isEmpty)
+        #expect(controller.modelsError != nil)
+        #expect(await fakeTransport.listModelsCalls == 0)
+
+        // Enabled + consented loads models sorted and auto-selects chatModelID.
         settings.recordConsent(for: destination)
         await controller.refreshModels()
         #expect(controller.modelsError == nil)
         #expect(controller.availableModels.map(\.id) == ["a-model", "z-model"])
         #expect(settings.chatModelID == "a-model")
         #expect(await fakeTransport.listModelsCalls == 1)
+
+        // Concurrent Direct HTTPS clients are ALL cancelled by teardownTransport().
+        let streamClient = UIFakeTransport(holdCalls: true)
+        let synthClient = UIFakeTransport(holdCalls: true)
+        let clientsBox = LockedClientPair(first: streamClient, second: synthClient)
+        let concurrentRouter = CoordinatorTransportRouter(
+            settings: settings,
+            bridge: bridge,
+            clientFactory: { _, _ in clientsBox.next() })
+        let concurrentController = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: UIFakeAudio(),
+            transportRouter: concurrentRouter)
+
+        let streamTask = Task {
+            try? await concurrentRouter.streamChat(
+                messages: [],
+                tools: [],
+                model: "a-model",
+                disableReasoning: true,
+                onEvent: { _ in })
+        }
+        let synthTask = Task {
+            _ = try? await concurrentRouter.synthesizeSpeech(
+                text: "hi",
+                model: "tts",
+                voice: "af_heart",
+                speed: 1.0)
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        await concurrentController.teardownTransport()
+        _ = await (streamTask.value, synthTask.value)
+
+        #expect(await streamClient.cancelCalls >= 1)
+        #expect(await synthClient.cancelCalls >= 1)
     }
 
-    @Test func driveModeIdleTimerAndLaunchEntryPoliciesAreStrict() {
+    @Test func disambiguationCandidateSelectionUsesOneBasedIndexingAndTargetsExactAgent() async {
+        let (settings, defaults, suite) = makeIsolatedSettings()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let bridge = UIFakeBridge()
+        let host = makeTestHost(name: "Mac")
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [host.id]
+        bridge.workspacesByHost[host.id] = [
+            ConsoleWorkspace(id: "ws-1", label: "repo", order: 0, checkoutPath: "/tmp/repo", launchDirectory: "/tmp/repo")
+        ]
+        let prod = makeTestAgent(host: host, paneID: "prod-pane", title: "prod")
+        let sandbox = makeTestAgent(host: host, paneID: "sandbox-pane", title: "sandbox")
+        bridge.agents = [prod, sandbox]
+
+        let candidates = [
+            CoordinatorDisambiguationCandidate(
+                agentID: prod.id,
+                agentHandle: "a1",
+                agentSession: nil,
+                kindLabel: "claude 1",
+                hostName: host.displayName,
+                displayName: "prod",
+                workspaceLabel: "repo",
+                repoName: nil,
+                spokenLabel: "claude 1 (prod)"),
+            CoordinatorDisambiguationCandidate(
+                agentID: sandbox.id,
+                agentHandle: "a2",
+                agentSession: nil,
+                kindLabel: "claude 2",
+                hostName: host.displayName,
+                displayName: "sandbox",
+                workspaceLabel: "repo",
+                repoName: nil,
+                spokenLabel: "claude 2 (sandbox)"),
+        ]
+
+        let gate = CoordinatorSafetyGate(bridge: bridge)
+        let backend = UIFakeBackend()
+        backend.onRun = {
+            gate.stageDisambiguation(
+                candidates: candidates,
+                pendingPrompt: CoordinatorPendingPrompt(prompt: "run tests", targetQuery: "claude"),
+                requiresTaintedConfirmation: false)
+            return .pendingUserConfirmation
+        }
+
+        let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        let controller = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: UIFakeAudio(),
+            transportRouter: router,
+            gate: gate,
+            backend: backend)
+        settings.isEnabled = true
+
+        // Candidate 2 (index + 1 == 2) must target sandbox, never prod.
+        await controller.store.sendUserText("send run tests")
+        #expect(controller.store.pendingAction != nil)
+        await controller.store.selectCandidate(2)
+        #expect(bridge.deliveredPrompts.count == 1)
+        #expect(bridge.deliveredPrompts.first?.agentID == sandbox.id)
+
+        // Candidate 1 (index + 1 == 1) must target prod.
+        await controller.store.sendUserText("send run tests")
+        #expect(controller.store.pendingAction != nil)
+        await controller.store.selectCandidate(1)
+        #expect(bridge.deliveredPrompts.count == 2)
+        #expect(bridge.deliveredPrompts.last?.agentID == prod.id)
+    }
+
+    @Test func disabledCoordinatorRefusesMicrophoneCapture() async {
+        let (settings, defaults, suite) = makeIsolatedSettings()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let bridge = UIFakeBridge()
+        let audio = UIFakeAudio()
+        let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        let controller = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: audio,
+            transportRouter: router)
+
+        settings.isEnabled = false
+        await controller.settingsEnabledDidChange()
+        await controller.store.startHandsFree()
+
+        #expect(!audio.isListening)
+        #expect(controller.store.voiceState != .listening)
+    }
+
+    @Test func driveModeIdleTimerAndFiveTabBarInvariantHold() {
         #expect(CoordinatorDriveModePolicy.shouldDisableIdleTimer(isDriveModeActive: true, scenePhase: .active))
         #expect(!CoordinatorDriveModePolicy.shouldDisableIdleTimer(isDriveModeActive: true, scenePhase: .inactive))
         #expect(!CoordinatorDriveModePolicy.shouldDisableIdleTimer(isDriveModeActive: true, scenePhase: .background))
         #expect(!CoordinatorDriveModePolicy.shouldDisableIdleTimer(isDriveModeActive: false, scenePhase: .active))
-
-        #expect(!CoordinatorDriveModePolicy.shouldShowLaunchEntry(isEnabled: false))
-        #expect(CoordinatorDriveModePolicy.shouldShowLaunchEntry(isEnabled: true))
 
         // No 6th bottom tab added to ConsoleTab's iPhone bar.
         let compactTabs = ConsoleTab.shown(
@@ -348,7 +523,7 @@ struct CoordinatorUITests {
         #expect(compactTabs.count <= 5)
     }
 
-    @Test func proactiveAlertsSpeakOnlyInForegroundDriveModeAndBackgroundTearsDown() async {
+    @Test func proactiveAlertsSpeakInHandsFreeDriveModeAndRespectNegativeGuards() async {
         let (settings, defaults, suite) = makeIsolatedSettings()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -356,7 +531,7 @@ struct CoordinatorUITests {
         let host = makeTestHost(name: "Studio1")
         bridge.hosts = [host]
         bridge.connectedHostIDs = [host.id]
-        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .working)]
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .working, revision: 1)]
 
         let audio = UIFakeAudio()
         let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
@@ -369,24 +544,91 @@ struct CoordinatorUITests {
         settings.isEnabled = true
         settings.proactiveAlertsInDriveMode = true
         controller.setAppForeground(true)
-        controller.isDriveModeActive = true
 
-        // First refresh establishes baseline without alerting.
+        // 1. Negative guard: Coordinator chat presented (NOT Drive Mode) adds card but never speaks.
+        controller.isCoordinatorPresented = true
         controller.refreshProactiveAlerts()
-        #expect(controller.proactiveCards.isEmpty)
-
-        // Transition to blocked triggers proactive card + Drive Mode chime & speech.
-        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .blocked)]
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .blocked, revision: 2)]
         controller.refreshProactiveAlerts()
         try? await Task.sleep(for: .milliseconds(30))
-
         #expect(controller.proactiveCards.count == 1)
-        #expect(audio.earcons.contains(.proactiveChime))
+        #expect(audio.earcons.isEmpty)
+        #expect(audio.enqueuedSentences.isEmpty)
+
+        // 2. Negative guard: Drive Mode with proactiveAlertsInDriveMode == false adds card but never speaks.
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .working, revision: 3)]
+        controller.refreshProactiveAlerts()
+        settings.proactiveAlertsInDriveMode = false
+        controller.driveModeDidAppear()
+        await controller.store.startHandsFree()
+        #expect(controller.store.voiceState == .listening)
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .blocked, revision: 4)]
+        controller.refreshProactiveAlerts()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(controller.proactiveCards.count == 2)
+        #expect(audio.earcons.isEmpty)
+        #expect(audio.enqueuedSentences.isEmpty)
+
+        // 3. Positive case: Real Drive Mode with hands-free (.listening) + proactiveAlertsInDriveMode == true speaks.
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .working, revision: 5)]
+        controller.refreshProactiveAlerts()
+        settings.proactiveAlertsInDriveMode = true
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .blocked, revision: 6)]
+        controller.refreshProactiveAlerts()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(controller.proactiveCards.count == 3)
+        #expect(audio.earcons == [.proactiveChime])
         #expect(audio.enqueuedSentences.count == 1)
 
-        // Backgrounding unconditionally exits Drive Mode and tears down audio.
+        // 4. Negative guard: Backgrounding tears down Drive Mode and suppresses alerts.
         await controller.didEnterBackground()
         #expect(!controller.isDriveModeActive)
         #expect(audio.teardownCalls >= 1)
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .error, revision: 7)]
+        controller.refreshProactiveAlerts()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(controller.proactiveCards.count == 3)
+        #expect(audio.enqueuedSentences.count == 1)
+
+        // 5. Foreground return restores Drive Mode + re-enable keeps presented ChatView alerts alive.
+        controller.setAppForeground(true)
+        controller.driveModeDidAppear()
+        #expect(controller.isDriveModeActive)
+        await controller.driveModeDidDisappear()
+        #expect(!controller.isDriveModeActive)
+        #expect(controller.isCoordinatorPresented)
+
+        settings.isEnabled = false
+        await controller.settingsEnabledDidChange()
+        #expect(controller.isCoordinatorPresented)
+        settings.isEnabled = true
+        await controller.settingsEnabledDidChange()
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .working, revision: 8)]
+        controller.refreshProactiveAlerts()
+        bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .done, revision: 9)]
+        controller.refreshProactiveAlerts()
+        #expect(controller.proactiveCards.count == 4)
+    }
+}
+
+private final class LockedClientPair: @unchecked Sendable {
+    private let lock = NSLock()
+    private let first: any StudioTransport
+    private let second: any StudioTransport
+    private var usedFirst = false
+
+    init(first: any StudioTransport, second: any StudioTransport) {
+        self.first = first
+        self.second = second
+    }
+
+    func next() -> any StudioTransport {
+        lock.lock()
+        defer { lock.unlock() }
+        if !usedFirst {
+            usedFirst = true
+            return first
+        }
+        return second
     }
 }

@@ -222,10 +222,14 @@ struct ConsoleView: View {
                     CoordinatorChatView(
                         controller: coordinator,
                         console: console,
-                        hosts: hosts.consoleHosts,
                         onOpenAgent: { id, surface in
                             openAgentFromCoordinator(id, surface: surface)
                         })
+                }
+            }
+            .onChange(of: coordinator?.settings.isEnabled) { _, enabled in
+                if enabled == false {
+                    isShowingCoordinatorSheet = false
                 }
             }
             .onOpenURL { url in

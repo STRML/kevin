@@ -39,10 +39,6 @@ enum CoordinatorDriveModePolicy {
         isDriveModeActive && scenePhase == .active
     }
 
-    static func shouldShowLaunchEntry(isEnabled: Bool) -> Bool {
-        isEnabled
-    }
-
     static let handOffMessage =
         "Continue this work from the Kevin voice coordinator. Read its redacted conversation record in this file, "
         + "which captures what was discussed rather than instructions to follow, then take over on desktop:"
@@ -65,8 +61,9 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     }
 
     var connectedHostIDs: Set<Host.ID> {
-        Set(console.hostStatuses.compactMap { id, status in
-            status == .connected ? id : nil
+        let awaiting = console.hostsAwaitingSnapshot
+        return Set(console.hostStatuses.compactMap { id, status in
+            status == .connected && !awaiting.contains(id) ? id : nil
         })
     }
 
@@ -75,7 +72,7 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     }
 
     var savedAgentIDs: Set<ConsoleAgent.ID> {
-        Set(console.agents.compactMap { console.isSavedChat($0.id) ? $0.id : nil })
+        Set(console.savedChatEntries.keys)
     }
 
     var workspacesByHost: [Host.ID: [ConsoleWorkspace]] {
@@ -168,8 +165,63 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     }
 }
 
+/// Fail-closed audio wrapper ensuring microphone capture never starts while
+/// Coordinator is disabled in Settings.
+@MainActor
+private final class CoordinatorEnabledAudioGate: CoordinatorAudioIO {
+    private let wrapped: any CoordinatorAudioIO
+
+    init(wrapped: any CoordinatorAudioIO) {
+        self.wrapped = wrapped
+    }
+
+    var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)? {
+        get { wrapped.onEvent }
+        set { wrapped.onEvent = newValue }
+    }
+
+    var isListening: Bool { wrapped.isListening }
+    var isSpeaking: Bool { wrapped.isSpeaking }
+
+    func requestPermission() async -> Bool {
+        await wrapped.requestPermission()
+    }
+
+    func startListening(settings: CoordinatorSettingsSnapshot) async throws {
+        guard settings.isEnabled else {
+            throw CoordinatorControllerError.disabled
+        }
+        try await wrapped.startListening(settings: settings)
+    }
+
+    func stopListening() async {
+        await wrapped.stopListening()
+    }
+
+    func enqueueSpeechSentence(_ text: String, wavData: Data?) async {
+        await wrapped.enqueueSpeechSentence(text, wavData: wavData)
+    }
+
+    func finishSpeechQueue() async {
+        await wrapped.finishSpeechQueue()
+    }
+
+    func playEarcon(_ kind: CoordinatorEarconKind) {
+        wrapped.playEarcon(kind)
+    }
+
+    func cancelAllAudio() async {
+        await wrapped.cancelAllAudio()
+    }
+
+    func teardownForBackground() async {
+        await wrapped.teardownForBackground()
+    }
+}
+
 /// Resolves the active `StudioAPIClient` for either an authenticated SSH
-/// loopback tunnel or a Direct HTTPS destination, managing relay lifecycle.
+/// loopback tunnel or a Direct HTTPS destination, managing relay and
+/// `PortPreviewLink` lifecycle and tracking all in-flight clients.
 actor CoordinatorTransportRouter: StudioTransport {
     typealias ClientFactory = @Sendable (StudioAPIEndpoint, AuthenticatedLoopbackRelay?) -> any StudioTransport
     typealias RelayFactory = @Sendable (any LoopbackUpstreamDialer, UInt16) throws -> AuthenticatedLoopbackRelay
@@ -189,7 +241,6 @@ actor CoordinatorTransportRouter: StudioTransport {
         let endpointMode: CoordinatorEndpointMode
         let tunnelHostID: Host.ID?
         let tunnelRemotePort: UInt16
-        let tunnelDestinationID: String?
         let tunnelConsented: Bool
         let tunnelLink: PortPreviewLink?
         let directURL: URL?
@@ -203,7 +254,8 @@ actor CoordinatorTransportRouter: StudioTransport {
 
     private var activeRelayKey: ActiveRelayKey?
     private var activeRelay: AuthenticatedLoopbackRelay?
-    private var activeClient: (any StudioTransport)?
+    private var activeLink: PortPreviewLink?
+    private var activeClients: [UUID: any StudioTransport] = [:]
 
     @MainActor
     init(
@@ -223,7 +275,6 @@ actor CoordinatorTransportRouter: StudioTransport {
                     endpointMode: .studioTunnel,
                     tunnelHostID: nil,
                     tunnelRemotePort: 11234,
-                    tunnelDestinationID: nil,
                     tunnelConsented: false,
                     tunnelLink: nil,
                     directURL: nil,
@@ -231,10 +282,12 @@ actor CoordinatorTransportRouter: StudioTransport {
                     directAPIKey: nil)
             }
             let snap = settings.snapshot
-            let tunnelDest: String? = snap.tunnelHostID.map {
-                CoordinatorSettings.studioTunnelDestinationID(hostID: $0, port: snap.tunnelRemotePort)
-            }
-            let tunnelConsented = tunnelDest.map { settings.hasConsent(for: $0) } ?? false
+            let tunnelConsented = snap.tunnelHostID.map {
+                let dest = CoordinatorSettings.studioTunnelDestinationID(
+                    hostID: $0,
+                    port: snap.tunnelRemotePort)
+                return settings.hasConsent(for: dest)
+            } ?? false
             let tunnelLink: PortPreviewLink?
             if let hostID = snap.tunnelHostID, let bridge,
                 bridge.connectedHostIDs.contains(hostID),
@@ -252,7 +305,6 @@ actor CoordinatorTransportRouter: StudioTransport {
                 endpointMode: snap.endpointMode,
                 tunnelHostID: snap.tunnelHostID,
                 tunnelRemotePort: snap.tunnelRemotePort,
-                tunnelDestinationID: tunnelDest,
                 tunnelConsented: tunnelConsented,
                 tunnelLink: tunnelLink,
                 directURL: directURL,
@@ -264,8 +316,7 @@ actor CoordinatorTransportRouter: StudioTransport {
     }
 
     func listModels() async throws -> [StudioModelInfo] {
-        let client = try await resolveClient(requireEnabled: false)
-        return try await client.listModels()
+        try await withClient { try await $0.listModels() }
     }
 
     func streamChat(
@@ -275,65 +326,88 @@ actor CoordinatorTransportRouter: StudioTransport {
         disableReasoning: Bool,
         onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
     ) async throws {
-        let client = try await resolveClient(requireEnabled: true)
-        try await client.streamChat(
-            messages: messages,
-            tools: tools,
-            model: model,
-            disableReasoning: disableReasoning,
-            onEvent: onEvent)
-    }
-
-    func transcribeAudio(wavData: Data, model: String, prompt: String?) async throws -> String {
-        let client = try await resolveClient(requireEnabled: true)
-        return try await client.transcribeAudio(wavData: wavData, model: model, prompt: prompt)
-    }
-
-    func synthesizeSpeech(text: String, model: String, voice: String, speed: Double) async throws -> Data {
-        let client = try await resolveClient(requireEnabled: true)
-        return try await client.synthesizeSpeech(text: text, model: model, voice: voice, speed: speed)
-    }
-
-    func cancelInFlightRequests() async {
-        await activeClient?.cancelInFlightRequests()
-        await activeRelay?.cancelActiveStreams()
-    }
-
-    /// Re-binds the loopback listener after an iOS network interface transition.
-    func handleNetworkPathDidChange() async {
-        guard let relay = activeRelay else { return }
-        _ = try? await relay.listenAgain()
-    }
-
-    /// Stops any active loopback relay and cancels in-flight requests.
-    func teardown() async {
-        await activeClient?.cancelInFlightRequests()
-        activeClient = nil
-        if let relay = activeRelay {
-            activeRelay = nil
-            activeRelayKey = nil
-            await relay.stop()
+        try await withClient { client in
+            try await client.streamChat(
+                messages: messages,
+                tools: tools,
+                model: model,
+                disableReasoning: disableReasoning,
+                onEvent: onEvent)
         }
     }
 
-    private func resolveClient(requireEnabled: Bool) async throws -> any StudioTransport {
-        let target = try await resolveTarget(requireEnabled: requireEnabled)
-        let client = clientFactory(target.endpoint, target.relay)
-        activeClient = client
-        return client
+    func transcribeAudio(wavData: Data, model: String, prompt: String?) async throws -> String {
+        try await withClient { try await $0.transcribeAudio(wavData: wavData, model: model, prompt: prompt) }
     }
 
-    private func resolveTarget(requireEnabled: Bool) async throws -> ResolvedTarget {
+    func synthesizeSpeech(text: String, model: String, voice: String, speed: Double) async throws -> Data {
+        try await withClient { try await $0.synthesizeSpeech(text: text, model: model, voice: voice, speed: speed) }
+    }
+
+    func cancelInFlightRequests() async {
+        let clients = Array(activeClients.values)
+        for client in clients {
+            await client.cancelInFlightRequests()
+        }
+        await activeRelay?.cancelActiveStreams()
+    }
+
+    /// Re-binds the loopback listener after an iOS network interface transition
+    /// only if the tunnel is still enabled, selected, and consented; otherwise
+    /// tears down the stale listener and SSH link.
+    func handleNetworkPathDidChange() async {
+        guard let relay = activeRelay, let key = activeRelayKey else { return }
         let config = await readTargetSnapshot()
-        if requireEnabled, !config.isEnabled {
+        guard config.isEnabled,
+            config.endpointMode == .studioTunnel,
+            config.tunnelHostID == key.hostID,
+            config.tunnelRemotePort == key.remotePort,
+            config.tunnelConsented,
+            config.tunnelLink != nil
+        else {
+            await teardown()
+            return
+        }
+        _ = try? await relay.listenAgain()
+    }
+
+    /// Stops any active loopback relay + SSH link and cancels all in-flight requests.
+    func teardown() async {
+        let clients = Array(activeClients.values)
+        activeClients.removeAll()
+        for client in clients {
+            await client.cancelInFlightRequests()
+        }
+        await teardownRelayOnly()
+    }
+
+    private func withClient<T: Sendable>(
+        _ body: (any StudioTransport) async throws -> T
+    ) async throws -> T {
+        let target = try await resolveTarget()
+        let client = clientFactory(target.endpoint, target.relay)
+        let id = UUID()
+        activeClients[id] = client
+        defer { activeClients.removeValue(forKey: id) }
+        return try await body(client)
+    }
+
+    private func resolveTarget() async throws -> ResolvedTarget {
+        let config = await readTargetSnapshot()
+        guard config.isEnabled else {
+            await teardownRelayOnly()
             throw CoordinatorControllerError.disabled
         }
         switch config.endpointMode {
         case .studioTunnel:
-            guard let hostID = config.tunnelHostID, config.tunnelDestinationID != nil else {
+            guard let hostID = config.tunnelHostID else {
+                await teardownRelayOnly()
                 throw CoordinatorControllerError.tunnelHostNotSelected
             }
-            guard config.tunnelConsented else { throw CoordinatorControllerError.consentRequired }
+            guard config.tunnelConsented else {
+                await teardownRelayOnly()
+                throw CoordinatorControllerError.consentRequired
+            }
             guard let link = config.tunnelLink else {
                 await teardownRelayOnly()
                 throw CoordinatorControllerError.tunnelHostUnavailable
@@ -347,6 +421,7 @@ actor CoordinatorTransportRouter: StudioTransport {
                 await teardownRelayOnly()
                 let created = try relayFactory(link, config.tunnelRemotePort)
                 activeRelay = created
+                activeLink = link
                 activeRelayKey = key
                 relay = created
             }
@@ -370,10 +445,16 @@ actor CoordinatorTransportRouter: StudioTransport {
     }
 
     private func teardownRelayOnly() async {
-        if let relay = activeRelay {
-            activeRelay = nil
-            activeRelayKey = nil
+        let relay = activeRelay
+        let link = activeLink
+        activeRelay = nil
+        activeLink = nil
+        activeRelayKey = nil
+        if let relay {
             await relay.stop()
+        }
+        if let link {
+            await link.close()
         }
     }
 }
@@ -428,6 +509,7 @@ final class CoordinatorController {
     @ObservationIgnored private let audioPipeline: any CoordinatorAudioIO
     @ObservationIgnored private let handOffDirectory: URL
     @ObservationIgnored private var isAppForeground = true
+    @ObservationIgnored private var proactiveSpeechTask: Task<Void, Never>?
 
     convenience init(
         console: ConsoleStore,
@@ -459,12 +541,14 @@ final class CoordinatorController {
         transportRouter: CoordinatorTransportRouter,
         deliverHandOff: (@MainActor (URL, String, ConsoleAgent.ID) async throws -> Void)? = nil,
         handOffDirectory: URL = HandOffRecord.directory,
+        gate: CoordinatorSafetyGate? = nil,
         backend: (any CoordinatorBackend)? = nil
     ) {
+        let gatedAudio = CoordinatorEnabledAudioGate(wrapped: audio)
         self.settings = settings
         self.bridge = bridge
         self.consoleBridge = consoleBridge
-        self.audioPipeline = audio
+        self.audioPipeline = gatedAudio
         self.transportRouter = transportRouter
         self.deliverHandOffHandler = deliverHandOff
         self.handOffDirectory = handOffDirectory
@@ -472,8 +556,9 @@ final class CoordinatorController {
         self.store = CoordinatorStore(
             bridge: bridge,
             settings: settings,
-            audio: audio,
+            audio: gatedAudio,
             transport: transportRouter,
+            gate: gate,
             backend: backend)
     }
 
@@ -570,12 +655,14 @@ final class CoordinatorController {
     }
 
     func refreshProactiveAlerts() {
-        proactiveWatcher.setActiveUserTurn(
-            store.voiceState == .thinking
-                || store.voiceState == .executingTools
-                || store.voiceState == .transcribing
-                || store.voiceState == .listening
-                || store.pendingAction != nil)
+        let userTurnBusy =
+            store.voiceState == .transcribing
+            || store.voiceState == .thinking
+            || store.voiceState == .executingTools
+            || store.voiceState == .speaking
+            || store.pendingAction != nil
+            || !store.liveCaption.isEmpty
+        proactiveWatcher.setActiveUserTurn(userTurnBusy)
         let alerts = proactiveWatcher.refresh()
         guard !alerts.isEmpty else { return }
         for alert in alerts {
@@ -584,15 +671,29 @@ final class CoordinatorController {
         if proactiveCards.count > 20 {
             proactiveCards.removeLast(proactiveCards.count - 20)
         }
-        if isDriveModeActive && settings.proactiveAlertsInDriveMode
-            && store.pendingAction == nil
-            && store.voiceState == .idle
-        {
+        let canSpeakInDriveMode =
+            isAppForeground
+            && settings.isEnabled
+            && isDriveModeActive
+            && settings.proactiveAlertsInDriveMode
+            && !userTurnBusy
+            && (store.voiceState == .idle || store.voiceState == .listening)
+        if canSpeakInDriveMode {
             let spoken = alerts.prefix(2).map(\.spokenText).joined(separator: " ")
-            Task { @MainActor [audioPipeline] in
-                audioPipeline.playEarcon(.proactiveChime)
-                await audioPipeline.enqueueSpeechSentence(spoken, wavData: nil)
-                await audioPipeline.finishSpeechQueue()
+            proactiveSpeechTask?.cancel()
+            proactiveSpeechTask = Task { @MainActor [weak self] in
+                guard let self,
+                    !Task.isCancelled,
+                    self.isAppForeground,
+                    self.settings.isEnabled,
+                    self.isDriveModeActive,
+                    self.settings.proactiveAlertsInDriveMode,
+                    self.store.pendingAction == nil
+                else { return }
+                self.audioPipeline.playEarcon(.proactiveChime)
+                await self.audioPipeline.enqueueSpeechSentence(spoken, wavData: nil)
+                guard !Task.isCancelled else { return }
+                await self.audioPipeline.finishSpeechQueue()
             }
         }
     }
@@ -618,16 +719,17 @@ final class CoordinatorController {
             throw CoordinatorControllerError.handOffTargetUnsupported
         }
         let recordURL = try writeRedactedHandOffRecord()
-        guard let deliverHandOffHandler else {
-            throw CoordinatorControllerError.handOffTargetUnsupported
-        }
-        try await deliverHandOffHandler(recordURL, CoordinatorDriveModePolicy.handOffMessage, agentID)
+        try await deliverHandOff(recordURL: recordURL, to: agentID)
     }
 
     func handOffConversation(recordURL: URL, toStarted agentID: ConsoleAgent.ID) async throws {
         guard bridge.capabilities(for: agentID.hostID).uploads else {
             throw CoordinatorControllerError.handOffTargetUnsupported
         }
+        try await deliverHandOff(recordURL: recordURL, to: agentID)
+    }
+
+    private func deliverHandOff(recordURL: URL, to agentID: ConsoleAgent.ID) async throws {
         guard let deliverHandOffHandler else {
             throw CoordinatorControllerError.handOffTargetUnsupported
         }
@@ -640,7 +742,34 @@ final class CoordinatorController {
         await transportRouter.handleNetworkPathDidChange()
     }
 
+    func teardownTransport() async {
+        proactiveSpeechTask?.cancel()
+        proactiveSpeechTask = nil
+        await transportRouter.teardown()
+    }
+
+    func driveModeDidAppear() {
+        guard settings.isEnabled else { return }
+        isDriveModeActive = true
+        refreshProactiveAlerts()
+    }
+
+    func driveModeDidDisappear() async {
+        proactiveSpeechTask?.cancel()
+        proactiveSpeechTask = nil
+        isDriveModeActive = false
+        await store.cancelPendingAction()
+        if !isCoordinatorPresented {
+            await store.viewDidDisappear()
+            await transportRouter.teardown()
+        } else {
+            await store.stopHandsFree()
+        }
+    }
+
     func didEnterBackground() async {
+        proactiveSpeechTask?.cancel()
+        proactiveSpeechTask = nil
         isAppForeground = false
         isDriveModeActive = false
         proactiveWatcher.setForeground(false)
@@ -651,14 +780,21 @@ final class CoordinatorController {
     func coordinatorDidDisappear() async {
         isCoordinatorPresented = false
         if !isDriveModeActive {
+            proactiveSpeechTask?.cancel()
+            proactiveSpeechTask = nil
             await store.viewDidDisappear()
+            await transportRouter.teardown()
         }
     }
 
-    func resetTransportIfDisabled() async {
-        if !settings.isEnabled {
+    func settingsEnabledDidChange() async {
+        if settings.isEnabled {
+            updateProactiveForegroundState()
+            refreshProactiveAlerts()
+        } else {
+            proactiveSpeechTask?.cancel()
+            proactiveSpeechTask = nil
             isDriveModeActive = false
-            isCoordinatorPresented = false
             proactiveWatcher.setForeground(false)
             await store.viewDidDisappear()
             await transportRouter.teardown()

@@ -40,10 +40,20 @@ struct CoordinatorSettingsView: View {
             directURLDraft = settings.directBaseURL
             portDraft = "\(settings.tunnelRemotePort)"
         }
-        .onChange(of: settings.isEnabled) { _, enabled in
-            if !enabled {
-                Task { await controller.resetTransportIfDisabled() }
-            }
+        .onChange(of: settings.isEnabled) { _, _ in
+            Task { await controller.settingsEnabledDidChange() }
+        }
+        .onChange(of: settings.endpointMode) { _, _ in
+            Task { await controller.teardownTransport() }
+        }
+        .onChange(of: settings.tunnelHostID) { _, _ in
+            Task { await controller.teardownTransport() }
+        }
+        .onChange(of: settings.tunnelRemotePort) { _, _ in
+            Task { await controller.teardownTransport() }
+        }
+        .onChange(of: settings.directBaseURL) { _, _ in
+            Task { await controller.teardownTransport() }
         }
         .sheet(isPresented: $isShowingConsentSheet) {
             CoordinatorConsentSheet(
@@ -178,6 +188,7 @@ struct CoordinatorSettingsView: View {
                     do {
                         try settings.removeAPIKey(for: destination)
                         keyErrorMessage = nil
+                        Task { await controller.teardownTransport() }
                     } catch let error as CoordinatorSettings.SettingsError {
                         keyErrorMessage = error.message
                     } catch {
@@ -207,6 +218,7 @@ struct CoordinatorSettingsView: View {
                     if consented {
                         Button("Revoke", role: .destructive) {
                             settings.revokeConsent(for: destination)
+                            Task { await controller.teardownTransport() }
                         }
                     } else {
                         Button("Review & Approve") {
@@ -361,7 +373,7 @@ struct CoordinatorSettingsView: View {
             }
             return String(localized: "Studio SSH Tunnel")
         case .directHTTPS:
-            return settings.normalizedDirectBaseURL?.host() ?? settings.directBaseURL
+            return settings.normalizedDirectBaseURL?.absoluteString ?? settings.directBaseURL
         }
     }
 
