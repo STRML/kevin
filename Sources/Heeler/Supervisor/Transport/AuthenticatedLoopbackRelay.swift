@@ -67,6 +67,8 @@ actor AuthenticatedLoopbackRelay {
     static let maxRequestHeadBytes = 16 * 1024
     static let headReadTimeout = Duration.seconds(5)
     static let maxUnauthenticatedHandshakes = 8
+    static let maxConnections = 64
+    static let maxInterimResponses = 8
     static let maxResponseHeadBytes = 32 * 1024
     static let minimumRemotePort: UInt16 = 1024
 
@@ -74,20 +76,24 @@ actor AuthenticatedLoopbackRelay {
     nonisolated let remotePort: UInt16
 
     private let dialer: any LoopbackUpstreamDialer
+    private let headTimeout: Duration
     private var listener: NWListener?
     private var boundPortValue: UInt16?
     private var baseURLValue: URL?
     private var isStopped = false
     private var isRelistening = false
     private var startingTask: Task<URL, Error>?
+    private var relistenWaiters: [CheckedContinuation<URL, Error>] = []
     private var connections: [UUID: NWConnection] = [:]
     private var connectionTasks: [UUID: Task<Void, Never>] = [:]
     private var unauthenticated: Set<UUID> = []
+    private var activeUpstreams: [UUID: UpstreamLifecycle] = [:]
 
     init(
         dialer: any LoopbackUpstreamDialer,
         remotePort: UInt16,
-        token: String? = nil
+        token: String? = nil,
+        headTimeout: Duration = AuthenticatedLoopbackRelay.headReadTimeout
     ) throws {
         guard remotePort >= Self.minimumRemotePort else {
             throw RelayError.invalidPort(remotePort)
@@ -97,6 +103,7 @@ actor AuthenticatedLoopbackRelay {
             resolvedToken.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F })
         else { throw RelayError.invalidToken }
         self.dialer = dialer
+        self.headTimeout = headTimeout
         self.remotePort = remotePort
         self.tunnelToken = resolvedToken
     }
@@ -130,6 +137,11 @@ actor AuthenticatedLoopbackRelay {
 
     func start() async throws -> URL {
         if isStopped { throw RelayError.stopped }
+        if isRelistening {
+            return try await withCheckedThrowingContinuation { continuation in
+                relistenWaiters.append(continuation)
+            }
+        }
         if let baseURLValue, listener != nil { return baseURLValue }
         if let startingTask { return try await startingTask.value }
         let task = Task { try await self.openListener(port: nil) }
@@ -147,21 +159,37 @@ actor AuthenticatedLoopbackRelay {
     func listenAgain() async {
         guard !isStopped else { return }
         if let startingTask { _ = try? await startingTask.value }
-        guard !isStopped, let currentPort = boundPortValue, !isRelistening else { return }
+        guard !isStopped, !isRelistening, let currentPort = boundPortValue else { return }
         isRelistening = true
-        defer { isRelistening = false }
         tearDownConnections()
-        if let listener {
-            await cancelListenerAndWait(listener)
-        }
+        let oldListener = listener
         listener = nil
         baseURLValue = nil
         boundPortValue = nil
-        do {
-            _ = try await openListener(port: currentPort)
-        } catch {
-            guard !isStopped else { return }
-            _ = try? await openListener(port: nil)
+        var result: Result<URL, Error>
+        if let oldListener {
+            await cancelListenerAndWait(oldListener)
+        }
+        if isStopped {
+            result = .failure(RelayError.stopped)
+        } else {
+            do {
+                result = .success(try await openListener(port: currentPort))
+            } catch {
+                if isStopped {
+                    result = .failure(RelayError.stopped)
+                } else if let url = try? await openListener(port: nil) {
+                    result = .success(url)
+                } else {
+                    result = .failure(RelayError.listenerFailed)
+                }
+            }
+        }
+        isRelistening = false
+        let waiters = relistenWaiters
+        relistenWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(with: result)
         }
     }
 
@@ -255,6 +283,7 @@ actor AuthenticatedLoopbackRelay {
         let activeTasks = connectionTasks
         connectionTasks.removeAll()
         unauthenticated.removeAll()
+        activeUpstreams.removeAll()
         for connection in activeConnections.values {
             connection.cancel()
         }
@@ -264,7 +293,7 @@ actor AuthenticatedLoopbackRelay {
     }
 
     private func accept(_ connection: NWConnection) {
-        guard !isStopped else {
+        guard !isStopped, connections.count < Self.maxConnections else {
             connection.cancel()
             return
         }
@@ -302,7 +331,7 @@ actor AuthenticatedLoopbackRelay {
         let headResult = await readRequestHead(
             client: client,
             limit: Self.maxRequestHeadBytes,
-            timeout: Self.headReadTimeout)
+            timeout: headTimeout)
         endHandshake(id)
         guard let boundPort = boundPortValue else {
             client.cancel()
@@ -327,12 +356,14 @@ actor AuthenticatedLoopbackRelay {
                     await client.sendErrorAndClose(status: 400, reason: "Bad Request")
                     return
                 }
-                await proxy(request, head: head, client: client)
+                await proxy(request, head: head, client: client, id: id)
             }
         }
     }
 
-    private func proxy(_ request: RequestHead, head: HeadReadResult, client: ClientSocket) async {
+    private func proxy(
+        _ request: RequestHead, head: HeadReadResult, client: ClientSocket, id: UUID
+    ) async {
         let dialer = self.dialer
         let port = remotePort
         let dialResult = await Self.nonCancellingDial(dialer: dialer, port: port)
@@ -352,6 +383,8 @@ actor AuthenticatedLoopbackRelay {
             return
         }
         let lifecycle = UpstreamLifecycle(stream: stream)
+        activeUpstreams[id] = lifecycle
+        defer { activeUpstreams.removeValue(forKey: id) }
         await withTaskCancellationHandler {
             do {
                 try await stream.write(request.forwardedHead)
@@ -396,6 +429,14 @@ actor AuthenticatedLoopbackRelay {
         }
     }
 
+    func cancelActiveStreams() async {
+        let lifecycles = Array(activeUpstreams.values)
+        activeUpstreams.removeAll()
+        for lifecycle in lifecycles {
+            await lifecycle.close()
+        }
+    }
+
     private static func hasInvalidLeftover(_ framing: BodyFraming, leftover: Data) -> Bool {
         switch framing {
         case .none:
@@ -403,7 +444,13 @@ actor AuthenticatedLoopbackRelay {
         case .contentLength(let length):
             return UInt64(leftover.count) > length
         case .chunked:
-            return false
+            var parser = ChunkedRequestParser()
+            do {
+                let consumed = try parser.consume(leftover)
+                return !consumed.leftover.isEmpty
+            } catch {
+                return true
+            }
         }
     }
 
@@ -473,9 +520,12 @@ actor AuthenticatedLoopbackRelay {
         }
         let framing: BodyFraming
         if !transferEncodings.isEmpty {
-            let encodings = transferEncodings.flatMap { $0.value.split(separator: ",") }
-                .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-            guard encodings == ["chunked"] else { return .failure(.unsupportedTransferEncoding) }
+            guard version == "HTTP/1.1", transferEncodings.count == 1 else {
+                return .failure(.unsupportedTransferEncoding)
+            }
+            let encoding = transferEncodings[0].value
+                .trimmingCharacters(in: .whitespaces).lowercased()
+            guard encoding == "chunked" else { return .failure(.unsupportedTransferEncoding) }
             framing = .chunked
         } else if !contentLengths.isEmpty {
             guard contentLengths.count == 1 else { return .failure(.invalidContentLength) }
@@ -502,14 +552,18 @@ actor AuthenticatedLoopbackRelay {
             RequestHead(bodyFraming: framing, forwardedHead: Data(forwarded.utf8)))
     }
 
-    private static func isTokenCharacter(_ scalar: UnicodeScalar) -> Bool {
-        let value = scalar.value
-        if (0x30...0x39).contains(value) || (0x41...0x5A).contains(value)
-            || (0x61...0x7A).contains(value)
+    static func isTokenCharacter(_ scalar: UnicodeScalar) -> Bool {
+        guard scalar.value <= 0x7E else { return false }
+        return isTokenByte(UInt8(scalar.value))
+    }
+
+    static func isTokenByte(_ byte: UInt8) -> Bool {
+        if (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte)
+            || (0x61...0x7A).contains(byte)
         {
             return true
         }
-        switch value {
+        switch byte {
         case 0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B, 0x2D, 0x2E, 0x5E, 0x5F, 0x60,
             0x7C, 0x7E:
             return true
@@ -685,10 +739,20 @@ private struct ClientSocket: Sendable {
     }
 
     func sendErrorAndClose(status: Int, reason: String) async {
-        let response =
-            "HTTP/1.1 \(status) \(reason)\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-        _ = try? await send(Data(response.utf8))
-        await finish()
+        let response = Data(
+            "HTTP/1.1 \(status) \(reason)\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".utf8)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                _ = try? await self.send(response)
+                await self.finish()
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(500))
+                self.cancel()
+            }
+            await group.next()
+            group.cancelAll()
+        }
         cancel()
     }
 }
@@ -711,6 +775,10 @@ private func readRequestHead(
     var pendingComplete = false
     while true {
         if let range = buffer.range(of: delimiter) {
+            let headEnd = buffer.distance(from: buffer.startIndex, to: range.upperBound)
+            if headEnd > limit {
+                return .failure(.tooLarge)
+            }
             let head = Data(buffer[buffer.startIndex..<range.lowerBound])
             let leftover = Data(buffer[range.upperBound...])
             return .success(HeadReadResult(head: head, leftover: leftover, peerComplete: pendingComplete))
@@ -847,15 +915,15 @@ private func forwardChunked(
     } catch {
         return (working, false, .protocolViolation)
     }
+    if !consumed.leftover.isEmpty {
+        return (working, false, .protocolViolation)
+    }
     if !consumed.forward.isEmpty {
         do {
             try await stream.write(consumed.forward)
         } catch {
             return (working, false, .writeFailed)
         }
-    }
-    if !consumed.leftover.isEmpty {
-        return (working, false, .protocolViolation)
     }
     return (working, working.isDone, nil)
 }
@@ -916,21 +984,17 @@ private struct ChunkedRequestParser: Sendable {
                 while index < bytes.count {
                     let byte = bytes[index]
                     line.append(byte)
-                    forward.append(byte)
                     index += 1
+                    if line.count > Self.maxLineBytes { throw ParseError.malformed }
                     if line.count >= 2, line[line.count - 2] == 0x0D, line[line.count - 1] == 0x0A {
                         complete = true
                         break
                     }
-                    if line.count > Self.maxLineBytes { throw ParseError.malformed }
                 }
                 if complete {
                     let size = try Self.parseChunkSize(Array(line.dropLast(2)))
-                    if size == 0 {
-                        state = .trailers([])
-                    } else {
-                        state = .data(remaining: size)
-                    }
+                    forward.append(contentsOf: line)
+                    state = size == 0 ? .trailers([]) : .data(remaining: size)
                 } else {
                     state = .sizeLine(line)
                 }
@@ -969,18 +1033,25 @@ private struct ChunkedRequestParser: Sendable {
                 while index < bytes.count {
                     let byte = bytes[index]
                     line.append(byte)
-                    forward.append(byte)
                     index += 1
                     trailerBytes += 1
                     if trailerBytes > Self.maxTrailerBytes { throw ParseError.malformed }
+                    if line.count > Self.maxLineBytes { throw ParseError.malformed }
                     if line.count >= 2, line[line.count - 2] == 0x0D, line[line.count - 1] == 0x0A {
                         complete = true
                         break
                     }
-                    if line.count > Self.maxLineBytes { throw ParseError.malformed }
                 }
                 if complete {
-                    state = line.count == 2 ? .done : .trailers([])
+                    let content = Array(line.dropLast(2))
+                    if content.isEmpty {
+                        forward.append(contentsOf: line)
+                        state = .done
+                    } else {
+                        try Self.validateTrailerLine(content)
+                        forward.append(contentsOf: line)
+                        state = .trailers([])
+                    }
                 } else {
                     state = .trailers(line)
                 }
@@ -990,16 +1061,17 @@ private struct ChunkedRequestParser: Sendable {
     }
 
     private static func parseChunkSize(_ bytes: [UInt8]) throws -> UInt64 {
-        var slice = ArraySlice(bytes.prefix { $0 != 0x3B })
-        while let first = slice.first, first == 0x20 || first == 0x09 {
-            slice = slice.dropFirst()
+        let separator = bytes.firstIndex(of: 0x3B)
+        let sizeBytes = separator.map { Array(bytes[..<$0]) } ?? bytes
+        if let separator {
+            let extensionBytes = bytes[(separator + 1)...]
+            guard extensionBytes.allSatisfy({ $0 >= 0x20 && $0 != 0x7F }) else {
+                throw ParseError.malformed
+            }
         }
-        while let last = slice.last, last == 0x20 || last == 0x09 {
-            slice = slice.dropLast()
-        }
-        guard !slice.isEmpty, slice.count <= 16 else { throw ParseError.malformed }
+        guard !sizeBytes.isEmpty, sizeBytes.count <= 16 else { throw ParseError.malformed }
         var value: UInt64 = 0
-        for byte in slice {
+        for byte in sizeBytes {
             let digit: UInt64
             switch byte {
             case 0x30...0x39:
@@ -1015,6 +1087,18 @@ private struct ChunkedRequestParser: Sendable {
             value = value * 16 + digit
         }
         return value
+    }
+
+    private static func validateTrailerLine(_ line: [UInt8]) throws {
+        guard let colon = line.firstIndex(of: 0x3A) else { throw ParseError.malformed }
+        let nameBytes = line[..<colon]
+        guard !nameBytes.isEmpty else { throw ParseError.malformed }
+        for byte in nameBytes where !AuthenticatedLoopbackRelay.isTokenByte(byte) {
+            throw ParseError.malformed
+        }
+        for byte in line[(colon + 1)...] {
+            if byte < 0x20 || byte == 0x7F { throw ParseError.malformed }
+        }
     }
 }
 
@@ -1033,6 +1117,7 @@ private func responsePump(
 ) async -> ResponseOutcome {
     let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
     var buffer = Data()
+    var interimResponses = 0
     while true {
         let read: (head: Data, remainder: Data)?
         do {
@@ -1053,6 +1138,11 @@ private func responsePump(
             return .upstreamFailed
         }
         if parsed.isInterim {
+            interimResponses += 1
+            if interimResponses > AuthenticatedLoopbackRelay.maxInterimResponses {
+                await client.sendErrorAndClose(status: 502, reason: "Bad Gateway")
+                return .upstreamFailed
+            }
             do {
                 try await client.send(parsed.forwardedHead)
             } catch {
@@ -1104,6 +1194,8 @@ private func readResponseHead(
     var local = buffer
     while true {
         if let range = local.range(of: delimiter) {
+            let headEnd = local.distance(from: local.startIndex, to: range.upperBound)
+            if headEnd > maxBytes { throw ResponseReadError.headTooLarge }
             let head = Data(local[local.startIndex..<range.lowerBound])
             let remainder = Data(local[range.upperBound...])
             return (head, remainder)
@@ -1124,9 +1216,10 @@ private func parseResponseHead(_ head: Data) -> ParsedResponseHead? {
         statusLine.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F })
     else { return nil }
     let parts = statusLine.split(separator: " ", omittingEmptySubsequences: true)
-    guard parts.count >= 2, parts[0].hasPrefix("HTTP/"), let status = Int(parts[1]) else {
-        return nil
-    }
+    guard parts.count >= 2, parts[0].hasPrefix("HTTP/"),
+        parts[1].count == 3, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+        let status = Int(parts[1]), (100...599).contains(status), status != 101
+    else { return nil }
     let stripped: Set<String> = [
         "connection", "proxy-connection", "upgrade", "keep-alive", "te",
     ]
@@ -1134,8 +1227,9 @@ private func parseResponseHead(_ head: Data) -> ParsedResponseHead? {
     for line in lines.dropFirst() {
         if line.isEmpty { return nil }
         guard let colon = line.firstIndex(of: ":") else { return nil }
-        let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return nil }
+        let name = String(line[..<colon])
+        guard !name.isEmpty, name.unicodeScalars.allSatisfy(AuthenticatedLoopbackRelay.isTokenCharacter)
+        else { return nil }
         if stripped.contains(name.lowercased()) { continue }
         let value = line[line.index(after: colon)...]
             .trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
@@ -1144,7 +1238,7 @@ private func parseResponseHead(_ head: Data) -> ParsedResponseHead? {
         }) else { return nil }
         kept.append("\(name): \(value)")
     }
-    let isInterim = (100...199).contains(status) && status != 101
+    let isInterim = (100...199).contains(status)
     var out = "\(statusLine)\r\n"
     for line in kept {
         out += line + "\r\n"

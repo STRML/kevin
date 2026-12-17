@@ -51,6 +51,8 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
     @ObservationIgnored private let secrets: any SecretStore
 
     private var storedTunnelRemotePort: UInt16
+    private var storedTTSSpeed: Double
+    private var storedVADSilenceSeconds: Double
     private var directBaseURLRaw: String
 
     var isEnabled: Bool {
@@ -136,9 +138,12 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
     }
 
     var ttsSpeed: Double {
-        didSet {
-            guard ttsSpeed != oldValue else { return }
-            defaults.set(ttsSpeed, forKey: Key.ttsSpeed)
+        get { storedTTSSpeed }
+        set {
+            let clamped = Self.clampTTSSpeed(newValue)
+            guard clamped != storedTTSSpeed else { return }
+            storedTTSSpeed = clamped
+            defaults.set(clamped, forKey: Key.ttsSpeed)
         }
     }
 
@@ -178,9 +183,12 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
     }
 
     var vadSilenceSeconds: Double {
-        didSet {
-            guard vadSilenceSeconds != oldValue else { return }
-            defaults.set(vadSilenceSeconds, forKey: Key.vadSilenceSeconds)
+        get { storedVADSilenceSeconds }
+        set {
+            let clamped = Self.clampVADSilence(newValue)
+            guard clamped != storedVADSilenceSeconds else { return }
+            storedVADSilenceSeconds = clamped
+            defaults.set(clamped, forKey: Key.vadSilenceSeconds)
         }
     }
 
@@ -220,8 +228,9 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         sttModelID = defaults.string(forKey: Key.sttModelID) ?? defaultsSnapshot.sttModelID
         ttsModelID = defaults.string(forKey: Key.ttsModelID) ?? defaultsSnapshot.ttsModelID
         ttsVoice = defaults.string(forKey: Key.ttsVoice) ?? defaultsSnapshot.ttsVoice
-        ttsSpeed = defaults.object(forKey: Key.ttsSpeed) == nil
-            ? defaultsSnapshot.ttsSpeed : defaults.double(forKey: Key.ttsSpeed)
+        storedTTSSpeed = Self.clampTTSSpeed(
+            defaults.object(forKey: Key.ttsSpeed) == nil
+                ? defaultsSnapshot.ttsSpeed : defaults.double(forKey: Key.ttsSpeed))
         sttMode = defaults.string(forKey: Key.sttMode)
             .flatMap(CoordinatorSTTMode.init(rawValue:)) ?? defaultsSnapshot.sttMode
         ttsMode = defaults.string(forKey: Key.ttsMode)
@@ -233,8 +242,10 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         proactiveAlertsInDriveMode = defaults.object(forKey: Key.proactiveAlertsInDriveMode) == nil
             ? defaultsSnapshot.proactiveAlertsInDriveMode
             : defaults.bool(forKey: Key.proactiveAlertsInDriveMode)
-        vadSilenceSeconds = defaults.object(forKey: Key.vadSilenceSeconds) == nil
-            ? defaultsSnapshot.vadSilenceSeconds : defaults.double(forKey: Key.vadSilenceSeconds)
+        storedVADSilenceSeconds = Self.clampVADSilence(
+            defaults.object(forKey: Key.vadSilenceSeconds) == nil
+                ? defaultsSnapshot.vadSilenceSeconds
+                : defaults.double(forKey: Key.vadSilenceSeconds))
         disableReasoningForVoice = defaults.object(forKey: Key.disableReasoningForVoice) == nil
             ? defaultsSnapshot.disableReasoningForVoice
             : defaults.bool(forKey: Key.disableReasoningForVoice)
@@ -284,6 +295,16 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         return UInt16(clamped)
     }
 
+    static func clampTTSSpeed(_ value: Double) -> Double {
+        guard value.isFinite else { return CoordinatorSettingsSnapshot.default.ttsSpeed }
+        return min(max(value, 0.25), 4.0)
+    }
+
+    static func clampVADSilence(_ value: Double) -> Double {
+        guard value.isFinite else { return CoordinatorSettingsSnapshot.default.vadSilenceSeconds }
+        return min(max(value, 0.1), 10.0)
+    }
+
     static func studioTunnelDestinationID(hostID: Host.ID, port: UInt16) -> String {
         "studio-tunnel:\(hostID.uuidString):\(port)"
     }
@@ -307,17 +328,21 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         Self.normalizedURL(from: directBaseURLRaw)
     }
 
-    /// The current destination's endpoint, ready for `StudioAPIClient`.
-    /// Direct HTTPS needs a stored key; tunneled Studio needs a chosen host.
-    func studioAPIEndpoint(tunnelBaseURL: URL, tunnelToken: String) -> StudioAPIEndpoint? {
+    func studioAPIEndpoint(
+        tunnelBaseURL: URL,
+        tunnelToken: String,
+        requireConsent: Bool = true
+    ) -> StudioAPIEndpoint? {
         switch endpointMode {
         case .studioTunnel:
-            guard tunnelHostID != nil else { return nil }
+            guard let destination = destinationID(for: .studioTunnel) else { return nil }
+            if requireConsent, !hasConsent(for: destination) { return nil }
             return StudioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: tunnelToken)
         case .directHTTPS:
-            guard let url = normalizedDirectBaseURL, let key = apiKey(for: url.absoluteString) else {
-                return nil
-            }
+            guard let url = normalizedDirectBaseURL else { return nil }
+            let destination = url.absoluteString
+            if requireConsent, !hasConsent(for: destination) { return nil }
+            guard let key = apiKey(for: destination) else { return nil }
             return StudioAPIEndpoint(directBaseURL: url, apiKey: key)
         }
     }

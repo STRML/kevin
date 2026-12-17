@@ -2,10 +2,19 @@ import Foundation
 import Synchronization
 
 /// Where and how `StudioAPIClient` reaches the OpenAI-compatible service.
-struct StudioAPIEndpoint: Equatable, Sendable {
-    enum Authentication: Equatable, Sendable {
+struct StudioAPIEndpoint: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    enum Authentication: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
         case tunnelToken(String)
         case bearerToken(String)
+
+        var description: String {
+            switch self {
+            case .tunnelToken: "tunnelToken(<redacted>)"
+            case .bearerToken: "bearerToken(<redacted>)"
+            }
+        }
+
+        var debugDescription: String { description }
     }
 
     let baseURL: URL
@@ -20,6 +29,12 @@ struct StudioAPIEndpoint: Equatable, Sendable {
         baseURL = directBaseURL
         authentication = .bearerToken(apiKey)
     }
+
+    var description: String {
+        "StudioAPIEndpoint(\(baseURL.absoluteString), \(authentication))"
+    }
+
+    var debugDescription: String { description }
 }
 
 /// Errors surfaced by the Coordinator transport. Descriptions never include
@@ -115,9 +130,10 @@ protocol HTTPTransport: Sendable {
 /// Ephemeral, credential-free URLSession transport that refuses redirects.
 final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
+    let bypassesSystemProxies: Bool
 
-    /// `protocolClasses` lets tests answer in place of a server.
-    init(protocolClasses: [AnyClass]? = nil) {
+    init(protocolClasses: [AnyClass]? = nil, bypassSystemProxies: Bool = false) {
+        self.bypassesSystemProxies = bypassSystemProxies
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 120
         configuration.timeoutIntervalForResource = 600
@@ -125,6 +141,7 @@ final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.waitsForConnectivity = false
+        configuration.connectionProxyDictionary = bypassSystemProxies ? [:] : nil
         if let protocolClasses { configuration.protocolClasses = protocolClasses }
         session = URLSession(
             configuration: configuration,
@@ -197,17 +214,31 @@ actor StudioAPIClient: StudioTransport {
 
     private let endpoint: StudioAPIEndpoint
     private let http: any HTTPTransport
+    private let relay: AuthenticatedLoopbackRelay?
     private let watchdog: Duration
     private var inFlight: [UUID: @Sendable () -> Void] = [:]
 
     init(
         endpoint: StudioAPIEndpoint,
-        http: any HTTPTransport = URLSessionHTTPTransport(),
+        http: (any HTTPTransport)? = nil,
+        relay: AuthenticatedLoopbackRelay? = nil,
         watchdog: Duration = StudioAPIClient.defaultWatchdog
     ) {
         self.endpoint = endpoint
-        self.http = http
+        self.relay = relay
         self.watchdog = watchdog
+        if let http {
+            self.http = http
+        } else {
+            let bypass: Bool
+            switch endpoint.authentication {
+            case .tunnelToken:
+                bypass = true
+            case .bearerToken:
+                bypass = false
+            }
+            self.http = URLSessionHTTPTransport(bypassSystemProxies: bypass)
+        }
     }
 
     // MARK: - StudioTransport
@@ -236,11 +267,13 @@ actor StudioAPIClient: StudioTransport {
                 onEvent: onEvent)
         }
         let id = register { operation.cancel() }
+        let relay = self.relay
         let watchdogTask = Task {
             try? await Task.sleep(for: watchdog)
             if Task.isCancelled { return }
             timedOut.withLock { $0 = true }
             operation.cancel()
+            await relay?.cancelActiveStreams()
         }
         defer {
             watchdogTask.cancel()
@@ -251,13 +284,22 @@ actor StudioAPIClient: StudioTransport {
                 try await operation.value
             } onCancel: {
                 operation.cancel()
+                if let relay {
+                    Task.detached { await relay.cancelActiveStreams() }
+                }
             }
+            watchdogTask.cancel()
         } catch {
             if timedOut.withLock({ $0 }) { throw StudioAPIError.watchdogExpired }
-            if Task.isCancelled { throw CancellationError() }
+            if Task.isCancelled {
+                await relay?.cancelActiveStreams()
+                throw CancellationError()
+            }
+            if error is CancellationError || (error as? StudioAPIError) == .cancelled {
+                await relay?.cancelActiveStreams()
+            }
             throw Self.mapError(error)
         }
-        if timedOut.withLock({ $0 }) { throw StudioAPIError.watchdogExpired }
     }
 
     func transcribeAudio(wavData: Data, model: String, prompt: String?) async throws -> String {
@@ -292,6 +334,7 @@ actor StudioAPIClient: StudioTransport {
     ) async throws -> Data {
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedModel.isEmpty else { throw StudioAPIError.emptyModel }
+        guard speed.isFinite, speed > 0 else { throw StudioAPIError.encodingFailed }
         let payload: [String: Any] = [
             "model": trimmedModel,
             "input": text,
@@ -320,32 +363,32 @@ actor StudioAPIClient: StudioTransport {
         for cancel in cancels {
             cancel()
         }
+        await relay?.cancelActiveStreams()
     }
 
     // MARK: - Request building
 
     private func apiRootURL() throws -> URL {
-        guard let scheme = endpoint.baseURL.scheme?.lowercased(),
-            let host = endpoint.baseURL.host(), !host.isEmpty
+        guard let components = URLComponents(
+            url: endpoint.baseURL, resolvingAgainstBaseURL: false),
+            components.user == nil, components.password == nil,
+            components.query == nil, components.fragment == nil,
+            let host = components.host?.lowercased(), !host.isEmpty,
+            let scheme = components.scheme?.lowercased()
         else { throw StudioAPIError.invalidBaseURL }
         switch endpoint.authentication {
         case .tunnelToken:
             guard scheme == "http", host == "localhost" || host == "127.0.0.1",
-                endpoint.baseURL.port != nil
+                let port = components.port, (1024...65535).contains(port)
             else { throw StudioAPIError.invalidBaseURL }
         case .bearerToken:
             guard scheme == "https" else { throw StudioAPIError.invalidBaseURL }
-            let components = URLComponents(url: endpoint.baseURL, resolvingAgainstBaseURL: false)
-            guard components?.user == nil, components?.password == nil,
-                components?.query == nil, components?.fragment == nil
-            else { throw StudioAPIError.invalidBaseURL }
         }
-        let path = endpoint.baseURL.path().lowercased()
-        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
-        if trimmed.hasSuffix("/v1") {
-            return endpoint.baseURL
+        let trimmed = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty {
+            return endpoint.baseURL.appending(path: "v1")
         }
-        return endpoint.baseURL.appending(path: "v1")
+        return endpoint.baseURL
     }
 
     private func endpointURL(_ path: String) throws -> URL {
@@ -431,7 +474,13 @@ actor StudioAPIClient: StudioTransport {
                 task.cancel()
             }
         } catch {
-            if Task.isCancelled { throw CancellationError() }
+            if Task.isCancelled {
+                await relay?.cancelActiveStreams()
+                throw CancellationError()
+            }
+            if error is CancellationError || (error as? StudioAPIError) == .cancelled {
+                await relay?.cancelActiveStreams()
+            }
             throw Self.mapError(error)
         }
     }
@@ -495,6 +544,7 @@ actor StudioAPIClient: StudioTransport {
                     }
                     if processor.isFinished { break }
                 }
+                if Task.isCancelled { throw StudioAPIError.cancelled }
                 if !processor.isFinished {
                     let events = try processor.finish()
                     for event in events {
@@ -723,7 +773,31 @@ private struct ChatStreamChunk: Decodable {
     }
 
     struct ErrorMarker: Decodable {
-        init(from _: Decoder) throws {}
+        let isPresent: Bool
+
+        init(from decoder: Decoder) throws {
+            guard let single = try? decoder.singleValueContainer() else {
+                isPresent = true
+                return
+            }
+            if (try? single.decodeNil()) == true {
+                isPresent = false
+                return
+            }
+            if let bool = try? single.decode(Bool.self) {
+                isPresent = bool
+                return
+            }
+            if let string = try? single.decode(String.self) {
+                isPresent = !string.isEmpty
+                return
+            }
+            if let number = try? single.decode(Double.self) {
+                isPresent = number != 0
+                return
+            }
+            isPresent = true
+        }
     }
 
     let choices: [Choice]?
@@ -769,12 +843,7 @@ private struct SSEProcessor {
             try dispatchEvent(into: &events)
             if isFinished { return events }
         }
-        if !accumulators.isEmpty {
-            throw StudioAPIError.streamInterrupted
-        }
-        events.append(.finished(finishReason: nil))
-        isFinished = true
-        return events
+        throw StudioAPIError.streamInterrupted
     }
 
     private mutating func processLine(
@@ -825,7 +894,7 @@ private struct SSEProcessor {
         } catch {
             throw StudioAPIError.malformedStream
         }
-        if chunk.error != nil { throw StudioAPIError.streamFailed }
+        if chunk.error?.isPresent == true { throw StudioAPIError.streamFailed }
         guard let choice = chunk.choices?.first else { return }
         if let content = choice.delta?.content, !content.isEmpty {
             events.append(.textDelta(content))

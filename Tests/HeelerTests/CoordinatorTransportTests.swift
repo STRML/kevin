@@ -195,7 +195,7 @@ extension CoordinatorTransportTests {
         }
     }
 
-    @Test func studioEndpointResolvesForTunnelAndDirectModes() throws {
+    @Test func studioEndpointResolvesOnlyForConsentedDestinations() throws {
         try withDefaults { defaults in
             let secrets = InMemorySecretStore()
             let settings = CoordinatorSettings(defaults: defaults, secrets: secrets)
@@ -204,6 +204,9 @@ extension CoordinatorTransportTests {
             settings.endpointMode = .studioTunnel
             #expect(settings.studioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: "t") == nil)
             settings.tunnelHostID = UUID()
+            #expect(settings.studioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: "t") == nil)
+            let tunnelDestination = try #require(settings.destinationID)
+            settings.recordConsent(for: tunnelDestination)
             let tunnelEndpoint = try #require(
                 settings.studioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: "t"))
             #expect(tunnelEndpoint.baseURL == tunnelBaseURL)
@@ -211,12 +214,46 @@ extension CoordinatorTransportTests {
 
             settings.endpointMode = .directHTTPS
             settings.directBaseURL = "https://api.example.com/v1"
+            let directDestination = try #require(settings.destinationID)
             #expect(settings.studioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: "t") == nil)
-            try settings.setAPIKey("sk-direct", for: try #require(settings.destinationID))
+            try settings.setAPIKey("sk-direct", for: directDestination)
+            #expect(settings.studioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: "t") == nil)
+            settings.recordConsent(for: directDestination)
             let directEndpoint = try #require(
                 settings.studioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: "t"))
             #expect(directEndpoint.baseURL.absoluteString == "https://api.example.com/v1")
             #expect(directEndpoint.authentication == .bearerToken("sk-direct"))
+            settings.revokeConsent(for: directDestination)
+            #expect(settings.studioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: "t") == nil)
+        }
+    }
+
+    @Test func nonFiniteAndNegativeSpeedAndSilenceAreSanitized() throws {
+        try withDefaults { defaults in
+            let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+            settings.ttsSpeed = .nan
+            #expect(settings.ttsSpeed == CoordinatorSettingsSnapshot.default.ttsSpeed)
+            settings.ttsSpeed = .infinity
+            #expect(settings.ttsSpeed == CoordinatorSettingsSnapshot.default.ttsSpeed)
+            settings.ttsSpeed = -2
+            #expect(settings.ttsSpeed == 0.25)
+            settings.ttsSpeed = 99
+            #expect(settings.ttsSpeed == 4.0)
+
+            settings.vadSilenceSeconds = -.infinity
+            #expect(
+                settings.vadSilenceSeconds
+                    == CoordinatorSettingsSnapshot.default.vadSilenceSeconds)
+            settings.vadSilenceSeconds = -5
+            #expect(settings.vadSilenceSeconds == 0.1)
+            settings.vadSilenceSeconds = 99
+            #expect(settings.vadSilenceSeconds == 10.0)
+
+            defaults.set(Double.nan, forKey: "coordinator-tts-speed")
+            defaults.set(-5.0, forKey: "coordinator-vad-silence-seconds")
+            let reopened = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+            #expect(reopened.ttsSpeed == CoordinatorSettingsSnapshot.default.ttsSpeed)
+            #expect(reopened.vadSilenceSeconds == 0.1)
         }
     }
 }
@@ -490,10 +527,12 @@ private struct RelayHarness: Sendable {
 
 private func startRelay(
     token: String = "test-tunnel-token",
-    remotePort: UInt16 = 11234
+    remotePort: UInt16 = 11234,
+    headTimeout: Duration = AuthenticatedLoopbackRelay.headReadTimeout
 ) async throws -> RelayHarness {
     let dialer = FakeDialer()
-    let relay = try AuthenticatedLoopbackRelay(dialer: dialer, remotePort: remotePort, token: token)
+    let relay = try AuthenticatedLoopbackRelay(
+        dialer: dialer, remotePort: remotePort, token: token, headTimeout: headTimeout)
     let url = try await relay.start()
     guard let portInt = url.port, let port = UInt16(exactly: portInt) else {
         throw RelayTestError.noPort
@@ -504,9 +543,11 @@ private func startRelay(
 private func withRelay(
     token: String = "test-tunnel-token",
     remotePort: UInt16 = 11234,
+    headTimeout: Duration = AuthenticatedLoopbackRelay.headReadTimeout,
     _ body: (RelayHarness) async throws -> Void
 ) async throws {
-    let harness = try await startRelay(token: token, remotePort: remotePort)
+    let harness = try await startRelay(
+        token: token, remotePort: remotePort, headTimeout: headTimeout)
     do {
         try await body(harness)
     } catch {
@@ -519,11 +560,12 @@ private func withRelay(
 private func requestHead(
     method: String = "GET",
     target: String = "/v1/models",
+    version: String = "HTTP/1.1",
     host: String,
     token: String? = "test-tunnel-token",
     headers: [String] = []
 ) -> Data {
-    var lines = ["\(method) \(target) HTTP/1.1", "Host: \(host)"]
+    var lines = ["\(method) \(target) \(version)", "Host: \(host)"]
     if let token {
         lines.append("X-Heeler-Tunnel-Token: \(token)")
     }
@@ -694,6 +736,191 @@ extension CoordinatorTransportTests {
                     host: host, token: harness.token, headers: ["Upgrade: H2C"]))
             #expect(firstLine(h2cVariant).hasPrefix("HTTP/1.1 400"))
             #expect(harness.dialer.dialCount() == 0)
+        }
+    }
+
+    @Test func oversizedRequestHeadInSingleWriteIsRejected() async throws {
+        try await withRelay { harness in
+            let host = "localhost:\(harness.port)"
+            let big = String(repeating: "A", count: 20_000)
+            let request = requestHead(
+                host: host, token: harness.token, headers: ["X-Big: \(big)"])
+            let response = try await rawRoundTrip(port: harness.port, request: request)
+            #expect(firstLine(response).hasPrefix("HTTP/1.1 431"))
+            #expect(harness.dialer.dialCount() == 0)
+        }
+    }
+
+    @Test func smallHeadWithLargeBodyInSingleWriteIsAccepted() async throws {
+        try await withRelay { harness in
+            let upstream = FakeUpstream()
+            harness.dialer.enqueue(upstream)
+            let body = Data(repeating: 0x41, count: 20_000)
+            let head = requestHead(
+                method: "POST", target: "/upload", host: "localhost:\(harness.port)",
+                token: harness.token, headers: ["Content-Length: \(body.count)"])
+            let task = Task.detached {
+                () throws -> Data in
+                let client = try RawTCPClient.connect(port: harness.port)
+                defer { client.close() }
+                try client.send(head + body)
+                return try client.readToEOF()
+            }
+            let sawBody = await eventually(timeout: .seconds(5)) {
+                let written = upstream.writtenBytes()
+                return written.count > body.count
+                    && Data(written.suffix(body.count)) == body
+            }
+            #expect(sawBody)
+            upstream.enqueueResponse(okResponse)
+            upstream.finishResponses()
+            let response = try await task.value
+            #expect(firstLine(response).hasPrefix("HTTP/1.1 200"))
+            #expect(harness.dialer.dialCount() == 1)
+        }
+    }
+
+    @Test func oversizedResponseHeadIsRejectedWith502() async throws {
+        try await withRelay { harness in
+            let upstream = FakeUpstream()
+            harness.dialer.enqueue(upstream)
+            let big = String(repeating: "A", count: 40_000)
+            upstream.enqueueResponse(
+                Data("HTTP/1.1 200 OK\r\nX-Big: \(big)\r\n\r\nhello".utf8))
+            upstream.finishResponses()
+            let response = try await rawRoundTrip(
+                port: harness.port,
+                request: requestHead(
+                    host: "localhost:\(harness.port)", token: harness.token))
+            #expect(firstLine(response).hasPrefix("HTTP/1.1 502"))
+            #expect(!String(decoding: response, as: UTF8.self).contains("hello"))
+        }
+    }
+
+    @Test func headReadTimeoutClosesSilentConnection() async throws {
+        try await withRelay(headTimeout: .milliseconds(150)) { harness in
+            let task = Task.detached {
+                () throws -> Data in
+                let client = try RawTCPClient.connect(port: harness.port)
+                defer { client.close() }
+                try client.send(
+                    "GET /v1/models HTTP/1.1\r\nHost: localhost:\(harness.port)\r\n")
+                return try client.readToEOF()
+            }
+            let response = try await task.value
+            #expect(response.isEmpty)
+            #expect(harness.dialer.dialCount() == 0)
+        }
+    }
+
+    @Test func rejectsSmugglingTransferEncodingsAndMalformedChunkedBodies() async throws {
+        try await withRelay { harness in
+            let host = "localhost:\(harness.port)"
+            let invalidHeads = [
+                requestHead(
+                    method: "POST", target: "/x", host: host, token: harness.token,
+                    headers: ["Transfer-Encoding: chunked", "Content-Length: 5"]),
+                requestHead(
+                    method: "POST", target: "/x", host: host, token: harness.token,
+                    headers: ["Transfer-Encoding: , chunked, "]),
+                requestHead(
+                    method: "POST", target: "/x", host: host, token: harness.token,
+                    headers: ["Transfer-Encoding:", "Transfer-Encoding: chunked"]),
+                requestHead(
+                    method: "POST", target: "/x", version: "HTTP/1.0", host: host,
+                    token: harness.token, headers: ["Transfer-Encoding: chunked"]),
+                requestHead(
+                    method: "POST", target: "/x", host: host, token: harness.token,
+                    headers: ["Transfer-Encoding: chunked, gzip"]),
+            ]
+            for head in invalidHeads {
+                let response = try await rawRoundTrip(port: harness.port, request: head)
+                #expect(firstLine(response).hasPrefix("HTTP/1.1 400"))
+            }
+            #expect(harness.dialer.dialCount() == 0)
+
+            let chunkedHead = requestHead(
+                method: "POST", target: "/x", host: host, token: harness.token,
+                headers: ["Transfer-Encoding: chunked"])
+            let badBodies: [(String, String)] = [
+                ("5;x=\nSMUGGLED\r\nhello\r\n0\r\n\r\n", "SMUGGLED"),
+                ("0\r\nX-A: 1\n\nGET /smuggled HTTP/1.1\r\nHost: localhost\r\n\r\n\r\n", "GET /smuggled"),
+                ("5\r\nhello\r\n0\r\n\r\nDELETE /v1/second HTTP/1.1\r\nHost: localhost\r\n\r\n", "DELETE"),
+            ]
+            for (body, forbidden) in badBodies {
+                let upstream = FakeUpstream()
+                harness.dialer.enqueue(upstream)
+                let response = try await rawRoundTrip(
+                    port: harness.port, request: chunkedHead + Data(body.utf8))
+                #expect(!firstLine(response).hasPrefix("HTTP/1.1 200"))
+                let written = String(decoding: upstream.writtenBytes(), as: UTF8.self)
+                #expect(!written.contains(forbidden))
+            }
+        }
+    }
+
+    @Test func responseHeaderInjectionAndSwitchingProtocolsAreRejected() async throws {
+        try await withRelay { harness in
+            let responses = [
+                "HTTP/1.1 200 OK\r\nX-Pad\nConnection: keep-alive\r\n\r\nhello",
+                "HTTP/1.1 200 OK\r\nConnection : keep-alive\r\n\r\nhello",
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\n\r\nhello",
+            ]
+            for responseText in responses {
+                let upstream = FakeUpstream()
+                harness.dialer.enqueue(upstream)
+                upstream.enqueueResponse(Data(responseText.utf8))
+                upstream.finishResponses()
+                let response = try await rawRoundTrip(
+                    port: harness.port,
+                    request: requestHead(
+                        host: "localhost:\(harness.port)", token: harness.token))
+                let text = String(decoding: response, as: UTF8.self)
+                #expect(text.hasPrefix("HTTP/1.1 502"))
+                #expect(!text.lowercased().contains("keep-alive"))
+                #expect(!text.contains("101"))
+            }
+        }
+    }
+
+    @Test func interimResponseFloodIsRejected() async throws {
+        try await withRelay { harness in
+            let upstream = FakeUpstream()
+            harness.dialer.enqueue(upstream)
+            var flood = Data()
+            for _ in 0..<9 {
+                flood.append(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
+            }
+            flood.append(Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8))
+            upstream.enqueueResponse(flood)
+            upstream.finishResponses()
+            let response = try await rawRoundTrip(
+                port: harness.port,
+                request: requestHead(
+                    host: "localhost:\(harness.port)", token: harness.token))
+            let text = String(decoding: response, as: UTF8.self)
+            #expect(text.hasPrefix("HTTP/1.1 100"))
+            #expect(text.contains("HTTP/1.1 502 Bad Gateway"))
+            #expect(!text.contains("200 OK"))
+        }
+    }
+
+    @Test func concurrentStartDuringListenAgainUsesTheRelistenedURL() async throws {
+        try await withRelay { harness in
+            let relisten = Task { await harness.relay.listenAgain() }
+            let url = try await harness.relay.start()
+            await relisten.value
+            #expect(url == harness.url)
+            #expect(await harness.relay.baseURL == harness.url)
+            let upstream = FakeUpstream()
+            harness.dialer.enqueue(upstream)
+            upstream.enqueueResponse(okResponse)
+            upstream.finishResponses()
+            let response = try await rawRoundTrip(
+                port: harness.port,
+                request: requestHead(
+                    host: "localhost:\(harness.port)", token: harness.token))
+            #expect(firstLine(response).hasPrefix("HTTP/1.1 200"))
         }
     }
 
@@ -1147,6 +1374,24 @@ private final class FakeHTTPTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
+private final class BlockingPerformTransport: HTTPTransport, @unchecked Sendable {
+    private let started = Mutex(false)
+
+    func didStart() -> Bool {
+        started.withLock { $0 }
+    }
+
+    func perform(_ request: URLRequest) async throws -> HTTPTransportResponse {
+        started.withLock { $0 = true }
+        try await Task.sleep(for: .seconds(10))
+        throw FakeTransportError.timedOut
+    }
+
+    func stream(_ request: URLRequest) async throws -> HTTPStreamingResponse {
+        throw FakeTransportError.failed
+    }
+}
+
 private func sseEvent(_ object: Any) throws -> Data {
     let json = try JSONSerialization.data(withJSONObject: object, options: [])
     var event = Data("data: ".utf8)
@@ -1262,6 +1507,69 @@ extension CoordinatorTransportTests {
         _ = try await rootClient.listModels()
         let rootRequest = try #require(transport.requests().last)
         #expect(rootRequest.url?.absoluteString == "https://api.example.com/v1/models")
+    }
+
+    @Test func directBasePathIsPreservedAndTunnelURLIsValidated() async throws {
+        let transport = FakeHTTPTransport()
+        transport.enqueuePerform(
+            headers: ["Content-Type": "application/json"],
+            body: Data(#"{"data":[{"id":"deep"}]}"#.utf8))
+        let client = StudioAPIClient(
+            endpoint: StudioAPIEndpoint(
+                directBaseURL: try testURL("https://api.deepinfra.com/v1/openai"),
+                apiKey: "sk-key"),
+            http: transport)
+        _ = try await client.listModels()
+        let request = try #require(transport.requests().first)
+        #expect(request.url?.absoluteString == "https://api.deepinfra.com/v1/openai/models")
+
+        transport.enqueuePerform(
+            headers: ["Content-Type": "application/json"], body: Data(#"{"data":[]}"#.utf8))
+        let upper = StudioAPIClient(
+            endpoint: StudioAPIEndpoint(
+                tunnelBaseURL: try testURL("http://LOCALHOST:4321"), tunnelToken: "tok"),
+            http: transport)
+        _ = try await upper.listModels()
+        let upperRequest = try #require(transport.requests().last)
+        #expect(upperRequest.url?.host()?.lowercased() == "localhost")
+        #expect(upperRequest.url?.absoluteString.hasSuffix("/v1/models") == true)
+
+        for raw in [
+            "http://user:pass@localhost:4321",
+            "http://localhost:4321?leak=1",
+            "http://localhost:4321#frag",
+            "http://localhost:80",
+            "http://localhost",
+        ] {
+            let invalid = StudioAPIClient(
+                endpoint: StudioAPIEndpoint(tunnelBaseURL: try testURL(raw), tunnelToken: "tok"),
+                http: FakeHTTPTransport())
+            await #expect(throws: StudioAPIError.invalidBaseURL) {
+                try await invalid.listModels()
+            }
+        }
+    }
+
+    @Test func endpointDescriptionsRedactCredentials() throws {
+        let direct = StudioAPIEndpoint(
+            directBaseURL: try testURL("https://api.example.com"), apiKey: "sk-redact-me")
+        let tunnel = StudioAPIEndpoint(
+            tunnelBaseURL: try testURL("http://localhost:4321"), tunnelToken: "tunnel-redact-me")
+        for text in [
+            String(describing: direct), String(reflecting: direct),
+            String(describing: tunnel), String(reflecting: tunnel),
+        ] {
+            #expect(!text.contains("sk-redact-me"))
+            #expect(!text.contains("tunnel-redact-me"))
+        }
+    }
+
+    @Test func tunnelTransportBypassesSystemProxies() {
+        #expect(URLSessionHTTPTransport(bypassSystemProxies: true).bypassesSystemProxies)
+        #expect(!URLSessionHTTPTransport().bypassesSystemProxies)
+        #expect(
+            !URLSessionHTTPTransport(protocolClasses: [StudioRedirectProtocol.self])
+                .bypassesSystemProxies)
     }
 
     @Test func endpointValidationRefusesInsecureOrMismatchedConfigurations() async throws {
@@ -1733,6 +2041,12 @@ extension CoordinatorTransportTests {
             try await client.synthesizeSpeech(
                 text: "Hello", model: "tts-model", voice: "af_heart", speed: 1)
         }
+        for speed in [Double.nan, .infinity, -.infinity, 0, -1] {
+            await #expect(throws: StudioAPIError.encodingFailed) {
+                try await client.synthesizeSpeech(
+                    text: "Hello", model: "tts-model", voice: "af_heart", speed: speed)
+            }
+        }
     }
 
     @Test func urlSessionTransportRefusesRedirectsWithoutFollowingThem() async throws {
@@ -1749,6 +2063,214 @@ extension CoordinatorTransportTests {
         #expect(
             StudioRedirectProtocol.requestedHosts.withLock { $0 }
                 == ["studio.heeler-test.invalid"])
+    }
+
+    @Test func streamChatRejectsEmptyTruncatedAndErrorStreams() async throws {
+        let transport = FakeHTTPTransport()
+        let client = StudioAPIClient(
+            endpoint: StudioAPIEndpoint(
+                directBaseURL: try testURL("https://api.example.com/v1"), apiKey: "sk-key"),
+            http: transport)
+        let messages = [StudioChatMessage(role: .user, content: "status")]
+
+        transport.enqueueStream(
+            headers: ["Content-Type": "text/event-stream"], chunks: [], finish: true)
+        let emptyEvents = Mutex<[StudioChatStreamEvent]>([])
+        await #expect(throws: StudioAPIError.streamInterrupted) {
+            try await client.streamChat(
+                messages: messages, tools: [], model: "m", disableReasoning: false
+            ) { event in
+                emptyEvents.withLock { $0.append(event) }
+            }
+        }
+        #expect(emptyEvents.withLock { $0 }.isEmpty)
+
+        transport.enqueueStream(
+            headers: ["Content-Type": "text/event-stream"],
+            chunks: [try sseText("Do NOT run")], finish: true)
+        let truncatedEvents = Mutex<[StudioChatStreamEvent]>([])
+        await #expect(throws: StudioAPIError.streamInterrupted) {
+            try await client.streamChat(
+                messages: messages, tools: [], model: "m", disableReasoning: false
+            ) { event in
+                truncatedEvents.withLock { $0.append(event) }
+            }
+        }
+        let truncated = truncatedEvents.withLock { $0 }
+        #expect(truncated.contains(.textDelta("Do NOT run")))
+        #expect(!truncated.contains { event in
+            if case .finished = event { return true }
+            return false
+        })
+
+        transport.enqueueStream(
+            headers: ["Content-Type": "text/event-stream"],
+            chunks: [Data("data: not-json\n\n".utf8)], finish: true)
+        await #expect(throws: StudioAPIError.malformedStream) {
+            try await client.streamChat(
+                messages: messages, tools: [], model: "m", disableReasoning: false
+            ) { _ in }
+        }
+
+        let errorChunk: [String: Any] = ["error": ["message": "boom"]]
+        transport.enqueueStream(
+            headers: ["Content-Type": "text/event-stream"],
+            chunks: [try sseEvent(errorChunk)], finish: true)
+        await #expect(throws: StudioAPIError.streamFailed) {
+            try await client.streamChat(
+                messages: messages, tools: [], model: "m", disableReasoning: false
+            ) { _ in }
+        }
+
+        let okChunk: [String: Any] = [
+            "error": false,
+            "choices": [
+                [
+                    "delta": ["content": "ok"],
+                    "finish_reason": "stop",
+                ] as [String: Any]
+            ],
+        ]
+        transport.enqueueStream(
+            headers: ["Content-Type": "text/event-stream"],
+            chunks: [try sseEvent(okChunk)], finish: true)
+        let okEvents = Mutex<[StudioChatStreamEvent]>([])
+        try await client.streamChat(
+            messages: messages, tools: [], model: "m", disableReasoning: false
+        ) { event in
+            okEvents.withLock { $0.append(event) }
+        }
+        #expect(okEvents.withLock { $0 } == [.textDelta("ok"), .finished(finishReason: "stop")])
+    }
+
+    @Test func textOnlyStreamCancellationDoesNotEmitFinished() async throws {
+        let transport = FakeHTTPTransport()
+        transport.enqueueStream(
+            headers: ["Content-Type": "text/event-stream"],
+            chunks: [try sseText("partial")], finish: false)
+        let client = StudioAPIClient(
+            endpoint: StudioAPIEndpoint(
+                directBaseURL: try testURL("https://api.example.com/v1"), apiKey: "sk-key"),
+            http: transport)
+        let events = Mutex<[StudioChatStreamEvent]>([])
+        let task = Task {
+            try await client.streamChat(
+                messages: [StudioChatMessage(role: .user, content: "status")],
+                tools: [], model: "m", disableReasoning: false
+            ) { event in
+                events.withLock { $0.append(event) }
+            }
+        }
+        #expect(await eventually { events.withLock { $0.contains(.textDelta("partial")) } })
+        await client.cancelInFlightRequests()
+        await #expect(throws: StudioAPIError.cancelled) { try await task.value }
+        #expect(!events.withLock { $0 }.contains { event in
+            if case .finished = event { return true }
+            return false
+        })
+    }
+
+    @Test func textOnlyStreamWatchdogExpiresWithoutFinished() async throws {
+        let transport = FakeHTTPTransport()
+        transport.enqueueStream(
+            headers: ["Content-Type": "text/event-stream"],
+            chunks: [try sseText("partial")], finish: false)
+        let client = StudioAPIClient(
+            endpoint: StudioAPIEndpoint(
+                directBaseURL: try testURL("https://api.example.com/v1"), apiKey: "sk-key"),
+            http: transport,
+            watchdog: .milliseconds(200))
+        let events = Mutex<[StudioChatStreamEvent]>([])
+        await #expect(throws: StudioAPIError.watchdogExpired) {
+            try await client.streamChat(
+                messages: [StudioChatMessage(role: .user, content: "status")],
+                tools: [], model: "m", disableReasoning: false
+            ) { event in
+                events.withLock { $0.append(event) }
+            }
+        }
+        #expect(!events.withLock { $0 }.contains { event in
+            if case .finished = event { return true }
+            return false
+        })
+    }
+
+    @Test func cancelInFlightRequestsCancelsNonStreamingPerform() async throws {
+        let transport = BlockingPerformTransport()
+        let client = StudioAPIClient(
+            endpoint: StudioAPIEndpoint(
+                directBaseURL: try testURL("https://api.example.com/v1"), apiKey: "sk-key"),
+            http: transport)
+        let task = Task { try await client.listModels() }
+        #expect(await eventually { transport.didStart() })
+        await client.cancelInFlightRequests()
+        await #expect(throws: StudioAPIError.cancelled) { try await task.value }
+    }
+
+    @Test func urlSessionTransportRefusesRedirectsOnStream() async throws {
+        StudioRedirectProtocol.requestedHosts.withLock { $0.removeAll() }
+        let client = StudioAPIClient(
+            endpoint: StudioAPIEndpoint(
+                directBaseURL: try testURL("https://studio.heeler-test.invalid"),
+                apiKey: "sk-test"),
+            http: URLSessionHTTPTransport(protocolClasses: [StudioRedirectProtocol.self]))
+        await #expect(throws: StudioAPIError.redirectRefused) {
+            try await client.streamChat(
+                messages: [StudioChatMessage(role: .user, content: "status")],
+                tools: [], model: "m", disableReasoning: false
+            ) { _ in }
+        }
+        #expect(
+            StudioRedirectProtocol.requestedHosts.withLock { $0 }
+                == ["studio.heeler-test.invalid"])
+    }
+
+    @Test func relayWatchdogCancellationClosesStalledUpstream() async throws {
+        try await withRelay(token: "cancel-tunnel-token") { harness in
+            let upstream = FakeUpstream()
+            harness.dialer.enqueue(upstream)
+            let client = StudioAPIClient(
+                endpoint: StudioAPIEndpoint(
+                    tunnelBaseURL: harness.url, tunnelToken: harness.token),
+                relay: harness.relay,
+                watchdog: .milliseconds(200))
+            await #expect(throws: StudioAPIError.watchdogExpired) {
+                try await client.streamChat(
+                    messages: [StudioChatMessage(role: .user, content: "status")],
+                    tools: [], model: "chat-model", disableReasoning: false
+                ) { _ in }
+            }
+            let closed = await eventually(timeout: .seconds(3)) { upstream.closeCount() >= 1 }
+            #expect(closed)
+        }
+    }
+
+    @Test func relayCancelInFlightClosesUpstreamDuringStalledSSE() async throws {
+        try await withRelay(token: "sse-cancel-token") { harness in
+            let upstream = FakeUpstream()
+            harness.dialer.enqueue(upstream)
+            upstream.enqueueResponse(
+                Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n".utf8))
+            upstream.enqueueResponse(try sseText("Hel"))
+            let client = StudioAPIClient(
+                endpoint: StudioAPIEndpoint(
+                    tunnelBaseURL: harness.url, tunnelToken: harness.token),
+                relay: harness.relay)
+            let events = Mutex<[StudioChatStreamEvent]>([])
+            let task = Task {
+                try await client.streamChat(
+                    messages: [StudioChatMessage(role: .user, content: "status")],
+                    tools: [], model: "chat-model", disableReasoning: false
+                ) { event in
+                    events.withLock { $0.append(event) }
+                }
+            }
+            #expect(await eventually { events.withLock { $0.contains(.textDelta("Hel")) } })
+            await client.cancelInFlightRequests()
+            await #expect(throws: StudioAPIError.cancelled) { try await task.value }
+            let closed = await eventually(timeout: .seconds(3)) { upstream.closeCount() >= 1 }
+            #expect(closed)
+        }
     }
 
     @Test func streamsChatThroughTheAuthenticatedRelayEndToEnd() async throws {
