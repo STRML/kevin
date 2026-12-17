@@ -763,6 +763,13 @@ struct CoordinatorUITests {
         }
         #expect(controller.kokoroState == .ready(byteCount: 123_456))
 
+        // Typed chat stays silent by default until voice replies or hands-free are toggled on.
+        await controller.store.sendUserText("silent check")
+        #expect(await fakeKokoro.synthesizedTexts.isEmpty)
+        #expect(audio.enqueuedSentences.isEmpty)
+
+        // Enabling voice replies routes spoken sentences through on-device Kokoro.
+        await controller.store.setVoiceRepliesEnabled(true)
         await controller.store.sendUserText("status")
         #expect(await fakeKokoro.synthesizedTexts == ["All agents are idle."])
         #expect(await fakeKokoro.lastVoice == "af_nova")

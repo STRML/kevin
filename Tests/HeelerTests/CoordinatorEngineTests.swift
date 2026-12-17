@@ -1493,6 +1493,7 @@ struct CoordinatorEngineTests {
             backend: backend)
 
         runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        store.isVoiceRepliesEnabled = true
         await store.sendUserText("send hello")
         #expect(store.pendingAction != nil)
         #expect(store.voiceState == .awaitingConfirmation)
@@ -1842,6 +1843,7 @@ struct CoordinatorEngineTests {
                 audio.emit(.speechPlaybackFinished)
             }
         }
+        store.isVoiceRepliesEnabled = true
         runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
         await store.sendUserText("send hello")
         #expect(store.pendingAction != nil)
@@ -2654,6 +2656,7 @@ struct CoordinatorEngineTests {
             gate: harness.gate,
             backend: backend)
         runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        store.isVoiceRepliesEnabled = true
         let finishGate = AsyncGate()
         audio.finishSpeechQueueAsyncHook = { await finishGate.wait() }
         let task = Task { @MainActor in await store.sendUserText("send hello") }
@@ -2682,6 +2685,7 @@ struct CoordinatorEngineTests {
             backend: backend)
         backend.sentences = ["Preamble."]
         runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        store.isVoiceRepliesEnabled = true
         let turn = Task { @MainActor in await store.sendUserText("read and send") }
         await waitUntil { store.pendingAction != nil && audio.finishCalls >= 1 }
         try? await Task.sleep(for: .milliseconds(30))
@@ -2707,6 +2711,7 @@ struct CoordinatorEngineTests {
             gate: harness.gate,
             backend: backend)
         runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        store.isVoiceRepliesEnabled = true
         await store.sendUserText("send hello")
         #expect(store.pendingAction != nil)
         #expect(store.voiceState == .awaitingConfirmation)
@@ -2728,6 +2733,7 @@ struct CoordinatorEngineTests {
             transport: ambiguous.transport,
             gate: ambiguous.gate,
             backend: ambiguous.backend)
+        store2.isVoiceRepliesEnabled = true
         ambiguous.transport.enqueueToolCalls([
             toolCall("call-send", name: "send_prompt", arguments: ["target": "claude", "prompt": "hello"])
         ])
@@ -3142,9 +3148,49 @@ struct CoordinatorEngineTests {
 
         backend.sentences = ["Hi there."]
         harness.transport.synthesizeResult = Data([1, 2, 3])
+        store.isVoiceRepliesEnabled = true
         await store.sendUserText("say hi")
         #expect(harness.transport.synthesizeCalls.contains(where: { $0.text == "Hi there." }))
         #expect(audio.enqueuedSentences.contains("Hi there."))
+    }
+
+    @Test func storeTypedTextIsSilentByDefaultShowsImmediatelyAndMergesReplyIntoSingleBubble() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let stopGate = AsyncGate()
+        audio.stopListeningAsyncHook = { await stopGate.wait() }
+        backend.sentences = ["First sentence.", "Second sentence.", "Third sentence."]
+        backend.result = .completed(assistantText: "First sentence. Second sentence. Third sentence.")
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+
+        #expect(!store.isVoiceRepliesEnabled)
+        let task = Task { @MainActor in await store.sendUserText("check status") }
+        await waitUntil { stopGate.entered }
+        // User message and thinking state appear BEFORE stopListening completes.
+        #expect(store.messages.last?.role == .user)
+        #expect(store.messages.last?.text == "check status")
+        #expect(store.voiceState == .thinking)
+        audio.stopListeningAsyncHook = nil
+        stopGate.release()
+        await task.value
+
+        // Typed reply stays silent and coalesces all 3 sentences into a single assistant bubble.
+        #expect(audio.enqueuedSentences.isEmpty)
+        #expect(harness.transport.synthesizeCalls.isEmpty)
+        let assistantMessages = store.messages.filter { $0.role == .assistant }
+        #expect(assistantMessages.count == 1)
+        #expect(assistantMessages.first?.text == "First sentence. Second sentence. Third sentence.")
+
+        // Voice utterances still speak automatically even when typed voice replies are off.
+        await store.handleSettledUtterance("voice check")
+        #expect(audio.enqueuedSentences == ["First sentence.", "Second sentence.", "Third sentence."])
     }
 
     @Test func backendRejectsConcurrentTurnAndPreservesTaint() async throws {

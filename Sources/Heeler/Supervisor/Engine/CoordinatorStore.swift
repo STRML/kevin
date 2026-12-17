@@ -47,6 +47,9 @@ final class CoordinatorStore {
     private(set) var toolActivity: String?
     private(set) var errorMessage: String?
     private(set) var isHandsFreeActive = false
+    /// Spoken replies for typed text chat are opt-in (off by default); voice
+    /// turns, Hands-Free, and Drive Mode always speak automatically.
+    var isVoiceRepliesEnabled = false
 
     @ObservationIgnored private let bridge: CoordinatorConsoleBridge
     @ObservationIgnored private let settings: CoordinatorSettingsReading
@@ -57,6 +60,8 @@ final class CoordinatorStore {
     @ObservationIgnored private let backend: CoordinatorBackend
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var activeTurnGeneration: UInt64?
+    @ObservationIgnored private var activeAssistantMessageID: UUID?
+    @ObservationIgnored private var currentTurnSpeaks = false
     @ObservationIgnored private var speechChain: Task<Void, Never>?
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var transcriptionTask: Task<Void, Never>?
@@ -104,12 +109,21 @@ final class CoordinatorStore {
 
     // MARK: Text and voice turns
 
-    func sendUserText(_ text: String) async {
+    func sendUserText(_ text: String, fromVoice: Bool = false) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         stopAcceptingUtterances()
         turnCounter &+= 1
         let generation = turnCounter
+
+        // Show the submitted message and thinking state immediately so Chat
+        // never stalls while cancelling any previous turn or audio playback.
+        activeAssistantMessageID = nil
+        let userMessageID = appendMessage(role: .user, text: trimmed)
+        liveCaption = ""
+        errorMessage = nil
+        toolActivity = nil
+        voiceState = .thinking
 
         if let previous = activeTurnTask {
             let previousGeneration = activeTurnGeneration
@@ -152,11 +166,12 @@ final class CoordinatorStore {
             }
             guard turnCounter == generation else { return }
         }
-        appendMessage(role: .user, text: trimmed)
+        _ = userMessageID
         liveCaption = ""
         errorMessage = nil
         toolActivity = nil
         voiceState = .thinking
+        currentTurnSpeaks = fromVoice || isHandsFreeActive || isVoiceRepliesEnabled
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -171,7 +186,24 @@ final class CoordinatorStore {
         }
     }
 
+    func setVoiceRepliesEnabled(_ enabled: Bool) async {
+        guard isVoiceRepliesEnabled != enabled else { return }
+        isVoiceRepliesEnabled = enabled
+        if !enabled, !isHandsFreeActive {
+            currentTurnSpeaks = false
+            speechChain?.cancel()
+            speechChain = nil
+            if audio.isSpeaking {
+                await cancelAllAudioFromStore()
+            }
+            if voiceState == .speaking {
+                voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
+            }
+        }
+    }
+
     private func executeTurn(userText: String) async {
+        activeAssistantMessageID = nil
         modelSpeechEnqueuedForTurn = false
         turnPlaybackBaseline = playbackFinishedCount
         let result = await backend.runTurn(
@@ -189,8 +221,10 @@ final class CoordinatorStore {
         switch result {
         case .completed:
             toolActivity = nil
-            await drainSpeech()
-            await audio.finishSpeechQueue()
+            if currentTurnSpeaks {
+                await drainSpeech()
+                await audio.finishSpeechQueue()
+            }
             await settleAfterTurn()
         case .pendingUserConfirmation:
             toolActivity = nil
@@ -206,13 +240,22 @@ final class CoordinatorStore {
     }
 
     private func handleModelSentence(_ sentence: String) {
-        appendMessage(role: .assistant, text: sentence)
+        let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let id = activeAssistantMessageID,
+            let index = messages.lastIndex(where: { $0.id == id && $0.role == .assistant })
+        {
+            messages[index].text += " " + trimmed
+        } else {
+            activeAssistantMessageID = appendMessage(role: .assistant, text: trimmed)
+        }
         gate.clearConfirmationPromptRecency()
+        guard currentTurnSpeaks else { return }
         modelSpeechEnqueuedForTurn = true
         if pendingAction == nil {
             voiceState = .speaking
         }
-        enqueueSpeech(sentence)
+        enqueueSpeech(trimmed)
     }
 
     private func handleToolActivity(_ activity: String) {
@@ -227,26 +270,28 @@ final class CoordinatorStore {
             return
         }
         guard !Task.isCancelled else { return }
-        await drainSpeech()
-        guard !Task.isCancelled, gate.pendingAction?.nonce == action.nonce else {
-            refreshPendingAction()
-            return
-        }
-        await audio.finishSpeechQueue()
-        guard !Task.isCancelled, gate.pendingAction?.nonce == action.nonce else {
-            refreshPendingAction()
-            return
-        }
-        if modelSpeechEnqueuedForTurn {
-            let finished = await waitForModelSpeechPlayback(for: action)
+        if currentTurnSpeaks {
+            await drainSpeech()
             guard !Task.isCancelled, gate.pendingAction?.nonce == action.nonce else {
                 refreshPendingAction()
                 return
             }
-            guard finished else {
-                modelSpeechEnqueuedForTurn = false
+            await audio.finishSpeechQueue()
+            guard !Task.isCancelled, gate.pendingAction?.nonce == action.nonce else {
                 refreshPendingAction()
                 return
+            }
+            if modelSpeechEnqueuedForTurn {
+                let finished = await waitForModelSpeechPlayback(for: action)
+                guard !Task.isCancelled, gate.pendingAction?.nonce == action.nonce else {
+                    refreshPendingAction()
+                    return
+                }
+                guard finished else {
+                    modelSpeechEnqueuedForTurn = false
+                    refreshPendingAction()
+                    return
+                }
             }
         }
         modelSpeechEnqueuedForTurn = false
@@ -277,8 +322,15 @@ final class CoordinatorStore {
             refreshPendingAction()
             return
         }
+        activeAssistantMessageID = nil
         appendMessage(role: .assistant, text: action.spokenSummary)
         gate.noteConfirmationPromptPresented()
+        guard currentTurnSpeaks else {
+            gate.noteConfirmationPromptFinished()
+            voiceState = .awaitingConfirmation
+            scheduleExpiry(for: action)
+            return
+        }
         nextConfirmationToken &+= 1
         let token = nextConfirmationToken
         confirmationToken = token
@@ -391,13 +443,13 @@ final class CoordinatorStore {
             let outcome = await gate.handleSettledHeard(trimmed)
             if outcome == .ignored, gate.pendingAction == nil {
                 refreshPendingAction()
-                await sendUserText(trimmed)
+                await sendUserText(trimmed, fromVoice: true)
                 return
             }
             await applyGateOutcome(outcome)
             return
         }
-        await sendUserText(trimmed)
+        await sendUserText(trimmed, fromVoice: true)
     }
 
     // MARK: Confirmation controls
@@ -438,13 +490,16 @@ final class CoordinatorStore {
             expiryTask?.cancel()
             expiryTask = nil
             refreshPendingAction()
+            activeAssistantMessageID = nil
             let summary = Self.spokenSummary(for: writeOutcome)
             appendMessage(role: .assistant, text: summary)
             gate.clearConfirmationPromptRecency()
-            voiceState = .speaking
-            enqueueSpeech(summary)
-            await drainSpeech()
-            await audio.finishSpeechQueue()
+            if currentTurnSpeaks || isHandsFreeActive || isVoiceRepliesEnabled {
+                voiceState = .speaking
+                enqueueSpeech(summary)
+                await drainSpeech()
+                await audio.finishSpeechQueue()
+            }
             await settleAfterTurn()
         case .transitionedToTaintedWrite(let action):
             refreshPendingAction()
@@ -742,6 +797,8 @@ final class CoordinatorStore {
         await cancelAllAudioFromStore()
         await activeTask?.value
         backend.resetConversation()
+        activeAssistantMessageID = nil
+        currentTurnSpeaks = false
         messages.removeAll()
         liveCaption = ""
         toolActivity = nil
@@ -840,16 +897,18 @@ final class CoordinatorStore {
 
     // MARK: Helpers
 
+    @discardableResult
     private func appendMessage(
         role: ConversationMessage.Role,
         text: String,
         isUntrustedToolOutput: Bool = false
-    ) {
-        messages.append(
-            ConversationMessage(
-                role: role,
-                text: text,
-                isUntrustedToolOutput: isUntrustedToolOutput))
+    ) -> UUID {
+        let message = ConversationMessage(
+            role: role,
+            text: text,
+            isUntrustedToolOutput: isUntrustedToolOutput)
+        messages.append(message)
+        return message.id
     }
 
     private func refreshPendingAction() {

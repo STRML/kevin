@@ -48,6 +48,17 @@ struct CoordinatorChatView: View {
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
+                        Task { await store.setVoiceRepliesEnabled(!store.isVoiceRepliesEnabled) }
+                    } label: {
+                        let speakingOn = store.isVoiceRepliesEnabled || store.isHandsFreeActive
+                        Label(
+                            speakingOn ? "Voice Replies On" : "Voice Replies Off",
+                            systemImage: speakingOn ? "speaker.wave.2.fill" : "speaker.slash"
+                        )
+                    }
+                    .accessibilityIdentifier("coordinator.voiceRepliesToggle")
+
+                    Button {
                         isShowingDriveMode = true
                     } label: {
                         Label("Drive Mode", systemImage: "car.fill")
@@ -175,18 +186,57 @@ struct CoordinatorChatView: View {
                             messageRow(message)
                                 .id(message.id)
                         }
+                        if store.voiceState == .thinking || store.voiceState == .executingTools {
+                            thinkingRow(activity: store.toolActivity)
+                                .id("coordinator.thinkingRow")
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
             }
             .onChange(of: store.messages.count) { _, _ in
-                if let last = store.messages.last {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
+                scrollToLatest(proxy: proxy, store: store)
+            }
+            .onChange(of: store.messages.last?.text) { _, _ in
+                scrollToLatest(proxy: proxy, store: store)
+            }
+            .onChange(of: store.voiceState) { _, state in
+                if state == .thinking || state == .executingTools {
+                    scrollToLatest(proxy: proxy, store: store)
                 }
             }
+        }
+    }
+
+    private func scrollToLatest(proxy: ScrollViewProxy, store: CoordinatorStore) {
+        let target: AnyHashable?
+        if store.voiceState == .thinking || store.voiceState == .executingTools {
+            target = AnyHashable("coordinator.thinkingRow")
+        } else if let lastID = store.messages.last?.id {
+            target = AnyHashable(lastID)
+        } else {
+            target = nil
+        }
+        guard let target else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            proxy.scrollTo(target, anchor: .bottom)
+        }
+    }
+
+    private func thinkingRow(activity: String?) -> some View {
+        HStack {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(activity?.isEmpty == false ? (activity ?? "") : String(localized: "Thinking…"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Spacer(minLength: 36)
         }
     }
 
