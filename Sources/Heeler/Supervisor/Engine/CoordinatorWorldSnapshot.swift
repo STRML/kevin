@@ -26,7 +26,7 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         let kindLabel: String
         let displayName: String
         let kindSearchText: String
-        let displaySearchText: String
+        let remoteTitleSearchText: String
         let repoSearchText: String
         let workspaceSearchText: String
         let cwdSearchText: String
@@ -42,17 +42,15 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
     }
 
     /// Resolves `handle` against the live bridge, rejecting a handle whose
-    /// agent disappeared or whose session was replaced.
+    /// agent disappeared, whose session was replaced, or whose host/workspace
+    /// is no longer live.
     @MainActor
     func revalidateAgent(
         handle: String,
         bridge: CoordinatorConsoleBridge
     ) -> ConsoleAgent? {
-        guard let entry = agents[handle],
-            let live = bridge.agents.first(where: { $0.id == entry.agentID }),
-            live.agent.agentSession == entry.agentSession
-        else { return nil }
-        return live
+        guard let entry = agents[handle] else { return nil }
+        return Self.liveAgent(id: entry.agentID, expectedSession: entry.agentSession, bridge: bridge)
     }
 
     /// Resolves a stored agent id and session against the live bridge.
@@ -62,10 +60,31 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         expectedSession: AgentSessionInfo?,
         bridge: CoordinatorConsoleBridge
     ) -> ConsoleAgent? {
+        Self.liveAgent(id: id, expectedSession: expectedSession, bridge: bridge)
+    }
+
+    /// Shared live-agent validation used by untainted and tainted paths.
+    @MainActor
+    static func liveAgent(
+        id: ConsoleAgent.ID,
+        expectedSession: AgentSessionInfo?,
+        bridge: CoordinatorConsoleBridge
+    ) -> ConsoleAgent? {
         guard let live = bridge.agents.first(where: { $0.id == id }),
-            live.agent.agentSession == expectedSession
+            live.agent.agentSession == expectedSession,
+            bridge.connectedHostIDs.contains(live.hostID),
+            CoordinatorWorldSnapshot.mappedAgentStatus(live.agent.status) != "unknown",
+            workspaceExists(for: live, bridge: bridge)
         else { return nil }
         return live
+    }
+
+    @MainActor
+    static func workspaceExists(for agent: ConsoleAgent, bridge: CoordinatorConsoleBridge) -> Bool {
+        guard !agent.agent.workspaceID.isEmpty else { return true }
+        return bridge.workspacesByHost[agent.hostID]?.contains(where: {
+            $0.id == agent.agent.workspaceID
+        }) ?? false
     }
 
     @MainActor
@@ -102,15 +121,20 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         guard !trimmed.isEmpty else { return .notFound }
 
         if let entry = agents[trimmed] {
-            return .unique(Self.candidate(for: entry, score: Int.max, isLive: true))
+            return .unique(
+                Self.candidate(for: entry, score: Int.max, matchedOnlyRemoteTitle: false, isLive: true))
         }
 
         let tokens = Self.searchTokens(trimmed)
         guard !tokens.isEmpty else { return .notFound }
 
         let liveCandidates = agents.values.compactMap { entry -> CoordinatorTargetCandidate? in
-            guard let score = Self.score(tokens: tokens, entry: entry), score > 0 else { return nil }
-            return Self.candidate(for: entry, score: score, isLive: true)
+            guard let scored = Self.score(tokens: tokens, entry: entry), scored.score > 0 else { return nil }
+            return Self.candidate(
+                for: entry,
+                score: scored.score,
+                matchedOnlyRemoteTitle: scored.matchedOnlyRemoteTitle,
+                isLive: true)
         }
         if !liveCandidates.isEmpty {
             return Self.resolve(candidates: liveCandidates)
@@ -163,6 +187,7 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
                     repoName: nil,
                     displayName: "saved session",
                     score: score,
+                    matchedOnlyRemoteTitle: false,
                     isLive: false))
         }
         return scored.sorted(by: Self.candidateSort)
@@ -175,7 +200,12 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         return lhs.paneID < rhs.paneID
     }
 
-    private static func candidate(for entry: AgentEntry, score: Int, isLive: Bool) -> CoordinatorTargetCandidate {
+    private static func candidate(
+        for entry: AgentEntry,
+        score: Int,
+        matchedOnlyRemoteTitle: Bool,
+        isLive: Bool
+    ) -> CoordinatorTargetCandidate {
         CoordinatorTargetCandidate(
             agentID: entry.agentID,
             agentHandle: entry.handle,
@@ -186,6 +216,7 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
             repoName: entry.repoName,
             displayName: entry.displayName,
             score: score,
+            matchedOnlyRemoteTitle: matchedOnlyRemoteTitle,
             isLive: isLive)
     }
 
@@ -230,26 +261,36 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         return tokens
     }
 
-    private static func score(tokens: [String], entry: AgentEntry) -> Int? {
-        let fields: [(text: String, tokens: [String], weight: Int)] = [
-            (entry.kindSearchText, searchTokens(entry.kindSearchText), 6),
-            (entry.repoSearchText, searchTokens(entry.repoSearchText), 5),
-            (entry.workspaceSearchText, searchTokens(entry.workspaceSearchText), 4),
-            (entry.displaySearchText, searchTokens(entry.displaySearchText), 4),
-            (entry.cwdSearchText, searchTokens(entry.cwdSearchText), 2),
-            (entry.hostName.lowercased(), searchTokens(entry.hostName), 2),
-            (entry.paneID.lowercased(), searchTokens(entry.paneID), 2),
+    private static func score(
+        tokens: [String],
+        entry: AgentEntry
+    ) -> (score: Int, matchedOnlyRemoteTitle: Bool)? {
+        let fields: [(text: String, tokens: [String], weight: Int, remoteTitle: Bool)] = [
+            (entry.kindSearchText, searchTokens(entry.kindSearchText), 6, false),
+            (entry.repoSearchText, searchTokens(entry.repoSearchText), 5, false),
+            (entry.workspaceSearchText, searchTokens(entry.workspaceSearchText), 4, false),
+            (entry.remoteTitleSearchText, searchTokens(entry.remoteTitleSearchText), 1, true),
+            (entry.cwdSearchText, searchTokens(entry.cwdSearchText), 2, false),
+            (entry.hostName.lowercased(), searchTokens(entry.hostName), 2, false),
+            (entry.paneID.lowercased(), searchTokens(entry.paneID), 2, false),
         ]
         var total = 0
+        var usedRemoteTitle = false
+        var usedNonRemote = false
         for token in tokens {
             var best = 0
             for field in fields where matches(token, inTokens: field.tokens, text: field.text) {
                 best = max(best, field.weight)
+                if field.remoteTitle {
+                    usedRemoteTitle = true
+                } else {
+                    usedNonRemote = true
+                }
             }
             guard best > 0 else { return nil }
             total += best
         }
-        return total
+        return (total, usedRemoteTitle && !usedNonRemote)
     }
 
     private static func matches(_ token: String, inTokens fieldTokens: [String], text: String) -> Bool {
@@ -270,6 +311,7 @@ struct CoordinatorTargetCandidate: Equatable, Sendable {
     let repoName: String?
     let displayName: String
     let score: Int
+    let matchedOnlyRemoteTitle: Bool
     let isLive: Bool
 }
 
@@ -367,14 +409,14 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
                 kindLabel: kindLabel,
                 displayName: agent.agent.displayName,
                 kindSearchText: kindSearchText(kindLabel: kindLabel, mappedKind: mappedKind),
-                displaySearchText: displaySearchText(agent: agent, hostName: hostName, workspaceLabel: workspaceLabel),
+                remoteTitleSearchText: remoteTitleSearchText(agent: agent),
                 repoSearchText: repoSearchText(agent: agent),
                 workspaceSearchText: workspaceSearchText(agent: agent, workspace: workspace),
                 cwdSearchText: cwdSearchText(agent: agent),
                 paneID: agent.agent.paneID)
             registry.agents[handle] = entry
 
-            var line = "  - \(handle): \(kindLabel) | status: \(agent.agent.status.rawValue)"
+            var line = "  - \(handle): \(kindLabel) | status: \(mappedAgentStatus(agent.agent.status))"
             if let workspaceHandle {
                 line += " | workspace: \(workspaceHandle)"
             }
@@ -418,6 +460,18 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
         SupportedAgentKind(rawValue: normalizedKind(rawKind))
     }
 
+    /// Closed allowlist mapping for remote status strings.
+    static func mappedAgentStatus(_ status: AgentStatus) -> String {
+        switch status {
+        case .idle: return "idle"
+        case .working: return "working"
+        case .blocked: return "blocked"
+        case .done: return "done"
+        case .error: return "error"
+        default: return "unknown"
+        }
+    }
+
     static func normalizedKind(_ rawKind: String) -> String {
         let lowered = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch lowered {
@@ -439,11 +493,7 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
         return parts.joined(separator: " ")
     }
 
-    private static func displaySearchText(
-        agent: ConsoleAgent,
-        hostName: String,
-        workspaceLabel: String?
-    ) -> String {
+    private static func remoteTitleSearchText(agent: ConsoleAgent) -> String {
         let values: [String?] = [
             agent.agent.title,
             agent.agent.terminalTitle,
@@ -451,11 +501,8 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
             agent.agent.paneTitle,
             agent.tabLabel,
             agent.paneLabel,
-            agent.workspaceLabel,
-            workspaceLabel,
             agent.agent.name,
             agent.agent.displayName,
-            hostName,
         ]
         return values.compactMap { $0 }.joined(separator: " ")
     }
@@ -528,6 +575,31 @@ enum CoordinatorSecretRedactor {
             ),
             (
                 "\\bAKIA[0-9A-Z]{16}\\b",
+                "[redacted]",
+                []
+            ),
+            (
+                "\\bASIA[0-9A-Z]{16}\\b",
+                "[redacted]",
+                []
+            ),
+            (
+                "(?i)\\bX-Heeler-Tunnel-Token\\s*[:=]\\s*[^\\s]+",
+                "X-Heeler-Tunnel-Token: [redacted]",
+                []
+            ),
+            (
+                "(?i)\\bx-api-key\\s*[:=]\\s*[^\\s]+",
+                "x-api-key: [redacted]",
+                []
+            ),
+            (
+                "(?i)\\bAuthorization\\s*:\\s*Basic\\s+[A-Za-z0-9+/=]+",
+                "Authorization: Basic [redacted]",
+                []
+            ),
+            (
+                "\\bgithub_pat_[A-Za-z0-9_]{8,}\\b",
                 "[redacted]",
                 []
             ),

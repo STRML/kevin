@@ -500,7 +500,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                     expectedSession: candidate.agentSession,
                     bridge: bridge)
             else { return errorResult("That session is no longer live.") }
-            if needsWriteConfirmation {
+            if needsWriteConfirmation || candidate.matchedOnlyRemoteTitle {
                 gate.stageTaintedWrite(
                     agentID: live.id,
                     agentSession: live.agent.agentSession,
@@ -562,8 +562,8 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             return "sent"
         case .sentUncertain:
             return "sent_uncertain: do not retry"
-        case .stagedInComposer(_, let reason):
-            return "staged_in_composer: \(CoordinatorSecretRedactor.redact(reason))"
+        case .stagedInComposer:
+            return "staged_in_composer"
         }
     }
 
@@ -589,6 +589,8 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 writeSpec: .createSession(
                     hostID: hostID,
                     workspaceID: resolved.workspace.id,
+                    checkoutPath: resolved.workspace.checkoutPath,
+                    launchDirectory: resolved.workspace.launchDirectory,
                     kind: kind))
             return ToolResult(content: "pending_user_confirmation", untrusted: false, halt: true)
         }
@@ -600,7 +602,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 suppressAutoTrust: true)
             return ToolResult(content: "created session", untrusted: false, halt: false)
         } catch {
-            return errorResult("failed: \(CoordinatorSafetyGate.scrubbedError(error))")
+            return errorResult("failed")
         }
     }
 
@@ -617,7 +619,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         }
         guard status == .working else {
             return ToolResult(
-                content: "not_running: \(status.rawValue)",
+                content: "not_running: \(CoordinatorWorldSnapshot.mappedAgentStatus(status))",
                 untrusted: false,
                 halt: false)
         }
@@ -637,17 +639,17 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         case .stopped:
             return "stopped"
         case .keysSent(let currentStatus):
-            return "keys_sent: \(currentStatus.rawValue)"
-        case .leftRunning(let note):
-            return "left_running: \(CoordinatorSecretRedactor.redact(note))"
+            return "keys_sent: \(CoordinatorWorldSnapshot.mappedAgentStatus(currentStatus))"
+        case .leftRunning:
+            return "left_running"
         case .notRunning(let currentStatus):
-            return "not_running: \(currentStatus.rawValue)"
+            return "not_running: \(CoordinatorWorldSnapshot.mappedAgentStatus(currentStatus))"
         case .blockedRequiresPromptAnswer:
             return "blocked_requires_prompt_answer"
         case .unsupportedWithoutOpenTerminal:
             return "unsupported_without_open_terminal"
-        case .failed(let message):
-            return "failed: \(CoordinatorSecretRedactor.redact(message))"
+        case .failed:
+            return "failed"
         }
     }
 

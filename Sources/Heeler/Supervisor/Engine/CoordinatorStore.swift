@@ -57,8 +57,11 @@ final class CoordinatorStore {
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var speechChain: Task<Void, Never>?
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
-    @ObservationIgnored private var isSpeakingConfirmationPrompt = false
+    @ObservationIgnored private var awaitingConfirmationPlayback = false
     @ObservationIgnored private var awaitingSettledTranscript = false
+    @ObservationIgnored private var modelSpeechEnqueuedForTurn = false
+    @ObservationIgnored private var playbackFinishedCount = 0
+    @ObservationIgnored private var turnPlaybackBaseline = 0
     @ObservationIgnored private var turnCounter: UInt64 = 0
 
     init(
@@ -92,6 +95,8 @@ final class CoordinatorStore {
     func sendUserText(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        awaitingSettledTranscript = false
+        awaitingConfirmationPlayback = false
         if pendingAction != nil {
             gate.cancelPendingAction()
             refreshPendingAction()
@@ -118,6 +123,8 @@ final class CoordinatorStore {
     }
 
     private func executeTurn(userText: String) async {
+        modelSpeechEnqueuedForTurn = false
+        turnPlaybackBaseline = playbackFinishedCount
         let result = await backend.runTurn(
             userText: userText,
             onSentence: { [weak self] sentence in
@@ -152,6 +159,7 @@ final class CoordinatorStore {
     private func handleModelSentence(_ sentence: String) {
         appendMessage(role: .assistant, text: sentence)
         gate.clearConfirmationPromptRecency()
+        modelSpeechEnqueuedForTurn = true
         if pendingAction == nil {
             voiceState = .speaking
         }
@@ -171,12 +179,34 @@ final class CoordinatorStore {
         }
         await drainSpeech()
         await audio.finishSpeechQueue()
+        if modelSpeechEnqueuedForTurn {
+            let finished = await waitForModelSpeechPlayback()
+            guard finished else {
+                modelSpeechEnqueuedForTurn = false
+                gate.cancelPendingAction()
+                refreshPendingAction()
+                voiceState = .idle
+                return
+            }
+        }
+        modelSpeechEnqueuedForTurn = false
         await presentConfirmationPrompt(for: action)
+    }
+
+    private func waitForModelSpeechPlayback() async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            if playbackFinishedCount > turnPlaybackBaseline, !audio.isSpeaking {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
     }
 
     private func presentConfirmationPrompt(for action: CoordinatorPendingAction) async {
         appendMessage(role: .assistant, text: action.spokenSummary)
-        isSpeakingConfirmationPrompt = true
+        awaitingConfirmationPlayback = true
         enqueueSpeech(action.spokenSummary)
         await drainSpeech()
         await audio.finishSpeechQueue()
@@ -246,6 +276,11 @@ final class CoordinatorStore {
         guard !trimmed.isEmpty else { return }
         if pendingAction != nil {
             let outcome = await gate.handleSettledHeard(trimmed)
+            if outcome == .ignored, gate.pendingAction == nil {
+                refreshPendingAction()
+                await sendUserText(trimmed)
+                return
+            }
             await applyGateOutcome(outcome)
             return
         }
@@ -306,6 +341,7 @@ final class CoordinatorStore {
             voiceState = .idle
         case .rejected(let reason):
             refreshPendingAction()
+            gate.clearConfirmationPromptRecency()
             appendMessage(role: .assistant, text: CoordinatorSecretRedactor.redact(reason))
             voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
         case .ignored:
@@ -332,6 +368,7 @@ final class CoordinatorStore {
                 let trimmed = settledText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     liveCaption = ""
+                    awaitingSettledTranscript = false
                     Task { @MainActor [weak self] in
                         await self?.handleSettledUtterance(trimmed)
                     }
@@ -349,11 +386,14 @@ final class CoordinatorStore {
                 voiceState = .speaking
             }
         case .speechPlaybackFinished:
-            if isSpeakingConfirmationPrompt {
-                isSpeakingConfirmationPrompt = false
-                gate.noteConfirmationPromptFinished()
-                if pendingAction != nil {
-                    voiceState = .awaitingConfirmation
+            playbackFinishedCount += 1
+            if awaitingConfirmationPlayback {
+                if !audio.isSpeaking {
+                    awaitingConfirmationPlayback = false
+                    gate.noteConfirmationPromptFinished()
+                    if pendingAction != nil {
+                        voiceState = .awaitingConfirmation
+                    }
                 }
                 return
             }
@@ -377,6 +417,8 @@ final class CoordinatorStore {
                 }
             }
         case .failed(let message):
+            awaitingConfirmationPlayback = false
+            modelSpeechEnqueuedForTurn = false
             gate.cancelPendingAction()
             refreshPendingAction()
             voiceState = .error
@@ -391,6 +433,8 @@ final class CoordinatorStore {
         activeTurnTask = nil
         speechChain?.cancel()
         speechChain = nil
+        awaitingConfirmationPlayback = false
+        modelSpeechEnqueuedForTurn = false
         await backend.cancelCurrentTurn()
         await transport.cancelInFlightRequests()
         await audio.cancelAllAudio()
@@ -407,6 +451,8 @@ final class CoordinatorStore {
     /// Called when the audio session reports an interruption (route loss,
     /// phone call, or capture preemption). Pending confirmations never survive.
     func handleAudioInterruption() async {
+        awaitingConfirmationPlayback = false
+        modelSpeechEnqueuedForTurn = false
         gate.cancelPendingAction()
         refreshPendingAction()
         activeTurnTask?.cancel()
@@ -429,7 +475,8 @@ final class CoordinatorStore {
     private func teardownForegroundSession() async {
         isHandsFreeActive = false
         awaitingSettledTranscript = false
-        isSpeakingConfirmationPrompt = false
+        awaitingConfirmationPlayback = false
+        modelSpeechEnqueuedForTurn = false
         gate.cancelPendingAction()
         refreshPendingAction()
         expiryTask?.cancel()
@@ -455,6 +502,9 @@ final class CoordinatorStore {
         refreshPendingAction()
         expiryTask?.cancel()
         expiryTask = nil
+        awaitingSettledTranscript = false
+        awaitingConfirmationPlayback = false
+        modelSpeechEnqueuedForTurn = false
         liveCaption = ""
         toolActivity = nil
         errorMessage = nil
@@ -465,12 +515,13 @@ final class CoordinatorStore {
     func renderRedactedMarkdown() -> String {
         guard !messages.isEmpty else { return "" }
         var lines: [String] = ["# Coordinator Conversation", ""]
+        var redactor = UntrustedExportRedactor()
         for message in messages {
             let body: String
             if message.isUntrustedToolOutput {
                 body = CoordinatorSafetyGate.redactedUntrustedOutput
             } else {
-                body = Self.redactingUntrustedBlocks(in: message.text)
+                body = redactor.redact(message.text)
             }
             let role: String
             switch message.role {
@@ -481,30 +532,70 @@ final class CoordinatorStore {
             lines.append("**\(role):** \(body)")
             lines.append("")
         }
-        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let markdown = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return CoordinatorSecretRedactor.redact(markdown)
     }
 
-    static func redactingUntrustedBlocks(in text: String) -> String {
-        var result = text
-        let patterns: [(pattern: String, template: String)] = [
-            (
-                #"<untrusted_[A-Za-z0-9_-]*>[\s\S]*?</untrusted_[A-Za-z0-9_-]*>"#,
-                CoordinatorSafetyGate.redactedUntrustedOutput
-            ),
-            (#"</?untrusted_[A-Za-z0-9_-]*>"#, ""),
-        ]
-        for entry in patterns {
-            guard let regex = try? NSRegularExpression(pattern: entry.pattern, options: [.caseInsensitive]) else {
-                continue
+    @MainActor
+    private struct UntrustedExportRedactor {
+        private static let placeholder = CoordinatorSafetyGate.redactedUntrustedOutput
+        private var insideUntrusted = false
+
+        mutating func redact(_ text: String) -> String {
+            guard let regex = try? NSRegularExpression(
+                pattern: "</?untrusted_[^>]*>",
+                options: [.caseInsensitive])
+            else {
+                return insideUntrusted ? Self.placeholder : text
             }
-            let range = NSRange(result.startIndex..<result.endIndex, in: result)
-            result = regex.stringByReplacingMatches(
-                in: result,
+            let matches = regex.matches(
+                in: text,
                 options: [],
-                range: range,
-                withTemplate: NSRegularExpression.escapedTemplate(for: entry.template))
+                range: NSRange(text.startIndex..<text.endIndex, in: text))
+            if matches.isEmpty {
+                if insideUntrusted {
+                    return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "" : Self.placeholder
+                }
+                return text
+            }
+            let source = text as NSString
+            var output = ""
+            var cursor = 0
+            var malformedClose = false
+            for match in matches {
+                let range = match.range
+                let before = source.substring(with: NSRange(location: cursor, length: range.location - cursor))
+                if insideUntrusted {
+                    if !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        output += Self.placeholder
+                    }
+                } else {
+                    output += before
+                }
+                let tag = source.substring(with: range).lowercased()
+                if tag.hasPrefix("</") {
+                    if insideUntrusted {
+                        insideUntrusted = false
+                    } else {
+                        malformedClose = true
+                    }
+                } else {
+                    insideUntrusted = true
+                }
+                cursor = range.location + range.length
+            }
+            let rest = source.substring(from: cursor)
+            if insideUntrusted {
+                if !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    output += Self.placeholder
+                }
+            } else {
+                output += rest
+            }
+            if malformedClose { return Self.placeholder }
+            return output
         }
-        return result
     }
 
     // MARK: Helpers
@@ -559,7 +650,8 @@ final class CoordinatorStore {
     private func interruptSpeech() async {
         speechChain?.cancel()
         speechChain = nil
-        isSpeakingConfirmationPrompt = false
+        awaitingConfirmationPlayback = false
+        modelSpeechEnqueuedForTurn = false
         if audio.isSpeaking || audio.isListening {
             await audio.cancelAllAudio()
         }

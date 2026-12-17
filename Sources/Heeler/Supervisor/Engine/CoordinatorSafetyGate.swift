@@ -13,7 +13,13 @@ struct CoordinatorPendingPrompt: Equatable, Sendable {
 
 enum CoordinatorWriteSpec: Equatable, Sendable {
     case sendPrompt(prompt: String)
-    case createSession(hostID: Host.ID, workspaceID: String, kind: SupportedAgentKind)
+    case createSession(
+        hostID: Host.ID,
+        workspaceID: String,
+        checkoutPath: String?,
+        launchDirectory: String?,
+        kind: SupportedAgentKind
+    )
     case stopSession
 }
 
@@ -141,8 +147,11 @@ final class CoordinatorSafetyGate {
     private(set) var pendingAction: CoordinatorPendingAction?
 
     private var pendingAgentSession: AgentSessionInfo?
+    private var confirmationPromptFinished = false
     private var confirmationPromptIsImmediatelyPreceding = false
     private var lastConfirmationPromptFinishedAt: Date?
+    private var cancelCounter: UInt64 = 0
+    private var inFlightNonce: String?
 
     init(
         bridge: CoordinatorConsoleBridge,
@@ -184,11 +193,16 @@ final class CoordinatorSafetyGate {
 
     static func strippingUntrustedTags(from text: String) -> String {
         guard let regex = try? NSRegularExpression(
-            pattern: "</?untrusted_[A-Za-z0-9_-]*>",
+            pattern: "</?untrusted_[^>]*>",
             options: [.caseInsensitive])
         else { return text }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+        var result = text
+        while true {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            let next = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: "")
+            if next == result { return result }
+            result = next
+        }
     }
 
     /// Replaces the bodies of untrusted tool results before the next turn.
@@ -217,8 +231,11 @@ final class CoordinatorSafetyGate {
     func cancelPendingAction() {
         pendingAction = nil
         pendingAgentSession = nil
+        confirmationPromptFinished = false
         confirmationPromptIsImmediatelyPreceding = false
         lastConfirmationPromptFinishedAt = nil
+        inFlightNonce = nil
+        cancelCounter &+= 1
     }
 
     func expireIfNeeded() {
@@ -227,12 +244,14 @@ final class CoordinatorSafetyGate {
     }
 
     func clearConfirmationPromptRecency() {
+        confirmationPromptFinished = false
         confirmationPromptIsImmediatelyPreceding = false
         lastConfirmationPromptFinishedAt = nil
     }
 
     func noteConfirmationPromptFinished() {
         guard pendingAction != nil else { return }
+        confirmationPromptFinished = true
         confirmationPromptIsImmediatelyPreceding = true
         lastConfirmationPromptFinishedAt = nowProvider()
     }
@@ -259,10 +278,7 @@ final class CoordinatorSafetyGate {
             writeSpec: writeSpec,
             spokenSummary: summary,
             expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL))
-        pendingAgentSession = nil
-        pendingAction = action
-        confirmationPromptIsImmediatelyPreceding = true
-        lastConfirmationPromptFinishedAt = nil
+        installPendingAction(action, agentSession: nil)
         return action
     }
 
@@ -278,10 +294,7 @@ final class CoordinatorSafetyGate {
             pendingPrompt: pendingPrompt,
             requiresTaintedConfirmation: requiresTaintedConfirmation,
             expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL))
-        pendingAgentSession = nil
-        pendingAction = action
-        confirmationPromptIsImmediatelyPreceding = true
-        lastConfirmationPromptFinishedAt = nil
+        installPendingAction(action, agentSession: nil)
         return action
     }
 
@@ -325,29 +338,69 @@ final class CoordinatorSafetyGate {
             challengeCode: code,
             expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL),
             attemptsRemaining: Self.maximumBlockedApprovalAttempts)
-        pendingAgentSession = agentSession
-        pendingAction = action
-        confirmationPromptIsImmediatelyPreceding = true
-        lastConfirmationPromptFinishedAt = nil
+        installPendingAction(action, agentSession: agentSession)
         return .staged(action)
+    }
+
+    private func installPendingAction(
+        _ action: CoordinatorPendingAction,
+        agentSession: AgentSessionInfo?
+    ) {
+        pendingAction = action
+        pendingAgentSession = agentSession
+        confirmationPromptFinished = false
+        confirmationPromptIsImmediatelyPreceding = false
+        lastConfirmationPromptFinishedAt = nil
+        inFlightNonce = nil
+        cancelCounter &+= 1
+    }
+
+    private func claimPendingAction(_ action: CoordinatorPendingAction) -> UInt64? {
+        guard let current = pendingAction, current.nonce == action.nonce else { return nil }
+        pendingAction = nil
+        pendingAgentSession = nil
+        confirmationPromptFinished = false
+        confirmationPromptIsImmediatelyPreceding = false
+        lastConfirmationPromptFinishedAt = nil
+        inFlightNonce = action.nonce
+        return cancelCounter
+    }
+
+    private func isClaimValid(_ token: UInt64, nonce: String) -> Bool {
+        cancelCounter == token && inFlightNonce == nonce
     }
 
     // MARK: Unlock paths
 
     func handleTap(_ tap: CoordinatorConfirmationTap) async -> CoordinatorConfirmationOutcome {
+        if case .cancel(let nonce) = tap {
+            if let action = pendingAction {
+                if nowProvider() >= action.expiresAt {
+                    cancelPendingAction()
+                    return .expired
+                }
+                guard nonce == action.nonce else { return .ignored }
+                cancelPendingAction()
+                return .cancelled
+            }
+            if inFlightNonce == nonce {
+                cancelPendingAction()
+                return .cancelled
+            }
+            return .ignored
+        }
         guard let action = pendingAction else { return .ignored }
         if nowProvider() >= action.expiresAt {
             cancelPendingAction()
             return .expired
         }
         switch tap {
-        case .cancel(let nonce):
-            guard nonce == action.nonce else { return .ignored }
-            cancelPendingAction()
-            return .cancelled
+        case .cancel:
+            return .ignored
         case .confirm(let nonce):
             guard nonce == action.nonce else { return .ignored }
             guard confirmationPromptIsImmediatelyPreceding else {
+                cancelPendingAction()
                 return .rejected("The confirmation prompt is no longer active.")
             }
             switch action {
@@ -361,6 +414,7 @@ final class CoordinatorSafetyGate {
         case .selectCandidate(let nonce, let index):
             guard nonce == action.nonce else { return .ignored }
             guard confirmationPromptIsImmediatelyPreceding else {
+                cancelPendingAction()
                 return .rejected("The confirmation prompt is no longer active.")
             }
             guard case .disambiguation = action else { return .ignored }
@@ -376,7 +430,11 @@ final class CoordinatorSafetyGate {
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .ignored }
-        guard confirmationPromptIsImmediatelyPreceding else { return .ignored }
+        guard confirmationPromptFinished else { return .ignored }
+        guard confirmationPromptIsImmediatelyPreceding else {
+            cancelPendingAction()
+            return .ignored
+        }
         guard let finishedAt = lastConfirmationPromptFinishedAt,
             nowProvider().timeIntervalSince(finishedAt) >= Self.echoGateDelay
         else { return .ignored }
@@ -395,6 +453,14 @@ final class CoordinatorSafetyGate {
         ):
             if CoordinatorSpeechMatcher.matchesBlockedApproval(trimmed, verb: verb, code: code) {
                 return await executeBlockedApproval(action)
+            }
+            if CoordinatorSpeechMatcher.isCancellationPhrase(trimmed) {
+                cancelPendingAction()
+                return .cancelled
+            }
+            guard CoordinatorSpeechMatcher.looksLikeBlockedApprovalAttempt(trimmed) else {
+                cancelPendingAction()
+                return .ignored
             }
             let remaining = attemptsRemaining - 1
             if remaining <= 0 {
@@ -416,12 +482,22 @@ final class CoordinatorSafetyGate {
             if CoordinatorSpeechMatcher.matchesTaintedConfirmation(trimmed) {
                 return await executeTaintedWrite(action)
             }
+            if CoordinatorSpeechMatcher.isCancellationPhrase(trimmed) {
+                cancelPendingAction()
+                return .cancelled
+            }
+            cancelPendingAction()
             return .ignored
         case .disambiguation(_, let candidates, _, _, _):
-            guard let index = CoordinatorSpeechMatcher.matchCandidate(trimmed, candidates: candidates) else {
-                return .ignored
+            if let index = CoordinatorSpeechMatcher.matchCandidate(trimmed, candidates: candidates) {
+                return await selectCandidate(action, index: index)
             }
-            return await selectCandidate(action, index: index)
+            if CoordinatorSpeechMatcher.isCancellationPhrase(trimmed) {
+                cancelPendingAction()
+                return .cancelled
+            }
+            cancelPendingAction()
+            return .ignored
         }
     }
 
@@ -429,14 +505,15 @@ final class CoordinatorSafetyGate {
         _ action: CoordinatorPendingAction,
         index: Int
     ) async -> CoordinatorConfirmationOutcome {
+        guard let claimToken = claimPendingAction(action) else { return .ignored }
         guard case .disambiguation(_, let candidates, let pendingPrompt, let requiresTainted, _) = action,
             index >= 1, index <= candidates.count
         else { return .rejected("That choice is not available.") }
 
         let candidate = candidates[index - 1]
-        guard let live = revalidatedLiveAgent(id: candidate.agentID, expectedSession: candidate.agentSession),
-            workspaceExists(for: live)
-        else { return .rejected("That session is no longer live.") }
+        guard let live = revalidatedLiveAgent(id: candidate.agentID, expectedSession: candidate.agentSession) else {
+            return .rejected("That session is no longer live.")
+        }
 
         if requiresTainted {
             let spec = CoordinatorWriteSpec.sendPrompt(prompt: pendingPrompt.prompt)
@@ -448,13 +525,15 @@ final class CoordinatorSafetyGate {
                 writeSpec: spec,
                 spokenSummary: summary,
                 expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL))
-            pendingAgentSession = nil
-            pendingAction = next
-            confirmationPromptIsImmediatelyPreceding = true
-            lastConfirmationPromptFinishedAt = nil
+            installPendingAction(next, agentSession: nil)
             return .transitionedToTaintedWrite(next)
         }
 
+        guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+        guard nowProvider() < action.expiresAt else {
+            cancelPendingAction()
+            return .expired
+        }
         let outcome = await bridge.deliverAgentPrompt(pendingPrompt.prompt, to: live.id)
         cancelPendingAction()
         return .executed(Self.writeOutcome(outcome))
@@ -463,6 +542,7 @@ final class CoordinatorSafetyGate {
     private func executeTaintedWrite(
         _ action: CoordinatorPendingAction
     ) async -> CoordinatorConfirmationOutcome {
+        guard let claimToken = claimPendingAction(action) else { return .ignored }
         guard case .taintedWrite(_, let agentID, let agentSession, let writeSpec, _, _) = action else {
             return .ignored
         }
@@ -472,25 +552,37 @@ final class CoordinatorSafetyGate {
                 cancelPendingAction()
                 return .rejected("That session is no longer available.")
             }
-            guard let live = revalidatedLiveAgent(id: agentID, expectedSession: agentSession),
-                workspaceExists(for: live)
-            else {
+            guard let live = revalidatedLiveAgent(id: agentID, expectedSession: agentSession) else {
                 cancelPendingAction()
                 return .rejected("That session is no longer live.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                cancelPendingAction()
+                return .expired
             }
             let outcome = await bridge.deliverAgentPrompt(prompt, to: live.id)
             cancelPendingAction()
             return .executed(Self.writeOutcome(outcome))
-        case .createSession(let hostID, let workspaceID, let kind):
+        case .createSession(let hostID, let workspaceID, let checkoutPath, let launchDirectory, let kind):
             guard bridge.hosts.contains(where: { $0.id == hostID }),
                 bridge.connectedHostIDs.contains(hostID)
             else {
                 cancelPendingAction()
                 return .rejected("That Host is no longer connected.")
             }
-            guard let workspace = bridge.workspacesByHost[hostID]?.first(where: { $0.id == workspaceID }) else {
+            guard let workspace = bridge.workspacesByHost[hostID]?.first(where: {
+                $0.id == workspaceID
+                    && $0.checkoutPath == checkoutPath
+                    && $0.launchDirectory == launchDirectory
+            }) else {
                 cancelPendingAction()
                 return .rejected("That workspace is no longer available.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                cancelPendingAction()
+                return .expired
             }
             do {
                 let id = try await bridge.launchAgentSession(
@@ -517,6 +609,11 @@ final class CoordinatorSafetyGate {
                 cancelPendingAction()
                 return .rejected("That session is no longer working.")
             }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                cancelPendingAction()
+                return .expired
+            }
             let outcome = await bridge.stopAgent(live.id)
             cancelPendingAction()
             return .executed(.stop(outcome))
@@ -526,11 +623,11 @@ final class CoordinatorSafetyGate {
     private func executeBlockedApproval(
         _ action: CoordinatorPendingAction
     ) async -> CoordinatorConfirmationOutcome {
+        let expectedSession = pendingAgentSession
+        guard let claimToken = claimPendingAction(action) else { return .ignored }
         guard case .blockedApproval(_, let agentID, let fingerprint, let storedChoice, _, _, _, _, _) = action
         else { return .ignored }
-        guard let live = revalidatedLiveAgent(id: agentID, expectedSession: pendingAgentSession),
-            workspaceExists(for: live)
-        else {
+        guard let live = revalidatedLiveAgent(id: agentID, expectedSession: expectedSession) else {
             cancelPendingAction()
             return .rejected("That session is no longer live.")
         }
@@ -549,6 +646,11 @@ final class CoordinatorSafetyGate {
             choice = validated.choice
         }
 
+        guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+        guard nowProvider() < action.expiresAt else {
+            cancelPendingAction()
+            return .expired
+        }
         let answered = await bridge.performActionQueueChoice(agentID: agentID, choice: choice)
         if answered {
             cancelPendingAction()
@@ -616,19 +718,7 @@ final class CoordinatorSafetyGate {
         id: ConsoleAgent.ID,
         expectedSession: AgentSessionInfo?
     ) -> ConsoleAgent? {
-        guard let live = bridge.agents.first(where: { $0.id == id }),
-            live.agent.agentSession == expectedSession,
-            bridge.connectedHostIDs.contains(live.hostID),
-            live.agent.status != .unknown
-        else { return nil }
-        return live
-    }
-
-    private func workspaceExists(for agent: ConsoleAgent) -> Bool {
-        guard !agent.agent.workspaceID.isEmpty else { return true }
-        return bridge.workspacesByHost[agent.hostID]?.contains(where: {
-            $0.id == agent.agent.workspaceID
-        }) ?? false
+        CoordinatorHandleRegistry.liveAgent(id: id, expectedSession: expectedSession, bridge: bridge)
     }
 
     private func failureDetail(for agentID: ConsoleAgent.ID) -> String {
@@ -662,14 +752,13 @@ final class CoordinatorSafetyGate {
 
     private static func refusalDescription(for state: ActionQueuePromptSnapshot.State) -> String {
         switch state {
-        case .idle: "The prompt is not loaded yet."
-        case .loading: "The prompt is still loading."
-        case .needsTerminal(let reason): CoordinatorSecretRedactor.redact(reason)
-        case .failed(let reason): CoordinatorSecretRedactor.redact(reason)
-        case .dialog(_, _, _, _, _, _, _, let requiresTerminalReason?):
-            CoordinatorSecretRedactor.redact(requiresTerminalReason)
-        case .dialog, .generic:
-            "The prompt is not ready."
+        case .idle: "prompt_not_loaded"
+        case .loading: "prompt_loading"
+        case .needsTerminal: "prompt_needs_terminal"
+        case .failed: "prompt_failed"
+        case .dialog(_, _, _, _, _, _, _, let requiresTerminalReason):
+            requiresTerminalReason == nil ? "prompt_not_ready" : "prompt_requires_terminal"
+        case .generic: "prompt_not_ready"
         }
     }
 
@@ -696,7 +785,7 @@ final class CoordinatorSafetyGate {
         case .sendPrompt:
             let target = agentLabel(for: agentID)
             return "Confirm sending that prompt to \(target)? Say confirm or yes send it."
-        case .createSession(let hostID, let workspaceID, let kind):
+        case .createSession(let hostID, let workspaceID, _, _, let kind):
             let hostName = bridge.hosts.first(where: { $0.id == hostID })?.hostName ?? "that Host"
             let workspaceLabel = bridge.workspacesByHost[hostID]?
                 .first(where: { $0.id == workspaceID })?
@@ -822,15 +911,73 @@ enum CoordinatorSpeechMatcher {
         normalizedTokens(text).joined(separator: " ")
     }
 
+    private struct ParsedNumber {
+        let value: Int
+        let range: Range<Int>
+        var tokenCount: Int { range.count }
+    }
+
+    private static let negationWords: Set<String> = [
+        "no", "not", "never", "dont", "don", "doesn", "isn", "won", "cant",
+        "cannot", "cancel", "cancelled", "canceled", "stop", "abort", "wait",
+        "hold", "nope",
+    ]
+
+    private static let cancellationWords: Set<String> = [
+        "no", "not", "never", "dont", "don", "doesn", "isn", "won", "cant",
+        "cannot", "cancel", "cancelled", "canceled", "stop", "abort", "wait",
+        "hold", "nope", "nevermind",
+    ]
+
+    private static let approvalFillers: Set<String> = [
+        "yes", "ok", "okay", "please", "sure", "now",
+    ]
+
     static func matchesBlockedApproval(
         _ text: String,
         verb: CoordinatorConfirmationVerb,
         code: String
     ) -> Bool {
+        guard let expected = Int(code), (10...99).contains(expected) else { return false }
         let tokens = normalizedTokens(text)
-        guard containsVerb(tokens, verb: verb) else { return false }
-        guard let expected = Int(code) else { return false }
-        return numbers(in: tokens).contains(expected)
+        guard !tokens.isEmpty else { return false }
+        guard !tokens.contains(where: { negationWords.contains($0) }) else { return false }
+        let parsed = parsedNumbers(in: tokens)
+        guard parsed.count == 1, let number = parsed.first, number.value == expected else {
+            return false
+        }
+        if number.tokenCount == 1 {
+            let rawToken = tokens[number.range.lowerBound]
+            if rawToken.allSatisfy(\.isNumber), rawToken.count != 2 { return false }
+        }
+        let verbIndices = verbTokenIndices(tokens, verb: verb)
+        guard verbIndices.count == 1 else { return false }
+        let verbIndex = verbIndices[0]
+        var fillerCount = 0
+        for (index, token) in tokens.enumerated() {
+            if index == verbIndex { continue }
+            if number.range.contains(index) { continue }
+            guard approvalFillers.contains(token) else { return false }
+            fillerCount += 1
+            guard fillerCount <= 2 else { return false }
+        }
+        return true
+    }
+
+    static func isCancellationPhrase(_ text: String) -> Bool {
+        let tokens = normalizedTokens(text)
+        guard !tokens.isEmpty else { return false }
+        if normalizedPhrase(text) == "never mind" { return true }
+        return tokens.contains(where: { cancellationWords.contains($0) })
+    }
+
+    static func looksLikeBlockedApprovalAttempt(_ text: String) -> Bool {
+        let tokens = normalizedTokens(text)
+        guard !tokens.isEmpty else { return false }
+        if !parsedNumbers(in: tokens).isEmpty { return true }
+        return !verbTokenIndices(tokens, verb: .approve).isEmpty
+            || !verbTokenIndices(tokens, verb: .deny).isEmpty
+            || !verbTokenIndices(tokens, verb: .confirm).isEmpty
     }
 
     static func matchesTaintedConfirmation(_ text: String) -> Bool {
@@ -839,26 +986,35 @@ enum CoordinatorSpeechMatcher {
     }
 
     static func numbers(in tokens: [String]) -> [Int] {
-        var values: [Int] = []
+        parsedNumbers(in: tokens).map(\.value)
+    }
+
+    private static func parsedNumbers(in tokens: [String]) -> [ParsedNumber] {
+        var values: [ParsedNumber] = []
         var index = 0
         while index < tokens.count {
             let token = tokens[index]
             if let tensValue = tens[token] {
                 var value = tensValue
+                var end = index + 1
                 if index + 1 < tokens.count,
                     let unit = units[tokens[index + 1]],
                     (1...9).contains(unit)
                 {
                     value += unit
-                    index += 1
+                    end = index + 2
                 }
-                values.append(value)
+                values.append(ParsedNumber(value: value, range: index..<end))
+                index = end
             } else if let unit = units[token] {
-                values.append(unit)
+                values.append(ParsedNumber(value: unit, range: index..<(index + 1)))
+                index += 1
             } else if token.allSatisfy(\.isNumber), let value = Int(token) {
-                values.append(value)
+                values.append(ParsedNumber(value: value, range: index..<(index + 1)))
+                index += 1
+            } else {
+                index += 1
             }
-            index += 1
         }
         return values
     }
@@ -906,20 +1062,22 @@ enum CoordinatorSpeechMatcher {
         return matchedIndices[0]
     }
 
-    private static func containsVerb(
+    private static func verbTokenIndices(
         _ tokens: [String],
         verb: CoordinatorConfirmationVerb
-    ) -> Bool {
+    ) -> [Int] {
+        tokens.indices.filter { matchesVerbToken(tokens[$0], verb: verb) }
+    }
+
+    private static func matchesVerbToken(_ token: String, verb: CoordinatorConfirmationVerb) -> Bool {
         switch verb {
         case .approve:
-            return tokens.contains(where: { $0 == "approve" || $0 == "approved" })
+            return token == "approve" || token == "approved"
         case .deny:
-            return tokens.contains(where: {
-                $0 == "deny" || $0 == "denied" || $0 == "decline" || $0 == "declined"
-                    || $0 == "reject" || $0 == "rejected"
-            })
+            return token == "deny" || token == "denied" || token == "decline"
+                || token == "declined" || token == "reject" || token == "rejected"
         case .confirm:
-            return tokens.contains(where: { $0 == "confirm" || $0 == "confirmed" })
+            return token == "confirm" || token == "confirmed"
         }
     }
 }
