@@ -314,18 +314,21 @@ final class CoordinatorSafetyGate {
             expectedFingerprint: nil)
         let choice: ActionQueueChoice
         let fingerprint: DialogFingerprint
+        let liveAgent: ConsoleAgent
         switch validation {
         case .refused(let reason):
             return .refused(reason)
         case .valid(let validated):
             choice = validated.choice
             fingerprint = validated.fingerprint
+            liveAgent = validated.liveAgent
         }
+        guard !Task.isCancelled else { return .refused("cancelled") }
 
         let verb = Self.verb(for: choice.role)
         let code = generatedChallengeCode()
-        let hostName = bridge.hosts.first(where: { $0.id == agent.hostID })?.hostName ?? "that Host"
-        let kindLabel = CoordinatorWorldSnapshot.mappedAgentKind(for: agent.agent.kind)
+        let hostName = bridge.hosts.first(where: { $0.id == liveAgent.hostID })?.hostName ?? "that Host"
+        let kindLabel = CoordinatorWorldSnapshot.mappedAgentKind(for: liveAgent.agent.kind)
         let label = Self.sanitizedSpokenLabel(choice.label)
         let summary = "\(verb.rawValue.capitalized) \(label) for \(kindLabel) on \(hostName)? Say \(verb.rawValue) \(code)."
         let action = CoordinatorPendingAction.blockedApproval(
@@ -368,6 +371,17 @@ final class CoordinatorSafetyGate {
 
     private func isClaimValid(_ token: UInt64, nonce: String) -> Bool {
         cancelCounter == token && inFlightNonce == nonce
+    }
+
+    private func finishClaim(_ token: UInt64, nonce: String) {
+        guard cancelCounter == token, inFlightNonce == nonce else { return }
+        pendingAction = nil
+        pendingAgentSession = nil
+        confirmationPromptFinished = false
+        confirmationPromptIsImmediatelyPreceding = false
+        lastConfirmationPromptFinishedAt = nil
+        inFlightNonce = nil
+        cancelCounter &+= 1
     }
 
     // MARK: Unlock paths
@@ -508,10 +522,14 @@ final class CoordinatorSafetyGate {
         guard let claimToken = claimPendingAction(action) else { return .ignored }
         guard case .disambiguation(_, let candidates, let pendingPrompt, let requiresTainted, _) = action,
             index >= 1, index <= candidates.count
-        else { return .rejected("That choice is not available.") }
+        else {
+            finishClaim(claimToken, nonce: action.nonce)
+            return .rejected("That choice is not available.")
+        }
 
         let candidate = candidates[index - 1]
         guard let live = revalidatedLiveAgent(id: candidate.agentID, expectedSession: candidate.agentSession) else {
+            finishClaim(claimToken, nonce: action.nonce)
             return .rejected("That session is no longer live.")
         }
 
@@ -531,11 +549,11 @@ final class CoordinatorSafetyGate {
 
         guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
         guard nowProvider() < action.expiresAt else {
-            cancelPendingAction()
+            finishClaim(claimToken, nonce: action.nonce)
             return .expired
         }
         let outcome = await bridge.deliverAgentPrompt(pendingPrompt.prompt, to: live.id)
-        cancelPendingAction()
+        finishClaim(claimToken, nonce: action.nonce)
         return .executed(Self.writeOutcome(outcome))
     }
 
@@ -549,39 +567,43 @@ final class CoordinatorSafetyGate {
         switch writeSpec {
         case .sendPrompt(let prompt):
             guard let agentID else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected("That session is no longer available.")
             }
             guard let live = revalidatedLiveAgent(id: agentID, expectedSession: agentSession) else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected("That session is no longer live.")
             }
             guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
             guard nowProvider() < action.expiresAt else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .expired
             }
             let outcome = await bridge.deliverAgentPrompt(prompt, to: live.id)
-            cancelPendingAction()
+            finishClaim(claimToken, nonce: action.nonce)
             return .executed(Self.writeOutcome(outcome))
         case .createSession(let hostID, let workspaceID, let checkoutPath, let launchDirectory, let kind):
             guard bridge.hosts.contains(where: { $0.id == hostID }),
                 bridge.connectedHostIDs.contains(hostID)
             else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected("That Host is no longer connected.")
+            }
+            guard bridge.capabilities(for: hostID).startsAgents else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("That Host cannot start Agents.")
             }
             guard let workspace = bridge.workspacesByHost[hostID]?.first(where: {
                 $0.id == workspaceID
                     && $0.checkoutPath == checkoutPath
                     && $0.launchDirectory == launchDirectory
             }) else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected("That workspace is no longer available.")
             }
             guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
             guard nowProvider() < action.expiresAt else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .expired
             }
             do {
@@ -590,32 +612,32 @@ final class CoordinatorSafetyGate {
                     workspace: workspace,
                     kind: kind,
                     suppressAutoTrust: true)
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .executed(.created(id))
             } catch {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected(Self.scrubbedError(error))
             }
         case .stopSession:
             guard let agentID else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected("That session is no longer available.")
             }
             guard let live = revalidatedLiveAgent(id: agentID, expectedSession: agentSession) else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected("That session is no longer live.")
             }
             guard live.agent.status == .working else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .rejected("That session is no longer working.")
             }
             guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
             guard nowProvider() < action.expiresAt else {
-                cancelPendingAction()
+                finishClaim(claimToken, nonce: action.nonce)
                 return .expired
             }
             let outcome = await bridge.stopAgent(live.id)
-            cancelPendingAction()
+            finishClaim(claimToken, nonce: action.nonce)
             return .executed(.stop(outcome))
         }
     }
@@ -628,7 +650,7 @@ final class CoordinatorSafetyGate {
         guard case .blockedApproval(_, let agentID, let fingerprint, let storedChoice, _, _, _, _, _) = action
         else { return .ignored }
         guard let live = revalidatedLiveAgent(id: agentID, expectedSession: expectedSession) else {
-            cancelPendingAction()
+            finishClaim(claimToken, nonce: action.nonce)
             return .rejected("That session is no longer live.")
         }
 
@@ -640,7 +662,7 @@ final class CoordinatorSafetyGate {
         let choice: ActionQueueChoice
         switch validation {
         case .refused(let reason):
-            cancelPendingAction()
+            finishClaim(claimToken, nonce: action.nonce)
             return .rejected(reason)
         case .valid(let validated):
             choice = validated.choice
@@ -648,16 +670,16 @@ final class CoordinatorSafetyGate {
 
         guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
         guard nowProvider() < action.expiresAt else {
-            cancelPendingAction()
+            finishClaim(claimToken, nonce: action.nonce)
             return .expired
         }
         let answered = await bridge.performActionQueueChoice(agentID: agentID, choice: choice)
         if answered {
-            cancelPendingAction()
+            finishClaim(claimToken, nonce: action.nonce)
             return .executed(.answered(choiceID: choice.id))
         }
         let detail = failureDetail(for: agentID)
-        cancelPendingAction()
+        finishClaim(claimToken, nonce: action.nonce)
         return .rejected(detail)
     }
 
@@ -666,6 +688,7 @@ final class CoordinatorSafetyGate {
     private struct ValidatedBlockedPrompt {
         let choice: ActionQueueChoice
         let fingerprint: DialogFingerprint
+        let liveAgent: ConsoleAgent
     }
 
     private enum BlockedPromptValidation {
@@ -681,6 +704,13 @@ final class CoordinatorSafetyGate {
     ) async -> BlockedPromptValidation {
         bridge.refreshActionQueue()
         await bridge.enrichActionQueue(agentID: agentID, force: true)
+        guard let live = CoordinatorHandleRegistry.liveAgent(
+            id: liveAgent.id,
+            expectedSession: liveAgent.agent.agentSession,
+            bridge: bridge)
+        else {
+            return .refused("That session is no longer live.")
+        }
         if bridge.isLocallyDismissedInActionQueue(agentID) {
             return .refused("That prompt was dismissed.")
         }
@@ -696,10 +726,10 @@ final class CoordinatorSafetyGate {
         if let expectedFingerprint, !prompt.fingerprint.matches(expectedFingerprint) {
             return .refused("The prompt changed.")
         }
-        guard bridge.isActionQueueHostReady(for: liveAgent.hostID) else {
+        guard bridge.isActionQueueHostReady(for: live.hostID) else {
             return .refused("The Host is not ready.")
         }
-        guard bridge.canAnswerInline(agent: liveAgent) else {
+        guard bridge.canAnswerInline(agent: live) else {
             return .refused("Open Chat or Terminal to answer this prompt.")
         }
         guard let choice = prompt.choices.first(where: { $0.id == choiceID }) else {
@@ -711,7 +741,11 @@ final class CoordinatorSafetyGate {
         if let rules = choice.projectAllowRules, !rules.isEmpty {
             return .refused("Project allow rules are not allowed.")
         }
-        return .valid(ValidatedBlockedPrompt(choice: choice, fingerprint: prompt.fingerprint))
+        return .valid(
+            ValidatedBlockedPrompt(
+                choice: choice,
+                fingerprint: prompt.fingerprint,
+                liveAgent: live))
     }
 
     private func revalidatedLiveAgent(
@@ -1016,7 +1050,27 @@ enum CoordinatorSpeechMatcher {
                 index += 1
             }
         }
-        return values
+        var combined: [ParsedNumber] = []
+        var cursor = 0
+        while cursor < values.count {
+            let current = values[cursor]
+            if (0...9).contains(current.value),
+                cursor + 1 < values.count,
+                (0...9).contains(values[cursor + 1].value),
+                values[cursor + 1].range.lowerBound == current.range.upperBound
+            {
+                let next = values[cursor + 1]
+                combined.append(
+                    ParsedNumber(
+                        value: current.value * 10 + next.value,
+                        range: current.range.lowerBound..<next.range.upperBound))
+                cursor += 2
+            } else {
+                combined.append(current)
+                cursor += 1
+            }
+        }
+        return combined
     }
 
     static func matchCandidate(

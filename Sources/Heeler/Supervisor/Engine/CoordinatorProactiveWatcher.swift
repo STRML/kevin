@@ -72,9 +72,11 @@ final class CoordinatorProactiveWatcher {
 
         let kindLabels = Self.kindLabels(for: agents)
         var alerts: [CoordinatorProactiveAlert] = []
+        var hostsWithInventory: Set<Host.ID> = []
 
         for agent in agents {
             guard connected.contains(agent.hostID) else { continue }
+            hostsWithInventory.insert(agent.hostID)
             let kindLabel = kindLabels[agent.id] ?? "agent"
             let signature = signature(for: agent)
             if !baselinedHosts.contains(agent.hostID) {
@@ -88,12 +90,21 @@ final class CoordinatorProactiveWatcher {
             if announced[agent.id] == signature {
                 continue
             }
+            if let previous = announced[agent.id],
+                previous.kind == signature.kind,
+                previous.statusRaw == signature.statusRaw,
+                !previous.fingerprintOrEpoch.hasPrefix("fp:"),
+                signature.fingerprintOrEpoch.hasPrefix("fp:")
+            {
+                announced[agent.id] = signature
+                continue
+            }
             announced[agent.id] = signature
             guard !isUserTurnActive else { continue }
             alerts.append(alert(for: agent, signature: signature, kindLabel: kindLabel))
         }
 
-        for hostID in connected where !baselinedHosts.contains(hostID) {
+        for hostID in hostsWithInventory where !baselinedHosts.contains(hostID) {
             baselinedHosts.insert(hostID)
         }
         return alerts
@@ -133,9 +144,9 @@ final class CoordinatorProactiveWatcher {
         if let item {
             switch item.prompt.state {
             case .dialog(_, _, _, _, let fingerprint, _, _, _):
-                return "fp:\(fingerprint.value)"
+                return fingerprintKey(fingerprint)
             case .generic(_, _, _, let fingerprint, _):
-                return "fp:\(fingerprint.value)"
+                return fingerprintKey(fingerprint)
             case .idle, .loading, .needsTerminal, .failed:
                 break
             }
@@ -147,6 +158,10 @@ final class CoordinatorProactiveWatcher {
             return "seq:\(sequence)"
         }
         return "rev:\(agent.agent.revision)"
+    }
+
+    private func fingerprintKey(_ fingerprint: DialogFingerprint) -> String {
+        "fp:\(fingerprint.value):r:\(fingerprint.requestLines ?? "-"):a:\(fingerprint.ruleLines ?? "-")"
     }
 
     private func alert(

@@ -49,7 +49,7 @@ struct SentenceStreamSplitter {
         let end = text.endIndex
         var index = text.startIndex
         var atLineStart = true
-        var inFence = false
+        var activeFence: String?
 
         while index < end {
             if atLineStart {
@@ -57,9 +57,27 @@ struct SentenceStreamSplitter {
                 while look < end, text[look] == " " || text[look] == "\t" {
                     look = text.index(after: look)
                 }
-                if text[look...].hasPrefix("```") || text[look...].hasPrefix("~~~") {
-                    inFence.toggle()
-                    if let newline = text[look...].firstIndex(of: "\n") {
+                let suffix = text[look...]
+                if suffix.hasPrefix("```") {
+                    if activeFence == nil {
+                        activeFence = "```"
+                    } else if activeFence == "```" {
+                        activeFence = nil
+                    }
+                    if let newline = suffix.firstIndex(where: { $0.isNewline }) {
+                        index = text.index(after: newline)
+                        atLineStart = true
+                        continue
+                    }
+                    return nil
+                }
+                if suffix.hasPrefix("~~~") {
+                    if activeFence == nil {
+                        activeFence = "~~~"
+                    } else if activeFence == "~~~" {
+                        activeFence = nil
+                    }
+                    if let newline = suffix.firstIndex(where: { $0.isNewline }) {
                         index = text.index(after: newline)
                         atLineStart = true
                         continue
@@ -69,8 +87,8 @@ struct SentenceStreamSplitter {
             }
 
             let character = text[index]
-            if character == "\n" {
-                if !inFence {
+            if character.isNewline {
+                if activeFence == nil {
                     return text.index(after: index)
                 }
                 atLineStart = true
@@ -79,7 +97,7 @@ struct SentenceStreamSplitter {
             }
             atLineStart = false
 
-            guard !inFence, character == "." || character == "!" || character == "?" else {
+            guard activeFence == nil, character == "." || character == "!" || character == "?" else {
                 index = text.index(after: index)
                 continue
             }

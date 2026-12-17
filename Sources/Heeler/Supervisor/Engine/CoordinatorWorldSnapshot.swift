@@ -266,11 +266,11 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         entry: AgentEntry
     ) -> (score: Int, matchedOnlyRemoteTitle: Bool)? {
         let fields: [(text: String, tokens: [String], weight: Int, remoteTitle: Bool)] = [
-            (entry.kindSearchText, searchTokens(entry.kindSearchText), 6, false),
-            (entry.repoSearchText, searchTokens(entry.repoSearchText), 5, false),
-            (entry.workspaceSearchText, searchTokens(entry.workspaceSearchText), 4, false),
-            (entry.remoteTitleSearchText, searchTokens(entry.remoteTitleSearchText), 1, true),
-            (entry.cwdSearchText, searchTokens(entry.cwdSearchText), 2, false),
+            (entry.kindSearchText.lowercased(), searchTokens(entry.kindSearchText), 6, false),
+            (entry.repoSearchText.lowercased(), searchTokens(entry.repoSearchText), 5, false),
+            (entry.workspaceSearchText.lowercased(), searchTokens(entry.workspaceSearchText), 4, false),
+            (entry.remoteTitleSearchText.lowercased(), searchTokens(entry.remoteTitleSearchText), 1, true),
+            (entry.cwdSearchText.lowercased(), searchTokens(entry.cwdSearchText), 2, false),
             (entry.hostName.lowercased(), searchTokens(entry.hostName), 2, false),
             (entry.paneID.lowercased(), searchTokens(entry.paneID), 2, false),
         ]

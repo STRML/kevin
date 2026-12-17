@@ -20,7 +20,9 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var performChoiceResult = true
     var performChoiceHandler: ((ConsoleAgent.ID, ActionQueueChoice) -> Void)?
     var enrichHook: (() async -> Void)?
+    var deliverHook: (() async -> Void)?
     var launchError: Error?
+    var hostCapabilities: HostCapabilities?
     var refreshCount = 0
     var enrichCalls: [(ConsoleAgent.ID, Bool)] = []
     var performCalls: [(ConsoleAgent.ID, ActionQueueChoice)] = []
@@ -33,7 +35,7 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var focusCalls: [(ConsoleAgent.ID, AgentDetailSurface?)] = []
 
     func capabilities(for hostID: Host.ID) -> HostCapabilities {
-        HostCapabilities(serverKind: .herdrTUI)
+        hostCapabilities ?? HostCapabilities(serverKind: .herdrTUI)
     }
 
     func offersPortPreview(for hostID: Host.ID) -> Bool { false }
@@ -86,6 +88,9 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
 
     func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
         deliveredPrompts.append((prompt, agentID))
+        if let deliverHook {
+            await deliverHook()
+        }
         return .sent(agentID)
     }
 
@@ -131,6 +136,12 @@ private final class FakeStudioTransport: StudioTransport, @unchecked Sendable {
 
     var scripts: [Script] = []
     var recordedMessages: [[StudioChatMessage]] = []
+    var transcribeCalls: [Data] = []
+    var transcribeResult = ""
+    var transcribeError: Error?
+    var synthesizeCalls: [(text: String, model: String, voice: String, speed: Double)] = []
+    var synthesizeResult = Data()
+    var streamChatAsyncHook: (@MainActor () async -> Void)?
     var cancelCount = 0
 
     func listModels() async throws -> [StudioModelInfo] { [] }
@@ -143,6 +154,9 @@ private final class FakeStudioTransport: StudioTransport, @unchecked Sendable {
         onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
     ) async throws {
         recordedMessages.append(messages)
+        if let streamChatAsyncHook {
+            await streamChatAsyncHook()
+        }
         let script: Script
         if scripts.isEmpty {
             script = Script(events: [.finished(finishReason: "stop")], error: nil)
@@ -155,10 +169,15 @@ private final class FakeStudioTransport: StudioTransport, @unchecked Sendable {
         if let error = script.error { throw error }
     }
 
-    func transcribeAudio(wavData: Data, model: String, prompt: String?) async throws -> String { "" }
+    func transcribeAudio(wavData: Data, model: String, prompt: String?) async throws -> String {
+        transcribeCalls.append(wavData)
+        if let transcribeError { throw transcribeError }
+        return transcribeResult
+    }
 
     func synthesizeSpeech(text: String, model: String, voice: String, speed: Double) async throws -> Data {
-        Data()
+        synthesizeCalls.append((text: text, model: model, voice: voice, speed: speed))
+        return synthesizeResult
     }
 
     func cancelInFlightRequests() async {
@@ -198,6 +217,7 @@ private final class FakeCoordinatorAudio: CoordinatorAudioIO {
     var cancelAllCalls = 0
     var teardownCalls = 0
     var finishSpeechQueueHook: (() -> Void)?
+    var finishSpeechQueueAsyncHook: (() async -> Void)?
 
     func emit(_ event: CoordinatorAudioEvent) {
         onEvent?(event)
@@ -222,6 +242,9 @@ private final class FakeCoordinatorAudio: CoordinatorAudioIO {
     func finishSpeechQueue() async {
         finishCalls += 1
         finishSpeechQueueHook?()
+        if let finishSpeechQueueAsyncHook {
+            await finishSpeechQueueAsyncHook()
+        }
     }
 
     func playEarcon(_ kind: CoordinatorEarconKind) {
@@ -250,7 +273,7 @@ private final class FakeCoordinatorBackend: CoordinatorBackend {
     var cancelCalls = 0
     var resetCalls = 0
     var runUserTexts: [String] = []
-    var runHandler: (() async -> CoordinatorTurnResult)?
+    var runHandler: (@MainActor () async -> CoordinatorTurnResult)?
 
     func resetConversation() {
         resetCalls += 1
@@ -323,6 +346,22 @@ private func waitUntil(_ condition: () -> Bool) async {
         if condition() { return }
         await Task.yield()
         try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@MainActor
+private func runStagingPending(
+    harness: EngineHarness,
+    agent: ConsoleAgent,
+    prompt: String,
+    backend: FakeCoordinatorBackend
+) {
+    backend.runHandler = {
+        harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: prompt))
+        return .pendingUserConfirmation
     }
 }
 
@@ -1422,11 +1461,7 @@ struct CoordinatorEngineTests {
             gate: harness.gate,
             backend: backend)
 
-        harness.gate.stageTaintedWrite(
-            agentID: agent.id,
-            agentSession: makeSession("s1"),
-            writeSpec: .sendPrompt(prompt: "hello"))
-        backend.result = .pendingUserConfirmation
+        runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
         await store.sendUserText("send hello")
         #expect(store.pendingAction != nil)
         #expect(store.voiceState == .awaitingConfirmation)
@@ -1470,7 +1505,7 @@ struct CoordinatorEngineTests {
         #expect(!markdown.contains("SECRET-INJECTION-MARKER"))
         #expect(markdown.contains(CoordinatorSafetyGate.redactedUntrustedOutput))
 
-        store.clearConversation()
+        await store.clearConversation()
         #expect(store.messages.isEmpty)
         #expect(backend.resetCalls == 1)
         #expect(store.renderRedactedMarkdown().isEmpty)
@@ -1509,6 +1544,9 @@ struct CoordinatorEngineTests {
 
     @Test func blockedApprovalSpeechStrictAnchorRejectsNegationEchoAndBruteForce() async throws {
         #expect(CoordinatorSpeechMatcher.matchesBlockedApproval("approve forty-seven", verb: .approve, code: "47"))
+        #expect(CoordinatorSpeechMatcher.matchesBlockedApproval("approve four seven", verb: .approve, code: "47"))
+        #expect(CoordinatorSpeechMatcher.matchesBlockedApproval("approve 4 7", verb: .approve, code: "47"))
+        #expect(!CoordinatorSpeechMatcher.matchesBlockedApproval("approve four seven eight", verb: .approve, code: "47"))
         #expect(CoordinatorSpeechMatcher.matchesBlockedApproval("yes approve 47 please", verb: .approve, code: "47"))
         #expect(CoordinatorSpeechMatcher.matchesBlockedApproval("deny 47", verb: .deny, code: "47"))
         #expect(!CoordinatorSpeechMatcher.matchesBlockedApproval("do not approve 47", verb: .approve, code: "47"))
@@ -1687,6 +1725,16 @@ struct CoordinatorEngineTests {
         #expect(unrelatedDisambiguation == .ignored)
         #expect(harness.gate.pendingAction == nil)
 
+        harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "hello"))
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(0.4)
+        let neverMind = await harness.gate.handleSettledHeard("never mind what is claude doing")
+        #expect(neverMind == .cancelled)
+        #expect(harness.gate.pendingAction == nil)
+
         let audio = FakeCoordinatorAudio()
         let backend = FakeCoordinatorBackend()
         backend.result = .completed(assistantText: "ok")
@@ -1720,13 +1768,11 @@ struct CoordinatorEngineTests {
             gate: harness.gate,
             backend: backend)
         audio.finishSpeechQueueHook = { audio.emit(.speechPlaybackFinished) }
-        harness.gate.stageTaintedWrite(
-            agentID: agent.id,
-            agentSession: makeSession("s1"),
-            writeSpec: .sendPrompt(prompt: "hello"))
+        runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
         await store.sendUserText("send hello")
         #expect(store.pendingAction != nil)
         harness.clock.advance(0.4)
+        backend.runHandler = nil
         backend.result = .completed(assistantText: "It is noon.")
         await store.handleSettledUtterance("what time is it")
         #expect(harness.gate.pendingAction == nil)
@@ -1735,11 +1781,7 @@ struct CoordinatorEngineTests {
         #expect(store.voiceState == .idle)
 
         audio.finishSpeechQueueHook = nil
-        harness.gate.stageTaintedWrite(
-            agentID: agent.id,
-            agentSession: makeSession("s1"),
-            writeSpec: .sendPrompt(prompt: "second"))
-        backend.result = .pendingUserConfirmation
+        runStagingPending(harness: harness, agent: agent, prompt: "second", backend: backend)
         await store.sendUserText("second")
         #expect(store.pendingAction != nil)
         await store.confirmPendingAction()
@@ -1768,10 +1810,7 @@ struct CoordinatorEngineTests {
                 audio.emit(.speechPlaybackFinished)
             }
         }
-        harness.gate.stageTaintedWrite(
-            agentID: agent.id,
-            agentSession: makeSession("s1"),
-            writeSpec: .sendPrompt(prompt: "hello"))
+        runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
         await store.sendUserText("send hello")
         #expect(store.pendingAction != nil)
         #expect(store.voiceState == .awaitingConfirmation)
@@ -1787,19 +1826,15 @@ struct CoordinatorEngineTests {
 
         backend.sentences = []
         audio.finishSpeechQueueHook = nil
-        harness.gate.stageTaintedWrite(
-            agentID: agent.id,
-            agentSession: makeSession("s1"),
-            writeSpec: .sendPrompt(prompt: "second"))
-        backend.result = .pendingUserConfirmation
+        runStagingPending(harness: harness, agent: agent, prompt: "second", backend: backend)
         await store.sendUserText("second")
         #expect(store.pendingAction != nil)
         await store.bargeIn()
         audio.emit(.speechPlaybackFinished)
         harness.clock.advance(0.4)
-        let afterBargeIn = await harness.gate.handleSettledHeard("yes send it")
-        #expect(afterBargeIn == .ignored)
-        #expect(harness.bridge.deliveredPrompts.count == 1)
+        await store.handleSettledUtterance("yes send it")
+        #expect(harness.bridge.deliveredPrompts.count == 2)
+        #expect(store.pendingAction == nil)
     }
 
     @Test func workspaceTOCTOUBypassIsRejected() async throws {
@@ -1877,7 +1912,7 @@ struct CoordinatorEngineTests {
         #expect(markdown.contains("Visible after."))
         #expect(markdown.contains("Bearer [redacted]"))
 
-        store.clearConversation()
+        await store.clearConversation()
         backend.sentences = ["<untrusted_abc>Unclosed secret", "Still secret"]
         await store.sendUserText("second")
         let unclosed = store.renderRedactedMarkdown()
@@ -2048,5 +2083,658 @@ struct CoordinatorEngineTests {
         #expect(confirm == .executed(.sent(hostile.id)))
         #expect(titles.bridge.deliveredPrompts.count == 2)
         #expect(titles.bridge.deliveredPrompts.last?.1 == hostile.id)
+    }
+
+    @Test func gateRejectsWrongNonceInterveningUtteranceAndExpiry() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        let action = harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "hello"))
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(0.4)
+        #expect(await harness.gate.handleTap(.confirm(nonce: "wrong-nonce")) == .ignored)
+        #expect(harness.gate.pendingAction != nil)
+        #expect(await harness.gate.handleTap(.cancel(nonce: "wrong-nonce")) == .ignored)
+        #expect(harness.gate.pendingAction != nil)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+
+        harness.gate.clearConfirmationPromptRecency()
+        let rejected = await harness.gate.handleTap(.confirm(nonce: action.nonce))
+        guard case .rejected = rejected else {
+            Issue.record("expected preceding-utterance rejection")
+            return
+        }
+        #expect(harness.gate.pendingAction == nil)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+
+        let expiredAction = harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "expire"))
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(61)
+        #expect(await harness.gate.handleTap(.confirm(nonce: expiredAction.nonce)) == .expired)
+        #expect(harness.gate.pendingAction == nil)
+
+        harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "expire speech"))
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(61)
+        #expect(await harness.gate.handleSettledHeard("confirm") == .expired)
+        #expect(harness.gate.pendingAction == nil)
+
+        let candidate = CoordinatorDisambiguationCandidate(
+            agentID: agent.id,
+            agentHandle: "a1",
+            agentSession: makeSession("s1"),
+            kindLabel: "claude 1",
+            hostName: "Studio",
+            displayName: "Session",
+            workspaceLabel: "kevin",
+            repoName: nil,
+            spokenLabel: "claude 1 on Studio in kevin")
+        let disambiguation = harness.gate.stageDisambiguation(
+            candidates: [candidate],
+            pendingPrompt: CoordinatorPendingPrompt(prompt: "hello", targetQuery: "claude"),
+            requiresTaintedConfirmation: false)
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(0.4)
+        #expect(await harness.gate.handleTap(.selectCandidate(nonce: "wrong", index: 1)) == .ignored)
+        #expect(harness.gate.pendingAction != nil)
+        harness.gate.clearConfirmationPromptRecency()
+        let selectRejected = await harness.gate.handleTap(
+            .selectCandidate(nonce: disambiguation.nonce, index: 1))
+        guard case .rejected = selectRejected else {
+            Issue.record("expected select preceding-utterance rejection")
+            return
+        }
+        #expect(harness.gate.pendingAction == nil)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+    }
+
+    @Test func gateClaimsBeforeDeliverAndDoesNotClearNewerPendingAction() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        let deliverGate = AsyncGate()
+        harness.bridge.deliverHook = { await deliverGate.wait() }
+        let action = harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "first"))
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(0.4)
+        let first = Task { @MainActor in await harness.gate.handleTap(.confirm(nonce: action.nonce)) }
+        await waitUntil { deliverGate.entered }
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+        let secondTap = await harness.gate.handleTap(.confirm(nonce: action.nonce))
+        #expect(secondTap == .ignored)
+        deliverGate.release()
+        let firstOutcome = await first.value
+        #expect(firstOutcome == .executed(.sent(agent.id)))
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+        #expect(harness.gate.pendingAction == nil)
+
+        let supersedeGate = AsyncGate()
+        harness.bridge.deliverHook = { await supersedeGate.wait() }
+        let firstAction = harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "superseded"))
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(0.4)
+        let firstTask = Task { @MainActor in await harness.gate.handleTap(.confirm(nonce: firstAction.nonce)) }
+        await waitUntil { supersedeGate.entered }
+        let newer = harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "newer"))
+        supersedeGate.release()
+        _ = await firstTask.value
+        #expect(harness.gate.pendingAction == newer)
+        #expect(harness.bridge.deliveredPrompts.count == 2)
+    }
+
+    @Test func blockedApprovalStageRevalidatesAfterEnrich() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(status: .blocked, session: makeSession("s1"))
+        harness.bridge.actionQueueItems = [
+            makeBlockedItem(
+                agent: agent,
+                choices: blockedApprovalChoices(),
+                fingerprint: makeFingerprint("blocked-stage-revalidate"))
+        ]
+        let enrichGate = AsyncGate()
+        harness.bridge.enrichHook = { await enrichGate.wait() }
+        let task = Task { @MainActor in
+            await harness.gate.stageBlockedApproval(
+                agentID: agent.id,
+                agentSession: makeSession("s1"),
+                choiceID: "allow")
+        }
+        await waitUntil { enrichGate.entered }
+        harness.bridge.agents.removeAll()
+        enrichGate.release()
+        let result = await task.value
+        guard case .refused(let reason) = result else {
+            Issue.record("expected live revalidation refusal")
+            return
+        }
+        #expect(reason.contains("no longer live"))
+        #expect(harness.gate.pendingAction == nil)
+    }
+
+    @Test func confirmAllWritesRequiresConfirmationForUntaintedSend() async throws {
+        let harness = EngineHarness()
+        harness.settings.snapshot.confirmationPolicy = .confirmAllWrites
+        let agent = harness.addAgent(session: makeSession("s1"))
+        harness.transport.enqueueToolCalls([
+            toolCall("call-send", name: "send_prompt", arguments: ["target": "a1", "prompt": "hello"])
+        ])
+        let result = await harness.backend.runTurn(userText: "send", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(result == .pendingUserConfirmation)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+        let pending = try #require(harness.gate.pendingAction)
+        guard case .taintedWrite(_, let agentID, _, let spec, _, _) = pending else {
+            Issue.record("expected confirmation for confirmAllWrites")
+            return
+        }
+        #expect(agentID == agent.id)
+        #expect(spec == .sendPrompt(prompt: "hello"))
+        harness.gate.noteConfirmationPromptFinished()
+        let outcome = await harness.gate.handleTap(.confirm(nonce: pending.nonce))
+        #expect(outcome == .executed(.sent(agent.id)))
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+    }
+
+    @Test func toolLoopCapStopsAfterSixRounds() async throws {
+        let harness = EngineHarness()
+        _ = harness.addAgent(session: makeSession("s1"))
+        for index in 1...6 {
+            harness.transport.enqueueToolCalls([
+                toolCall("call-focus-\(index)", name: "focus_session", arguments: ["handle": "a1"])
+            ])
+        }
+        let result = await harness.backend.runTurn(userText: "loop", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(result == .failed("Tool loop limit reached."))
+        #expect(harness.bridge.focusCalls.count == 6)
+    }
+
+    @Test func voiceDisambiguationSelectsCandidateByOrdinal() async throws {
+        let harness = EngineHarness()
+        let first = harness.addAgent(title: "First", paneID: "pane-a", session: makeSession("s1"))
+        _ = harness.addAgent(title: "Second", paneID: "pane-b", session: makeSession("s2"))
+        harness.transport.enqueueToolCalls([
+            toolCall("call-send", name: "send_prompt", arguments: ["target": "claude", "prompt": "hello"])
+        ])
+        let result = await harness.backend.runTurn(userText: "send", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(result == .pendingUserConfirmation)
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(0.4)
+        let outcome = await harness.gate.handleSettledHeard("one")
+        #expect(outcome == .executed(.sent(first.id)))
+        #expect(harness.bridge.deliveredPrompts.first?.1 == first.id)
+    }
+
+    @Test func taintedWriteRejectsMissingWorkspace() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        let action = harness.gate.stageTaintedWrite(
+            agentID: agent.id,
+            agentSession: makeSession("s1"),
+            writeSpec: .sendPrompt(prompt: "hello"))
+        harness.bridge.workspacesByHost[harness.host.id] = []
+        harness.gate.noteConfirmationPromptFinished()
+        harness.clock.advance(0.4)
+        let outcome = await harness.gate.handleTap(.confirm(nonce: action.nonce))
+        guard case .rejected(let reason) = outcome else {
+            Issue.record("expected missing workspace rejection")
+            return
+        }
+        #expect(reason.contains("no longer live"))
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+    }
+
+    @Test func createSessionRequiresStartsAgentsCapability() async throws {
+        let harness = EngineHarness()
+        harness.bridge.hostCapabilities = HostCapabilities(serverKind: .rex)
+        harness.transport.enqueueToolCalls([
+            toolCall(
+                "call-create",
+                name: "create_session",
+                arguments: ["host_handle": "host1", "workspace_handle": "ws1", "kind": "claude"])
+        ])
+        harness.transport.enqueueText("No.")
+        _ = await harness.backend.runTurn(userText: "create", onSentence: { _ in }, onToolActivity: { _ in })
+        let request = try #require(harness.transport.recordedMessages.last)
+        let tool = try #require(request.first(where: { $0.role == .tool && $0.toolCallID == "call-create" }))
+        #expect(tool.content == "starts_agents_unavailable")
+        #expect(harness.bridge.launchCalls.isEmpty)
+
+        let tainted = EngineHarness()
+        _ = tainted.addAgent(session: makeSession("s1"))
+        tainted.bridge.recentTail = []
+        tainted.transport.enqueueToolCalls([
+            toolCall("call-read", name: "get_session_details", arguments: ["handle": "a1"])
+        ])
+        tainted.transport.enqueueToolCalls([
+            toolCall(
+                "call-create",
+                name: "create_session",
+                arguments: ["host_handle": "host1", "workspace_handle": "ws1", "kind": "claude"])
+        ])
+        let pending = await tainted.backend.runTurn(userText: "create", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(pending == .pendingUserConfirmation)
+        tainted.bridge.hostCapabilities = HostCapabilities(serverKind: .rex)
+        let action = try #require(tainted.gate.pendingAction)
+        tainted.gate.noteConfirmationPromptFinished()
+        let outcome = await tainted.gate.handleTap(.confirm(nonce: action.nonce))
+        guard case .rejected(let reason) = outcome else {
+            Issue.record("expected capability rejection")
+            return
+        }
+        #expect(reason.contains("cannot start Agents"))
+        #expect(tainted.bridge.launchCalls.isEmpty)
+    }
+
+    @Test func watcherHandlesEmptyReconnectEnrichmentUpgradeAndOpenCodeFingerprint() async throws {
+        let empty = EngineHarness()
+        let emptyWatcher = CoordinatorProactiveWatcher(bridge: empty.bridge, isForeground: true)
+        #expect(emptyWatcher.refresh().isEmpty)
+        let emptyAgent = empty.addAgent(status: .blocked, session: makeSession("s1"))
+        empty.bridge.actionQueueItems = [
+            ActionQueueItem(
+                agent: emptyAgent,
+                kind: .blocked,
+                waitingSince: Date(),
+                lastActivityAt: nil,
+                displayTitle: "Blocked",
+                harnessLabel: "Claude",
+                workspaceSubtitle: "kevin",
+                fallbackSummary: nil,
+                prompt: ActionQueuePromptSnapshot(
+                    state: .generic(
+                        title: "Prompt",
+                        excerptText: "choose",
+                        choices: [],
+                        fingerprint: makeFingerprint("reconnect"),
+                        program: .claude),
+                    readAt: nil),
+                execution: .idle)
+        ]
+        #expect(emptyWatcher.refresh().isEmpty)
+        #expect(emptyWatcher.refresh().isEmpty)
+
+        let harness = EngineHarness()
+        let agent = harness.addAgent(status: .working, session: makeSession("s1"))
+        harness.bridge.actionQueueItems = [
+            ActionQueueItem(
+                agent: agent,
+                kind: .blocked,
+                waitingSince: Date(),
+                lastActivityAt: nil,
+                displayTitle: "Blocked",
+                harnessLabel: "Claude",
+                workspaceSubtitle: "kevin",
+                fallbackSummary: nil,
+                prompt: .idle,
+                execution: .idle)
+        ]
+        let watcher = CoordinatorProactiveWatcher(bridge: harness.bridge, isForeground: true)
+        #expect(watcher.refresh().isEmpty)
+        harness.bridge.agents[0].agent.status = .blocked
+        #expect(watcher.refresh().count == 1)
+        harness.bridge.actionQueueItems[0].prompt = ActionQueuePromptSnapshot(
+            state: .generic(
+                title: "Prompt",
+                excerptText: "choose",
+                choices: [],
+                fingerprint: makeFingerprint("enriched"),
+                program: .claude),
+            readAt: nil)
+        #expect(watcher.refresh().isEmpty)
+        harness.bridge.actionQueueItems[0].prompt = ActionQueuePromptSnapshot(
+            state: .generic(
+                title: "Prompt",
+                excerptText: "choose",
+                choices: [],
+                fingerprint: makeFingerprint("second-prompt"),
+                program: .claude),
+            readAt: nil)
+        #expect(watcher.refresh().count == 1)
+
+        let openCode = EngineHarness()
+        let ocAgent = openCode.addAgent(status: .working, session: makeSession("s1"))
+        let fpA = DialogFingerprint(
+            program: .opencode,
+            kind: .claudeBash,
+            title: "Permission",
+            sourceSuffix: nil,
+            body: ["git status"],
+            progress: nil,
+            options: [],
+            requestLines: ["git status"],
+            ruleLines: nil)
+        let fpB = DialogFingerprint(
+            program: .opencode,
+            kind: .claudeBash,
+            title: "Permission",
+            sourceSuffix: nil,
+            body: ["git status"],
+            progress: nil,
+            options: [],
+            requestLines: ["git diff"],
+            ruleLines: nil)
+        #expect(fpA.value == fpB.value)
+        #expect(fpA.requestLines != fpB.requestLines)
+        openCode.bridge.actionQueueItems = [
+            ActionQueueItem(
+                agent: ocAgent,
+                kind: .blocked,
+                waitingSince: Date(),
+                lastActivityAt: nil,
+                displayTitle: "Blocked",
+                harnessLabel: "OpenCode",
+                workspaceSubtitle: "kevin",
+                fallbackSummary: nil,
+                prompt: ActionQueuePromptSnapshot(
+                    state: .dialog(
+                        title: "Permission",
+                        summary: "git",
+                        detailText: nil,
+                        choices: [],
+                        fingerprint: fpA,
+                        program: .opencode,
+                        isMonospacedDetail: true,
+                        requiresTerminalReason: nil),
+                    readAt: nil),
+                execution: .idle)
+        ]
+        let ocWatcher = CoordinatorProactiveWatcher(bridge: openCode.bridge, isForeground: true)
+        #expect(ocWatcher.refresh().isEmpty)
+        openCode.bridge.agents[0].agent.status = .blocked
+        #expect(ocWatcher.refresh().count == 1)
+        openCode.bridge.actionQueueItems[0].prompt = ActionQueuePromptSnapshot(
+            state: .dialog(
+                title: "Permission",
+                summary: "git",
+                detailText: nil,
+                choices: [],
+                fingerprint: fpB,
+                program: .opencode,
+                isMonospacedDetail: true,
+                requiresTerminalReason: nil),
+            readAt: nil)
+        #expect(ocWatcher.refresh().count == 1)
+    }
+
+    @Test func fuzzyMatcherIsCaseInsensitiveAndSplitterHandlesMixedFencesAndCRLF() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(
+            title: "Authentication",
+            session: makeSession("s1"),
+            repo: RepositoryCheckout(
+                repoKey: "heel",
+                repoName: "Heeler",
+                repoRoot: "/opt/Heeler",
+                checkoutPath: "/opt/Heeler",
+                isLinkedWorktree: false))
+        let snapshot = CoordinatorWorldSnapshot.build(from: harness.bridge)
+        let auth = snapshot.registry.resolveTarget("auth", includeSaved: false, savedAgentIDs: [])
+        guard case .unique(let authCandidate) = auth else {
+            Issue.record("expected auth match")
+            return
+        }
+        #expect(authCandidate.agentID == agent.id)
+        let heel = snapshot.registry.resolveTarget("HEEL", includeSaved: false, savedAgentIDs: [])
+        guard case .unique(let heelCandidate) = heel else {
+            Issue.record("expected heel match")
+            return
+        }
+        #expect(heelCandidate.agentID == agent.id)
+
+        var splitter = SentenceStreamSplitter()
+        let fenced = "```markdown\r\n~~~\r\nlet a = 1.\r\nlet b = 2.\r\n```\r\n"
+        #expect(splitter.append(fenced).isEmpty)
+        #expect(splitter.finish().isEmpty)
+
+        var crlf = SentenceStreamSplitter()
+        #expect(crlf.append("Hello.\r\nNext.") == ["Hello."])
+        #expect(crlf.finish() == ["Next."])
+    }
+
+    @Test func storeClearConversationCancelsInFlightTurnAndSerializesNewTurns() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        backend.runHandler = {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return .cancelled
+        }
+        let turn = Task { @MainActor in await store.sendUserText("hello") }
+        await waitUntil { backend.runCalls == 1 }
+        await store.clearConversation()
+        await turn.value
+        #expect(store.messages.isEmpty)
+        #expect(backend.resetCalls == 1)
+        #expect(store.pendingAction == nil)
+
+        let serial = EngineHarness()
+        let serialAudio = FakeCoordinatorAudio()
+        let serialBackend = FakeCoordinatorBackend()
+        let serialStore = CoordinatorStore(
+            bridge: serial.bridge,
+            settings: serial.settings,
+            audio: serialAudio,
+            transport: serial.transport,
+            gate: serial.gate,
+            backend: serialBackend)
+        serialBackend.runHandler = {
+            if serialBackend.runCalls == 1 {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                return .cancelled
+            }
+            return .completed(assistantText: "second done")
+        }
+        let first = Task { @MainActor in await serialStore.sendUserText("first") }
+        await waitUntil { serialBackend.runCalls == 1 }
+        let second = Task { @MainActor in await serialStore.sendUserText("second") }
+        await first.value
+        await second.value
+        #expect(serialBackend.runUserTexts == ["first", "second"])
+        #expect(serialStore.messages.last?.text == "second")
+        #expect(serialStore.voiceState == .idle)
+    }
+
+    @Test func storeHandsFreeRestartsListeningAfterConfirmationAndCancel() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        audio.permission = true
+        await store.startHandsFree()
+        #expect(audio.isListening)
+        #expect(store.voiceState == .listening)
+        audio.finishSpeechQueueHook = { audio.emit(.speechPlaybackFinished) }
+        runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        await store.sendUserText("send hello")
+        await waitUntil { audio.isListening }
+        #expect(store.pendingAction != nil)
+        #expect(audio.isListening)
+        #expect(audio.startListeningCalls >= 2)
+        harness.clock.advance(0.4)
+        backend.runHandler = nil
+        backend.result = .completed(assistantText: "done")
+        await store.handleSettledUtterance("yes send it")
+        await waitUntil { audio.isListening }
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+        #expect(store.pendingAction == nil)
+        #expect(audio.isListening)
+
+        runStagingPending(harness: harness, agent: agent, prompt: "second", backend: backend)
+        await store.sendUserText("second")
+        await waitUntil { audio.isListening }
+        #expect(store.pendingAction != nil)
+        await store.cancelPendingAction()
+        await waitUntil { audio.isListening }
+        #expect(store.pendingAction == nil)
+        #expect(audio.isListening)
+
+        backend.runHandler = nil
+        backend.result = .cancelled
+        audio.finishSpeechQueueHook = nil
+        await store.sendUserText("cancel turn")
+        await waitUntil { audio.isListening }
+        #expect(audio.isListening)
+    }
+
+    @Test func storeTeardownDuringPendingConfirmationDoesNotRearm() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        let finishGate = AsyncGate()
+        audio.finishSpeechQueueAsyncHook = { await finishGate.wait() }
+        let task = Task { @MainActor in await store.sendUserText("send hello") }
+        await waitUntil { finishGate.entered }
+        await store.didEnterBackground()
+        finishGate.release()
+        await task.value
+        #expect(store.voiceState == .idle)
+        #expect(store.pendingAction == nil)
+        #expect(harness.gate.pendingAction == nil)
+        #expect(audio.earcons.isEmpty)
+        #expect(!audio.enqueuedSentences.contains(where: { $0.contains("confirm or yes send it") }))
+    }
+
+    @Test func storeStudioASRAndTTSUseTransport() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        harness.transport.transcribeResult = "hello from studio"
+        backend.result = .completed(assistantText: "ok")
+        audio.emit(.utteranceFinished(settledText: nil, wavData: Data([0x52, 0x49, 0x46, 0x46])))
+        await waitUntil { backend.runUserTexts.contains("hello from studio") }
+        #expect(harness.transport.transcribeCalls.count == 1)
+        #expect(harness.transport.transcribeCalls.first == Data([0x52, 0x49, 0x46, 0x46]))
+        #expect(backend.runUserTexts.contains("hello from studio"))
+
+        backend.sentences = ["Hi there."]
+        harness.transport.synthesizeResult = Data([1, 2, 3])
+        await store.sendUserText("say hi")
+        #expect(harness.transport.synthesizeCalls.contains(where: { $0.text == "Hi there." }))
+        #expect(audio.enqueuedSentences.contains("Hi there."))
+    }
+
+    @Test func backendRejectsConcurrentTurnAndPreservesTaint() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        harness.bridge.recentTail = []
+        harness.transport.enqueueToolCalls([
+            toolCall("call-read", name: "get_session_details", arguments: ["handle": "a1"])
+        ])
+        harness.transport.enqueueToolCalls([
+            toolCall("call-send", name: "send_prompt", arguments: ["target": "a1", "prompt": "hello"])
+        ])
+        let roundTwoGate = AsyncGate()
+        harness.transport.streamChatAsyncHook = {
+            if harness.transport.recordedMessages.count == 2 {
+                await roundTwoGate.wait()
+            }
+        }
+        let turnOne = Task { @MainActor in
+            await harness.backend.runTurn(userText: "read", onSentence: { _ in }, onToolActivity: { _ in })
+        }
+        await waitUntil { roundTwoGate.entered }
+        let concurrent = await harness.backend.runTurn(
+            userText: "hello",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(concurrent == .cancelled)
+        #expect(harness.gate.isTurnTainted)
+        roundTwoGate.release()
+        let turnOneResult = await turnOne.value
+        #expect(turnOneResult == .pendingUserConfirmation)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+        let pending = try #require(harness.gate.pendingAction)
+        guard case .taintedWrite(_, let agentID, _, let spec, _, _) = pending else {
+            Issue.record("expected tainted write after concurrent turn rejection")
+            return
+        }
+        #expect(agentID == agent.id)
+        #expect(spec == .sendPrompt(prompt: "hello"))
+    }
+
+    @Test func cancelledTurnAnswersToolCallsAndClearsStagedAction() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(status: .blocked, session: makeSession("s1"))
+        harness.bridge.actionQueueItems = [
+            makeBlockedItem(
+                agent: agent,
+                choices: blockedApprovalChoices(),
+                fingerprint: makeFingerprint("cancel-mid-tool"))
+        ]
+        harness.transport.enqueueToolCalls([
+            toolCall("call-a", name: "answer_blocked_prompt", arguments: ["handle": "a1", "choice_id": "allow"]),
+            toolCall("call-b", name: "focus_session", arguments: ["handle": "a1"]),
+        ])
+        let enrichGate = AsyncGate()
+        harness.bridge.enrichHook = { await enrichGate.wait() }
+        let task = Task { @MainActor in
+            await harness.backend.runTurn(userText: "approve", onSentence: { _ in }, onToolActivity: { _ in })
+        }
+        await waitUntil { enrichGate.entered }
+        await harness.backend.cancelCurrentTurn()
+        enrichGate.release()
+        let cancelled = await task.value
+        #expect(cancelled == .cancelled)
+        #expect(harness.gate.pendingAction == nil)
+
+        harness.bridge.enrichHook = nil
+        harness.transport.enqueueText("After cancel.")
+        let next = await harness.backend.runTurn(userText: "next", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(next == .completed(assistantText: "After cancel."))
+        let request = try #require(harness.transport.recordedMessages.last)
+        let assistantCalls = request.compactMap(\.toolCalls).flatMap { $0 }.map(\.id)
+        #expect(assistantCalls == ["call-a", "call-b"])
+        let answered = request.filter { $0.role == .tool }.compactMap(\.toolCallID)
+        #expect(Set(answered) == Set(["call-a", "call-b"]))
+        #expect(request.filter { $0.role == .tool }.allSatisfy { $0.content == "cancelled" })
     }
 }

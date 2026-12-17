@@ -13,6 +13,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     private var history: [StudioChatMessage] = []
     private var untrustedToolCallIDs: Set<String> = []
     private var isCancelled = false
+    private var isTurnRunning = false
     private var turnGeneration: UInt64 = 0
     private var watchdogTask: Task<Void, Never>?
 
@@ -108,6 +109,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         onSentence: @escaping @MainActor (String) -> Void,
         onToolActivity: @escaping @MainActor (String) -> Void
     ) async -> CoordinatorTurnResult {
+        guard !isTurnRunning else { return .cancelled }
+        if Task.isCancelled { return .cancelled }
+        isTurnRunning = true
         isCancelled = false
         turnGeneration &+= 1
         let generation = turnGeneration
@@ -122,6 +126,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             stopWatchdog()
             currentOnSentence = nil
             finishTurn()
+            isTurnRunning = false
         }
 
         var rounds = 0
@@ -166,10 +171,17 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             var halted = false
             for (index, call) in toolCalls.enumerated() {
                 if isCancelled || Task.isCancelled {
+                    gate.cancelPendingAction()
+                    appendCancelledToolResults(for: toolCalls[index...])
                     return .cancelled
                 }
                 onToolActivity(Self.activityLabel(for: call.name))
                 let result = await executeTool(call, snapshot: snapshot)
+                if isCancelled || Task.isCancelled {
+                    gate.cancelPendingAction()
+                    appendCancelledToolResults(for: toolCalls[index...])
+                    return .cancelled
+                }
                 if result.untrusted {
                     untrustedToolCallIDs.insert(call.id)
                 }
@@ -210,6 +222,17 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         isCancelled = true
         stopWatchdog()
         await transport.cancelInFlightRequests()
+    }
+
+    private func appendCancelledToolResults(for calls: ArraySlice<StudioToolCall>) {
+        for call in calls {
+            history.append(
+                StudioChatMessage(
+                    role: .tool,
+                    content: "cancelled",
+                    toolCallID: call.id,
+                    name: call.name))
+        }
     }
 
     // MARK: Streaming
@@ -576,6 +599,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         guard let hostID = snapshot.registry.revalidateHost(handle: hostHandle, bridge: bridge),
             bridge.connectedHostIDs.contains(hostID)
         else { return errorResult("That Host is not connected.") }
+        guard bridge.capabilities(for: hostID).startsAgents else {
+            return errorResult("starts_agents_unavailable")
+        }
         guard let resolved = snapshot.registry.revalidateWorkspace(handle: workspaceHandle, bridge: bridge),
             resolved.hostID == hostID
         else { return errorResult("That workspace is not available on that Host.") }
