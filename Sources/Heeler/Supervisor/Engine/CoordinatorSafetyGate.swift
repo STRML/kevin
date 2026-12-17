@@ -249,6 +249,11 @@ final class CoordinatorSafetyGate {
         lastConfirmationPromptFinishedAt = nil
     }
 
+    func noteConfirmationPromptPresented() {
+        guard pendingAction != nil else { return }
+        confirmationPromptIsImmediatelyPreceding = true
+    }
+
     func noteConfirmationPromptFinished() {
         guard pendingAction != nil else { return }
         confirmationPromptFinished = true
@@ -957,11 +962,7 @@ enum CoordinatorSpeechMatcher {
         "hold", "nope",
     ]
 
-    private static let cancellationWords: Set<String> = [
-        "no", "not", "never", "dont", "don", "doesn", "isn", "won", "cant",
-        "cannot", "cancel", "cancelled", "canceled", "stop", "abort", "wait",
-        "hold", "nope", "nevermind",
-    ]
+    private static let cancellationWords = negationWords.union(["nevermind"])
 
     private static let approvalFillers: Set<String> = [
         "yes", "ok", "okay", "please", "sure", "now",
@@ -1017,10 +1018,6 @@ enum CoordinatorSpeechMatcher {
     static func matchesTaintedConfirmation(_ text: String) -> Bool {
         let phrase = normalizedPhrase(text)
         return phrase == "confirm" || phrase == "yes send it"
-    }
-
-    static func numbers(in tokens: [String]) -> [Int] {
-        parsedNumbers(in: tokens).map(\.value)
     }
 
     private static func parsedNumbers(in tokens: [String]) -> [ParsedNumber] {

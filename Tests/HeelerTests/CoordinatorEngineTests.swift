@@ -218,6 +218,7 @@ private final class FakeCoordinatorAudio: CoordinatorAudioIO {
     var teardownCalls = 0
     var finishSpeechQueueHook: (() -> Void)?
     var finishSpeechQueueAsyncHook: (() async -> Void)?
+    var stopListeningAsyncHook: (@MainActor () async -> Void)?
 
     func emit(_ event: CoordinatorAudioEvent) {
         onEvent?(event)
@@ -233,6 +234,9 @@ private final class FakeCoordinatorAudio: CoordinatorAudioIO {
     func stopListening() async {
         stopListeningCalls += 1
         isListening = false
+        if let stopListeningAsyncHook {
+            await stopListeningAsyncHook()
+        }
     }
 
     func enqueueSpeechSentence(_ text: String, wavData: Data?) async {
@@ -337,6 +341,22 @@ private final class AsyncGate {
     func release() {
         continuation?.resume()
         continuation = nil
+    }
+}
+
+@MainActor
+private final class StopListeningBarrier {
+    let first = AsyncGate()
+    let second = AsyncGate()
+    private var calls = 0
+
+    func hook() async {
+        calls += 1
+        if calls == 1 {
+            await first.wait()
+        } else {
+            await second.wait()
+        }
     }
 }
 
@@ -1784,11 +1804,12 @@ struct CoordinatorEngineTests {
         runStagingPending(harness: harness, agent: agent, prompt: "second", backend: backend)
         await store.sendUserText("second")
         #expect(store.pendingAction != nil)
+        harness.bridge.agents.removeAll()
         await store.confirmPendingAction()
         #expect(harness.gate.pendingAction == nil)
         #expect(store.pendingAction == nil)
         #expect(store.messages.last?.role == .assistant)
-        #expect(store.messages.last?.text.contains("no longer active") == true)
+        #expect(store.messages.last?.text.contains("no longer live") == true)
     }
 
     @Test func storeConfirmationEchoGateWaitsForPromptPlaybackAndBargeInClearsIt() async throws {
@@ -2634,6 +2655,157 @@ struct CoordinatorEngineTests {
         #expect(harness.gate.pendingAction == nil)
         #expect(audio.earcons.isEmpty)
         #expect(!audio.enqueuedSentences.contains(where: { $0.contains("confirm or yes send it") }))
+    }
+
+    @Test func storeWaitForModelSpeechPlaybackExitsPromptlyOnCancel() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        backend.sentences = ["Preamble."]
+        runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        let turn = Task { @MainActor in await store.sendUserText("read and send") }
+        await waitUntil { store.pendingAction != nil && audio.finishCalls >= 1 }
+        try? await Task.sleep(for: .milliseconds(30))
+        let started = ContinuousClock.now
+        await store.clearConversation()
+        let elapsed = ContinuousClock.now - started
+        #expect(elapsed < .seconds(2))
+        #expect(store.messages.isEmpty)
+        #expect(store.pendingAction == nil)
+        await turn.value
+    }
+
+    @Test func storeForegroundTapConfirmationDuringTTS() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(session: makeSession("s1"))
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        runStagingPending(harness: harness, agent: agent, prompt: "hello", backend: backend)
+        await store.sendUserText("send hello")
+        #expect(store.pendingAction != nil)
+        #expect(store.voiceState == .awaitingConfirmation)
+        let cancelsBefore = audio.cancelAllCalls
+        await store.confirmPendingAction()
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+        #expect(store.pendingAction == nil)
+        #expect(audio.cancelAllCalls > cancelsBefore)
+        #expect(!store.messages.contains(where: { $0.text.contains("no longer active") }))
+
+        let ambiguous = EngineHarness()
+        let first = ambiguous.addAgent(title: "First", paneID: "pane-a", session: makeSession("s1"))
+        _ = ambiguous.addAgent(title: "Second", paneID: "pane-b", session: makeSession("s2"))
+        let audio2 = FakeCoordinatorAudio()
+        let store2 = CoordinatorStore(
+            bridge: ambiguous.bridge,
+            settings: ambiguous.settings,
+            audio: audio2,
+            transport: ambiguous.transport,
+            gate: ambiguous.gate,
+            backend: ambiguous.backend)
+        ambiguous.transport.enqueueToolCalls([
+            toolCall("call-send", name: "send_prompt", arguments: ["target": "claude", "prompt": "hello"])
+        ])
+        await store2.sendUserText("send")
+        #expect(store2.pendingAction != nil)
+        #expect(store2.voiceState == .awaitingConfirmation)
+        let cancelsBefore2 = audio2.cancelAllCalls
+        await store2.selectCandidate(1)
+        #expect(ambiguous.bridge.deliveredPrompts.count == 1)
+        #expect(ambiguous.bridge.deliveredPrompts.first?.1 == first.id)
+        #expect(store2.pendingAction == nil)
+        #expect(audio2.cancelAllCalls > cancelsBefore2)
+    }
+
+    @Test func storeNestedUntrustedBlocksRedactedAcrossMessages() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        backend.result = .completed(assistantText: "ok")
+        backend.sentences = [
+            "<untrusted_a>outer <untrusted_b>inner</untrusted_b> LEAKED ONE.",
+            "LEAKED TWO.</untrusted_a>",
+        ]
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        await store.sendUserText("show")
+        let markdown = store.renderRedactedMarkdown()
+        #expect(!markdown.contains("LEAKED ONE"))
+        #expect(!markdown.contains("LEAKED TWO"))
+        #expect(markdown.contains(CoordinatorSafetyGate.redactedUntrustedOutput))
+    }
+
+    @Test func storeConcurrentSendUserTextLatestWins() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        let stopBarrier = StopListeningBarrier()
+        audio.stopListeningAsyncHook = { await stopBarrier.hook() }
+        let backendGate = AsyncGate()
+        backend.runHandler = {
+            await backendGate.wait()
+            return .completed(assistantText: "ok")
+        }
+        let first = Task { @MainActor in await store.sendUserText("first message") }
+        await waitUntil { stopBarrier.first.entered }
+        let second = Task { @MainActor in await store.sendUserText("second message") }
+        await waitUntil { stopBarrier.second.entered }
+        stopBarrier.first.release()
+        try? await Task.sleep(for: .milliseconds(30))
+        stopBarrier.second.release()
+        await waitUntil { backend.runCalls == 1 }
+        backendGate.release()
+        await first.value
+        await second.value
+        #expect(backend.runUserTexts == ["second message"])
+        #expect(store.messages.last?.text == "second message")
+        #expect(store.voiceState == .idle)
+    }
+
+    @Test func storeStudioASRErrorRecoversHandsFree() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        audio.permission = true
+        await store.startHandsFree()
+        harness.transport.transcribeError = NSError(domain: "test", code: 1)
+        audio.emit(.utteranceFinished(settledText: nil, wavData: Data([0x52, 0x49, 0x46, 0x46])))
+        await waitUntil { harness.transport.transcribeCalls.count == 1 && store.voiceState == .listening }
+        #expect(audio.isListening)
+        #expect(store.voiceState == .listening)
     }
 
     @Test func storeStudioASRAndTTSUseTransport() async throws {

@@ -55,6 +55,7 @@ final class CoordinatorStore {
     @ObservationIgnored private let gate: CoordinatorSafetyGate
     @ObservationIgnored private let backend: CoordinatorBackend
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
+    @ObservationIgnored private var activeTurnGeneration: UInt64?
     @ObservationIgnored private var speechChain: Task<Void, Never>?
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var transcriptionTask: Task<Void, Never>?
@@ -98,14 +99,22 @@ final class CoordinatorStore {
     func sendUserText(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        turnCounter &+= 1
+        let generation = turnCounter
+
         if let previous = activeTurnTask {
+            let previousGeneration = activeTurnGeneration
             previous.cancel()
-            activeTurnTask = nil
             speechChain?.cancel()
             speechChain = nil
             await backend.cancelCurrentTurn()
             await transport.cancelInFlightRequests()
             await previous.value
+            if activeTurnGeneration == previousGeneration {
+                activeTurnTask = nil
+                activeTurnGeneration = nil
+            }
+            guard turnCounter == generation else { return }
         }
         transcriptionTask?.cancel()
         transcriptionTask = nil
@@ -117,23 +126,39 @@ final class CoordinatorStore {
             refreshPendingAction()
         }
         await audio.stopListening()
+        guard turnCounter == generation else { return }
         await interruptSpeech()
+        guard turnCounter == generation else { return }
+        if let existing = activeTurnTask {
+            let existingGeneration = activeTurnGeneration
+            existing.cancel()
+            speechChain?.cancel()
+            speechChain = nil
+            await backend.cancelCurrentTurn()
+            await transport.cancelInFlightRequests()
+            await existing.value
+            if activeTurnGeneration == existingGeneration {
+                activeTurnTask = nil
+                activeTurnGeneration = nil
+            }
+            guard turnCounter == generation else { return }
+        }
         appendMessage(role: .user, text: trimmed)
         liveCaption = ""
         errorMessage = nil
         toolActivity = nil
         voiceState = .thinking
 
-        turnCounter &+= 1
-        let generation = turnCounter
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.executeTurn(userText: trimmed)
         }
         activeTurnTask = task
+        activeTurnGeneration = generation
         await task.value
         if turnCounter == generation {
             activeTurnTask = nil
+            activeTurnGeneration = nil
         }
     }
 
@@ -228,10 +253,15 @@ final class CoordinatorStore {
     private func waitForModelSpeechPlayback() async -> Bool {
         let deadline = ContinuousClock.now + .seconds(20)
         while ContinuousClock.now < deadline {
+            if Task.isCancelled { return false }
             if playbackFinishedCount > turnPlaybackBaseline, !audio.isSpeaking {
                 return true
             }
-            try? await Task.sleep(for: .milliseconds(20))
+            do {
+                try await Task.sleep(for: .milliseconds(20))
+            } catch {
+                return false
+            }
         }
         return false
     }
@@ -242,6 +272,7 @@ final class CoordinatorStore {
             return
         }
         appendMessage(role: .assistant, text: action.spokenSummary)
+        gate.noteConfirmationPromptPresented()
         nextConfirmationToken &+= 1
         let token = nextConfirmationToken
         confirmationToken = token
@@ -353,20 +384,32 @@ final class CoordinatorStore {
 
     func confirmPendingAction() async {
         guard let action = pendingAction else { return }
+        await stopConfirmationSpeechForForegroundTap()
         let outcome = await gate.handleTap(.confirm(nonce: action.nonce))
         await applyGateOutcome(outcome)
     }
 
     func cancelPendingAction() async {
         guard let action = pendingAction else { return }
+        await stopConfirmationSpeechForForegroundTap()
         let outcome = await gate.handleTap(.cancel(nonce: action.nonce))
         await applyGateOutcome(outcome)
     }
 
     func selectCandidate(_ index: Int) async {
         guard let action = pendingAction else { return }
+        await stopConfirmationSpeechForForegroundTap()
         let outcome = await gate.handleTap(.selectCandidate(nonce: action.nonce, index: index))
         await applyGateOutcome(outcome)
+    }
+
+    private func stopConfirmationSpeechForForegroundTap() async {
+        guard confirmationToken != nil || audio.isSpeaking else { return }
+        confirmationToken = nil
+        confirmationPlaybackCompleted = false
+        speechChain?.cancel()
+        speechChain = nil
+        await audio.cancelAllAudio()
     }
 
     private func applyGateOutcome(_ outcome: CoordinatorConfirmationOutcome) async {
@@ -519,6 +562,7 @@ final class CoordinatorStore {
         confirmationPlaybackCompleted = false
         activeTurnTask?.cancel()
         activeTurnTask = nil
+        activeTurnGeneration = nil
         transcriptionTask?.cancel()
         transcriptionTask = nil
         speechChain?.cancel()
@@ -569,6 +613,7 @@ final class CoordinatorStore {
         refreshPendingAction()
         activeTurnTask?.cancel()
         activeTurnTask = nil
+        activeTurnGeneration = nil
         speechChain?.cancel()
         speechChain = nil
         await backend.cancelCurrentTurn()
@@ -599,6 +644,7 @@ final class CoordinatorStore {
         expiryTask = nil
         activeTurnTask?.cancel()
         activeTurnTask = nil
+        activeTurnGeneration = nil
         speechChain?.cancel()
         speechChain = nil
         await backend.cancelCurrentTurn()
@@ -614,6 +660,7 @@ final class CoordinatorStore {
     func clearConversation() async {
         let activeTask = activeTurnTask
         activeTurnTask = nil
+        activeTurnGeneration = nil
         activeTask?.cancel()
         transcriptionTask?.cancel()
         transcriptionTask = nil
@@ -667,21 +714,21 @@ final class CoordinatorStore {
     @MainActor
     private struct UntrustedExportRedactor {
         private static let placeholder = CoordinatorSafetyGate.redactedUntrustedOutput
-        private var insideUntrusted = false
+        private var untrustedDepth = 0
 
         mutating func redact(_ text: String) -> String {
             guard let regex = try? NSRegularExpression(
                 pattern: "</?untrusted_[^>]*>",
                 options: [.caseInsensitive])
             else {
-                return insideUntrusted ? Self.placeholder : text
+                return untrustedDepth > 0 ? Self.placeholder : text
             }
             let matches = regex.matches(
                 in: text,
                 options: [],
                 range: NSRange(text.startIndex..<text.endIndex, in: text))
             if matches.isEmpty {
-                if insideUntrusted {
+                if untrustedDepth > 0 {
                     return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? "" : Self.placeholder
                 }
@@ -694,7 +741,7 @@ final class CoordinatorStore {
             for match in matches {
                 let range = match.range
                 let before = source.substring(with: NSRange(location: cursor, length: range.location - cursor))
-                if insideUntrusted {
+                if untrustedDepth > 0 {
                     if !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         output += Self.placeholder
                     }
@@ -703,18 +750,18 @@ final class CoordinatorStore {
                 }
                 let tag = source.substring(with: range).lowercased()
                 if tag.hasPrefix("</") {
-                    if insideUntrusted {
-                        insideUntrusted = false
+                    if untrustedDepth > 0 {
+                        untrustedDepth -= 1
                     } else {
                         malformedClose = true
                     }
                 } else {
-                    insideUntrusted = true
+                    untrustedDepth += 1
                 }
                 cursor = range.location + range.length
             }
             let rest = source.substring(from: cursor)
-            if insideUntrusted {
+            if untrustedDepth > 0 {
                 if !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     output += Self.placeholder
                 }
