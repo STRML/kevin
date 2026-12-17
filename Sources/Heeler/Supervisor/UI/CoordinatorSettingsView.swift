@@ -42,6 +42,9 @@ struct CoordinatorSettingsView: View {
             remoteHostDraft = settings.tunnelRemoteHost
             portDraft = "\(settings.tunnelRemotePort)"
         }
+        .task {
+            await controller.refreshKokoroStatus()
+        }
         .sheet(isPresented: $isShowingConsentSheet) {
             CoordinatorConsentSheet(
                 destinationLabel: consentDestinationLabel,
@@ -354,8 +357,12 @@ struct CoordinatorSettingsView: View {
                 Text("Remote STT").tag(CoordinatorSTTMode.studioASR)
             }
             Picker("Voice Replies", selection: $settings.ttsMode) {
+                Text("On-Device Kokoro (CoreML)").tag(CoordinatorTTSMode.onDeviceKokoro)
                 Text("Remote TTS Preferred").tag(CoordinatorTTSMode.studioTTSPreferred)
-                Text("On Device Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
+                Text("On-Device System Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
+            }
+            if settings.ttsMode == .onDeviceKokoro {
+                kokoroModelRows
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -381,9 +388,91 @@ struct CoordinatorSettingsView: View {
         } header: {
             Text("Voice & Audio")
         } footer: {
-            Text(
-                "By default Coordinator uses high-quality Bluetooth audio (A2DP) and your iPhone or AirPods microphone. Turn on Car Bluetooth Hands-Free only if you want to speak through a car head unit microphone."
-            )
+            if settings.ttsMode == .onDeviceKokoro {
+                Text(
+                    "Kokoro-82M runs locally on Apple CoreML and downloads separately on demand (never bundled in the app). Until downloaded, Kevin falls back to system speech. By default Coordinator uses high-quality Bluetooth audio (A2DP) and your iPhone or AirPods microphone."
+                )
+            } else {
+                Text(
+                    "By default Coordinator uses high-quality Bluetooth audio (A2DP) and your iPhone or AirPods microphone. Turn on Car Bluetooth Hands-Free only if you want to speak through a car head unit microphone."
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var kokoroModelRows: some View {
+        Picker("Kokoro Voice", selection: $settings.ttsVoice) {
+            ForEach(KokoroCoreMLTTSProvider.curatedVoices) { voice in
+                Text(voice.label).tag(voice.id)
+            }
+            if !KokoroCoreMLTTSProvider.curatedVoices.contains(where: { $0.id == settings.ttsVoice }),
+                !settings.ttsVoice.isEmpty
+            {
+                Text(settings.ttsVoice).tag(settings.ttsVoice)
+            }
+        }
+        .accessibilityIdentifier("settings.coordinator.kokoroVoice")
+
+        switch controller.kokoroState {
+        case .notDownloaded:
+            HStack {
+                Label("Kokoro Model", systemImage: "arrow.down.circle")
+                Spacer()
+                Button("Download") {
+                    controller.downloadKokoroModel()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .accessibilityIdentifier("settings.coordinator.kokoroDownload")
+        case .downloading:
+            HStack {
+                ProgressView()
+                Text("Downloading & preparing CoreML model…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") {
+                    controller.cancelKokoroDownload()
+                }
+                .font(.footnote)
+            }
+            .accessibilityIdentifier("settings.coordinator.kokoroDownloading")
+        case .ready(let byteCount):
+            HStack {
+                Label(
+                    "Kokoro Ready (\(ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)))",
+                    systemImage: "checkmark.circle.fill"
+                )
+                .foregroundStyle(.green)
+                Spacer()
+                if controller.isPreviewingKokoro {
+                    ProgressView()
+                } else {
+                    Button("Preview") {
+                        Task { await controller.previewKokoroVoice() }
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .accessibilityIdentifier("settings.coordinator.kokoroReady")
+            Button("Remove Downloaded Model", role: .destructive) {
+                Task { await controller.removeKokoroModel() }
+            }
+            .accessibilityIdentifier("settings.coordinator.kokoroRemove")
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                Button("Retry Download") {
+                    controller.downloadKokoroModel()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .accessibilityIdentifier("settings.coordinator.kokoroFailed")
         }
     }
 

@@ -502,6 +502,8 @@ final class CoordinatorController {
     private(set) var isRefreshingModels = false
     private(set) var modelsError: String?
     private(set) var lastConnectionCheckMessage: String?
+    private(set) var kokoroState: CoordinatorLocalTTSState = .notDownloaded
+    private(set) var isPreviewingKokoro = false
 
     var isCoordinatorPresented = false {
         didSet {
@@ -525,9 +527,11 @@ final class CoordinatorController {
     @ObservationIgnored private let deliverHandOffHandler: (@MainActor (URL, String, ConsoleAgent.ID) async throws -> Void)?
     @ObservationIgnored private let transportRouter: CoordinatorTransportRouter
     @ObservationIgnored private let audioPipeline: any CoordinatorAudioIO
+    @ObservationIgnored private let localTTS: (any CoordinatorLocalTTSProvider)?
     @ObservationIgnored private let handOffDirectory: URL
     @ObservationIgnored private var isAppForeground = true
     @ObservationIgnored private var proactiveSpeechTask: Task<Void, Never>?
+    @ObservationIgnored private var kokoroDownloadTask: Task<Void, Never>?
 
     convenience init(
         console: ConsoleStore,
@@ -540,12 +544,14 @@ final class CoordinatorController {
         let bridge = ConsoleCoordinatorBridge(console: console, hostStore: hostStore)
         let audio = CoordinatorAudioPipeline(audioSession: audioCoordinator)
         let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        let localTTS = KokoroCoreMLTTSProvider()
         self.init(
             settings: settings,
             bridge: bridge,
             consoleBridge: bridge,
             audio: audio,
             transportRouter: router,
+            localTTS: localTTS,
             deliverHandOff: { url, message, agentID in
                 try await console.deliverHandOff(url, message: message, to: agentID)
             })
@@ -557,6 +563,7 @@ final class CoordinatorController {
         consoleBridge: ConsoleCoordinatorBridge? = nil,
         audio: any CoordinatorAudioIO,
         transportRouter: CoordinatorTransportRouter,
+        localTTS: (any CoordinatorLocalTTSProvider)? = nil,
         deliverHandOff: (@MainActor (URL, String, ConsoleAgent.ID) async throws -> Void)? = nil,
         handOffDirectory: URL = HandOffRecord.directory,
         gate: CoordinatorSafetyGate? = nil,
@@ -568,6 +575,7 @@ final class CoordinatorController {
         self.consoleBridge = consoleBridge
         self.audioPipeline = gatedAudio
         self.transportRouter = transportRouter
+        self.localTTS = localTTS
         self.deliverHandOffHandler = deliverHandOff
         self.handOffDirectory = handOffDirectory
         self.proactiveWatcher = CoordinatorProactiveWatcher(bridge: bridge, isForeground: false)
@@ -576,6 +584,7 @@ final class CoordinatorController {
             settings: settings,
             audio: gatedAudio,
             transport: transportRouter,
+            localTTS: localTTS,
             gate: gate,
             backend: backend)
     }
@@ -662,6 +671,79 @@ final class CoordinatorController {
         }
     }
 
+    // MARK: - On-Device Kokoro CoreML TTS Lifecycle
+
+    func refreshKokoroStatus() async {
+        guard let localTTS else {
+            kokoroState = .notDownloaded
+            return
+        }
+        let current = await localTTS.status()
+        if case .downloading = kokoroState, kokoroDownloadTask != nil {
+            return
+        }
+        kokoroState = current
+    }
+
+    func downloadKokoroModel() {
+        guard let localTTS, kokoroDownloadTask == nil else { return }
+        let voice = settings.ttsVoice
+        kokoroState = .downloading
+        kokoroDownloadTask = Task { @MainActor [weak self] in
+            defer { self?.kokoroDownloadTask = nil }
+            do {
+                let bytes = try await localTTS.downloadAndPrepare(voice: voice)
+                guard !Task.isCancelled else { return }
+                self?.kokoroState = .ready(byteCount: bytes)
+            } catch is CancellationError {
+                guard let self else { return }
+                self.kokoroState = await localTTS.status()
+            } catch {
+                self?.kokoroState = .failed(
+                    String(localized: "Could not download the Kokoro voice model. Check your connection and try again.")
+                )
+            }
+        }
+    }
+
+    func cancelKokoroDownload() {
+        kokoroDownloadTask?.cancel()
+        kokoroDownloadTask = nil
+        Task { @MainActor [weak self] in
+            await self?.refreshKokoroStatus()
+        }
+    }
+
+    func removeKokoroModel() async {
+        kokoroDownloadTask?.cancel()
+        kokoroDownloadTask = nil
+        guard let localTTS else {
+            kokoroState = .notDownloaded
+            return
+        }
+        do {
+            try await localTTS.removeDownloadedModel()
+            kokoroState = .notDownloaded
+        } catch {
+            kokoroState = .failed(String(localized: "Could not remove the downloaded Kokoro model."))
+        }
+    }
+
+    func previewKokoroVoice() async {
+        guard let localTTS, !isPreviewingKokoro else { return }
+        isPreviewingKokoro = true
+        defer { isPreviewingKokoro = false }
+        let snap = settings.snapshot
+        let sample = String(localized: "Kevin Coordinator is ready.")
+        var wavData: Data?
+        if await localTTS.isInstalled() {
+            wavData = try? await localTTS.synthesize(
+                text: sample, voice: snap.ttsVoice, speed: snap.ttsSpeed)
+        }
+        await audioPipeline.enqueueSpeechSentence(sample, wavData: wavData)
+        await audioPipeline.finishSpeechQueue()
+    }
+
     // MARK: - Proactive Foreground Alerts
 
     func setAppForeground(_ foreground: Bool) {
@@ -709,7 +791,16 @@ final class CoordinatorController {
                     self.store.pendingAction == nil
                 else { return }
                 self.audioPipeline.playEarcon(.proactiveChime)
-                await self.audioPipeline.enqueueSpeechSentence(spoken, wavData: nil)
+                var wavData: Data?
+                let snap = self.settings.snapshot
+                if snap.ttsMode == .onDeviceKokoro, let localTTS = self.localTTS,
+                    await localTTS.isInstalled()
+                {
+                    wavData = try? await localTTS.synthesize(
+                        text: spoken, voice: snap.ttsVoice, speed: snap.ttsSpeed)
+                }
+                guard !Task.isCancelled else { return }
+                await self.audioPipeline.enqueueSpeechSentence(spoken, wavData: wavData)
                 guard !Task.isCancelled else { return }
                 await self.audioPipeline.finishSpeechQueue()
             }
@@ -793,6 +884,7 @@ final class CoordinatorController {
         proactiveWatcher.setForeground(false)
         await store.didEnterBackground()
         await transportRouter.teardown()
+        await localTTS?.unloadFromMemory()
     }
 
     func coordinatorDidDisappear() async {
@@ -802,6 +894,7 @@ final class CoordinatorController {
             proactiveSpeechTask = nil
             await store.viewDidDisappear()
             await transportRouter.teardown()
+            await localTTS?.unloadFromMemory()
         }
     }
 
@@ -816,6 +909,7 @@ final class CoordinatorController {
             proactiveWatcher.setForeground(false)
             await store.viewDidDisappear()
             await transportRouter.teardown()
+            await localTTS?.unloadFromMemory()
         }
     }
 

@@ -3,7 +3,8 @@
   "dependencyCoverage": {
     "packageResolved": {
       "libghostty-spm": ["libghostty-spm", "Ghostty", "GhosttyTheme", "JetBrainsMono"],
-      "displaylink": ["DisplayLink"]
+      "displaylink": ["DisplayLink"],
+      "fluidaudio": ["FluidAudio"]
     },
     "heelerSSHBinaryTargets": {
       "CLibSSH2": ["libssh2", "libssh2-bcrypt_pbkdf", "libssh2-cipher-chachapoly"],
@@ -17,10 +18,12 @@
     "projectPackages": {
       "GhosttyTerminal": ["libghostty-spm", "Ghostty", "GhosttyTheme", "JetBrainsMono"],
       "HeelerSSH": ["libssh2", "libssh2-bcrypt_pbkdf", "libssh2-cipher-chachapoly", "OpenSSL"],
-      "HeelerOverlay": ["libtailscale", "Tailscale", "Go", "Tailscale-Go-modules", "libzt", "ZeroTier-Heeler-modifications", "ZeroTierOne", "ZeroTierOne-LZ4", "lwIP", "lwIP-contrib", "miniupnpc", "libnatpmp", "prometheus-cpp-lite", "concurrentqueue", "EasyTier", "heeler-easytier", "EasyTier-Rust-crates"]
+      "HeelerOverlay": ["libtailscale", "Tailscale", "Go", "Tailscale-Go-modules", "libzt", "ZeroTier-Heeler-modifications", "ZeroTierOne", "ZeroTierOne-LZ4", "lwIP", "lwIP-contrib", "miniupnpc", "libnatpmp", "prometheus-cpp-lite", "concurrentqueue", "EasyTier", "heeler-easytier", "EasyTier-Rust-crates"],
+      "FluidAudio": ["FluidAudio"]
     },
     "bundledFontFamilies": {
-      "IBMPlexMono": ["IBMPlexMono"]
+      "IBMPlexMono": ["IBMPlexMono"],
+      "JetBrainsMono": ["JetBrainsMono"]
     }
   },
   "components": [
@@ -271,6 +274,14 @@
       "source": "libzt 7e5d0f99a2de81c45faa28e44289bcd19d933bf2/ext/concurrentqueue",
       "spdx": "BSD-2-Clause",
       "notice": "concurrentqueue-BSD-2-Clause.txt"
+    },
+    {
+      "id": "FluidAudio",
+      "displayName": "FluidAudio (CoreML Kokoro TTS runtime)",
+      "version": "0.18.7",
+      "source": "https://github.com/FluidInference/FluidAudio (v0.18.7, commit a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb; includes NemoTextProcessing v0.3.4, Apache-2.0)",
+      "spdx": "Apache-2.0",
+      "notice": "FluidAudio-Apache-2.0.txt"
     }
   ]
 }

@@ -3122,6 +3122,7 @@ struct CoordinatorEngineTests {
 
     @Test func storeStudioASRAndTTSUseTransport() async throws {
         let harness = EngineHarness()
+        harness.settings.snapshot.ttsMode = .studioTTSPreferred
         let audio = FakeCoordinatorAudio()
         let backend = FakeCoordinatorBackend()
         let store = CoordinatorStore(

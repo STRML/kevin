@@ -27,13 +27,35 @@ enum CoordinatorSTTMode: String, CaseIterable, Codable, Identifiable, Sendable {
 
 /// Text-to-speech source for Coordinator spoken replies.
 enum CoordinatorTTSMode: String, CaseIterable, Codable, Identifiable, Sendable {
-    /// Studio `/v1/audio/speech` (e.g. Kokoro / Qwen3-TTS), falling back to
-    /// on-device `AVSpeechSynthesizer` buffers when unavailable.
+    /// On-device CoreML/ANE Kokoro-82M neural speech (downloaded separately on
+    /// user request, never bundled in the app), falling back to system speech
+    /// while not downloaded or on error.
+    case onDeviceKokoro
+    /// Remote `/v1/audio/speech`, falling back to on-device Kokoro when
+    /// downloaded or system speech otherwise.
     case studioTTSPreferred
     /// On-device `AVSpeechSynthesizer` buffer rendering only.
     case onDeviceSpeech
 
     var id: String { rawValue }
+}
+
+/// Download and readiness state of the optional on-device Kokoro CoreML model.
+enum CoordinatorLocalTTSState: Equatable, Sendable {
+    case notDownloaded
+    case downloading
+    case ready(byteCount: Int64)
+    case failed(String)
+}
+
+/// On-device neural TTS provider backed by an on-demand downloaded CoreML model.
+protocol CoordinatorLocalTTSProvider: Sendable {
+    func status() async -> CoordinatorLocalTTSState
+    func isInstalled() async -> Bool
+    func downloadAndPrepare(voice: String) async throws -> Int64
+    func synthesize(text: String, voice: String, speed: Double) async throws -> Data
+    func unloadFromMemory() async
+    func removeDownloadedModel() async throws
 }
 
 /// Confirmation policy for medium-risk write actions (`send_prompt`, `create_session`, `stop_session`).
@@ -83,7 +105,7 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         ttsVoice: "af_heart",
         ttsSpeed: 1.0,
         sttMode: .onDevicePreferred,
-        ttsMode: .studioTTSPreferred,
+        ttsMode: .onDeviceKokoro,
         useCarHandsFreeHFP: false,
         confirmationPolicy: .confirmApprovalsAndTaintedWrites,
         proactiveAlertsInDriveMode: true,

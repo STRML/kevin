@@ -714,6 +714,104 @@ struct CoordinatorUITests {
         #expect(settings.destinationID == CoordinatorSettings.studioTunnelDestinationID(
             hostID: host.id, remoteHost: "studio2.local", port: 11234))
     }
+
+    @Test func kokoroProviderNeverSilentlyDownloadsAndControllerManagesLifecycle() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kokoro-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let liveProvider = KokoroCoreMLTTSProvider(directory: tempDir)
+        #expect(await !liveProvider.isInstalled())
+        #expect(await liveProvider.status() == .notDownloaded)
+        await #expect(throws: KokoroCoreMLTTSProvider.KokoroError.notDownloaded) {
+            _ = try await liveProvider.synthesize(text: "Hello", voice: "af_heart", speed: 1.0)
+        }
+        #expect(KokoroCoreMLTTSProvider.resolvedVoice("af_bella") == "af_bella")
+        #expect(KokoroCoreMLTTSProvider.resolvedVoice("not-a-voice") == "af_heart")
+        #expect(KokoroCoreMLTTSProvider.clampedSpeed(0.1) == 0.5)
+        #expect(KokoroCoreMLTTSProvider.clampedSpeed(9.0) == 2.0)
+
+        let suite = "coordinator-kokoro-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        settings.isEnabled = true
+        settings.ttsMode = .onDeviceKokoro
+        settings.ttsVoice = "af_nova"
+
+        let fakeKokoro = UIFakeLocalTTS()
+        let audio = UIFakeAudio()
+        let bridge = UIFakeBridge()
+        let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        let backend = UIFakeBackend(replyText: "All agents are idle.")
+        let controller = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: audio,
+            transportRouter: router,
+            localTTS: fakeKokoro,
+            backend: backend)
+
+        await controller.refreshKokoroStatus()
+        #expect(controller.kokoroState == .notDownloaded)
+
+        // Download transitions to .ready and enables local synthesis.
+        controller.downloadKokoroModel()
+        for _ in 0..<40 {
+            if case .ready = controller.kokoroState { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.kokoroState == .ready(byteCount: 123_456))
+
+        await controller.store.sendUserText("status")
+        #expect(await fakeKokoro.synthesizedTexts == ["All agents are idle."])
+        #expect(await fakeKokoro.lastVoice == "af_nova")
+        #expect(audio.enqueuedSentences == ["All agents are idle."])
+
+        // Entering background unloads CoreML weights from RAM without deleting files.
+        await controller.didEnterBackground()
+        #expect(await fakeKokoro.unloadCalls == 1)
+        #expect(await fakeKokoro.isInstalled())
+
+        // Removing the model deletes disk files and resets status to .notDownloaded.
+        await controller.removeKokoroModel()
+        #expect(controller.kokoroState == .notDownloaded)
+        #expect(await !fakeKokoro.isInstalled())
+    }
+}
+
+private actor UIFakeLocalTTS: CoordinatorLocalTTSProvider {
+    private var installed = false
+    private(set) var synthesizedTexts: [String] = []
+    private(set) var lastVoice: String?
+    private(set) var unloadCalls = 0
+
+    func status() async -> CoordinatorLocalTTSState {
+        installed ? .ready(byteCount: 123_456) : .notDownloaded
+    }
+
+    func isInstalled() async -> Bool { installed }
+
+    func downloadAndPrepare(voice: String) async throws -> Int64 {
+        installed = true
+        lastVoice = voice
+        return 123_456
+    }
+
+    func synthesize(text: String, voice: String, speed: Double) async throws -> Data {
+        guard installed else { throw KokoroCoreMLTTSProvider.KokoroError.notDownloaded }
+        synthesizedTexts.append(text)
+        lastVoice = voice
+        return Data([0x52, 0x49, 0x46, 0x46])
+    }
+
+    func unloadFromMemory() async {
+        unloadCalls += 1
+    }
+
+    func removeDownloadedModel() async throws {
+        installed = false
+    }
 }
 
 private final class LockedClientPair: @unchecked Sendable {

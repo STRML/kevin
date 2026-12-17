@@ -203,7 +203,11 @@ Coordinator sends your prompts and compact session status handles to the
 destination you approved. Excerpts of an Agent's chat or terminal screen are
 redacted for common credentials and sent only when you ask Coordinator to
 inspect that Agent. If you use On Device speech-to-text, audio never leaves the
-device; if you choose Studio speech-to-text or speech synthesis, audio stays in
+device; if you choose On-Device Kokoro speech synthesis, the open-weight CoreML
+model downloads separately from HuggingFace only when you tap Download, is
+stored locally excluded from backups (removable anytime in Settings), and
+synthesizes speech offline on your device without sending reply text off the
+phone. If you choose remote speech-to-text or speech synthesis, audio stays in
 memory only, travels over your SSH tunnel or HTTPS with redirects refused, and
 is never written to a file. Coordinator runs in the foreground only and tears
 down microphone capture whenever the app leaves the foreground.

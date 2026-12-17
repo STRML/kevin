@@ -52,6 +52,7 @@ final class CoordinatorStore {
     @ObservationIgnored private let settings: CoordinatorSettingsReading
     @ObservationIgnored private let audio: CoordinatorAudioIO
     @ObservationIgnored private let transport: StudioTransport
+    @ObservationIgnored private let localTTS: (any CoordinatorLocalTTSProvider)?
     @ObservationIgnored private let gate: CoordinatorSafetyGate
     @ObservationIgnored private let backend: CoordinatorBackend
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
@@ -78,6 +79,7 @@ final class CoordinatorStore {
         settings: CoordinatorSettingsReading,
         audio: CoordinatorAudioIO,
         transport: StudioTransport,
+        localTTS: (any CoordinatorLocalTTSProvider)? = nil,
         gate: CoordinatorSafetyGate? = nil,
         backend: CoordinatorBackend? = nil
     ) {
@@ -86,6 +88,7 @@ final class CoordinatorStore {
         self.settings = settings
         self.audio = audio
         self.transport = transport
+        self.localTTS = localTTS
         self.gate = resolvedGate
         self.backend =
             backend
@@ -880,7 +883,11 @@ final class CoordinatorStore {
             guard !Task.isCancelled, let self else { return }
             var wavData: Data?
             let snapshot = self.settings.snapshot
-            if snapshot.ttsMode == .studioTTSPreferred {
+            switch snapshot.ttsMode {
+            case .onDeviceKokoro:
+                wavData = await self.synthesizeLocalKokoro(
+                    text: text, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
+            case .studioTTSPreferred:
                 do {
                     let data = try await self.transport.synthesizeSpeech(
                         text: text,
@@ -891,9 +898,25 @@ final class CoordinatorStore {
                 } catch {
                     wavData = nil
                 }
+                if wavData == nil, !Task.isCancelled {
+                    wavData = await self.synthesizeLocalKokoro(
+                        text: text, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
+                }
+            case .onDeviceSpeech:
+                wavData = nil
             }
             guard !Task.isCancelled else { return }
             await self.audio.enqueueSpeechSentence(text, wavData: wavData)
+        }
+    }
+
+    private func synthesizeLocalKokoro(text: String, voice: String, speed: Double) async -> Data? {
+        guard let localTTS, await localTTS.isInstalled() else { return nil }
+        do {
+            let data = try await localTTS.synthesize(text: text, voice: voice, speed: speed)
+            return data.isEmpty ? nil : data
+        } catch {
+            return nil
         }
     }
 

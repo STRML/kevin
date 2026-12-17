@@ -879,6 +879,7 @@
 		8992515EFD7C6D6A9FA7E9E9 /* RexChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4C02BFCF63639934C0B691F /* RexChatTests.swift */; };
 		89A6F9928DC45E4A92CBB1E2 /* AgentNotificationRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB37CBDC9DE0CE539FC476A0 /* AgentNotificationRenderer.swift */; };
 		89EA474AE0FEE5DC02DAF8D1 /* AgentTitleRenameSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD26755B5799E12A724CEEB9 /* AgentTitleRenameSheet.swift */; };
+		89F040B025DBEC9CC51E8BC0 /* CoordinatorKokoroTTS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 420215D46945C73ACD04105D /* CoordinatorKokoroTTS.swift */; };
 		8A599C3AFD9639A2A841AE82 /* CmuxHostCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8796F621DE38162D5A69F74B /* CmuxHostCatalogTests.swift */; };
 		8A6D7C15B01D4D34E8FEEAD3 /* ChatTimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 772B52761FEDCED5A3F0E633 /* ChatTimelineView.swift */; };
 		8ACEBF44D148EFFBA0E5D7AE /* StudioAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 124F8E0B5477D3DBD2782BF1 /* StudioAPIClient.swift */; };
@@ -1517,6 +1518,7 @@
 		F026663C7CE25CC2D3D09170 /* OpenCodeFileChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20A277881B2B40C1C029BA71 /* OpenCodeFileChanges.swift */; };
 		F0A24E42E4C6010BB5A483C1 /* ChatImagePreviewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9B02C82B59FFA986258EBA9 /* ChatImagePreviewController.swift */; };
 		F0A8E77693C3508A42EBF75F /* HostLiveActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3C7B94577B96CE8B76F3BB /* HostLiveActivityCoordinator.swift */; };
+		F0D3BF79EA150F23B9CCF9A6 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = 06941316A1092BAE0677F8B5 /* FluidAudio */; };
 		F13FEAFA65C75F4341F54D20 /* ConsoleSheetPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13300392C48361465F32D1C9 /* ConsoleSheetPresentation.swift */; };
 		F179667CF0A3DAD2F3F796E6 /* live-activity-content-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 9ED544C5E701A1ACD12C6F79 /* live-activity-content-v1.json */; };
 		F1896998EA513073CF4EE713 /* PushRegistrationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F63F7D63E32AA0C85E9F8FBC /* PushRegistrationStore.swift */; };
@@ -2100,6 +2102,7 @@
 		41234EB3A4D26FF87A07F9D3 /* WorkspaceTerminalDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceTerminalDrawer.swift; sourceTree = "<group>"; };
 		413474595511E9245BA3BE2B /* TerminalHistoryScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHistoryScrollView.swift; sourceTree = "<group>"; };
 		414B652A16576BEDEE9AE000 /* ClosePaneStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClosePaneStoreTests.swift; sourceTree = "<group>"; };
+		420215D46945C73ACD04105D /* CoordinatorKokoroTTS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatorKokoroTTS.swift; sourceTree = "<group>"; };
 		422841675A480B72CC88FFEF /* RexTerminalPaintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexTerminalPaintTests.swift; sourceTree = "<group>"; };
 		423EDC5B2A1A0A20551CF9D9 /* ChatConversationStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatConversationStatus.swift; sourceTree = "<group>"; };
 		427512344847A84699F819A0 /* TerminalFontSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalFontSettingsTests.swift; sourceTree = "<group>"; };
@@ -3276,6 +3279,7 @@
 				1706E607DD6100E20479457C /* HeelerOverlay in Frameworks */,
 				3684BDED2C234F399A6758C9 /* GhosttyTerminal in Frameworks */,
 				D6B61CDF8C3B0EFE3E269415 /* GhosttyTheme in Frameworks */,
+				F0D3BF79EA150F23B9CCF9A6 /* FluidAudio in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -4620,6 +4624,7 @@
 			isa = PBXGroup;
 			children = (
 				13F0F3DFB0206266ABFFD2A6 /* CoordinatorAudioPipeline.swift */,
+				420215D46945C73ACD04105D /* CoordinatorKokoroTTS.swift */,
 				0294043CCAF6BAE186CFEBE5 /* CoordinatorRemoteCommands.swift */,
 				A9688B666991D6B32C856ED3 /* CoordinatorSpeechQueue.swift */,
 				2412E5EC1CB21F6216E755B2 /* CoordinatorVAD.swift */,
@@ -5595,6 +5600,7 @@
 				91A9C5576393F944C6406F2C /* HeelerOverlay */,
 				19D717C20DA226346335AFF6 /* GhosttyTerminal */,
 				E086C559FC229264CF662993 /* GhosttyTheme */,
+				06941316A1092BAE0677F8B5 /* FluidAudio */,
 			);
 			productName = Heeler;
 			productReference = 7780BE78D868DB0A8275E6FB /* Heeler.app */;
@@ -5748,6 +5754,7 @@
 			mainGroup = CA64F2E56275EA06F4C854E0;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				FA9735CDCF731475D7E391A5 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 				C24992F3A9C17BAA1883EEBB /* XCRemoteSwiftPackageReference "libghostty-spm" */,
 				3347C017100588BC75661471 /* XCLocalSwiftPackageReference "Packages/HeelerOverlay" */,
 				056B9BE67ABA0AE15160C8D8 /* XCLocalSwiftPackageReference "Packages/HeelerSSH" */,
@@ -6232,6 +6239,7 @@
 				873A23EB8A4B5274ED3AE5FB /* CoordinatorChatView.swift in Sources */,
 				3DDC9707B984513601514B29 /* CoordinatorController.swift in Sources */,
 				C6A9494AEC738D47D5D96993 /* CoordinatorDriveModeView.swift in Sources */,
+				89F040B025DBEC9CC51E8BC0 /* CoordinatorKokoroTTS.swift in Sources */,
 				0C475F830D6E07083FED0FE6 /* CoordinatorProactiveWatcher.swift in Sources */,
 				189FEEA906780E2ED78CC94A /* CoordinatorProtocols.swift in Sources */,
 				5E483245C298A80AFA548E73 /* CoordinatorRemoteCommands.swift in Sources */,
@@ -8149,12 +8157,25 @@
 				revision = 3404c8a2e6403d0a5e730eb08abdaa1c865a83e9;
 			};
 		};
+		FA9735CDCF731475D7E391A5 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
+			requirement = {
+				kind = revision;
+				revision = a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		057E741CFFBFB6743BF488D5 /* HeelerOverlay */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = HeelerOverlay;
+		};
+		06941316A1092BAE0677F8B5 /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FA9735CDCF731475D7E391A5 /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
 		};
 		13CFA5F5C15E83F411CC03BA /* HeelerSSH */ = {
 			isa = XCSwiftPackageProductDependency;

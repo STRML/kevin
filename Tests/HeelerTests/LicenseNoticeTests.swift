@@ -17,6 +17,7 @@ struct LicenseNoticeInventoryTests {
     private static let requiredComponentIDs: Set<String> = [
         "EasyTier",
         "EasyTier-Rust-crates",
+        "FluidAudio",
         "Ghostty",
         "GhosttyTheme",
         "Go",
