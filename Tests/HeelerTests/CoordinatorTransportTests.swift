@@ -360,14 +360,13 @@ private final class RawTCPClient: @unchecked Sendable {
     }
 }
 
-private final class FakeUpstream: PortPreviewStream, LoopbackWriteFinishable, @unchecked Sendable {
+private final class FakeUpstream: PortPreviewStream, @unchecked Sendable {
     private struct State {
         var responseChunks: [Data] = []
         var readContinuation: CheckedContinuation<Data?, Never>?
         var responseFinished = false
         var closed = false
         var writes: [Data] = []
-        var finishWritingCount = 0
         var closeCount = 0
     }
 
@@ -398,10 +397,6 @@ private final class FakeUpstream: PortPreviewStream, LoopbackWriteFinishable, @u
             return false
         }
         if isClosed { throw FakeUpstreamError.closed }
-    }
-
-    func finishWriting() async {
-        state.withLock { $0.finishWritingCount += 1 }
     }
 
     func close() async {
@@ -443,10 +438,6 @@ private final class FakeUpstream: PortPreviewStream, LoopbackWriteFinishable, @u
             for chunk in state.writes { data.append(chunk) }
             return data
         }
-    }
-
-    func finishWritingCount() -> Int {
-        state.withLock { $0.finishWritingCount }
     }
 
     func closeCount() -> Int {
@@ -906,7 +897,7 @@ extension CoordinatorTransportTests {
         }
     }
 
-    @Test func halfClosedClientFinishesUpstreamWriteAndKeepsResponseOpenUntilUpstreamEOF() async throws {
+    @Test func halfClosedClientKeepsResponseOpenUntilUpstreamEOF() async throws {
         try await withRelay { harness in
             let upstream = FakeUpstream()
             harness.dialer.enqueue(upstream)
@@ -928,8 +919,6 @@ extension CoordinatorTransportTests {
                 upstream.writtenBytes().range(of: Data("ping".utf8)) != nil
             }
             #expect(sawBody)
-            let finishedWrite = await eventually { upstream.finishWritingCount() >= 1 }
-            #expect(finishedWrite)
             #expect(upstream.closeCount() == 0)
 
             upstream.enqueueResponse(okResponse)
@@ -960,13 +949,11 @@ extension CoordinatorTransportTests {
             try await task.value
             let closed = await eventually { upstream.closeCount() >= 1 }
             #expect(closed)
-            #expect(upstream.finishWritingCount() == 0)
         }
     }
 
     @Test func stoppingTheRelayTearsDownAnInFlightUpstream() async throws {
-        let harness = try await startRelay()
-        do {
+        try await withRelay { harness in
             let upstream = FakeUpstream()
             harness.dialer.enqueue(upstream)
             let task = Task.detached {
@@ -984,11 +971,7 @@ extension CoordinatorTransportTests {
             #expect(closed)
             _ = try? await task.value
             #expect(await harness.relay.baseURL == nil)
-        } catch {
-            await harness.relay.stop()
-            throw error
         }
-        await harness.relay.stop()
     }
 
     @Test func listenAgainKeepsServingOnTheBoundPort() async throws {
@@ -1053,13 +1036,11 @@ extension CoordinatorTransportTests {
 private enum FakeTransportError: Error, Equatable, Sendable {
     case failed
     case timedOut
-    case cancelled
 
     var underlying: any Error {
         switch self {
         case .failed: self
         case .timedOut: URLError(.timedOut)
-        case .cancelled: URLError(.cancelled)
         }
     }
 }
@@ -1771,8 +1752,7 @@ extension CoordinatorTransportTests {
     }
 
     @Test func streamsChatThroughTheAuthenticatedRelayEndToEnd() async throws {
-        let harness = try await startRelay(token: "integration-tunnel-token")
-        do {
+        try await withRelay(token: "integration-tunnel-token") { harness in
             let upstream = FakeUpstream()
             harness.dialer.enqueue(upstream)
             upstream.enqueueResponse(
@@ -1824,11 +1804,7 @@ extension CoordinatorTransportTests {
             #expect(!forwarded.contains(harness.token))
             #expect(!forwarded.lowercased().contains("x-heeler-tunnel-token"))
             #expect(harness.dialer.dialedPorts() == [11234])
-        } catch {
-            await harness.relay.stop()
-            throw error
         }
-        await harness.relay.stop()
     }
 }
 

@@ -100,7 +100,8 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
             directBaseURLRaw = normalized
             defaults.set(normalized, forKey: Key.directBaseURL)
             if let previousURL, previousURL != nextURL {
-                Self.deleteDirectKey(for: previousURL, secrets: secrets)
+                let account = VoiceInputEndpoint.custom(baseURL: previousURL, model: "").keyAccount
+                try? secrets.removeSecret(account: account)
                 keyRevision += 1
             }
         }
@@ -343,11 +344,10 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
     }
 
     private static func keyAccount(for destinationID: String) -> String? {
-        let canonical = canonicalDestinationID(destinationID)
-        if canonical.hasPrefix("studio-tunnel:") {
-            return canonical.count > "studio-tunnel:".count ? canonical : nil
+        if destinationID.hasPrefix("studio-tunnel:") {
+            return destinationID.count > "studio-tunnel:".count ? destinationID : nil
         }
-        guard case .success(let url) = VoiceInputCustomURL.normalize(canonical) else { return nil }
+        guard let url = normalizedURL(from: destinationID) else { return nil }
         return VoiceInputEndpoint.custom(baseURL: url, model: "").keyAccount
     }
 
@@ -393,10 +393,5 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
 
     func revokeConsent(for destinationID: String) {
         consents.remove(Self.canonicalDestinationID(destinationID))
-    }
-
-    private static func deleteDirectKey(for url: URL, secrets: any SecretStore) {
-        let account = VoiceInputEndpoint.custom(baseURL: url, model: "").keyAccount
-        try? secrets.removeSecret(account: account)
     }
 }

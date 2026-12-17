@@ -253,12 +253,10 @@ actor StudioAPIClient: StudioTransport {
                 operation.cancel()
             }
         } catch {
-            watchdogTask.cancel()
             if timedOut.withLock({ $0 }) { throw StudioAPIError.watchdogExpired }
             if Task.isCancelled { throw CancellationError() }
             throw Self.mapError(error)
         }
-        watchdogTask.cancel()
         if timedOut.withLock({ $0 }) { throw StudioAPIError.watchdogExpired }
     }
 
@@ -355,18 +353,23 @@ actor StudioAPIClient: StudioTransport {
     }
 
     private func authenticationHeader() async throws -> (name: String, value: String) {
+        let headerName: String
+        let credential: String
+        let headerValue: String
         switch endpoint.authentication {
         case .tunnelToken(let token):
-            guard !token.isEmpty else { throw StudioAPIError.invalidCredential }
-            let isValid = await MainActor.run { VoiceInputSettings.isWellFormedKey(token) }
-            guard isValid else { throw StudioAPIError.invalidCredential }
-            return ("X-Heeler-Tunnel-Token", token)
+            headerName = "X-Heeler-Tunnel-Token"
+            credential = token
+            headerValue = token
         case .bearerToken(let apiKey):
-            guard !apiKey.isEmpty else { throw StudioAPIError.invalidCredential }
-            let isValid = await MainActor.run { VoiceInputSettings.isWellFormedKey(apiKey) }
-            guard isValid else { throw StudioAPIError.invalidCredential }
-            return ("Authorization", "Bearer \(apiKey)")
+            headerName = "Authorization"
+            credential = apiKey
+            headerValue = "Bearer \(apiKey)"
         }
+        guard !credential.isEmpty else { throw StudioAPIError.invalidCredential }
+        let isValid = await MainActor.run { VoiceInputSettings.isWellFormedKey(credential) }
+        guard isValid else { throw StudioAPIError.invalidCredential }
+        return (headerName, headerValue)
     }
 
     private func makeRequest(
@@ -711,7 +714,6 @@ private struct ChatStreamChunk: Decodable {
     struct ToolCallDelta: Decodable {
         let index: Int?
         let id: String?
-        let type: String?
         let function: FunctionDelta?
     }
 
@@ -738,7 +740,6 @@ private struct SSEProcessor {
     private var lineBuffer: [UInt8] = []
     private var dataLines: [String] = []
     private var accumulators: [Int: ToolAccumulator] = [:]
-    private var didEmitToolCalls = false
     private(set) var isFinished = false
 
     mutating func process(_ chunk: Data) throws -> [StudioChatStreamEvent] {
@@ -812,14 +813,9 @@ private struct SSEProcessor {
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return }
         if trimmed == "[DONE]" {
-            if !didEmitToolCalls, !accumulators.isEmpty {
-                events.append(.toolCalls(makeToolCalls()))
-                didEmitToolCalls = true
-            }
-            if !isFinished {
-                events.append(.finished(finishReason: nil))
-                isFinished = true
-            }
+            appendToolCalls(into: &events)
+            events.append(.finished(finishReason: nil))
+            isFinished = true
             return
         }
         guard let data = payload.data(using: .utf8) else { throw StudioAPIError.malformedStream }
@@ -849,13 +845,16 @@ private struct SSEProcessor {
             }
         }
         if let reason = choice.finishReason, !reason.isEmpty {
-            if !didEmitToolCalls, !accumulators.isEmpty {
-                events.append(.toolCalls(makeToolCalls()))
-                didEmitToolCalls = true
-            }
+            appendToolCalls(into: &events)
             events.append(.finished(finishReason: reason))
             isFinished = true
         }
+    }
+
+    private mutating func appendToolCalls(into events: inout [StudioChatStreamEvent]) {
+        guard !accumulators.isEmpty else { return }
+        events.append(.toolCalls(makeToolCalls()))
+        accumulators.removeAll()
     }
 
     private func makeToolCalls() -> [StudioToolCall] {

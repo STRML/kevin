@@ -8,10 +8,6 @@ protocol LoopbackUpstreamDialer: Sendable {
 
 extension PortPreviewLink: LoopbackUpstreamDialer {}
 
-protocol LoopbackWriteFinishable: Sendable {
-    func finishWriting() async
-}
-
 actor AuthenticatedLoopbackRelay {
     enum RelayError: Error, Equatable, Sendable {
         case invalidPort(UInt16)
@@ -64,15 +60,6 @@ actor AuthenticatedLoopbackRelay {
     }
 
     struct RequestHead: Equatable, Sendable {
-        struct Header: Equatable, Sendable {
-            let name: String
-            let value: String
-        }
-
-        let method: String
-        let target: String
-        let version: String
-        let headers: [Header]
         let bodyFraming: BodyFraming
         let forwardedHead: Data
     }
@@ -441,7 +428,7 @@ actor AuthenticatedLoopbackRelay {
         if method.uppercased() == "CONNECT" { return .failure(.methodNotAllowed) }
         guard target.hasPrefix("/") else { return .failure(.targetNotAllowed) }
 
-        var headers: [RequestHead.Header] = []
+        var headers: [(name: String, value: String)] = []
         for line in lines.dropFirst() {
             if line.isEmpty { return .failure(.malformed) }
             guard let first = line.unicodeScalars.first, first != " ", first != "\t" else {
@@ -457,7 +444,7 @@ actor AuthenticatedLoopbackRelay {
             guard !value.unicodeScalars.contains(where: {
                 ($0.value < 0x20 && $0.value != 0x09) || $0.value == 0x7F
             }) else { return .failure(.malformed) }
-            headers.append(RequestHead.Header(name: name, value: value))
+            headers.append((name: name, value: value))
         }
 
         let tokenHeaders = headers.filter { $0.name.lowercased() == "x-heeler-tunnel-token" }
@@ -512,9 +499,7 @@ actor AuthenticatedLoopbackRelay {
         }
         forwarded += "Connection: close\r\n\r\n"
         return .success(
-            RequestHead(
-                method: method, target: target, version: version, headers: headers,
-                bodyFraming: framing, forwardedHead: Data(forwarded.utf8)))
+            RequestHead(bodyFraming: framing, forwardedHead: Data(forwarded.utf8)))
     }
 
     private static func isTokenCharacter(_ scalar: UnicodeScalar) -> Bool {
@@ -787,14 +772,9 @@ private func bodyPump(
 ) async -> BodyOutcome {
     switch framing {
     case .none:
-        if peerComplete {
-            await finishUpstreamWrite(stream)
-            return .halfClosed
-        }
-        return await monitorClientAfterBody(client: client, stream: stream)
+        return await finishBodyRead(client: client, isComplete: peerComplete)
 
     case .contentLength(let total):
-        if UInt64(initial.count) > total { return .protocolViolation }
         var remaining = total
         if !initial.isEmpty {
             do {
@@ -804,15 +784,11 @@ private func bodyPump(
             }
             remaining -= UInt64(initial.count)
         }
-        if remaining == 0 {
-            if peerComplete {
-                await finishUpstreamWrite(stream)
-                return .halfClosed
+        while true {
+            if remaining == 0 {
+                return await finishBodyRead(client: client, isComplete: peerComplete)
             }
-            return await monitorClientAfterBody(client: client, stream: stream)
-        }
-        if peerComplete { return .clientClosed }
-        while remaining > 0 {
+            if peerComplete { return .clientClosed }
             switch await client.receive() {
             case .data(let data, let isComplete):
                 if UInt64(data.count) > remaining { return .protocolViolation }
@@ -823,18 +799,13 @@ private func bodyPump(
                 }
                 remaining -= UInt64(data.count)
                 if remaining == 0 {
-                    if isComplete {
-                        await finishUpstreamWrite(stream)
-                        return .halfClosed
-                    }
-                    return await monitorClientAfterBody(client: client, stream: stream)
+                    return await finishBodyRead(client: client, isComplete: isComplete)
                 }
                 if isComplete { return .clientClosed }
             case .eof, .failed:
                 return .clientClosed
             }
         }
-        return await monitorClientAfterBody(client: client, stream: stream)
 
     case .chunked:
         var parser = ChunkedRequestParser()
@@ -843,11 +814,7 @@ private func bodyPump(
             parser = step.parser
             if let outcome = step.outcome { return outcome }
             if step.done {
-                if peerComplete {
-                    await finishUpstreamWrite(stream)
-                    return .halfClosed
-                }
-                return await monitorClientAfterBody(client: client, stream: stream)
+                return await finishBodyRead(client: client, isComplete: peerComplete)
             }
         }
         if peerComplete { return .clientClosed }
@@ -858,11 +825,7 @@ private func bodyPump(
                 parser = step.parser
                 if let outcome = step.outcome { return outcome }
                 if step.done {
-                    if isComplete {
-                        await finishUpstreamWrite(stream)
-                        return .halfClosed
-                    }
-                    return await monitorClientAfterBody(client: client, stream: stream)
+                    return await finishBodyRead(client: client, isComplete: isComplete)
                 }
                 if isComplete { return .clientClosed }
             case .eof, .failed:
@@ -897,25 +860,21 @@ private func forwardChunked(
     return (working, working.isDone, nil)
 }
 
-private func monitorClientAfterBody(
-    client: ClientSocket, stream: any PortPreviewStream
-) async -> BodyOutcome {
+private func finishBodyRead(client: ClientSocket, isComplete: Bool) async -> BodyOutcome {
+    if isComplete { return .halfClosed }
+    return await monitorClientAfterBody(client: client)
+}
+
+private func monitorClientAfterBody(client: ClientSocket) async -> BodyOutcome {
     while true {
         switch await client.receive() {
         case .data:
             return .protocolViolation
         case .eof:
-            await finishUpstreamWrite(stream)
             return .halfClosed
         case .failed:
             return .clientClosed
         }
-    }
-}
-
-private func finishUpstreamWrite(_ stream: any PortPreviewStream) async {
-    if let finishable = stream as? any LoopbackWriteFinishable {
-        await finishable.finishWriting()
     }
 }
 
@@ -1074,7 +1033,6 @@ private func responsePump(
 ) async -> ResponseOutcome {
     let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
     var buffer = Data()
-    var headSent = false
     while true {
         let read: (head: Data, remainder: Data)?
         do {
@@ -1082,16 +1040,16 @@ private func responsePump(
                 from: stream, buffer: buffer, delimiter: delimiter,
                 maxBytes: AuthenticatedLoopbackRelay.maxResponseHeadBytes)
         } catch {
-            if !headSent { await sendBadGateway(client) }
+            await client.sendErrorAndClose(status: 502, reason: "Bad Gateway")
             return .upstreamFailed
         }
         guard let read else {
-            if !headSent { await sendBadGateway(client) }
+            await client.sendErrorAndClose(status: 502, reason: "Bad Gateway")
             return .upstreamFailed
         }
         buffer = read.remainder
         guard let parsed = parseResponseHead(read.head) else {
-            if !headSent { await sendBadGateway(client) }
+            await client.sendErrorAndClose(status: 502, reason: "Bad Gateway")
             return .upstreamFailed
         }
         if parsed.isInterim {
@@ -1107,7 +1065,6 @@ private func responsePump(
         } catch {
             return .clientWriteFailed
         }
-        headSent = true
         break
     }
     if !buffer.isEmpty {
@@ -1199,8 +1156,3 @@ private func parseResponseHead(_ head: Data) -> ParsedResponseHead? {
     return ParsedResponseHead(isInterim: isInterim, forwardedHead: Data(out.utf8))
 }
 
-private func sendBadGateway(_ client: ClientSocket) async {
-    _ = try? await client.send(
-        Data("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".utf8))
-    await client.finish()
-}
