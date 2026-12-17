@@ -1,0 +1,402 @@
+import Foundation
+import Observation
+
+/// Persistent Coordinator configuration and its per-destination credentials
+/// and consents. Keys live in the Coordinator's own Keychain service, scoped
+/// by stable destination identity instead of an ephemeral loopback port.
+@MainActor
+@Observable
+final class CoordinatorSettings: CoordinatorSettingsReading {
+    static let keychainService = "\(AppIdentity.bundleID).coordinator"
+
+    enum SettingsError: Error, Equatable, Sendable {
+        case invalidAPIKey
+        case invalidDestination
+        case keychain
+
+        var message: String {
+            switch self {
+            case .invalidAPIKey:
+                String(localized: "Remove the spaces or line breaks from the API key.")
+            case .invalidDestination:
+                String(localized: "Choose a valid Coordinator destination first.")
+            case .keychain:
+                String(localized: "The API key could not be saved in the Keychain.")
+            }
+        }
+    }
+
+    private enum Key {
+        static let isEnabled = "coordinator-is-enabled"
+        static let endpointMode = "coordinator-endpoint-mode"
+        static let tunnelHostID = "coordinator-tunnel-host-id"
+        static let tunnelRemotePort = "coordinator-tunnel-remote-port"
+        static let directBaseURL = "coordinator-direct-base-url"
+        static let chatModelID = "coordinator-chat-model-id"
+        static let sttModelID = "coordinator-stt-model-id"
+        static let ttsModelID = "coordinator-tts-model-id"
+        static let ttsVoice = "coordinator-tts-voice"
+        static let ttsSpeed = "coordinator-tts-speed"
+        static let sttMode = "coordinator-stt-mode"
+        static let ttsMode = "coordinator-tts-mode"
+        static let useCarHandsFreeHFP = "coordinator-car-hands-free-hfp"
+        static let confirmationPolicy = "coordinator-confirmation-policy"
+        static let proactiveAlertsInDriveMode = "coordinator-proactive-alerts-in-drive-mode"
+        static let vadSilenceSeconds = "coordinator-vad-silence-seconds"
+        static let disableReasoningForVoice = "coordinator-disable-reasoning-for-voice"
+        static let consents = "coordinator-consents"
+    }
+
+    @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
+    @ObservationIgnored private let secrets: any SecretStore
+
+    private var storedTunnelRemotePort: UInt16
+    private var directBaseURLRaw: String
+
+    var isEnabled: Bool {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            defaults.set(isEnabled, forKey: Key.isEnabled)
+        }
+    }
+
+    var endpointMode: CoordinatorEndpointMode {
+        didSet {
+            guard endpointMode != oldValue else { return }
+            defaults.set(endpointMode.rawValue, forKey: Key.endpointMode)
+        }
+    }
+
+    var tunnelHostID: Host.ID? {
+        didSet {
+            guard tunnelHostID != oldValue else { return }
+            if let tunnelHostID {
+                defaults.set(tunnelHostID.uuidString, forKey: Key.tunnelHostID)
+            } else {
+                defaults.removeObject(forKey: Key.tunnelHostID)
+            }
+        }
+    }
+
+    /// Remote Studio port, clamped to the non-privileged range.
+    var tunnelRemotePort: UInt16 {
+        get { storedTunnelRemotePort }
+        set {
+            let clamped = Self.clampPort(Int(newValue))
+            guard clamped != storedTunnelRemotePort else { return }
+            storedTunnelRemotePort = clamped
+            defaults.set(Int(clamped), forKey: Key.tunnelRemotePort)
+        }
+    }
+
+    /// Normalized Direct HTTPS base URL when valid; otherwise the trimmed draft.
+    var directBaseURL: String {
+        get { directBaseURLRaw }
+        set {
+            let normalized = Self.canonicalDirectBaseURL(newValue)
+            guard normalized != directBaseURLRaw else { return }
+            let previousURL = Self.normalizedURL(from: directBaseURLRaw)
+            let nextURL = Self.normalizedURL(from: normalized)
+            directBaseURLRaw = normalized
+            defaults.set(normalized, forKey: Key.directBaseURL)
+            if let previousURL, previousURL != nextURL {
+                Self.deleteDirectKey(for: previousURL, secrets: secrets)
+                keyRevision += 1
+            }
+        }
+    }
+
+    var chatModelID: String {
+        didSet {
+            guard chatModelID != oldValue else { return }
+            defaults.set(chatModelID, forKey: Key.chatModelID)
+        }
+    }
+
+    var sttModelID: String {
+        didSet {
+            guard sttModelID != oldValue else { return }
+            defaults.set(sttModelID, forKey: Key.sttModelID)
+        }
+    }
+
+    var ttsModelID: String {
+        didSet {
+            guard ttsModelID != oldValue else { return }
+            defaults.set(ttsModelID, forKey: Key.ttsModelID)
+        }
+    }
+
+    var ttsVoice: String {
+        didSet {
+            guard ttsVoice != oldValue else { return }
+            defaults.set(ttsVoice, forKey: Key.ttsVoice)
+        }
+    }
+
+    var ttsSpeed: Double {
+        didSet {
+            guard ttsSpeed != oldValue else { return }
+            defaults.set(ttsSpeed, forKey: Key.ttsSpeed)
+        }
+    }
+
+    var sttMode: CoordinatorSTTMode {
+        didSet {
+            guard sttMode != oldValue else { return }
+            defaults.set(sttMode.rawValue, forKey: Key.sttMode)
+        }
+    }
+
+    var ttsMode: CoordinatorTTSMode {
+        didSet {
+            guard ttsMode != oldValue else { return }
+            defaults.set(ttsMode.rawValue, forKey: Key.ttsMode)
+        }
+    }
+
+    var useCarHandsFreeHFP: Bool {
+        didSet {
+            guard useCarHandsFreeHFP != oldValue else { return }
+            defaults.set(useCarHandsFreeHFP, forKey: Key.useCarHandsFreeHFP)
+        }
+    }
+
+    var confirmationPolicy: CoordinatorConfirmationPolicy {
+        didSet {
+            guard confirmationPolicy != oldValue else { return }
+            defaults.set(confirmationPolicy.rawValue, forKey: Key.confirmationPolicy)
+        }
+    }
+
+    var proactiveAlertsInDriveMode: Bool {
+        didSet {
+            guard proactiveAlertsInDriveMode != oldValue else { return }
+            defaults.set(proactiveAlertsInDriveMode, forKey: Key.proactiveAlertsInDriveMode)
+        }
+    }
+
+    var vadSilenceSeconds: Double {
+        didSet {
+            guard vadSilenceSeconds != oldValue else { return }
+            defaults.set(vadSilenceSeconds, forKey: Key.vadSilenceSeconds)
+        }
+    }
+
+    var disableReasoningForVoice: Bool {
+        didSet {
+            guard disableReasoningForVoice != oldValue else { return }
+            defaults.set(disableReasoningForVoice, forKey: Key.disableReasoningForVoice)
+        }
+    }
+
+    private(set) var consents: Set<String> {
+        didSet {
+            defaults.set(consents.sorted(), forKey: Key.consents)
+        }
+    }
+
+    /// Bumped by every credential write or removal so views re-read key state.
+    private(set) var keyRevision = 0
+
+    init(
+        defaults: UserDefaults = .standard,
+        secrets: any SecretStore = KeychainSecretStore(service: CoordinatorSettings.keychainService)
+    ) {
+        self.defaults = defaults
+        self.secrets = secrets
+        let defaultsSnapshot = CoordinatorSettingsSnapshot.default
+        isEnabled = defaults.object(forKey: Key.isEnabled) == nil
+            ? defaultsSnapshot.isEnabled : defaults.bool(forKey: Key.isEnabled)
+        endpointMode = defaults.string(forKey: Key.endpointMode)
+            .flatMap(CoordinatorEndpointMode.init(rawValue:)) ?? defaultsSnapshot.endpointMode
+        tunnelHostID = defaults.string(forKey: Key.tunnelHostID).flatMap(UUID.init(uuidString:))
+        storedTunnelRemotePort = defaults.object(forKey: Key.tunnelRemotePort) == nil
+            ? defaultsSnapshot.tunnelRemotePort
+            : Self.clampPort(defaults.integer(forKey: Key.tunnelRemotePort))
+        directBaseURLRaw = Self.canonicalDirectBaseURL(defaults.string(forKey: Key.directBaseURL) ?? "")
+        chatModelID = defaults.string(forKey: Key.chatModelID) ?? defaultsSnapshot.chatModelID
+        sttModelID = defaults.string(forKey: Key.sttModelID) ?? defaultsSnapshot.sttModelID
+        ttsModelID = defaults.string(forKey: Key.ttsModelID) ?? defaultsSnapshot.ttsModelID
+        ttsVoice = defaults.string(forKey: Key.ttsVoice) ?? defaultsSnapshot.ttsVoice
+        ttsSpeed = defaults.object(forKey: Key.ttsSpeed) == nil
+            ? defaultsSnapshot.ttsSpeed : defaults.double(forKey: Key.ttsSpeed)
+        sttMode = defaults.string(forKey: Key.sttMode)
+            .flatMap(CoordinatorSTTMode.init(rawValue:)) ?? defaultsSnapshot.sttMode
+        ttsMode = defaults.string(forKey: Key.ttsMode)
+            .flatMap(CoordinatorTTSMode.init(rawValue:)) ?? defaultsSnapshot.ttsMode
+        useCarHandsFreeHFP = defaults.object(forKey: Key.useCarHandsFreeHFP) == nil
+            ? defaultsSnapshot.useCarHandsFreeHFP : defaults.bool(forKey: Key.useCarHandsFreeHFP)
+        confirmationPolicy = defaults.string(forKey: Key.confirmationPolicy)
+            .flatMap(CoordinatorConfirmationPolicy.init(rawValue:)) ?? defaultsSnapshot.confirmationPolicy
+        proactiveAlertsInDriveMode = defaults.object(forKey: Key.proactiveAlertsInDriveMode) == nil
+            ? defaultsSnapshot.proactiveAlertsInDriveMode
+            : defaults.bool(forKey: Key.proactiveAlertsInDriveMode)
+        vadSilenceSeconds = defaults.object(forKey: Key.vadSilenceSeconds) == nil
+            ? defaultsSnapshot.vadSilenceSeconds : defaults.double(forKey: Key.vadSilenceSeconds)
+        disableReasoningForVoice = defaults.object(forKey: Key.disableReasoningForVoice) == nil
+            ? defaultsSnapshot.disableReasoningForVoice
+            : defaults.bool(forKey: Key.disableReasoningForVoice)
+        consents = Set(defaults.stringArray(forKey: Key.consents) ?? [])
+    }
+
+    // MARK: - CoordinatorSettingsReading
+
+    var snapshot: CoordinatorSettingsSnapshot {
+        CoordinatorSettingsSnapshot(
+            isEnabled: isEnabled,
+            endpointMode: endpointMode,
+            tunnelHostID: tunnelHostID,
+            tunnelRemotePort: tunnelRemotePort,
+            directBaseURL: directBaseURL,
+            chatModelID: chatModelID,
+            sttModelID: sttModelID,
+            ttsModelID: ttsModelID,
+            ttsVoice: ttsVoice,
+            ttsSpeed: ttsSpeed,
+            sttMode: sttMode,
+            ttsMode: ttsMode,
+            useCarHandsFreeHFP: useCarHandsFreeHFP,
+            confirmationPolicy: confirmationPolicy,
+            proactiveAlertsInDriveMode: proactiveAlertsInDriveMode,
+            vadSilenceSeconds: vadSilenceSeconds,
+            disableReasoningForVoice: disableReasoningForVoice)
+    }
+
+    func apiKey(for destinationID: String) -> String? {
+        _ = keyRevision
+        guard let account = Self.keyAccount(for: destinationID),
+            let data = try? secrets.read(account: account),
+            let key = String(data: data, encoding: .utf8), !key.isEmpty
+        else { return nil }
+        return key
+    }
+
+    func hasConsent(for destinationID: String) -> Bool {
+        consents.contains(Self.canonicalDestinationID(destinationID))
+    }
+
+    // MARK: - Destination identity
+
+    static func clampPort(_ value: Int) -> UInt16 {
+        let clamped = min(max(value, 1024), 65535)
+        return UInt16(clamped)
+    }
+
+    static func studioTunnelDestinationID(hostID: Host.ID, port: UInt16) -> String {
+        "studio-tunnel:\(hostID.uuidString):\(port)"
+    }
+
+    /// The active destination, nil while its host or URL is not configured.
+    var destinationID: String? {
+        destinationID(for: endpointMode)
+    }
+
+    func destinationID(for mode: CoordinatorEndpointMode) -> String? {
+        switch mode {
+        case .studioTunnel:
+            guard let tunnelHostID else { return nil }
+            return Self.studioTunnelDestinationID(hostID: tunnelHostID, port: tunnelRemotePort)
+        case .directHTTPS:
+            return normalizedDirectBaseURL?.absoluteString
+        }
+    }
+
+    var normalizedDirectBaseURL: URL? {
+        Self.normalizedURL(from: directBaseURLRaw)
+    }
+
+    /// The current destination's endpoint, ready for `StudioAPIClient`.
+    /// Direct HTTPS needs a stored key; tunneled Studio needs a chosen host.
+    func studioAPIEndpoint(tunnelBaseURL: URL, tunnelToken: String) -> StudioAPIEndpoint? {
+        switch endpointMode {
+        case .studioTunnel:
+            guard tunnelHostID != nil else { return nil }
+            return StudioAPIEndpoint(tunnelBaseURL: tunnelBaseURL, tunnelToken: tunnelToken)
+        case .directHTTPS:
+            guard let url = normalizedDirectBaseURL, let key = apiKey(for: url.absoluteString) else {
+                return nil
+            }
+            return StudioAPIEndpoint(directBaseURL: url, apiKey: key)
+        }
+    }
+
+    private static func canonicalDirectBaseURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .success(let url) = VoiceInputCustomURL.normalize(trimmed) {
+            return url.absoluteString
+        }
+        return trimmed
+    }
+
+    private static func normalizedURL(from raw: String) -> URL? {
+        if case .success(let url) = VoiceInputCustomURL.normalize(raw) { return url }
+        return nil
+    }
+
+    private static func canonicalDestinationID(_ destinationID: String) -> String {
+        if destinationID.hasPrefix("studio-tunnel:") { return destinationID }
+        if case .success(let url) = VoiceInputCustomURL.normalize(destinationID) {
+            return url.absoluteString
+        }
+        return destinationID
+    }
+
+    private static func keyAccount(for destinationID: String) -> String? {
+        let canonical = canonicalDestinationID(destinationID)
+        if canonical.hasPrefix("studio-tunnel:") {
+            return canonical.count > "studio-tunnel:".count ? canonical : nil
+        }
+        guard case .success(let url) = VoiceInputCustomURL.normalize(canonical) else { return nil }
+        return VoiceInputEndpoint.custom(baseURL: url, model: "").keyAccount
+    }
+
+    // MARK: - Credentials and consent
+
+    func setAPIKey(_ key: String, for destinationID: String) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, VoiceInputSettings.isWellFormedKey(trimmed) else {
+            throw SettingsError.invalidAPIKey
+        }
+        guard let account = Self.keyAccount(for: destinationID) else {
+            throw SettingsError.invalidDestination
+        }
+        do {
+            try secrets.write(Data(trimmed.utf8), account: account)
+        } catch {
+            throw SettingsError.keychain
+        }
+        keyRevision += 1
+    }
+
+    func removeAPIKey(for destinationID: String) throws {
+        guard let account = Self.keyAccount(for: destinationID) else {
+            throw SettingsError.invalidDestination
+        }
+        do {
+            try secrets.removeSecret(account: account)
+        } catch {
+            throw SettingsError.keychain
+        }
+        keyRevision += 1
+    }
+
+    func hasKey(for destinationID: String) -> Bool {
+        apiKey(for: destinationID) != nil
+    }
+
+    func recordConsent(for destinationID: String) {
+        let canonical = Self.canonicalDestinationID(destinationID)
+        guard !canonical.isEmpty else { return }
+        consents.insert(canonical)
+    }
+
+    func revokeConsent(for destinationID: String) {
+        consents.remove(Self.canonicalDestinationID(destinationID))
+    }
+
+    private static func deleteDirectKey(for url: URL, secrets: any SecretStore) {
+        let account = VoiceInputEndpoint.custom(baseURL: url, model: "").keyAccount
+        try? secrets.removeSecret(account: account)
+    }
+}
