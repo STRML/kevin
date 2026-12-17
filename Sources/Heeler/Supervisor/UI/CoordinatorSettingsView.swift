@@ -40,21 +40,6 @@ struct CoordinatorSettingsView: View {
             directURLDraft = settings.directBaseURL
             portDraft = "\(settings.tunnelRemotePort)"
         }
-        .onChange(of: settings.isEnabled) { _, _ in
-            Task { await controller.settingsEnabledDidChange() }
-        }
-        .onChange(of: settings.endpointMode) { _, _ in
-            Task { await controller.teardownTransport() }
-        }
-        .onChange(of: settings.tunnelHostID) { _, _ in
-            Task { await controller.teardownTransport() }
-        }
-        .onChange(of: settings.tunnelRemotePort) { _, _ in
-            Task { await controller.teardownTransport() }
-        }
-        .onChange(of: settings.directBaseURL) { _, _ in
-            Task { await controller.teardownTransport() }
-        }
         .sheet(isPresented: $isShowingConsentSheet) {
             CoordinatorConsentSheet(
                 destinationLabel: consentDestinationLabel,
@@ -73,7 +58,12 @@ struct CoordinatorSettingsView: View {
 
     private var enableSection: some View {
         Section {
-            Toggle(isOn: $settings.isEnabled) {
+            Toggle(
+                isOn: Binding(
+                    get: { settings.isEnabled },
+                    set: { enabled in Task { await controller.setEnabled(enabled) } }
+                )
+            ) {
                 Label("Enable Coordinator", systemImage: "waveform.circle")
             }
             .accessibilityIdentifier("settings.coordinator.enabled")
@@ -86,7 +76,13 @@ struct CoordinatorSettingsView: View {
 
     private var destinationSection: some View {
         Section {
-            Picker("Connection", selection: $settings.endpointMode) {
+            Picker(
+                "Connection",
+                selection: Binding(
+                    get: { settings.endpointMode },
+                    set: { mode in Task { await controller.setEndpointMode(mode) } }
+                )
+            ) {
                 Text("Studio SSH Tunnel").tag(CoordinatorEndpointMode.studioTunnel)
                 Text("Direct HTTPS").tag(CoordinatorEndpointMode.directHTTPS)
             }
@@ -120,7 +116,13 @@ struct CoordinatorSettingsView: View {
             Text("No Hosts with SSH port forwarding are configured yet.")
                 .foregroundStyle(.secondary)
         } else {
-            Picker("Tunnel Host", selection: $settings.tunnelHostID) {
+            Picker(
+                "Tunnel Host",
+                selection: Binding(
+                    get: { settings.tunnelHostID },
+                    set: { hostID in Task { await controller.setTunnelHostID(hostID) } }
+                )
+            ) {
                 Text("Choose a Host").tag(Host.ID?.none)
                 ForEach(candidates) { host in
                     let isConnected = controller.connectedTunnelHostIDs.contains(host.id)
@@ -140,14 +142,17 @@ struct CoordinatorSettingsView: View {
                 .frame(maxWidth: 110)
                 .onChange(of: portDraft) { _, value in
                     if let parsed = Int(value), parsed >= 1024, parsed <= 65535 {
-                        settings.tunnelRemotePort = UInt16(parsed)
+                        Task { await controller.setTunnelRemotePort(UInt16(parsed)) }
                     }
                 }
                 .onSubmit {
                     if let parsed = Int(portDraft) {
-                        settings.tunnelRemotePort = CoordinatorSettings.clampPort(parsed)
+                        let clamped = CoordinatorSettings.clampPort(parsed)
+                        portDraft = "\(clamped)"
+                        Task { await controller.setTunnelRemotePort(clamped) }
+                    } else {
+                        portDraft = "\(settings.tunnelRemotePort)"
                     }
-                    portDraft = "\(settings.tunnelRemotePort)"
                 }
         }
         .accessibilityIdentifier("settings.coordinator.tunnelPort")
@@ -160,7 +165,7 @@ struct CoordinatorSettingsView: View {
             .autocorrectionDisabled()
             .keyboardType(.URL)
             .onChange(of: directURLDraft) { _, value in
-                settings.directBaseURL = value
+                Task { await controller.setDirectBaseURL(value) }
             }
             .accessibilityIdentifier("settings.coordinator.directURL")
 
@@ -185,14 +190,15 @@ struct CoordinatorSettingsView: View {
             }
             if hasKey {
                 Button("Remove Saved Key", role: .destructive) {
-                    do {
-                        try settings.removeAPIKey(for: destination)
-                        keyErrorMessage = nil
-                        Task { await controller.teardownTransport() }
-                    } catch let error as CoordinatorSettings.SettingsError {
-                        keyErrorMessage = error.message
-                    } catch {
-                        keyErrorMessage = CoordinatorSettings.SettingsError.keychain.message
+                    Task {
+                        do {
+                            try await controller.removeAPIKey(for: destination)
+                            keyErrorMessage = nil
+                        } catch let error as CoordinatorSettings.SettingsError {
+                            keyErrorMessage = error.message
+                        } catch {
+                            keyErrorMessage = CoordinatorSettings.SettingsError.keychain.message
+                        }
                     }
                 }
             }
@@ -217,8 +223,7 @@ struct CoordinatorSettingsView: View {
                     Spacer()
                     if consented {
                         Button("Revoke", role: .destructive) {
-                            settings.revokeConsent(for: destination)
-                            Task { await controller.teardownTransport() }
+                            Task { await controller.revokeConsent(for: destination) }
                         }
                     } else {
                         Button("Review & Approve") {

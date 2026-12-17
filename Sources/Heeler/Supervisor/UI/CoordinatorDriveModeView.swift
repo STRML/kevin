@@ -220,9 +220,9 @@ struct CoordinatorDriveModeView: View {
                 }
             case .disambiguation(_, let candidates, _, _, _):
                 VStack(spacing: 10) {
-                    ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
+                    ForEach(Array(candidates.enumerated()), id: \.element.agentID) { index, candidate in
                         Button {
-                            Task { await store.selectCandidate(index + 1) }
+                            Task { await controller.selectDisambiguationCandidate(candidate) }
                         } label: {
                             Text("\(index + 1). \(candidate.spokenLabel)")
                                 .font(.headline)

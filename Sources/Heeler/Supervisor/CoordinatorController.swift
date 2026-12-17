@@ -800,4 +800,59 @@ final class CoordinatorController {
             await transportRouter.teardown()
         }
     }
+
+    // MARK: - View-Bound Safety & Settings Actions
+
+    /// Resolves a tapped disambiguation candidate by identity and forwards its
+    /// 1-based slot to `CoordinatorStore`, making 0-based/1-based off-by-one
+    /// mistakes impossible in views.
+    func selectDisambiguationCandidate(_ candidate: CoordinatorDisambiguationCandidate) async {
+        guard case .disambiguation(_, let candidates, _, _, _) = store.pendingAction,
+            let zeroBasedOffset = candidates.firstIndex(where: { $0.agentID == candidate.agentID })
+        else { return }
+        await store.selectCandidate(zeroBasedOffset + 1)
+    }
+
+    func setEnabled(_ enabled: Bool) async {
+        guard settings.isEnabled != enabled else { return }
+        settings.isEnabled = enabled
+        await settingsEnabledDidChange()
+    }
+
+    func setEndpointMode(_ mode: CoordinatorEndpointMode) async {
+        guard settings.endpointMode != mode else { return }
+        settings.endpointMode = mode
+        await teardownTransport()
+    }
+
+    func setTunnelHostID(_ hostID: Host.ID?) async {
+        guard settings.tunnelHostID != hostID else { return }
+        settings.tunnelHostID = hostID
+        await teardownTransport()
+    }
+
+    func setTunnelRemotePort(_ port: UInt16) async {
+        let clamped = CoordinatorSettings.clampPort(Int(port))
+        guard settings.tunnelRemotePort != clamped else { return }
+        settings.tunnelRemotePort = clamped
+        await teardownTransport()
+    }
+
+    func setDirectBaseURL(_ rawURL: String) async {
+        let previous = settings.directBaseURL
+        settings.directBaseURL = rawURL
+        if settings.directBaseURL != previous {
+            await teardownTransport()
+        }
+    }
+
+    func revokeConsent(for destinationID: String) async {
+        settings.revokeConsent(for: destinationID)
+        await teardownTransport()
+    }
+
+    func removeAPIKey(for destinationID: String) async throws {
+        try settings.removeAPIKey(for: destinationID)
+        await teardownTransport()
+    }
 }

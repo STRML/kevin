@@ -380,7 +380,7 @@ struct CoordinatorUITests {
         #expect(settings.chatModelID == "a-model")
         #expect(await fakeTransport.listModelsCalls == 1)
 
-        // Concurrent Direct HTTPS clients are ALL cancelled by teardownTransport().
+        // Concurrent Direct HTTPS clients are ALL cancelled by controller.revokeConsent(for:).
         let streamClient = UIFakeTransport(holdCalls: true)
         let synthClient = UIFakeTransport(holdCalls: true)
         let clientsBox = LockedClientPair(first: streamClient, second: synthClient)
@@ -410,11 +410,64 @@ struct CoordinatorUITests {
                 speed: 1.0)
         }
         try? await Task.sleep(for: .milliseconds(30))
-        await concurrentController.teardownTransport()
+        await concurrentController.revokeConsent(for: destination)
         _ = await (streamTask.value, synthTask.value)
 
+        #expect(!settings.hasConsent(for: destination))
         #expect(await streamClient.cancelCalls >= 1)
         #expect(await synthClient.cancelCalls >= 1)
+
+        // Re-consent, start a new active client, and verify removeAPIKey(for:) cancels it too.
+        settings.recordConsent(for: destination)
+        let thirdClient = UIFakeTransport(holdCalls: true)
+        let keyRouter = CoordinatorTransportRouter(
+            settings: settings,
+            bridge: bridge,
+            clientFactory: { _, _ in thirdClient })
+        let keyController = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: UIFakeAudio(),
+            transportRouter: keyRouter)
+        let thirdTask = Task {
+            try? await keyRouter.streamChat(
+                messages: [],
+                tools: [],
+                model: "a-model",
+                disableReasoning: true,
+                onEvent: { _ in })
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        try await keyController.removeAPIKey(for: destination)
+        _ = await thirdTask.value
+        #expect(!settings.hasKey(for: destination))
+        #expect(await thirdClient.cancelCalls >= 1)
+
+        // Re-save key, start another client, and verify setEndpointMode cancels it.
+        try settings.setAPIKey("sk-test-token-value-1234567890", for: destination)
+        let fourthClient = UIFakeTransport(holdCalls: true)
+        let modeRouter = CoordinatorTransportRouter(
+            settings: settings,
+            bridge: bridge,
+            clientFactory: { _, _ in fourthClient })
+        let modeController = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: UIFakeAudio(),
+            transportRouter: modeRouter)
+        let fourthTask = Task {
+            try? await modeRouter.streamChat(
+                messages: [],
+                tools: [],
+                model: "a-model",
+                disableReasoning: true,
+                onEvent: { _ in })
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        await modeController.setEndpointMode(.studioTunnel)
+        _ = await fourthTask.value
+        #expect(settings.endpointMode == .studioTunnel)
+        #expect(await fourthClient.cancelCalls >= 1)
     }
 
     @Test func disambiguationCandidateSelectionUsesOneBasedIndexingAndTargetsExactAgent() async {
@@ -475,17 +528,17 @@ struct CoordinatorUITests {
             backend: backend)
         settings.isEnabled = true
 
-        // Candidate 2 (index + 1 == 2) must target sandbox, never prod.
+        // Candidate 2 selected via the exact view action must target sandbox, never prod.
         await controller.store.sendUserText("send run tests")
         #expect(controller.store.pendingAction != nil)
-        await controller.store.selectCandidate(2)
+        await controller.selectDisambiguationCandidate(candidates[1])
         #expect(bridge.deliveredPrompts.count == 1)
         #expect(bridge.deliveredPrompts.first?.agentID == sandbox.id)
 
-        // Candidate 1 (index + 1 == 1) must target prod.
+        // Candidate 1 selected via the exact view action must target prod.
         await controller.store.sendUserText("send run tests")
         #expect(controller.store.pendingAction != nil)
-        await controller.store.selectCandidate(1)
+        await controller.selectDisambiguationCandidate(candidates[0])
         #expect(bridge.deliveredPrompts.count == 2)
         #expect(bridge.deliveredPrompts.last?.agentID == prod.id)
     }
