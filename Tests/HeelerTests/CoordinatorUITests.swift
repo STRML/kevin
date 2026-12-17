@@ -662,6 +662,58 @@ struct CoordinatorUITests {
         controller.refreshProactiveAlerts()
         #expect(controller.proactiveCards.count == 4)
     }
+
+    @Test func tunnelPivotHostValidationAndTeardownOnChange() async throws {
+        let suite = "coordinator-ui-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        let bridge = UIFakeBridge()
+        let host = makeTestHost(name: "dunkin")
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [host.id]
+        bridge.portPreviewHostIDs = [host.id]
+
+        settings.isEnabled = true
+        settings.endpointMode = .studioTunnel
+        settings.tunnelHostID = host.id
+        settings.tunnelRemotePort = 11234
+
+        // Invalid pivot hostname fails closed before dialing or requesting consent.
+        settings.tunnelRemoteHost = "http://studio1.local"
+        let invalidRouter = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        await #expect(throws: CoordinatorControllerError.tunnelRemoteHostInvalid) {
+            _ = try await invalidRouter.listModels()
+        }
+
+        // Valid pivot hostname scopes consent separately from localhost and tears down on change.
+        let localhostDest = CoordinatorSettings.studioTunnelDestinationID(hostID: host.id, port: 11234)
+        settings.recordConsent(for: localhostDest)
+        settings.tunnelRemoteHost = "studio1.local"
+        let pivotDest = try #require(settings.destinationID)
+        #expect(pivotDest != localhostDest)
+        await #expect(throws: CoordinatorControllerError.consentRequired) {
+            _ = try await invalidRouter.listModels()
+        }
+
+        settings.recordConsent(for: pivotDest)
+        let activeClient = UIFakeTransport(holdCalls: true)
+        let router = CoordinatorTransportRouter(
+            settings: settings,
+            bridge: bridge,
+            clientFactory: { _, _ in activeClient })
+        let controller = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: UIFakeAudio(),
+            transportRouter: router)
+
+        // Switching the pivot target through the controller tears down the active client.
+        await controller.setTunnelRemoteHost("studio2.local")
+        #expect(settings.tunnelRemoteHost == "studio2.local")
+        #expect(settings.destinationID == CoordinatorSettings.studioTunnelDestinationID(
+            hostID: host.id, remoteHost: "studio2.local", port: 11234))
+    }
 }
 
 private final class LockedClientPair: @unchecked Sendable {

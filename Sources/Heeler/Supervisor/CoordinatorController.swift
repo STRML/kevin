@@ -8,6 +8,7 @@ enum CoordinatorControllerError: Error, Equatable, Sendable, LocalizedError {
     case disabled
     case consentRequired
     case tunnelHostNotSelected
+    case tunnelRemoteHostInvalid
     case tunnelHostUnavailable
     case directEndpointInvalid
     case handOffEmpty
@@ -20,9 +21,11 @@ enum CoordinatorControllerError: Error, Equatable, Sendable, LocalizedError {
         case .consentRequired:
             String(localized: "Review and approve the Coordinator destination in Settings before connecting.")
         case .tunnelHostNotSelected:
-            String(localized: "Choose a connected Host for the Studio SSH tunnel in Settings.")
+            String(localized: "Choose a connected Host for the SSH tunnel in Settings.")
+        case .tunnelRemoteHostInvalid:
+            String(localized: "Enter a valid target hostname or IP address for the SSH tunnel in Settings.")
         case .tunnelHostUnavailable:
-            String(localized: "The chosen Studio tunnel Host is disconnected or does not support port forwarding.")
+            String(localized: "The chosen tunnel Host is disconnected or does not support port forwarding.")
         case .directEndpointInvalid:
             String(localized: "Enter a valid HTTPS URL and API key in Coordinator Settings.")
         case .handOffEmpty:
@@ -224,10 +227,11 @@ private final class CoordinatorEnabledAudioGate: CoordinatorAudioIO {
 /// `PortPreviewLink` lifecycle and tracking all in-flight clients.
 actor CoordinatorTransportRouter: StudioTransport {
     typealias ClientFactory = @Sendable (StudioAPIEndpoint, AuthenticatedLoopbackRelay?) -> any StudioTransport
-    typealias RelayFactory = @Sendable (any LoopbackUpstreamDialer, UInt16) throws -> AuthenticatedLoopbackRelay
+    typealias RelayFactory = @Sendable (any LoopbackUpstreamDialer, String, UInt16) throws -> AuthenticatedLoopbackRelay
 
     private struct ActiveRelayKey: Equatable {
         let hostID: Host.ID
+        let remoteHost: String
         let remotePort: UInt16
     }
 
@@ -240,6 +244,7 @@ actor CoordinatorTransportRouter: StudioTransport {
         let isEnabled: Bool
         let endpointMode: CoordinatorEndpointMode
         let tunnelHostID: Host.ID?
+        let tunnelRemoteHost: String?
         let tunnelRemotePort: UInt16
         let tunnelConsented: Bool
         let tunnelLink: PortPreviewLink?
@@ -264,8 +269,8 @@ actor CoordinatorTransportRouter: StudioTransport {
         clientFactory: @escaping ClientFactory = { endpoint, relay in
             StudioAPIClient(endpoint: endpoint, relay: relay)
         },
-        relayFactory: @escaping RelayFactory = { dialer, port in
-            try AuthenticatedLoopbackRelay(dialer: dialer, remotePort: port)
+        relayFactory: @escaping RelayFactory = { dialer, host, port in
+            try AuthenticatedLoopbackRelay(dialer: dialer, remoteHost: host, remotePort: port)
         }
     ) {
         self.readTargetSnapshot = { [weak settings, weak bridge] in
@@ -274,6 +279,7 @@ actor CoordinatorTransportRouter: StudioTransport {
                     isEnabled: false,
                     endpointMode: .studioTunnel,
                     tunnelHostID: nil,
+                    tunnelRemoteHost: nil,
                     tunnelRemotePort: 11234,
                     tunnelConsented: false,
                     tunnelLink: nil,
@@ -282,12 +288,17 @@ actor CoordinatorTransportRouter: StudioTransport {
                     directAPIKey: nil)
             }
             let snap = settings.snapshot
-            let tunnelConsented = snap.tunnelHostID.map {
+            let normalizedRemoteHost = settings.normalizedTunnelRemoteHost
+            let tunnelConsented: Bool
+            if let hostID = snap.tunnelHostID, let normalizedRemoteHost {
                 let dest = CoordinatorSettings.studioTunnelDestinationID(
-                    hostID: $0,
+                    hostID: hostID,
+                    remoteHost: normalizedRemoteHost,
                     port: snap.tunnelRemotePort)
-                return settings.hasConsent(for: dest)
-            } ?? false
+                tunnelConsented = settings.hasConsent(for: dest)
+            } else {
+                tunnelConsented = false
+            }
             let tunnelLink: PortPreviewLink?
             if let hostID = snap.tunnelHostID, let bridge,
                 bridge.connectedHostIDs.contains(hostID),
@@ -304,6 +315,7 @@ actor CoordinatorTransportRouter: StudioTransport {
                 isEnabled: snap.isEnabled,
                 endpointMode: snap.endpointMode,
                 tunnelHostID: snap.tunnelHostID,
+                tunnelRemoteHost: normalizedRemoteHost,
                 tunnelRemotePort: snap.tunnelRemotePort,
                 tunnelConsented: tunnelConsented,
                 tunnelLink: tunnelLink,
@@ -361,6 +373,7 @@ actor CoordinatorTransportRouter: StudioTransport {
         guard config.isEnabled,
             config.endpointMode == .studioTunnel,
             config.tunnelHostID == key.hostID,
+            config.tunnelRemoteHost == key.remoteHost,
             config.tunnelRemotePort == key.remotePort,
             config.tunnelConsented,
             config.tunnelLink != nil
@@ -404,6 +417,10 @@ actor CoordinatorTransportRouter: StudioTransport {
                 await teardownRelayOnly()
                 throw CoordinatorControllerError.tunnelHostNotSelected
             }
+            guard let remoteHost = config.tunnelRemoteHost else {
+                await teardownRelayOnly()
+                throw CoordinatorControllerError.tunnelRemoteHostInvalid
+            }
             guard config.tunnelConsented else {
                 await teardownRelayOnly()
                 throw CoordinatorControllerError.consentRequired
@@ -413,13 +430,14 @@ actor CoordinatorTransportRouter: StudioTransport {
                 throw CoordinatorControllerError.tunnelHostUnavailable
             }
 
-            let key = ActiveRelayKey(hostID: hostID, remotePort: config.tunnelRemotePort)
+            let key = ActiveRelayKey(
+                hostID: hostID, remoteHost: remoteHost, remotePort: config.tunnelRemotePort)
             let relay: AuthenticatedLoopbackRelay
             if let existing = activeRelay, activeRelayKey == key {
                 relay = existing
             } else {
                 await teardownRelayOnly()
-                let created = try relayFactory(link, config.tunnelRemotePort)
+                let created = try relayFactory(link, remoteHost, config.tunnelRemotePort)
                 activeRelay = created
                 activeLink = link
                 activeRelayKey = key
@@ -829,6 +847,14 @@ final class CoordinatorController {
         guard settings.tunnelHostID != hostID else { return }
         settings.tunnelHostID = hostID
         await teardownTransport()
+    }
+
+    func setTunnelRemoteHost(_ rawHost: String) async {
+        let previous = settings.tunnelRemoteHost
+        settings.tunnelRemoteHost = rawHost
+        if settings.tunnelRemoteHost != previous {
+            await teardownTransport()
+        }
     }
 
     func setTunnelRemotePort(_ port: UInt16) async {

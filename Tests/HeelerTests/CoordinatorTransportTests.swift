@@ -28,6 +28,7 @@ extension CoordinatorTransportTests {
             settings.isEnabled = true
             settings.endpointMode = .directHTTPS
             settings.tunnelHostID = hostID
+            settings.tunnelRemoteHost = "studio1.local"
             settings.tunnelRemotePort = 12000
             settings.directBaseURL = "https://API.Example.com/v1/"
             settings.chatModelID = "chat-model"
@@ -86,6 +87,44 @@ extension CoordinatorTransportTests {
             settings.tunnelRemotePort = 12000
             #expect(settings.destinationID == "studio-tunnel:\(hostID.uuidString):12000")
             #expect(settings.destinationID != expected)
+        }
+    }
+
+    @Test func tunnelRemoteHostValidatesNormalizesAndScopesConsent() throws {
+        try withDefaults { defaults in
+            let hostID = UUID()
+            let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+            settings.endpointMode = .studioTunnel
+            settings.tunnelHostID = hostID
+            settings.tunnelRemotePort = 11234
+
+            let localhostDest = try #require(settings.destinationID)
+            #expect(localhostDest == "studio-tunnel:\(hostID.uuidString):11234")
+            settings.recordConsent(for: localhostDest)
+            #expect(settings.hasConsent(for: localhostDest))
+
+            settings.tunnelRemoteHost = "  Studio1.Local  "
+            #expect(settings.tunnelRemoteHost == "studio1.local")
+            #expect(settings.normalizedTunnelRemoteHost == "studio1.local")
+            let pivotDest = try #require(settings.destinationID)
+            #expect(pivotDest == "studio-tunnel:\(hostID.uuidString):studio1.local:11234")
+            #expect(!settings.hasConsent(for: pivotDest))
+
+            settings.tunnelRemoteHost = "[fd7a:115c:a1e0::1]"
+            #expect(settings.normalizedTunnelRemoteHost == "fd7a:115c:a1e0::1")
+
+            for invalid in [
+                "http://studio1.local", "studio1.local:11234", "studio1.local/v1",
+                "studio 1", "-studio1.local", "studio1..local",
+            ] {
+                settings.tunnelRemoteHost = invalid
+                #expect(settings.normalizedTunnelRemoteHost == nil)
+                #expect(settings.destinationID == nil)
+            }
+
+            settings.tunnelRemoteHost = "   "
+            #expect(settings.tunnelRemoteHost == "localhost")
+            #expect(settings.destinationID == localhostDest)
         }
     }
 
@@ -485,6 +524,7 @@ private final class FakeUpstream: PortPreviewStream, @unchecked Sendable {
 private final class FakeDialer: LoopbackUpstreamDialer, @unchecked Sendable {
     private struct State {
         var streams: [FakeUpstream] = []
+        var hosts: [String] = []
         var ports: [UInt16] = []
     }
 
@@ -495,7 +535,12 @@ private final class FakeDialer: LoopbackUpstreamDialer, @unchecked Sendable {
     }
 
     func openStream(port: UInt16) async throws -> any PortPreviewStream {
+        try await openStream(host: "localhost", port: port)
+    }
+
+    func openStream(host: String, port: UInt16) async throws -> any PortPreviewStream {
         let outcome = state.withLock { state -> Result<FakeUpstream, FakeUpstreamError> in
+            state.hosts.append(host)
             state.ports.append(port)
             guard !state.streams.isEmpty else { return .failure(.closed) }
             return .success(state.streams.removeFirst())
@@ -506,6 +551,10 @@ private final class FakeDialer: LoopbackUpstreamDialer, @unchecked Sendable {
         case .failure(let error):
             throw error
         }
+    }
+
+    func dialedHosts() -> [String] {
+        state.withLock { $0.hosts }
     }
 
     func dialedPorts() -> [UInt16] {
@@ -527,12 +576,14 @@ private struct RelayHarness: Sendable {
 
 private func startRelay(
     token: String = "test-tunnel-token",
+    remoteHost: String = "localhost",
     remotePort: UInt16 = 11234,
     headTimeout: Duration = AuthenticatedLoopbackRelay.headReadTimeout
 ) async throws -> RelayHarness {
     let dialer = FakeDialer()
     let relay = try AuthenticatedLoopbackRelay(
-        dialer: dialer, remotePort: remotePort, token: token, headTimeout: headTimeout)
+        dialer: dialer, remoteHost: remoteHost, remotePort: remotePort,
+        token: token, headTimeout: headTimeout)
     let url = try await relay.start()
     guard let portInt = url.port, let port = UInt16(exactly: portInt) else {
         throw RelayTestError.noPort
@@ -542,12 +593,13 @@ private func startRelay(
 
 private func withRelay(
     token: String = "test-tunnel-token",
+    remoteHost: String = "localhost",
     remotePort: UInt16 = 11234,
     headTimeout: Duration = AuthenticatedLoopbackRelay.headReadTimeout,
     _ body: (RelayHarness) async throws -> Void
 ) async throws {
     let harness = try await startRelay(
-        token: token, remotePort: remotePort, headTimeout: headTimeout)
+        token: token, remoteHost: remoteHost, remotePort: remotePort, headTimeout: headTimeout)
     do {
         try await body(harness)
     } catch {
@@ -628,6 +680,29 @@ extension CoordinatorTransportTests {
         }
         #expect(throws: Never.self) {
             _ = try AuthenticatedLoopbackRelay(dialer: FakeDialer(), remotePort: 1024, token: "token")
+        }
+        #expect(throws: AuthenticatedLoopbackRelay.RelayError.invalidHost("http://studio1.local")) {
+            _ = try AuthenticatedLoopbackRelay(
+                dialer: FakeDialer(), remoteHost: "http://studio1.local", remotePort: 11234, token: "token")
+        }
+    }
+
+    @Test func relayPivotsToRemoteHostAndRewritesHostHeader() async throws {
+        try await withRelay(remoteHost: "Studio1.Local", remotePort: 11234) { harness in
+            #expect(harness.relay.remoteHost == "studio1.local")
+            let upstream = FakeUpstream()
+            upstream.enqueueResponse(Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8))
+            upstream.finishResponses()
+            harness.dialer.enqueue(upstream)
+            let response = try await rawRoundTrip(
+                port: harness.port,
+                request: requestHead(host: "localhost:\(harness.port)", token: harness.token))
+            #expect(firstLine(response) == "HTTP/1.1 200 OK")
+            #expect(harness.dialer.dialedHosts() == ["studio1.local"])
+            #expect(harness.dialer.dialedPorts() == [11234])
+            let forwarded = try #require(String(data: upstream.writtenBytes(), encoding: .utf8))
+            #expect(forwarded.contains("Host: studio1.local:11234\r\n"))
+            #expect(!forwarded.contains("localhost:\(harness.port)"))
         }
     }
 

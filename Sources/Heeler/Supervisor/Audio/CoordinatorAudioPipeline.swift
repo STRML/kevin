@@ -578,7 +578,9 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         guard !settings.sttModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         switch settings.endpointMode {
         case .studioTunnel:
-            return settings.tunnelHostID != nil && settings.tunnelRemotePort >= 1024
+            return settings.tunnelHostID != nil
+                && AuthenticatedLoopbackRelay.normalizeRemoteHost(settings.tunnelRemoteHost) != nil
+                && settings.tunnelRemotePort >= 1024
         case .directHTTPS:
             if case .success = VoiceInputCustomURL.normalize(settings.directBaseURL) { return true }
             return false

@@ -14,6 +14,7 @@ struct CoordinatorSettingsView: View {
     @State private var apiKeyDraft = ""
     @State private var keyErrorMessage: String?
     @State private var isShowingConsentSheet = false
+    @State private var remoteHostDraft = ""
     @State private var portDraft = ""
 
     var body: some View {
@@ -38,6 +39,7 @@ struct CoordinatorSettingsView: View {
         }
         .onAppear {
             directURLDraft = settings.directBaseURL
+            remoteHostDraft = settings.tunnelRemoteHost
             portDraft = "\(settings.tunnelRemotePort)"
         }
         .sheet(isPresented: $isShowingConsentSheet) {
@@ -83,7 +85,7 @@ struct CoordinatorSettingsView: View {
                     set: { mode in Task { await controller.setEndpointMode(mode) } }
                 )
             ) {
-                Text("Studio SSH Tunnel").tag(CoordinatorEndpointMode.studioTunnel)
+                Text("SSH Tunnel").tag(CoordinatorEndpointMode.studioTunnel)
                 Text("Direct HTTPS").tag(CoordinatorEndpointMode.directHTTPS)
             }
             .pickerStyle(.segmented)
@@ -99,7 +101,7 @@ struct CoordinatorSettingsView: View {
         } footer: {
             if settings.endpointMode == .studioTunnel {
                 Text(
-                    "Connects to localhost on your chosen Host over its SSH tunnel using an ephemeral per-session token. Only Hosts that support port forwarding are shown."
+                    "Forwards requests through your chosen Host's SSH tunnel to the Target Host and Port (default localhost). Leave Target Host as localhost to reach a service on the tunnel Host itself, or enter another hostname/IP reachable from it (such as studio1.local)."
                 )
             } else {
                 Text(
@@ -131,6 +133,39 @@ struct CoordinatorSettingsView: View {
                 }
             }
             .accessibilityIdentifier("settings.coordinator.tunnelHost")
+        }
+
+        HStack {
+            Text("Target Host")
+            Spacer()
+            TextField("localhost", text: $remoteHostDraft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 190)
+                .onChange(of: remoteHostDraft) { _, value in
+                    Task { await controller.setTunnelRemoteHost(value) }
+                }
+                .onSubmit {
+                    let trimmed = remoteHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        remoteHostDraft = "localhost"
+                        Task { await controller.setTunnelRemoteHost("localhost") }
+                    } else if let normalized = AuthenticatedLoopbackRelay.normalizeRemoteHost(trimmed) {
+                        remoteHostDraft = normalized
+                        Task { await controller.setTunnelRemoteHost(normalized) }
+                    }
+                }
+        }
+        .accessibilityIdentifier("settings.coordinator.tunnelRemoteHost")
+
+        if !remoteHostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            settings.normalizedTunnelRemoteHost == nil
+        {
+            Text("Enter a hostname or IP address without a scheme, path, or port.")
+                .font(.footnote)
+                .foregroundStyle(.red)
         }
 
         HStack {
@@ -270,10 +305,10 @@ struct CoordinatorSettingsView: View {
 
             modelField(title: String(localized: "Chat Model"), binding: $settings.chatModelID, placeholder: "DeepSeek-V4.1-Flash")
             if settings.sttMode == .studioASR || !settings.sttModelID.isEmpty {
-                modelField(title: String(localized: "Studio STT Model"), binding: $settings.sttModelID, placeholder: "Qwen3-ASR-1.7B-8bit")
+                modelField(title: String(localized: "STT Model"), binding: $settings.sttModelID, placeholder: "Qwen3-ASR-1.7B-8bit")
             }
             if settings.ttsMode == .studioTTSPreferred {
-                modelField(title: String(localized: "Studio TTS Model"), binding: $settings.ttsModelID, placeholder: "kokoro-82m")
+                modelField(title: String(localized: "TTS Model"), binding: $settings.ttsModelID, placeholder: "kokoro-82m")
                 LabeledContent("TTS Voice") {
                     TextField("af_heart", text: $settings.ttsVoice)
                         .multilineTextAlignment(.trailing)
@@ -316,10 +351,10 @@ struct CoordinatorSettingsView: View {
         Section {
             Picker("Speech-to-Text", selection: $settings.sttMode) {
                 Text("On Device Preferred").tag(CoordinatorSTTMode.onDevicePreferred)
-                Text("Studio ASR").tag(CoordinatorSTTMode.studioASR)
+                Text("Remote STT").tag(CoordinatorSTTMode.studioASR)
             }
             Picker("Voice Replies", selection: $settings.ttsMode) {
-                Text("Studio TTS Preferred").tag(CoordinatorTTSMode.studioTTSPreferred)
+                Text("Remote TTS Preferred").tag(CoordinatorTTSMode.studioTTSPreferred)
                 Text("On Device Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -374,9 +409,13 @@ struct CoordinatorSettingsView: View {
         switch settings.endpointMode {
         case .studioTunnel:
             if let hostID = settings.tunnelHostID {
-                return "\(controller.hostName(for: hostID)) (localhost:\(settings.tunnelRemotePort))"
+                let targetHost = settings.normalizedTunnelRemoteHost ?? "localhost"
+                if targetHost == "localhost" {
+                    return "\(controller.hostName(for: hostID)) (localhost:\(settings.tunnelRemotePort))"
+                }
+                return "\(controller.hostName(for: hostID)) → \(targetHost):\(settings.tunnelRemotePort)"
             }
-            return String(localized: "Studio SSH Tunnel")
+            return String(localized: "SSH Tunnel")
         case .directHTTPS:
             return settings.normalizedDirectBaseURL?.absoluteString ?? settings.directBaseURL
         }
@@ -423,8 +462,8 @@ private struct CoordinatorConsentSheet: View {
                         systemImage: "eye")
                     Label(
                         isStudioTunnel
-                            ? "Voice audio stays in memory and travels over your encrypted SSH tunnel if Studio ASR is used."
-                            : "Voice audio stays in memory and uploads over HTTPS without redirects if Studio ASR is used.",
+                            ? "Voice audio stays in memory and travels over your encrypted SSH tunnel if Remote STT is used."
+                            : "Voice audio stays in memory and uploads over HTTPS without redirects if Remote STT is used.",
                         systemImage: "waveform")
                 }
                 Section {

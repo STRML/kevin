@@ -9,6 +9,10 @@ protocol PortPreviewConnection: Sendable {
     /// a `PortPreviewFailure`.
     func openLoopbackStream(port: UInt16) async throws -> any PortPreviewStream
 
+    /// One TCP connection to `host:port` forwarded through the Host's SSH
+    /// server (`direct-tcpip`). Used for explicit SSH tunnel pivoting.
+    func openForwardedStream(host: String, port: UInt16) async throws -> any PortPreviewStream
+
     /// One bounded exec that prints the Host's listening TCP ports, for
     /// `HostListeningPorts` to read. A Host that is not macOS or Linux
     /// throws `TransportError.hostFeatureUnavailable`.
@@ -21,6 +25,15 @@ protocol PortPreviewConnection: Sendable {
     var isConnected: Bool { get async }
 
     func close() async throws
+}
+
+extension PortPreviewConnection {
+    func openForwardedStream(host: String, port: UInt16) async throws -> any PortPreviewStream {
+        guard host == "localhost" || host == "127.0.0.1" else {
+            throw PortPreviewFailure.forwardingDenied
+        }
+        return try await openLoopbackStream(port: port)
+    }
 }
 
 /// One TCP connection to the Host's loopback interface.
@@ -82,11 +95,18 @@ actor PortPreviewLink {
     /// SSH connection when the one in hand turns out to be gone. Throws a
     /// `PortPreviewFailure`.
     func openStream(port: UInt16) async throws -> any PortPreviewStream {
+        try await openStream(host: "localhost", port: port)
+    }
+
+    /// A TCP connection to `host:port` forwarded through the Host over SSH,
+    /// redialing once when the existing SSH connection has dropped. Throws a
+    /// `PortPreviewFailure`.
+    func openStream(host: String, port: UInt16) async throws -> any PortPreviewStream {
         var hasRedialed = false
         while true {
             let (connection, generation) = try await live()
             do {
-                return try await connection.openLoopbackStream(port: port)
+                return try await connection.openForwardedStream(host: host, port: port)
             } catch {
                 let failure = PortPreviewFailure(error)
                 switch failure {

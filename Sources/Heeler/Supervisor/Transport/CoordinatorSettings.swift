@@ -30,6 +30,7 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         static let isEnabled = "coordinator-is-enabled"
         static let endpointMode = "coordinator-endpoint-mode"
         static let tunnelHostID = "coordinator-tunnel-host-id"
+        static let tunnelRemoteHost = "coordinator-tunnel-remote-host"
         static let tunnelRemotePort = "coordinator-tunnel-remote-port"
         static let directBaseURL = "coordinator-direct-base-url"
         static let chatModelID = "coordinator-chat-model-id"
@@ -50,6 +51,7 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
     @ObservationIgnored private let secrets: any SecretStore
 
+    private var storedTunnelRemoteHostRaw: String
     private var storedTunnelRemotePort: UInt16
     private var storedTTSSpeed: Double
     private var storedVADSilenceSeconds: Double
@@ -80,7 +82,18 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         }
     }
 
-    /// Remote Studio port, clamped to the non-privileged range.
+    /// Target hostname or IP reachable from the SSH tunnel Host (`localhost` by default).
+    var tunnelRemoteHost: String {
+        get { storedTunnelRemoteHostRaw }
+        set {
+            let normalized = Self.canonicalTunnelRemoteHost(newValue)
+            guard normalized != storedTunnelRemoteHostRaw else { return }
+            storedTunnelRemoteHostRaw = normalized
+            defaults.set(normalized, forKey: Key.tunnelRemoteHost)
+        }
+    }
+
+    /// Remote target port, clamped to the non-privileged range.
     var tunnelRemotePort: UInt16 {
         get { storedTunnelRemotePort }
         set {
@@ -220,6 +233,8 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         endpointMode = defaults.string(forKey: Key.endpointMode)
             .flatMap(CoordinatorEndpointMode.init(rawValue:)) ?? defaultsSnapshot.endpointMode
         tunnelHostID = defaults.string(forKey: Key.tunnelHostID).flatMap(UUID.init(uuidString:))
+        storedTunnelRemoteHostRaw = Self.canonicalTunnelRemoteHost(
+            defaults.string(forKey: Key.tunnelRemoteHost) ?? defaultsSnapshot.tunnelRemoteHost)
         storedTunnelRemotePort = defaults.object(forKey: Key.tunnelRemotePort) == nil
             ? defaultsSnapshot.tunnelRemotePort
             : Self.clampPort(defaults.integer(forKey: Key.tunnelRemotePort))
@@ -259,6 +274,7 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
             isEnabled: isEnabled,
             endpointMode: endpointMode,
             tunnelHostID: tunnelHostID,
+            tunnelRemoteHost: tunnelRemoteHost,
             tunnelRemotePort: tunnelRemotePort,
             directBaseURL: directBaseURL,
             chatModelID: chatModelID,
@@ -305,8 +321,22 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         return min(max(value, 0.1), 10.0)
     }
 
-    static func studioTunnelDestinationID(hostID: Host.ID, port: UInt16) -> String {
-        "studio-tunnel:\(hostID.uuidString):\(port)"
+    static func studioTunnelDestinationID(
+        hostID: Host.ID,
+        remoteHost: String = "localhost",
+        port: UInt16
+    ) -> String {
+        let normalized = AuthenticatedLoopbackRelay.normalizeRemoteHost(remoteHost) ?? "localhost"
+        if normalized == "localhost" {
+            return "studio-tunnel:\(hostID.uuidString):\(port)"
+        }
+        return "studio-tunnel:\(hostID.uuidString):\(normalized):\(port)"
+    }
+
+    /// Validated remote host for SSH tunnel forwarding, or nil when the user
+    /// entered an invalid hostname.
+    var normalizedTunnelRemoteHost: String? {
+        AuthenticatedLoopbackRelay.normalizeRemoteHost(storedTunnelRemoteHostRaw)
     }
 
     /// The active destination, nil while its host or URL is not configured.
@@ -317,8 +347,9 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
     func destinationID(for mode: CoordinatorEndpointMode) -> String? {
         switch mode {
         case .studioTunnel:
-            guard let tunnelHostID else { return nil }
-            return Self.studioTunnelDestinationID(hostID: tunnelHostID, port: tunnelRemotePort)
+            guard let tunnelHostID, let remoteHost = normalizedTunnelRemoteHost else { return nil }
+            return Self.studioTunnelDestinationID(
+                hostID: tunnelHostID, remoteHost: remoteHost, port: tunnelRemotePort)
         case .directHTTPS:
             return normalizedDirectBaseURL?.absoluteString
         }
@@ -345,6 +376,15 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
             guard let key = apiKey(for: destination) else { return nil }
             return StudioAPIEndpoint(directBaseURL: url, apiKey: key)
         }
+    }
+
+    private static func canonicalTunnelRemoteHost(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "localhost" }
+        if let normalized = AuthenticatedLoopbackRelay.normalizeRemoteHost(trimmed) {
+            return normalized
+        }
+        return trimmed
     }
 
     private static func canonicalDirectBaseURL(_ raw: String) -> String {

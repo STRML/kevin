@@ -4,12 +4,23 @@ import Synchronization
 
 protocol LoopbackUpstreamDialer: Sendable {
     func openStream(port: UInt16) async throws -> any PortPreviewStream
+    func openStream(host: String, port: UInt16) async throws -> any PortPreviewStream
+}
+
+extension LoopbackUpstreamDialer {
+    func openStream(host: String, port: UInt16) async throws -> any PortPreviewStream {
+        guard host == "localhost" || host == "127.0.0.1" else {
+            throw PortPreviewFailure.forwardingDenied
+        }
+        return try await openStream(port: port)
+    }
 }
 
 extension PortPreviewLink: LoopbackUpstreamDialer {}
 
 actor AuthenticatedLoopbackRelay {
     enum RelayError: Error, Equatable, Sendable {
+        case invalidHost(String)
         case invalidPort(UInt16)
         case invalidToken
         case listenerFailed
@@ -73,6 +84,7 @@ actor AuthenticatedLoopbackRelay {
     static let minimumRemotePort: UInt16 = 1024
 
     nonisolated let tunnelToken: String
+    nonisolated let remoteHost: String
     nonisolated let remotePort: UInt16
 
     private let dialer: any LoopbackUpstreamDialer
@@ -91,10 +103,14 @@ actor AuthenticatedLoopbackRelay {
 
     init(
         dialer: any LoopbackUpstreamDialer,
+        remoteHost: String = "localhost",
         remotePort: UInt16,
         token: String? = nil,
         headTimeout: Duration = AuthenticatedLoopbackRelay.headReadTimeout
     ) throws {
+        guard let normalizedHost = Self.normalizeRemoteHost(remoteHost) else {
+            throw RelayError.invalidHost(remoteHost)
+        }
         guard remotePort >= Self.minimumRemotePort else {
             throw RelayError.invalidPort(remotePort)
         }
@@ -104,8 +120,58 @@ actor AuthenticatedLoopbackRelay {
         else { throw RelayError.invalidToken }
         self.dialer = dialer
         self.headTimeout = headTimeout
+        self.remoteHost = normalizedHost
         self.remotePort = remotePort
         self.tunnelToken = resolvedToken
+    }
+
+    static func normalizeRemoteHost(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "localhost" }
+        let lowered = trimmed.lowercased()
+        if lowered.hasPrefix("[") || lowered.hasSuffix("]") {
+            guard lowered.hasPrefix("["), lowered.hasSuffix("]"), lowered.count > 2 else {
+                return nil
+            }
+            let inner = String(lowered.dropFirst().dropLast())
+            return isValidIPv6Literal(inner) ? inner : nil
+        }
+        if lowered.contains(":") {
+            return isValidIPv6Literal(lowered) ? lowered : nil
+        }
+        guard lowered.utf8.count <= 253 else { return nil }
+        let labels = lowered.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty else { return nil }
+        for label in labels {
+            guard !label.isEmpty, label.utf8.count <= 63 else { return nil }
+            guard let first = label.unicodeScalars.first, let last = label.unicodeScalars.last,
+                first != "-", last != "-"
+            else { return nil }
+            for scalar in label.unicodeScalars {
+                let isLower = scalar.value >= 0x61 && scalar.value <= 0x7A
+                let isDigit = scalar.value >= 0x30 && scalar.value <= 0x39
+                guard isLower || isDigit || scalar == "-" else { return nil }
+            }
+        }
+        return lowered
+    }
+
+    private static func isValidIPv6Literal(_ text: String) -> Bool {
+        guard text.utf8.count >= 2, text.utf8.count <= 45 else { return false }
+        let colonCount = text.unicodeScalars.filter { $0 == ":" }.count
+        guard colonCount >= 2 else { return false }
+        return text.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x61 && scalar.value <= 0x66)
+                || scalar == ":" || scalar == "."
+        }
+    }
+
+    private static func formattedHostHeader(remoteHost: String, remotePort: UInt16) -> String {
+        if remoteHost.contains(":") {
+            return "[\(remoteHost)]:\(remotePort)"
+        }
+        return "\(remoteHost):\(remotePort)"
     }
 
     var baseURL: URL? { baseURLValue }
@@ -347,7 +413,13 @@ actor AuthenticatedLoopbackRelay {
             }
             return
         case .success(let head):
-            switch Self.parseRequestHead(head.head, boundPort: boundPort, expectedToken: tunnelToken) {
+            let forwardedHost = (remoteHost == "localhost" || remoteHost == "127.0.0.1")
+                ? nil
+                : Self.formattedHostHeader(remoteHost: remoteHost, remotePort: remotePort)
+            switch Self.parseRequestHead(
+                head.head, boundPort: boundPort, expectedToken: tunnelToken,
+                forwardedHost: forwardedHost)
+            {
             case .failure(let rejection):
                 await client.sendErrorAndClose(status: rejection.status, reason: rejection.reason)
                 return
@@ -365,8 +437,9 @@ actor AuthenticatedLoopbackRelay {
         _ request: RequestHead, head: HeadReadResult, client: ClientSocket, id: UUID
     ) async {
         let dialer = self.dialer
+        let host = remoteHost
         let port = remotePort
-        let dialResult = await Self.nonCancellingDial(dialer: dialer, port: port)
+        let dialResult = await Self.nonCancellingDial(dialer: dialer, host: host, port: port)
         if isStopped || Task.isCancelled {
             if case .success(let stream) = dialResult {
                 await stream.close()
@@ -455,7 +528,7 @@ actor AuthenticatedLoopbackRelay {
     }
 
     static func parseRequestHead(
-        _ head: Data, boundPort: UInt16, expectedToken: String
+        _ head: Data, boundPort: UInt16, expectedToken: String, forwardedHost: String? = nil
     ) -> Result<RequestHead, Rejection> {
         guard let text = String(data: head, encoding: .utf8) else { return .failure(.malformed) }
         let lines = text.components(separatedBy: "\r\n")
@@ -544,7 +617,12 @@ actor AuthenticatedLoopbackRelay {
             "x-heeler-tunnel-token", "connection", "proxy-connection", "upgrade", "keep-alive", "te",
         ]
         for header in headers {
-            if stripped.contains(header.name.lowercased()) { continue }
+            let lower = header.name.lowercased()
+            if stripped.contains(lower) { continue }
+            if lower == "host", let forwardedHost {
+                forwarded += "Host: \(forwardedHost)\r\n"
+                continue
+            }
             forwarded += "\(header.name): \(header.value)\r\n"
         }
         forwarded += "Connection: close\r\n\r\n"
@@ -573,11 +651,11 @@ actor AuthenticatedLoopbackRelay {
     }
 
     private static func nonCancellingDial(
-        dialer: any LoopbackUpstreamDialer, port: UInt16
+        dialer: any LoopbackUpstreamDialer, host: String, port: UInt16
     ) async -> Result<any PortPreviewStream, any Error> {
         let task = Task.detached { () -> Result<any PortPreviewStream, any Error> in
             do {
-                return .success(try await dialer.openStream(port: port))
+                return .success(try await dialer.openStream(host: host, port: port))
             } catch {
                 return .failure(error)
             }

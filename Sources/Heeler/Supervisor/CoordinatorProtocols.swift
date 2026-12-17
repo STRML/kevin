@@ -54,6 +54,7 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
     var isEnabled: Bool
     var endpointMode: CoordinatorEndpointMode
     var tunnelHostID: Host.ID?
+    var tunnelRemoteHost: String
     var tunnelRemotePort: UInt16
     var directBaseURL: String
     var chatModelID: String
@@ -73,6 +74,7 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         isEnabled: false,
         endpointMode: .studioTunnel,
         tunnelHostID: nil,
+        tunnelRemoteHost: "localhost",
         tunnelRemotePort: 11234,
         directBaseURL: "",
         chatModelID: "",

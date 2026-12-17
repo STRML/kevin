@@ -5078,13 +5078,17 @@ extension HeelerSSHTransport: PortPreviewConnection {
     /// resolve: it tries the IPv6 and the IPv4 loopback address in turn, and
     /// a development server often listens on only one of them.
     func openLoopbackStream(port: UInt16) async throws -> any PortPreviewStream {
+        try await openForwardedStream(host: "localhost", port: port)
+    }
+
+    func openForwardedStream(host: String, port: UInt16) async throws -> any PortPreviewStream {
         guard connected else {
             throw PortPreviewFailure.unreachable(detail: String(localized: "The SSH connection is closed."))
         }
         do {
             return SSHPortPreviewStream(
                 channel: try await connection.openDirectTCPIPStream(
-                    endpoint: SSHEndpoint(host: "localhost", port: port), timeout: requestTimeout))
+                    endpoint: SSHEndpoint(host: host, port: port), timeout: requestTimeout))
         } catch SSHError.forwardingDenied {
             throw PortPreviewFailure.forwardingDenied
         } catch SSHError.targetUnreachable {
