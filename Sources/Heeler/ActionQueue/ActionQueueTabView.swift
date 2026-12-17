@@ -14,6 +14,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
     let onOpenTerminal: @MainActor (ConsoleAgent.ID) -> Void
     let onDismiss: @MainActor (ConsoleAgent.ID) -> Void
     let onDismissAllRead: @MainActor () -> Void
+    var onOpenCoordinator: (@MainActor () -> Void)? = nil
     var hidesTabBar = false
     private let showsTabMenu: Bool
     @ViewBuilder private let tabMenu: () -> TabMenu
@@ -27,6 +28,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
         onOpenTerminal: @escaping @MainActor (ConsoleAgent.ID) -> Void,
         onDismiss: @escaping @MainActor (ConsoleAgent.ID) -> Void,
         onDismissAllRead: @escaping @MainActor () -> Void,
+        onOpenCoordinator: (@MainActor () -> Void)? = nil,
         showsTabMenu: Bool = true,
         hidesTabBar: Bool = false,
         @ViewBuilder tabMenu: @escaping () -> TabMenu
@@ -39,6 +41,7 @@ struct ActionQueueTabView<TabMenu: View>: View {
         self.onOpenTerminal = onOpenTerminal
         self.onDismiss = onDismiss
         self.onDismissAllRead = onDismissAllRead
+        self.onOpenCoordinator = onOpenCoordinator
         self.hidesTabBar = hidesTabBar
         self.showsTabMenu = showsTabMenu
         self.tabMenu = tabMenu
@@ -85,6 +88,14 @@ struct ActionQueueTabView<TabMenu: View>: View {
                             Label("Mark All Read", systemImage: "checkmark.circle")
                         }
                         .accessibilityIdentifier("action-queue.tab.mark-all-read")
+                    }
+                }
+                if let onOpenCoordinator {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(action: onOpenCoordinator) {
+                            Label("Coordinator", systemImage: "waveform.circle")
+                        }
+                        .accessibilityIdentifier("action-queue.tab.coordinator")
                     }
                 }
                 if !items.isEmpty {

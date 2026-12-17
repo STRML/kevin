@@ -74,6 +74,7 @@ struct ConsoleView: View {
     @State var connectionDetailRequest: ConsoleConnectionDetailRequest? = nil
     @State var isShowingHostIssues = false
     @State var isShowingActionQueueTriage = false
+    @State var isShowingCoordinatorSheet = false
     @State private var queueSceneID = UUID()
     @State var hostIssuesLastFailures: [Host.ID: TransportError] = [:]
     @State var manualReconnectInFlightHostIDs: Set<Host.ID> = []
@@ -113,6 +114,7 @@ struct ConsoleView: View {
     @Environment(\.supportsMultipleWindows) var supportsMultipleWindows
     @Environment(\.agentSceneRouting) var sceneRouting
     @Environment(HostUpdatesStore.self) var hostUpdates: HostUpdatesStore?
+    @Environment(CoordinatorController.self) var coordinator: CoordinatorController?
 
     init(
         hosts: HostStore,
@@ -215,6 +217,17 @@ struct ConsoleView: View {
                     onOpenTerminal: { openAgentInTerminal($0) },
                     onDismissItem: { dismissActionQueueItem($0) })
             }
+            .sheet(isPresented: $isShowingCoordinatorSheet) {
+                if let coordinator {
+                    CoordinatorChatView(
+                        controller: coordinator,
+                        console: console,
+                        hosts: hosts.consoleHosts,
+                        onOpenAgent: { id, surface in
+                            openAgentFromCoordinator(id, surface: surface)
+                        })
+                }
+            }
             .onOpenURL { url in
                 guard let link = UsageWidgetLink.target(from: url) else { return }
                 openUsage(link)
@@ -308,6 +321,9 @@ struct ConsoleView: View {
                     onOpenTerminal: { openAgentInTerminal($0) },
                     onDismiss: { dismissActionQueueItem($0) },
                     onDismissAllRead: { dismissAllActionQueueReadItems() },
+                    onOpenCoordinator: coordinator?.settings.isEnabled == true
+                        ? { isShowingCoordinatorSheet = true }
+                        : nil,
                     showsTabMenu: usesSidebarNavigation || movesTabsForTyping,
                     hidesTabBar: movesTabsForTyping || usesSidebarNavigation
                 ) {
@@ -528,7 +544,7 @@ struct ConsoleView: View {
         let ownsPresentation = startAgentRequest != nil || isStartingTerminal
             || connectionDetailRequest != nil || isShowingHostIssues
             || isShowingHostsSheet || isShowingUsageSheet || isShowingGitHubSheet
-            || isShowingSettingsSheet || isShowingActionQueueTriage
+            || isShowingSettingsSheet || isShowingActionQueueTriage || isShowingCoordinatorSheet
         if isPresentingOverConsole, !ownsPresentation {
             if isSettingsTabSelected { settingsTabGeneration += 1 }
         }
@@ -544,6 +560,7 @@ struct ConsoleView: View {
         connectionDetailRequest = nil
         isShowingHostIssues = false
         isShowingActionQueueTriage = false
+        isShowingCoordinatorSheet = false
         closeHostsSheet()
         closeUsageSheet()
         closeGitHubSheet()
@@ -690,7 +707,7 @@ struct ConsoleView: View {
                         || connectionDetailRequest != nil || isShowingHostIssues
                         || isShowingHostsSheet || isShowingUsageSheet || isShowingGitHubSheet
                         || isShowingSettingsSheet || isShowingActionQueueTriage
-                        || isPresentingOverConsole,
+                        || isShowingCoordinatorSheet || isPresentingOverConsole,
                     inputMode: inputMode.mode,
                     navigationAnchor: agentsListAnchor,
                     offersNewItem: offersNewItem(on: currentTab))
@@ -835,8 +852,21 @@ struct ConsoleView: View {
     /// current detail surface mode (Terminal or Chat).
     func openAgentFromQueue(_ id: ConsoleAgent.ID) {
         isShowingActionQueueTriage = false
+        isShowingCoordinatorSheet = false
         selectAgent(id)
         detailDidOpenFromSidebar()
+    }
+
+    func openAgentFromCoordinator(_ id: ConsoleAgent.ID, surface: AgentDetailSurface?) {
+        isShowingCoordinatorSheet = false
+        switch surface {
+        case .chat:
+            openAgentInChat(id)
+        case .terminal:
+            openAgentInTerminal(id)
+        case nil:
+            openAgentFromQueue(id)
+        }
     }
 
     func openAgentInChat(_ id: ConsoleAgent.ID) {

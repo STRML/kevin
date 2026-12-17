@@ -190,6 +190,24 @@ While Kevin records, the audio is kept in memory only, never in a file. It
 stays there until its text arrives or you dismiss it; after a failed upload it
 is kept so you can retry. It is never saved or backed up.
 
+## Coordinator
+
+Coordinator is optional and stays off until you enable it in Settings and
+approve its destination. You can connect it to a local model server on one of
+your own Hosts over an authenticated SSH loopback tunnel, or to an HTTPS
+OpenAI-compatible endpoint you enter with your own API key (stored in this
+device's Keychain). Kevin's developer operates none of these services and
+receives no prompts, session summaries, recordings, or keys.
+
+Coordinator sends your prompts and compact session status handles to the
+destination you approved. Excerpts of an Agent's chat or terminal screen are
+redacted for common credentials and sent only when you ask Coordinator to
+inspect that Agent. If you use On Device speech-to-text, audio never leaves the
+device; if you choose Studio speech-to-text or speech synthesis, audio stays in
+memory only, travels over your SSH tunnel or HTTPS with redirects refused, and
+is never written to a file. Coordinator runs in the foreground only and tears
+down microphone capture whenever the app leaves the foreground.
+
 ## Agent Notifications
 
 Agent Notifications and Live Activities can tell you when an agent is blocked,

@@ -92,6 +92,8 @@ struct SettingsView: View {
     /// Injected app-wide by `ContentView`; absent in previews.
     @Environment(VoiceInputSession.self) private var voiceInput: VoiceInputSession?
     /// Injected app-wide by `ContentView`; absent in previews.
+    @Environment(CoordinatorController.self) private var coordinator: CoordinatorController?
+    /// Injected app-wide by `ContentView`; absent in previews.
     @Environment(BackgroundConnectionKeepAliveController.self) private var backgroundKeepAlive: BackgroundConnectionKeepAliveController?
     /// Counts Clear Chat Cache taps, which empty Downloaded Files too.
     @State private var chatCacheClears = 0
@@ -286,6 +288,18 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("settings.voiceInput")
+                }
+                if let coordinator {
+                    NavigationLink {
+                        CoordinatorSettingsView(settings: coordinator.settings, controller: coordinator)
+                    } label: {
+                        LabeledContent {
+                            Text(coordinator.settings.isEnabled ? String(localized: "On") : String(localized: "Off"))
+                        } label: {
+                            Label("Coordinator", systemImage: "waveform.circle")
+                        }
+                    }
+                    .accessibilityIdentifier("settings.coordinator")
                 }
             }
 

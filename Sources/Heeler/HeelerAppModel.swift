@@ -45,6 +45,8 @@ final class HeelerAppModel {
     /// The one microphone owner, since the audio session is per process,
     /// and its settings (ADR 0036).
     let voiceInput: VoiceInputSession
+    /// Opt-in voice/text supervisor controlling sessions across connected Hosts.
+    let coordinator: CoordinatorController
     let bannerStore: AgentNotificationBannerStore
     let liveActivities: HostLiveActivityCoordinator
     /// What a confirmed Host removal cleans up beyond the catalog (#414).
@@ -145,6 +147,10 @@ final class HeelerAppModel {
         let audioCoordinator = AppAudioSessionCoordinator()
         self.audioCoordinator = audioCoordinator
         voiceInput = VoiceInputSession(settings: VoiceInputSettings(), audioCoordinator: audioCoordinator)
+        coordinator = CoordinatorController(
+            console: console,
+            hostStore: hostStore,
+            audioCoordinator: audioCoordinator)
         // Preference reads/writes borrow the Console's live per-Host SSH
         // connections (#75); the token comes from push bootstrap (#71).
         // One gate for every registration-file write: Hosts on several herdr
@@ -394,7 +400,8 @@ final class HeelerAppModel {
                     }
                     async let revalidation: Void = console.networkPathDidChange(isSatisfied: true)
                     async let upgrade: Void = routeUpgrader.check()
-                    _ = await (revalidation, upgrade)
+                    async let coordinatorPath: Void = coordinator.handleNetworkPathDidChange()
+                    _ = await (revalidation, upgrade, coordinatorPath)
                 }
             }
             settleTask?.cancel()
@@ -464,18 +471,21 @@ final class HeelerAppModel {
         case .active:
             protectedDataDidBecomeAvailable()
             activity.didBecomeActive()
+            coordinator.setAppForeground(true)
             // Re-probes notification permission on every return, grace
             // period or not: the user may have flipped it in the Settings
             // app while we were backgrounded.
             Task { await pushRegistration.refresh() }
         case .inactive:
             activity.willResignActive()
+            coordinator.setAppForeground(false)
         case .background:
             console.flushCoreHostMemory()
             console.flushDrafts()
             activity.didEnterBackground()
             // Heeler has no audio background mode; what was heard is sent.
             voiceInput.stopRecording()
+            Task { await coordinator.didEnterBackground() }
             Task { await scheduleUsageRefresh() }
         @unknown default:
             break
@@ -587,6 +597,7 @@ final class HeelerAppModel {
             self?.bannerStore.agentsDidChange(agents)
             self?.liveActivities.agentsDidChange(agents)
             self?.backgroundKeepAlive.liveStatusDidChange()
+            self?.coordinator.refreshProactiveAlerts()
         }
         observe({ console.rowLayouts.hostLayouts }) { [weak self] _ in
             self?.liveActivities.layoutsDidChange()
@@ -611,6 +622,7 @@ final class HeelerAppModel {
         observe({ console.hostStatuses }) { [weak self] _ in
             self?.liveActivities.connectionsDidChange()
             self?.backgroundKeepAlive.liveStatusDidChange()
+            self?.coordinator.refreshProactiveAlerts()
         }
         observe({ console.hostsAwaitingSnapshot }) { [weak self] _ in
             self?.liveActivities.connectionsDidChange()
