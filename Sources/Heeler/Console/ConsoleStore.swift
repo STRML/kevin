@@ -2891,16 +2891,19 @@ final class ConsoleStore {
     @discardableResult
     func startAgent(
         _ request: AgentLaunchRequest,
-        on hostID: Host.ID
+        on hostID: Host.ID,
+        recordAutoTrust: Bool = true
     ) async throws -> Agent {
         let request = DevinSession.localLaunch(request, platform: hostPlatforms[hostID])
         let agent = try await projection(for: hostID).startAgent(request)
-        let workspaceDirectory = request.workspaceID.flatMap { workspaceID in
-            workspaces(for: hostID).first(where: { $0.id == workspaceID })?.launchDirectory
+        if recordAutoTrust {
+            let workspaceDirectory = request.workspaceID.flatMap { workspaceID in
+                workspaces(for: hostID).first(where: { $0.id == workspaceID })?.launchDirectory
+            }
+            recordLaunchedTrustDirectory(
+                request.cwd ?? (agent.cwd.isEmpty ? workspaceDirectory : agent.cwd),
+                for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
         }
-        recordLaunchedTrustDirectory(
-            request.cwd ?? (agent.cwd.isEmpty ? workspaceDirectory : agent.cwd),
-            for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
         flushScheduledRebuild()
         return agent
     }
@@ -2961,14 +2964,17 @@ final class ConsoleStore {
     func startAgentInNewWorktree(
         _ request: AgentLaunchRequest,
         worktree: WorktreeSpec,
-        on hostID: Host.ID
+        on hostID: Host.ID,
+        recordAutoTrust: Bool = true
     ) async throws -> Agent {
         let request = DevinSession.localLaunch(request, platform: hostPlatforms[hostID])
         let agent = try await projection(for: hostID).startAgentInNewWorktree(
             request, worktree: worktree)
-        recordLaunchedTrustDirectory(
-            agent.cwd.isEmpty ? request.cwd : agent.cwd,
-            for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
+        if recordAutoTrust {
+            recordLaunchedTrustDirectory(
+                agent.cwd.isEmpty ? request.cwd : agent.cwd,
+                for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
+        }
         flushScheduledRebuild()
         return agent
     }
@@ -2977,14 +2983,17 @@ final class ConsoleStore {
     func startAgentInNewWorkspace(
         _ request: AgentLaunchRequest,
         workspace: NewWorkspaceSpec,
-        on hostID: Host.ID
+        on hostID: Host.ID,
+        recordAutoTrust: Bool = true
     ) async throws -> Agent {
         let request = DevinSession.localLaunch(request, platform: hostPlatforms[hostID])
         let agent = try await projection(for: hostID).startAgentInNewWorkspace(
             request, workspace: workspace)
-        recordLaunchedTrustDirectory(
-            workspace.directory,
-            for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
+        if recordAutoTrust {
+            recordLaunchedTrustDirectory(
+                workspace.directory,
+                for: ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID))
+        }
         flushScheduledRebuild()
         return agent
     }
@@ -6906,13 +6915,12 @@ extension ConsoleStore {
         return id
     }
 
-    /// Auto-sends a bug report prompt directly to `agentID`, falling back to
-    /// staging the prompt in that Agent's Composer draft if direct send is
-    /// refused (e.g. blocked dialog, unconfirmed input box, or busy prompt).
-    func deliverBugReportPrompt(
+    /// Auto-sends a prompt directly to `agentID`, falling back to staging in
+    /// that Agent's Composer draft if direct send is refused or unavailable.
+    func deliverAgentPrompt(
         _ prompt: String,
         to agentID: ConsoleAgent.ID
-    ) async -> BugReportAgentDeliveryOutcome {
+    ) async -> AgentDeliveryOutcome {
         await waitForAgent(agentID, timeout: .seconds(6))
         guard let target = agents.first(where: { $0.id == agentID }) else {
             return .stagedInComposer(agentID, reason: String(localized: "That Agent is no longer listed."))
@@ -6946,6 +6954,149 @@ extension ConsoleStore {
             let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
             return .stagedInComposer(agentID, reason: reason)
         }
+    }
+
+    /// Bug Report wrapper over `deliverAgentPrompt`.
+    func deliverBugReportPrompt(
+        _ prompt: String,
+        to agentID: ConsoleAgent.ID
+    ) async -> BugReportAgentDeliveryOutcome {
+        switch await deliverAgentPrompt(prompt, to: agentID) {
+        case .sent(let id):
+            return .sent(id)
+        case .sentUncertain(let id):
+            return .sentUncertain(id)
+        case .stagedInComposer(let id, let reason):
+            return .stagedInComposer(id, reason: reason)
+        }
+    }
+
+    /// Launches a new Agent session inside an existing known `workspace` and
+    /// returns immediately with its `ConsoleAgent.ID` without blocking on
+    /// harness boot sleeps. Suppresses `autoTrustDirectory` when requested.
+    func launchAgentSession(
+        on hostID: Host.ID,
+        workspace: ConsoleWorkspace,
+        kind: SupportedAgentKind,
+        suppressAutoTrust: Bool
+    ) async throws -> ConsoleAgent.ID {
+        let directory = workspace.launchDirectory ?? workspace.checkoutPath
+        let request = AgentLaunchRequest(
+            kind: kind.rawValue,
+            name: kind.rawValue,
+            workspaceID: workspace.id,
+            cwd: directory?.isEmpty == false ? directory : nil)
+        let agent = try await startAgent(request, on: hostID, recordAutoTrust: !suppressAutoTrust)
+        return ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID)
+    }
+
+    /// Headless stop for a live Agent: strictly gates `status == .working`
+    /// before sending any interrupt keys, refuses `.blocked` without sending Esc,
+    /// and awaits `interrupt.wait.window` before claiming `.stopped`.
+    func stopAgent(_ agentID: ConsoleAgent.ID) async -> AgentStopOutcome {
+        guard let target = agents.first(where: { $0.id == agentID }) else {
+            return .failed(String(localized: "That Agent is no longer listed."))
+        }
+        let initialStatus = target.agent.status
+        switch initialStatus {
+        case .blocked:
+            return .blockedRequiresPromptAnswer
+        case .working:
+            break
+        default:
+            return .notRunning(currentStatus: initialStatus)
+        }
+
+        let hostID = target.hostID
+        let paneID = target.agent.paneID
+        let corePin = self.corePin(on: hostID)
+        let interrupt = terminalInterrupt(
+            for: target,
+            keepingTo: corePin,
+            attach: nil,
+            pressEsc: { [weak self] in
+                guard let self else { return .failed(String(localized: "Console closed.")) }
+                do {
+                    try await self.sendAgentKeys(["esc"], to: paneID, on: hostID, keepingTo: corePin)
+                    return .sent
+                } catch {
+                    let message = (error as? TransportError)?.presentation.message ?? String(describing: error)
+                    return .failed(message)
+                }
+            })
+        guard let interrupt else {
+            return .unsupportedWithoutOpenTerminal
+        }
+        let outcome = await interrupt.perform()
+        switch outcome {
+        case .failed(let message):
+            return .failed(message)
+        case .sentLeavingWork(let note):
+            return .leftRunning(note)
+        case .sent:
+            let deadline = ContinuousClock.now + interrupt.wait.window
+            while ContinuousClock.now < deadline {
+                if let current = agents.first(where: { $0.id == agentID })?.agent.status,
+                    current != .working
+                {
+                    return .stopped
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            let current = agents.first(where: { $0.id == agentID })?.agent.status ?? .working
+            return current != .working ? .stopped : .keysSent(currentStatus: current)
+        }
+    }
+
+    /// Refreshes `ActionQueueStore` using the same live-agent set as
+    /// `rebuildChatDisplayAgents()`.
+    func refreshActionQueue() {
+        syncActionQueue(
+            displayedLive: agentsWithVisibleDialogs(),
+            reconnectingHostIDs: currentReconnectingHostIDs())
+    }
+
+    /// Read-only tail of an already-loaded `AgentChatStore`'s transcript without
+    /// creating a store, touching cache priority, or mutating UI state.
+    func recentChatTail(
+        for agentID: ConsoleAgent.ID,
+        maxEntries: Int = 6,
+        maxBytes: Int = 2048
+    ) -> [CoordinatorTranscriptSnippet]? {
+        guard let chat = chatStores[agentID] else { return nil }
+        let entries = chat.conversation.transcript.entries
+        guard !entries.isEmpty else { return [] }
+        var snippets: [CoordinatorTranscriptSnippet] = []
+        var usedBytes = 0
+        for entry in entries.suffix(maxEntries) {
+            let (role, raw): (String, String)
+            switch entry.content {
+            case .user(let msg):
+                (role, raw) = ("user", msg.text)
+            case .assistant(let msg):
+                (role, raw) = ("assistant", msg.text)
+            case .reasoning(let r):
+                (role, raw) = ("reasoning", r.text)
+            case .tool(let t):
+                (role, raw) = ("tool", "\(t.name): \(t.title) (\(t.status.rawValue))")
+            case .plan(let p):
+                (role, raw) = ("plan", p.filePath ?? p.text)
+            case .questions(let q):
+                (role, raw) = ("questions", "\(q.questions.count) question(s)")
+            case .notice(let n):
+                (role, raw) = ("notice", n.detail.map { "\(n.title) - \($0)" } ?? n.title)
+            case .divider(let d):
+                (role, raw) = ("divider", d.detail ?? d.kind.rawValue)
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let remaining = max(0, maxBytes - usedBytes)
+            guard remaining > 0 else { break }
+            let clipped = trimmed.utf8.count > remaining ? String(trimmed.prefix(remaining)) : trimmed
+            snippets.append(CoordinatorTranscriptSnippet(role: role, text: clipped))
+            usedBytes += clipped.utf8.count
+        }
+        return snippets
     }
 
     /// Convenience factory for the Report Bug sheet's store.

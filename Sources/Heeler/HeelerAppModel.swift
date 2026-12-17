@@ -40,6 +40,8 @@ final class HeelerAppModel {
     let appearance: AppAppearanceSettings
     let inputMode: AgentInputModeSettings
     let detailSurface: AgentDetailSurfaceSettings
+    /// Single process-wide owner of `AVAudioSession` and exclusive mic capture.
+    let audioCoordinator: AppAudioSessionCoordinator
     /// The one microphone owner, since the audio session is per process,
     /// and its settings (ADR 0036).
     let voiceInput: VoiceInputSession
@@ -140,7 +142,9 @@ final class HeelerAppModel {
         appearance = AppAppearanceSettings()
         inputMode = AgentInputModeSettings()
         detailSurface = AgentDetailSurfaceSettings()
-        voiceInput = VoiceInputSession(settings: VoiceInputSettings())
+        let audioCoordinator = AppAudioSessionCoordinator()
+        self.audioCoordinator = audioCoordinator
+        voiceInput = VoiceInputSession(settings: VoiceInputSettings(), audioCoordinator: audioCoordinator)
         // Preference reads/writes borrow the Console's live per-Host SSH
         // connections (#75); the token comes from push bootstrap (#71).
         // One gate for every registration-file write: Hosts on several herdr

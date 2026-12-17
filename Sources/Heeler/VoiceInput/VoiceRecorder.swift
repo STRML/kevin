@@ -153,11 +153,14 @@ final class SystemVoiceRecorder: VoiceRecorder {
 
     var onEnded: (@MainActor () -> Void)?
 
+    private let audioCoordinator: AppAudioSessionCoordinator
     private var engine: AVAudioEngine?
     private var tap: VoiceCaptureTap?
     private var observers: [NSObjectProtocol] = []
 
-    init() {}
+    init(audioCoordinator: AppAudioSessionCoordinator = .shared) {
+        self.audioCoordinator = audioCoordinator
+    }
 
     func requestPermission() async -> Bool {
         switch AVAudioApplication.shared.recordPermission {
@@ -177,17 +180,18 @@ final class SystemVoiceRecorder: VoiceRecorder {
         guard let format = VoicePCM.format else { throw VoiceRecorderError.microphoneUnavailable }
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(
-                .playAndRecord, mode: .default,
-                options: Self.categoryOptions(builtInMicrophone: builtInMicrophone))
-            // A preference outlives the session, so it is cleared when off.
-            try? session.setPreferredInput(
-                builtInMicrophone
-                    ? session.availableInputs?.first { $0.portType == .builtInMic } : nil)
-            // The tap that stops a recording lands while the session still
-            // records, and iOS mutes haptics then unless this is on.
-            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-            try session.setActive(true)
+            try audioCoordinator.acquire(
+                owner: .composerVoiceInput,
+                configuration: AppAudioLeaseConfiguration(
+                    category: .playAndRecord,
+                    mode: .default,
+                    options: Self.categoryOptions(builtInMicrophone: builtInMicrophone),
+                    preferBuiltInMicrophone: builtInMicrophone,
+                    allowHapticsDuringRecording: true,
+                    wantsExclusiveCapture: true),
+                onPreemptCapture: { [weak self] in
+                    self?.systemEnded()
+                })
         } catch {
             deactivate()
             throw VoiceRecorderError.microphoneUnavailable
@@ -311,7 +315,7 @@ final class SystemVoiceRecorder: VoiceRecorder {
         let center = NotificationCenter.default
         for observer in observers { center.removeObserver(observer) }
         observers = []
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        audioCoordinator.release(owner: .composerVoiceInput)
     }
 }
 

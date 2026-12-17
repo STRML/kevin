@@ -97,6 +97,10 @@ final class ActionQueueStore {
     private(set) var items: [ActionQueueItem] = []
     private(set) var badgeCount = 0
 
+    func isLocallyDismissed(_ id: ConsoleAgent.ID) -> Bool {
+        locallyDismissed.contains(id) || dismissedBlocked[id] != nil
+    }
+
     private func observeUnreadChanges() {
         guard let unread else { return }
         // The unread store advances revision after updating its complete read state.
