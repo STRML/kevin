@@ -131,6 +131,9 @@ struct AgentComposerActions {
     /// A saved Chat entry has no pane to close while its Host is away: the
     /// close entry removes it from this device instead.
     var removesSavedChat = false
+    /// Opens the in-app Bug Report sheet after capturing a screenshot and the
+    /// full live app state. Nil hides the entry.
+    var reportBug: (() -> Void)? = nil
 }
 
 /// What removing a saved Chat entry says, from its row or its detail.

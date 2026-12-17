@@ -6832,6 +6832,179 @@ extension ConsoleStore {
         return streamer
     }
 
+    // MARK: - In-app Bug Reporting
+
+    /// Runs `operation` with `HostServices` on a currently connected Host.
+    func withConnectedHostServices<T: Sendable>(
+        for hostID: Host.ID,
+        _ operation: @escaping @Sendable (any HostServices) async throws -> T
+    ) async throws -> T {
+        guard let projection = projections[hostID],
+            projection.status == .connected,
+            !projection.isAwaitingSnapshot
+        else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The Host is not connected."))
+        }
+        if let rex = projection as? RexConsoleProjection {
+            return try await rex.session.withConnection { connection in
+                guard let services = connection.transport.hostServices else {
+                    throw TransportError.hostFeatureUnavailable(feature: String(localized: "Bug reports"))
+                }
+                return try await operation(services)
+            }
+        }
+        return try await projection.withHostServices(operation)
+    }
+
+    /// Uploads a bug report bundle to `~/.kevin/bug-reports/<id>/` on `hostID`.
+    func uploadBugReport(_ bundle: BugReportBundle, to hostID: Host.ID) async throws -> UploadedBugReport {
+        try await withConnectedHostServices(for: hostID) { services in
+            try await BugReportUploader.upload(bundle, using: services)
+        }
+    }
+
+    /// Resolves the directory to use when creating a new `kevin` session on `hostID`.
+    func resolveBugReportCreateDirectory(_ configuredDirectory: String, on hostID: Host.ID) async throws -> String {
+        try await withConnectedHostServices(for: hostID) { services in
+            try await BugReportUploader.resolveNewSessionDirectory(
+                configuredDirectory: configuredDirectory,
+                using: services)
+        }
+    }
+
+    /// Launches a new Agent session for a bug report in `existingWorkspace` if
+    /// present, or opens a new Workspace named `"kevin"` at `directory`.
+    func launchBugReportSession(
+        on hostID: Host.ID,
+        existingWorkspace: ConsoleWorkspace?,
+        directory: String,
+        kind: SupportedAgentKind
+    ) async throws -> ConsoleAgent.ID {
+        let label = BugReportSettings.shared.sessionMatchQuery
+        let agent: Agent
+        if let workspace = existingWorkspace {
+            let request = AgentLaunchRequest(
+                kind: kind.rawValue,
+                name: "\(label)-bug",
+                workspaceID: workspace.id,
+                cwd: directory.isEmpty ? nil : directory,
+                tabLabel: "Bug Report")
+            agent = try await startAgent(request, on: hostID)
+        } else {
+            let request = AgentLaunchRequest(
+                kind: kind.rawValue,
+                name: "\(label)-bug",
+                cwd: directory,
+                tabLabel: "Bug Report")
+            let spec = NewWorkspaceSpec(directory: directory, label: label)
+            agent = try await startAgentInNewWorkspace(request, workspace: spec, on: hostID)
+        }
+        let id = ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID)
+        await waitForAgent(id, timeout: .seconds(12))
+        // Give the fresh harness a brief moment to draw its initial input box.
+        try? await Task.sleep(for: .milliseconds(1500))
+        return id
+    }
+
+    /// Auto-sends a bug report prompt directly to `agentID`, falling back to
+    /// staging the prompt in that Agent's Composer draft if direct send is
+    /// refused (e.g. blocked dialog, unconfirmed input box, or busy prompt).
+    func deliverBugReportPrompt(
+        _ prompt: String,
+        to agentID: ConsoleAgent.ID
+    ) async -> BugReportAgentDeliveryOutcome {
+        await waitForAgent(agentID, timeout: .seconds(6))
+        guard let target = agents.first(where: { $0.id == agentID }) else {
+            return .stagedInComposer(agentID, reason: String(localized: "That Agent is no longer listed."))
+        }
+        let hostID = target.hostID
+        let corePin = self.corePin(on: hostID)
+        if let sender = projections[hostID]?.checkedComposerSend(
+            for: target.agent.paneID,
+            keepingTo: corePin,
+            live: { [weak self] in self?.projections[hostID] })
+        {
+            let outcome = await sender.send(prompt, route: .chat, attach: nil)
+            switch outcome {
+            case .submitted:
+                return .sent(agentID)
+            case .outcomeUnknown:
+                return .sentUncertain(agentID)
+            case .refused(let refusal):
+                try? await deliverDraft(prompt, to: agentID)
+                return .stagedInComposer(agentID, reason: refusal.message)
+            case .failed(let detail):
+                try? await deliverDraft(prompt, to: agentID)
+                return .stagedInComposer(agentID, reason: detail)
+            }
+        }
+        do {
+            _ = try await promptAgent(AgentPromptParams(target: target.agent.paneID, text: prompt), on: hostID)
+            return .sent(agentID)
+        } catch {
+            try? await deliverDraft(prompt, to: agentID)
+            let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
+            return .stagedInComposer(agentID, reason: reason)
+        }
+    }
+
+    /// Convenience factory for the Report Bug sheet's store.
+    func makeBugReportStore(request: BugReportRequest, hosts: [Host]) -> BugReportStore {
+        let connected = Set(
+            hosts.map(\.id).filter {
+                hostStatuses[$0] == .connected && !hostsAwaitingSnapshot.contains($0)
+            })
+        return BugReportStore(
+            request: request,
+            hosts: hosts,
+            connectedHostIDs: connected,
+            agents: agents,
+            savedAgentIDs: Set(savedChatEntries.keys),
+            workspacesByHost: workspacesByHost,
+            remoteLogHostID: remoteLogStreamer.settings.targetHostID,
+            canStartAgentsForHost: { [weak self] hostID in
+                self?.capabilities(for: hostID).startsAgents ?? false
+            },
+            uploadBundle: { [weak self] hostID, bundle in
+                guard let self else { throw TransportError.cancelled }
+                return try await self.uploadBugReport(bundle, to: hostID)
+            },
+            resolveCreateDirectory: { [weak self] hostID, configured in
+                guard let self else { throw TransportError.cancelled }
+                return try await self.resolveBugReportCreateDirectory(configured, on: hostID)
+            },
+            launchSession: { [weak self] hostID, workspace, directory, kind in
+                guard let self else { throw TransportError.cancelled }
+                return try await self.launchBugReportSession(
+                    on: hostID, existingWorkspace: workspace, directory: directory, kind: kind)
+            },
+            deliverPrompt: { [weak self] prompt, agentID in
+                guard let self else {
+                    return .stagedInComposer(agentID, reason: String(localized: "Console closed."))
+                }
+                return await self.deliverBugReportPrompt(prompt, to: agentID)
+            },
+            settings: .shared,
+            spool: .shared,
+            diagnostics: .shared,
+            includeOSLog: remoteLogStreamer.settings.includeOSLog)
+    }
+
+    /// Captures a pre-sheet `BugReportRequest` (window screenshot + full live app state).
+    func makeBugReportRequest(
+        activeAgent: ConsoleAgent?,
+        hosts: [Host],
+        session: AgentComposerSession? = nil
+    ) -> BugReportRequest {
+        let screenshot = BugReportScreenshot.captureKeyWindowPNG()
+        let appState = BugReportBuilder.captureState(
+            activeAgent: activeAgent,
+            console: self,
+            hosts: hosts,
+            session: session)
+        return BugReportRequest(activeAgent: activeAgent, screenshotPNG: screenshot, appState: appState)
+    }
+
     private func copyDiagnosticsToConnectedHosts() {
         copyDiagnostics(to: Array(projections.values))
     }

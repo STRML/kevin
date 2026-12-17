@@ -16,6 +16,7 @@ enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
     case newAgent
     case skills
     case snippets
+    case reportBug
     case worktreeDetails
     case renameAgent
     case renameWorkspace
@@ -34,6 +35,7 @@ enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
         case .newAgent: String(localized: "New Agent")
         case .skills: String(localized: "Skills")
         case .snippets: String(localized: "Snippets")
+        case .reportBug: String(localized: "Report Bug")
         case .worktreeDetails: String(localized: "Worktree Details")
         case .renameAgent: String(localized: "Rename Agent")
         case .renameWorkspace: String(localized: "Rename Workspace")
@@ -54,6 +56,7 @@ enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
         case .newAgent: .symbol("plus")
         case .skills: .symbol("sparkles")
         case .snippets: .symbol("quote.bubble")
+        case .reportBug: .symbol("ladybug")
         case .worktreeDetails: .symbol("arrow.triangle.branch")
         case .renameAgent: .symbol("pencil")
         case .renameWorkspace: .symbol("pencil.line")
@@ -75,7 +78,7 @@ enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
         case .addImage, .pasteImage, .addFile, .skills, .snippets:
             true
         case .backToConsole, .showChat, .showAgentTerminal, .openTerminal, .changes, .newAgent,
-            .worktreeDetails, .renameAgent, .renameWorkspace, .closeAgent:
+            .reportBug, .worktreeDetails, .renameAgent, .renameWorkspace, .closeAgent:
             false
         }
     }
@@ -100,7 +103,7 @@ enum AgentActionMenuSection: Equatable, Hashable, Sendable, CaseIterable {
         case .addAttachments:
             [.addImage, .pasteImage, .addFile]
         case .sessionTools:
-            [.showChat, .showAgentTerminal, .openTerminal, .changes, .newAgent, .skills, .snippets]
+            [.showChat, .showAgentTerminal, .openTerminal, .changes, .newAgent, .skills, .snippets, .reportBug]
         case .agentLifecycle:
             [.worktreeDetails, .renameAgent, .renameWorkspace, .closeAgent]
         }
@@ -142,6 +145,8 @@ enum AgentActionMenuPolicy {
             actions.showChanges != nil
         case .skills:
             actions.showSkills != nil
+        case .reportBug:
+            actions.reportBug != nil
         case .worktreeDetails:
             actions.showWorktreeDetails != nil
         case .renameAgent:
@@ -201,6 +206,8 @@ enum AgentActionMenuPolicy {
             actions.showSkills?()
         case .snippets:
             actions.manageSnippets()
+        case .reportBug:
+            actions.reportBug?()
         case .worktreeDetails:
             actions.showWorktreeDetails?()
         case .renameAgent:

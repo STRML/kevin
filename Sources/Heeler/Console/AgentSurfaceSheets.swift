@@ -10,6 +10,7 @@ struct AgentSurfaceModalState {
     var tabRename: TabRenameRequest?
     var movePaneRequest: MovePaneRequest?
     var handOffRequest: HandOffRequest?
+    var bugReportRequest: BugReportRequest?
     var isManagingSnippets = false
     var isShowingSkillsPicker = false
     var viewingSkill: AgentSkill?
@@ -26,6 +27,7 @@ struct AgentSurfaceModalState {
             || tabRename != nil
             || movePaneRequest != nil
             || handOffRequest != nil
+            || bugReportRequest != nil
             || isManagingSnippets
             || isShowingSkillsPicker
             || viewingSkill != nil
@@ -82,6 +84,10 @@ struct AgentSurfaceSheetsModifier: ViewModifier {
                 })
             .modifier(
                 HandOffSheetPresenter(request: $modals.handOffRequest, console: console, hosts: hosts) { id in
+                    onSwitchAgent(id)
+                })
+            .modifier(
+                BugReportSheetPresenter(request: $modals.bugReportRequest, console: console, hosts: hosts) { id in
                     onSwitchAgent(id)
                 })
             .sheet(isPresented: $modals.isStartingAgent) {

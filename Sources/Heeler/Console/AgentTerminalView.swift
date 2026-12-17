@@ -1107,7 +1107,11 @@ struct AgentTerminalView: View {
                     removeSavedChat: { if console.removeSavedChat(agent) { onClosed() } },
                     closeAgent: { Task { await performClose() } })
                 : nil,
-            removesSavedChat: removesSavedChat)
+            removesSavedChat: removesSavedChat,
+            reportBug: {
+                sharedModals.bugReportRequest = console.makeBugReportRequest(
+                    activeAgent: agent, hosts: hosts, session: session)
+            })
     }
 
     /// The More menu's Back to Console: the sidebar beside a detail that

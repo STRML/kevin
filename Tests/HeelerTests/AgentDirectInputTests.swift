@@ -87,7 +87,7 @@ struct AgentDirectInputTests {
             AgentActionMenuSection.sessionTools.items
                 == [
                     .showChat, .showAgentTerminal, .openTerminal, .changes, .newAgent, .skills,
-                    .snippets,
+                    .snippets, .reportBug,
                 ])
         #expect(
             AgentActionMenuSection.agentLifecycle.items
@@ -108,6 +108,7 @@ struct AgentDirectInputTests {
             (.newAgent, "New Agent", .symbol("plus"), false, false),
             (.skills, "Skills", .symbol("sparkles"), false, true),
             (.snippets, "Snippets", .symbol("quote.bubble"), false, true),
+            (.reportBug, "Report Bug", .symbol("ladybug"), false, false),
             (.worktreeDetails, "Worktree Details", .symbol("arrow.triangle.branch"), false, false),
             (.renameAgent, "Rename Agent", .symbol("pencil"), false, false),
             (.renameWorkspace, "Rename Workspace", .symbol("pencil.line"), false, false),
@@ -137,7 +138,7 @@ struct AgentDirectInputTests {
     @Test func sharedActionMenuAvailabilityAndDispatchCoverAllGates() {
         enum Event: Equatable {
             case back, addImage, addFile, showChat, showAgentTerminal, openTerminal, changes
-            case startAgent, skills, snippets, worktree, renameAgent, renameWorkspace, closeAgent
+            case startAgent, skills, snippets, reportBug, worktree, renameAgent, renameWorkspace, closeAgent
         }
         var events: [Event] = []
         let gated = AgentComposerActions(
@@ -192,7 +193,8 @@ struct AgentDirectInputTests {
             closeAgent: { events.append(.closeAgent) },
             backToConsole: { events.append(.back) },
             showChat: { events.append(.showChat) },
-            showAgentTerminal: { events.append(.showAgentTerminal) })
+            showAgentTerminal: { events.append(.showAgentTerminal) },
+            reportBug: { events.append(.reportBug) })
 
         let availability: [(AgentActionMenuItem, AgentComposerActions, Bool, Bool)] = [
             (.addImage, gated, true, false),
@@ -215,6 +217,8 @@ struct AgentDirectInputTests {
             (.skills, gated, false, true),
             (.skills, ready, true, true),
             (.snippets, ready, true, true),
+            (.reportBug, gated, false, true),
+            (.reportBug, ready, true, true),
             (.worktreeDetails, gated, false, true),
             (.worktreeDetails, ready, true, true),
             (.renameAgent, gated, false, true),
@@ -241,7 +245,7 @@ struct AgentDirectInputTests {
         #expect(
             events == [
                 .back, .addImage, .addFile, .showChat, .showAgentTerminal, .openTerminal,
-                .changes, .startAgent, .skills, .snippets, .worktree, .renameAgent,
+                .changes, .startAgent, .skills, .snippets, .reportBug, .worktree, .renameAgent,
                 .renameWorkspace, .closeAgent,
             ])
     }

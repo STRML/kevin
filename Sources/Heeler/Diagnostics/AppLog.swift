@@ -313,6 +313,16 @@ final class AppLogSpool: @unchecked Sendable {
         }
     }
 
+    /// Reads the most recent `maxBytes` of NDJSON log entries across local spool
+    /// files, aligned on a newline boundary when truncated.
+    func recentTailData(maxBytes: Int = 256 * 1024) async -> Data {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(returning: recentTailDataLocked(maxBytes: maxBytes))
+            }
+        }
+    }
+
     /// Current log file URLs sorted oldest first.
     func logFileURLs() -> [URL] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -378,6 +388,47 @@ final class AppLogSpool: @unchecked Sendable {
             }
         }
         return nil
+    }
+
+    private func recentTailDataLocked(maxBytes: Int) -> Data {
+        guard maxBytes > 0 else { return Data() }
+        let files = logFileURLs()
+        guard !files.isEmpty else { return Data() }
+
+        var slices: [Data] = []
+        var remaining = maxBytes
+        for fileURL in files.reversed() {
+            guard remaining > 0 else { break }
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                let fileSize = (attrs[.size] as? NSNumber)?.uint64Value,
+                fileSize > 0
+            else { continue }
+            guard let handle = try? FileHandle(forReadingFrom: fileURL) else { continue }
+            defer { try? handle.close() }
+            do {
+                let toRead = Int(min(UInt64(remaining), fileSize))
+                let startOffset = fileSize - UInt64(toRead)
+                try handle.seek(toOffset: startOffset)
+                guard var raw = try handle.read(upToCount: toRead), !raw.isEmpty else { continue }
+                // If we started mid-file, drop the partial first line so the result stays valid NDJSON.
+                if startOffset > 0, let firstNewline = raw.firstIndex(of: 0x0A) {
+                    let next = raw.index(after: firstNewline)
+                    raw = next < raw.endIndex ? Data(raw[next...]) : Data()
+                }
+                if !raw.isEmpty {
+                    slices.append(raw)
+                    remaining -= raw.count
+                }
+            } catch {
+                continue
+            }
+        }
+        guard !slices.isEmpty else { return Data() }
+        var combined = Data()
+        for slice in slices.reversed() {
+            combined.append(slice)
+        }
+        return combined
     }
 
     private func append(_ data: Data, toFileNamed fileName: String) {
