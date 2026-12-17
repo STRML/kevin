@@ -346,7 +346,6 @@ final class CoordinatorStore {
     }
 
     func stopListening() async {
-        stopAcceptingUtterances()
         await audio.stopListening()
         if pendingAction == nil, voiceState == .listening {
             voiceState = .idle
@@ -356,6 +355,7 @@ final class CoordinatorStore {
     private func startListeningIfNeeded() async {
         guard isHandsFreeActive, !audio.isSpeaking, !isStartingListening else { return }
         if audio.isListening {
+            acceptsSettledUtterance = true
             voiceState = .listening
             return
         }

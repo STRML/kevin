@@ -2952,6 +2952,70 @@ struct CoordinatorEngineTests {
         #expect(store.voiceState == .listening)
     }
 
+    @Test func storePushToTalkStopListeningDeliversUtterances() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        audio.permission = true
+        let backend = FakeCoordinatorBackend()
+        backend.result = .completed(assistantText: "ok")
+        backend.sentences = []
+        harness.transport.transcribeResult = "from studio wav"
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        await store.startListening()
+        audio.stopListeningAsyncHook = {
+            audio.emit(.utteranceFinished(settledText: nil, wavData: Data([0x52, 0x49, 0x46, 0x46])))
+        }
+        await store.stopListening()
+        await waitUntil { backend.runCalls == 1 && store.voiceState == .idle }
+        #expect(harness.transport.transcribeCalls.count == 1)
+        #expect(backend.runUserTexts.contains("from studio wav"))
+
+        audio.stopListeningAsyncHook = {
+            audio.emit(.utteranceFinished(settledText: "from on device", wavData: nil))
+        }
+        await store.startListening()
+        await store.stopListening()
+        await waitUntil { backend.runCalls == 2 && store.voiceState == .idle }
+        #expect(backend.runUserTexts.contains("from on device"))
+    }
+
+    @Test func storeHandsFreeRearmsAcceptanceWhenAlreadyListening() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        audio.permission = true
+        let backend = FakeCoordinatorBackend()
+        backend.result = .completed(assistantText: "ok")
+        backend.sentences = []
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        await store.startHandsFree()
+        #expect(audio.isListening)
+        audio.emit(.utteranceFinished(settledText: nil, wavData: nil))
+        try? await Task.sleep(for: .milliseconds(20))
+        audio.emit(.utteranceFinished(settledText: "status report", wavData: nil))
+        var delivered = false
+        for _ in 0..<200 {
+            if backend.runUserTexts.contains("status report") {
+                delivered = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(delivered)
+        #expect(backend.runUserTexts.contains("status report"))
+    }
+
     @Test func storeStudioASRErrorRecoversHandsFree() async throws {
         let harness = EngineHarness()
         let audio = FakeCoordinatorAudio()
