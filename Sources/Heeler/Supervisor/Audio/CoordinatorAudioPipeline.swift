@@ -1,0 +1,820 @@
+@preconcurrency import AVFoundation
+import Foundation
+
+enum CoordinatorAudioEngineError: Error, Equatable, Sendable {
+    case bufferFormatMismatch
+}
+
+/// Live engine seam notification source, so configuration-change observers are
+/// scoped to the engine the pipeline owns.
+@MainActor
+protocol CoordinatorEngineNotificationSource: AnyObject {
+    var configurationChangeObject: AnyObject? { get }
+}
+
+/// Live `AVAudioEngine` implementation of the Coordinator audio engine seam:
+/// one engine owns the microphone tap and the speech player node.
+@MainActor
+final class CoordinatorSystemAudioEngine: CoordinatorAudioEngineProtocol, CoordinatorEngineNotificationSource {
+    private let engine: AVAudioEngine
+    private let player: AVAudioPlayerNode
+    private let format: AVAudioFormat?
+    private var tapInstalled = false
+
+    init() {
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
+        let sampleRate = mixerFormat.sampleRate > 0 ? mixerFormat.sampleRate : 48_000
+        let channels: AVAudioChannelCount = mixerFormat.channelCount > 0 ? min(mixerFormat.channelCount, 2) : 2
+        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        self.engine = engine
+        self.player = player
+        self.format = format
+    }
+
+    var isRunning: Bool { engine.isRunning }
+    var outputFormat: AVAudioFormat? { format }
+    var configurationChangeObject: AnyObject? { engine }
+
+    func startInputTap(onPCM: @escaping @Sendable (Data, Double) -> Void) throws {
+        stopInputTap()
+        guard let pcmFormat = VoicePCM.format else { throw VoiceRecorderError.microphoneUnavailable }
+        let input = engine.inputNode
+        let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw VoiceRecorderError.microphoneUnavailable
+        }
+        let tap = CoordinatorInputTap(format: pcmFormat, onPCM: onPCM)
+        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { @Sendable buffer, _ in
+            tap.receive(buffer)
+        }
+        engine.prepare()
+        do {
+            if !engine.isRunning {
+                try engine.start()
+            }
+        } catch {
+            input.removeTap(onBus: 0)
+            throw error
+        }
+        tapInstalled = true
+    }
+
+    func stopInputTap() {
+        guard tapInstalled else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+    }
+
+    func scheduleBuffer(_ buffer: AVAudioPCMBuffer, completion: @escaping @Sendable () -> Void) throws {
+        guard let format, buffer.format == format else {
+            throw CoordinatorAudioEngineError.bufferFormatMismatch
+        }
+        if !engine.isRunning {
+            try engine.start()
+        }
+        if !player.isPlaying {
+            player.play()
+        }
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in
+            completion()
+        }
+    }
+
+    func stopPlayback() {
+        player.stop()
+    }
+
+    func shutdown() {
+        stopInputTap()
+        player.stop()
+        engine.stop()
+    }
+}
+
+private final class CoordinatorInputTap: Sendable {
+    private let converter: VoicePCMConverter
+    private let onPCM: @Sendable (Data, Double) -> Void
+
+    init(format: AVAudioFormat, onPCM: @escaping @Sendable (Data, Double) -> Void) {
+        self.converter = VoicePCMConverter(to: format)
+        self.onPCM = onPCM
+    }
+
+    func receive(_ buffer: AVAudioPCMBuffer) {
+        guard let converted = converter.convert(buffer), let data = VoicePCM.data(of: converted), !data.isEmpty else { return }
+        onPCM(data, 0)
+    }
+}
+
+/// Drives Coordinator voice input and spoken output through the shared audio
+/// session lease and a hardware-free testable engine seam.
+@MainActor
+final class CoordinatorAudioPipeline: CoordinatorAudioIO {
+    enum STTMode: Equatable, Sendable {
+        case onDevice
+        case studioWAV
+    }
+
+    static let failClosedMessage = String(localized: "Download on-device speech model or configure a Studio endpoint")
+
+    var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)?
+    private(set) var isListening = false
+    private(set) var isSpeaking = false
+
+    private let audioSession: AppAudioSessionCoordinator
+    private let engineFactory: @MainActor () -> any CoordinatorAudioEngineProtocol
+    private let remoteCommands: CoordinatorRemoteCommands
+    private let clock: @MainActor () -> TimeInterval
+    private let modelStatus: @MainActor (String) async -> VoiceInputModelStatus
+    private let makeTranscriber: @MainActor () -> (any VoiceStreamRecognizer)?
+    private let requestPermissionProvider: @MainActor () async -> Bool
+    private let speechQueue: CoordinatorSpeechQueue
+
+    private var engine: (any CoordinatorAudioEngineProtocol)?
+    private var settings: CoordinatorSettingsSnapshot = .default
+    private var vad = CoordinatorVAD()
+    private var sttMode: STTMode = .studioWAV
+    private var isTapInstalled = false
+    private var holdsLease = false
+    private var isInterrupted = false
+    private var listenGeneration = 0
+    private var sentenceIndex = 0
+    private var activeEarcons = 0
+    private var earconGeneration = 0
+    private var interruptionObserver: CoordinatorNotificationToken?
+    private var configurationObserver: CoordinatorNotificationToken?
+
+    private var recognizerGeneration = 0
+    private var activeRecognizer: (any VoiceStreamRecognizer)?
+    private var activeSink: VoiceAudioSink?
+    private var recognizerPendingPCM: [Data] = []
+    private var utteranceEnded = false
+    private var recognizerFinishStarted = false
+    private var recognizerStartTask: Task<Void, Never>?
+    private var recognizerFinishTask: Task<Void, Never>?
+    private var utterancePCM = Data()
+
+    init(
+        audioSession: AppAudioSessionCoordinator = .shared,
+        engineFactory: @escaping @MainActor () -> any CoordinatorAudioEngineProtocol = { CoordinatorSystemAudioEngine() },
+        synthesizer: (any CoordinatorSpeechSynthesizerProtocol)? = nil,
+        remoteCommands: CoordinatorRemoteCommands? = nil,
+        clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        modelStatus: @escaping @MainActor (String) async -> VoiceInputModelStatus = CoordinatorAudioPipeline.defaultModelStatus,
+        makeTranscriber: @escaping @MainActor () -> (any VoiceStreamRecognizer)? = CoordinatorAudioPipeline.defaultTranscriber,
+        requestPermission: @escaping @MainActor () async -> Bool = CoordinatorAudioPipeline.defaultRecordPermission
+    ) {
+        self.audioSession = audioSession
+        self.engineFactory = engineFactory
+        self.remoteCommands = remoteCommands ?? CoordinatorRemoteCommands()
+        self.clock = clock
+        self.modelStatus = modelStatus
+        self.makeTranscriber = makeTranscriber
+        self.requestPermissionProvider = requestPermission
+        let resolvedSynthesizer: any CoordinatorSpeechSynthesizerProtocol = synthesizer ?? CoordinatorSystemSpeechSynthesizer()
+        let queue = CoordinatorSpeechQueue(synthesizer: resolvedSynthesizer)
+        self.speechQueue = queue
+        queue.onSpeechStarted = { [weak self] in
+            self?.speechDidStart()
+        }
+        queue.onSpeechFinished = { [weak self] in
+            self?.speechDidFinish()
+        }
+        queue.onError = { [weak self] message in
+            self?.onEvent?(.failed(message))
+        }
+        installInterruptionObserver()
+    }
+
+    // MARK: - CoordinatorAudioIO
+
+    func requestPermission() async -> Bool {
+        await requestPermissionProvider()
+    }
+
+    func startListening(settings: CoordinatorSettingsSnapshot) async throws {
+        listenGeneration += 1
+        let generation = listenGeneration
+        cancelActiveUtterance()
+        stopTapAndVAD()
+        releaseLeaseIfIdle()
+        self.settings = settings
+
+        let resolved = await resolveSTTMode(settings: settings)
+        guard generation == listenGeneration else { return }
+        guard let mode = resolved else {
+            onEvent?(.failed(Self.failClosedMessage))
+            return
+        }
+        sttMode = mode
+
+        do {
+            try acquireLease(capture: true)
+        } catch {
+            if isSpeaking {
+                try? acquireLease(capture: false)
+            }
+            throw error
+        }
+        let engine = ensureEngine()
+        do {
+            try installInputTap(on: engine)
+        } catch {
+            if isSpeaking {
+                try? acquireLease(capture: false)
+            } else {
+                releaseLeaseIfIdle()
+            }
+            throw error
+        }
+
+        vad.configuration.silenceDuration = settings.vadSilenceSeconds > 0 ? settings.vadSilenceSeconds : 1.0
+        vad.beginListening()
+        utterancePCM.removeAll()
+        isInterrupted = false
+        isListening = true
+    }
+
+    func stopListening() async {
+        listenGeneration += 1
+        isInterrupted = false
+        guard isListening || activeRecognizer != nil else { return }
+        stopTapAndVAD()
+        if sttMode == .onDevice, activeRecognizer != nil {
+            endUtterance(completePCM: nil)
+        } else if sttMode == .studioWAV, !utterancePCM.isEmpty {
+            let pcm = utterancePCM
+            utterancePCM.removeAll()
+            onEvent?(.utteranceFinished(settledText: nil, wavData: VoicePCM.wav(pcm)))
+        } else {
+            cancelActiveUtterance()
+        }
+        releaseLeaseIfIdle()
+    }
+
+    func enqueueSpeechSentence(_ text: String, wavData: Data?) async {
+        if !speechQueue.isSpeaking {
+            sentenceIndex = 0
+        }
+        if !holdsLease {
+            do {
+                try acquireLease(capture: false)
+            } catch {
+                onEvent?(.failed(VoiceRecorderError.microphoneUnavailable.message))
+                return
+            }
+        }
+        _ = ensureEngine()
+        let index = sentenceIndex
+        sentenceIndex += 1
+        speechQueue.enqueue(index: index, text: text, wavData: wavData)
+    }
+
+    func finishSpeechQueue() async {
+        speechQueue.finish()
+    }
+
+    func playEarcon(_ kind: CoordinatorEarconKind) {
+        if !holdsLease {
+            try? acquireLease(capture: false)
+        }
+        guard holdsLease else { return }
+        _ = ensureEngine()
+        let generation = earconGeneration
+        activeEarcons += 1
+        speechQueue.playEarcon(kind) { [weak self] in
+            Task { @MainActor in
+                self?.earconFinished(generation: generation)
+            }
+        }
+    }
+
+    func cancelAllAudio() async {
+        listenGeneration += 1
+        isInterrupted = false
+        let hadAudio = isListening || isSpeaking || activeRecognizer != nil
+        cancelActiveUtterance()
+        stopTapAndVAD()
+        invalidateEarcons()
+        speechQueue.cancelAll()
+        if hadAudio {
+            onEvent?(.bargeInTriggered)
+        }
+        releaseLeaseIfIdle()
+    }
+
+    func teardownForBackground() async {
+        listenGeneration += 1
+        cancelActiveUtterance()
+        stopTapAndVAD()
+        invalidateEarcons()
+        speechQueue.cancelAll()
+        remoteCommands.endHoldingNowPlaying()
+        configurationObserver = nil
+        engine?.shutdown()
+        engine = nil
+        speechQueue.replaceEngine(nil)
+        isSpeaking = false
+        isInterrupted = false
+        sentenceIndex = 0
+        vad.reset()
+        releaseLease()
+    }
+
+    // MARK: - Audio session lease
+
+    nonisolated static func categoryOptions(useCarHandsFreeHFP: Bool) -> AVAudioSession.CategoryOptions {
+        if useCarHandsFreeHFP {
+            return [.allowBluetoothHFP, .defaultToSpeaker]
+        }
+        var options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP, .defaultToSpeaker]
+        if #available(iOS 26.0, *) {
+            options.insert(.bluetoothHighQualityRecording)
+        }
+        return options
+    }
+
+    private func acquireLease(capture: Bool) throws {
+        let configuration = AppAudioLeaseConfiguration(
+            category: .playAndRecord,
+            mode: .default,
+            options: Self.categoryOptions(useCarHandsFreeHFP: settings.useCarHandsFreeHFP),
+            preferBuiltInMicrophone: false,
+            allowHapticsDuringRecording: true,
+            wantsExclusiveCapture: capture)
+        do {
+            try audioSession.acquire(owner: .coordinatorVoice, configuration: configuration) { [weak self] in
+                self?.capturePreempted()
+            }
+            holdsLease = true
+        } catch {
+            holdsLease = audioSession.activeOwners.contains(.coordinatorVoice)
+            throw error
+        }
+    }
+
+    private func invalidateEarcons() {
+        earconGeneration += 1
+        activeEarcons = 0
+    }
+
+    private func earconFinished(generation: Int) {
+        guard generation == earconGeneration else { return }
+        activeEarcons = max(0, activeEarcons - 1)
+        releaseLeaseIfIdle()
+    }
+
+    private func releaseLeaseIfIdle() {
+        guard holdsLease, !isListening, !isSpeaking, activeEarcons == 0 else { return }
+        releaseLease()
+    }
+
+    private func releaseLease() {
+        audioSession.release(owner: .coordinatorVoice)
+        holdsLease = false
+    }
+
+    private func capturePreempted() {
+        guard isListening || isTapInstalled else { return }
+        isInterrupted = false
+        cancelActiveUtterance()
+        stopTapAndVAD()
+        releaseLeaseIfIdle()
+        onEvent?(.failed(VoiceRecorderError.microphoneUnavailable.message))
+    }
+
+    // MARK: - Engine lifecycle
+
+    @discardableResult
+    private func ensureEngine() -> any CoordinatorAudioEngineProtocol {
+        if let engine { return engine }
+        let newEngine = engineFactory()
+        engine = newEngine
+        speechQueue.replaceEngine(newEngine)
+        observeConfigurationChanges(for: newEngine)
+        return newEngine
+    }
+
+    private func installInputTap(on engine: any CoordinatorAudioEngineProtocol) throws {
+        try engine.startInputTap { [weak self] data, _ in
+            guard let self else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.receivePCM(data)
+                }
+            } else {
+                Task { @MainActor in
+                    self.receivePCM(data)
+                }
+            }
+        }
+        isTapInstalled = true
+    }
+
+    private func stopTapAndVAD() {
+        if isTapInstalled {
+            engine?.stopInputTap()
+            isTapInstalled = false
+        }
+        isListening = false
+        vad.stopListening()
+    }
+
+    private func installInterruptionObserver() {
+        interruptionObserver = CoordinatorNotificationToken(
+            name: AVAudioSession.interruptionNotification,
+            typeKey: AVAudioSessionInterruptionTypeKey,
+            optionsKey: AVAudioSessionInterruptionOptionKey
+        ) { [weak self] typeRaw, optionsRaw in
+            self?.sessionInterrupted(rawValue: typeRaw, optionsRaw: optionsRaw)
+        }
+    }
+
+    private func observeConfigurationChanges(for engine: any CoordinatorAudioEngineProtocol) {
+        let object = (engine as? CoordinatorEngineNotificationSource)?.configurationChangeObject
+        configurationObserver = CoordinatorNotificationToken(
+            name: .AVAudioEngineConfigurationChange,
+            object: object
+        ) { [weak self] in
+            self?.engineConfigurationChanged()
+        }
+    }
+
+    private func engineConfigurationChanged() {
+        guard engine != nil, !isInterrupted, isListening || isSpeaking else { return }
+        rebuildEngine(reactivateSession: false)
+    }
+
+    private func sessionInterrupted(rawValue: UInt?, optionsRaw: UInt?) {
+        guard let raw = rawValue, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            guard isListening || isSpeaking else { return }
+            isInterrupted = true
+            if isTapInstalled {
+                engine?.stopInputTap()
+                isTapInstalled = false
+            }
+            cancelActiveUtterance()
+            vad.stopListening()
+            onEvent?(.failed(String(localized: "Audio was interrupted.")))
+        case .ended:
+            guard isInterrupted || isListening || isSpeaking else { return }
+            isInterrupted = false
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw ?? 0)
+            guard options.contains(.shouldResume) else {
+                stopInterruptedAudio()
+                return
+            }
+            guard engine != nil else { return }
+            rebuildEngine(reactivateSession: true)
+        @unknown default:
+            break
+        }
+    }
+
+    private func rebuildEngine(reactivateSession: Bool) {
+        let shouldListen = isListening
+        if reactivateSession {
+            do {
+                try audioSession.reactivateIfNeeded()
+            } catch {
+                stopInterruptedAudio()
+                onEvent?(.failed(String(localized: "Audio could not resume after interruption.")))
+                return
+            }
+        }
+        invalidateEarcons()
+        engine?.shutdown()
+        isTapInstalled = false
+        let replacement = engineFactory()
+        engine = replacement
+        speechQueue.replaceEngine(replacement)
+        observeConfigurationChanges(for: replacement)
+        if shouldListen {
+            do {
+                try installInputTap(on: replacement)
+            } catch {
+                cancelActiveUtterance()
+                stopTapAndVAD()
+                releaseLeaseIfIdle()
+                onEvent?(.failed(VoiceRecorderError.microphoneUnavailable.message))
+                return
+            }
+            if vad.phase == .idle {
+                vad.beginListening()
+            }
+        }
+        onEvent?(.routeOrInterruptionRecovered)
+    }
+
+    private func stopInterruptedAudio() {
+        cancelActiveUtterance()
+        stopTapAndVAD()
+        invalidateEarcons()
+        speechQueue.cancelAll()
+        remoteCommands.endHoldingNowPlaying()
+        configurationObserver = nil
+        engine?.shutdown()
+        engine = nil
+        speechQueue.replaceEngine(nil)
+        isSpeaking = false
+        isInterrupted = false
+        releaseLease()
+    }
+
+    // MARK: - Speech playback
+
+    private func speechDidStart() {
+        isSpeaking = true
+        cancelActiveUtterance()
+        vad.beginSpeaking(at: clock())
+        remoteCommands.beginHoldingNowPlaying { [weak self] command in
+            self?.handleRemoteCommand(command)
+        }
+        onEvent?(.speechPlaybackStarted)
+    }
+
+    private func speechDidFinish() {
+        guard isSpeaking else { return }
+        isSpeaking = false
+        vad.endSpeaking(at: clock())
+        remoteCommands.endHoldingNowPlaying()
+        onEvent?(.speechPlaybackFinished)
+        releaseLeaseIfIdle()
+    }
+
+    private func handleRemoteCommand(_ command: CoordinatorRemoteCommand) {
+        switch command {
+        case .pause, .togglePlayPause:
+            if isSpeaking {
+                speechQueue.cancelAll()
+            }
+        case .play:
+            break
+        }
+    }
+
+    // MARK: - Speech recognition
+
+    private func resolveSTTMode(settings: CoordinatorSettingsSnapshot) async -> STTMode? {
+        switch settings.sttMode {
+        case .studioASR:
+            return studioSTTConfigured(settings) ? .studioWAV : nil
+        case .onDevicePreferred:
+            let status = await modelStatus(Locale.current.identifier)
+            if status == .installed {
+                return .onDevice
+            }
+            return studioSTTConfigured(settings) ? .studioWAV : nil
+        }
+    }
+
+    private func studioSTTConfigured(_ settings: CoordinatorSettingsSnapshot) -> Bool {
+        guard !settings.sttModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        switch settings.endpointMode {
+        case .studioTunnel:
+            return settings.tunnelHostID != nil && settings.tunnelRemotePort >= 1024
+        case .directHTTPS:
+            if case .success = VoiceInputCustomURL.normalize(settings.directBaseURL) { return true }
+            return false
+        }
+    }
+
+    private func receivePCM(_ data: Data) {
+        guard isListening, !isInterrupted else { return }
+        let output = vad.process(pcm: data, at: clock())
+        guard !output.isGated else { return }
+        onEvent?(.levelChanged(output.level))
+        if output.speechStarted {
+            guard beginUtterance(prefix: output.utterancePCM ?? Data()) else { return }
+        } else if let chunk = output.utterancePCM {
+            appendUtterance(chunk)
+        }
+        if output.speechEnded {
+            endUtterance(completePCM: output.utterance)
+            stopTapAndVAD()
+            releaseLeaseIfIdle()
+        } else if output.timedOut {
+            cancelActiveUtterance()
+            stopTapAndVAD()
+            releaseLeaseIfIdle()
+            onEvent?(.utteranceFinished(settledText: nil, wavData: nil))
+        }
+    }
+
+    @discardableResult
+    private func beginUtterance(prefix: Data) -> Bool {
+        switch sttMode {
+        case .onDevice:
+            guard let recognizer = makeTranscriber() else {
+                stopTapAndVAD()
+                releaseLeaseIfIdle()
+                onEvent?(.failed(Self.failClosedMessage))
+                return false
+            }
+            recognizerGeneration += 1
+            let generation = recognizerGeneration
+            recognizerStartTask?.cancel()
+            activeRecognizer = recognizer
+            activeSink = nil
+            recognizerPendingPCM = prefix.isEmpty ? [] : [prefix]
+            utteranceEnded = false
+            recognizerFinishStarted = false
+            recognizerStartTask = Task { @MainActor [weak self] in
+                await self?.startRecognizer(recognizer, generation: generation)
+            }
+            return true
+        case .studioWAV:
+            utterancePCM = prefix
+            return true
+        }
+    }
+
+    private func appendUtterance(_ chunk: Data) {
+        switch sttMode {
+        case .onDevice:
+            if let sink = activeSink {
+                if let buffer = Self.pcmBuffer(from: chunk) {
+                    sink(buffer)
+                }
+            } else {
+                recognizerPendingPCM.append(chunk)
+            }
+        case .studioWAV:
+            utterancePCM.append(chunk)
+        }
+    }
+
+    private func endUtterance(completePCM: Data?) {
+        switch sttMode {
+        case .onDevice:
+            guard !utteranceEnded else { return }
+            utteranceEnded = true
+            guard activeSink != nil, let recognizer = activeRecognizer, !recognizerFinishStarted else { return }
+            recognizerFinishStarted = true
+            let generation = recognizerGeneration
+            recognizerFinishTask?.cancel()
+            recognizerFinishTask = Task { @MainActor [weak self] in
+                await self?.finishRecognizer(recognizer, generation: generation)
+            }
+        case .studioWAV:
+            let pcm = completePCM ?? utterancePCM
+            utterancePCM.removeAll()
+            guard !pcm.isEmpty else { return }
+            onEvent?(.utteranceFinished(settledText: nil, wavData: VoicePCM.wav(pcm)))
+        }
+    }
+
+    private func startRecognizer(_ recognizer: any VoiceStreamRecognizer, generation: Int) async {
+        do {
+            let sink = try await recognizer.start { [weak self] heard in
+                guard let self, self.recognizerGeneration == generation else { return }
+                self.onEvent?(.transcriptUpdated(settled: heard.settled, revising: heard.revising))
+            }
+            guard recognizerGeneration == generation else {
+                recognizer.cancel()
+                return
+            }
+            activeSink = sink
+            let pending = recognizerPendingPCM
+            recognizerPendingPCM.removeAll()
+            for chunk in pending {
+                if let buffer = Self.pcmBuffer(from: chunk) {
+                    sink(buffer)
+                }
+            }
+            if utteranceEnded, !recognizerFinishStarted {
+                recognizerFinishStarted = true
+                await finishRecognizer(recognizer, generation: generation)
+            }
+        } catch {
+            guard recognizerGeneration == generation else { return }
+            clearRecognizer()
+            stopTapAndVAD()
+            releaseLeaseIfIdle()
+            onEvent?(.failed(Self.failClosedMessage))
+        }
+    }
+
+    private func finishRecognizer(_ recognizer: any VoiceStreamRecognizer, generation: Int) async {
+        guard !Task.isCancelled, recognizerGeneration == generation else { return }
+        do {
+            let text = try await recognizer.finish()
+            guard !Task.isCancelled, recognizerGeneration == generation else { return }
+            clearRecognizer()
+            onEvent?(.utteranceFinished(settledText: text, wavData: nil))
+        } catch {
+            guard !Task.isCancelled, recognizerGeneration == generation else { return }
+            clearRecognizer()
+            onEvent?(.failed(String(localized: "On-device speech recognition failed.")))
+        }
+    }
+
+    private func cancelActiveUtterance() {
+        recognizerGeneration += 1
+        recognizerStartTask?.cancel()
+        recognizerStartTask = nil
+        recognizerFinishTask?.cancel()
+        recognizerFinishTask = nil
+        activeRecognizer?.cancel()
+        clearRecognizer()
+        utterancePCM.removeAll()
+    }
+
+    private func clearRecognizer() {
+        activeRecognizer = nil
+        activeSink = nil
+        recognizerPendingPCM.removeAll()
+        utteranceEnded = false
+        recognizerFinishStarted = false
+        recognizerFinishTask = nil
+    }
+
+    private static func pcmBuffer(from data: Data) -> AVAudioPCMBuffer? {
+        let frames = data.count / MemoryLayout<Int16>.size
+        guard frames > 0, let format = VoicePCM.format,
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+            let channel = buffer.int16ChannelData?[0]
+        else { return nil }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            memcpy(channel, base, frames * MemoryLayout<Int16>.size)
+        }
+        return buffer
+    }
+
+    // MARK: - Defaults
+
+    private static func defaultModelStatus(for identifier: String) async -> VoiceInputModelStatus {
+        if #available(iOS 26.0, *) {
+            return await DeviceVoiceTranscriber.modelStatus(for: identifier)
+        }
+        return .unsupported
+    }
+
+    private static func defaultTranscriber() -> (any VoiceStreamRecognizer)? {
+        if #available(iOS 26.0, *) {
+            return DeviceVoiceTranscriber(language: Locale.current.identifier, keywords: [])
+        }
+        return nil
+    }
+
+    private static func defaultRecordPermission() async -> Bool {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            return true
+        case .denied:
+            return false
+        case .undetermined:
+            return await AVAudioApplication.requestRecordPermission()
+        @unknown default:
+            return false
+        }
+    }
+}
+
+private final class CoordinatorNotificationToken {
+    private let center: NotificationCenter
+    private let token: any NSObjectProtocol
+
+    init(
+        center: NotificationCenter = .default,
+        name: Notification.Name,
+        object: AnyObject? = nil,
+        onReceive: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.center = center
+        token = center.addObserver(forName: name, object: object, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                onReceive()
+            }
+        }
+    }
+
+    init(
+        center: NotificationCenter = .default,
+        name: Notification.Name,
+        typeKey: String,
+        optionsKey: String,
+        onReceive: @escaping @MainActor @Sendable (UInt?, UInt?) -> Void
+    ) {
+        self.center = center
+        token = center.addObserver(forName: name, object: nil, queue: .main) { notification in
+            let typeRaw = notification.userInfo?[typeKey] as? UInt
+            let optionsRaw = notification.userInfo?[optionsKey] as? UInt
+            MainActor.assumeIsolated {
+                onReceive(typeRaw, optionsRaw)
+            }
+        }
+    }
+
+    deinit {
+        center.removeObserver(token)
+    }
+}

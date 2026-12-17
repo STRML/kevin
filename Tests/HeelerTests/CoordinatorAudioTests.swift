@@ -1,0 +1,1637 @@
+@preconcurrency import AVFoundation
+import Foundation
+import os
+import Testing
+
+@testable import Heeler
+
+@MainActor
+@Suite("Coordinator audio pipeline")
+struct CoordinatorAudioTests {
+    // MARK: - Fakes
+
+    private final class FakeAudioBackend: AppAudioSessionBackend {
+        var appliedConfigs: [AppAudioLeaseConfiguration] = []
+        var activeCalls: [(active: Bool, notifyOthers: Bool)] = []
+        var failNextApply = false
+
+        func applyConfiguration(_ config: AppAudioLeaseConfiguration) throws {
+            if failNextApply {
+                failNextApply = false
+                throw VoiceRecorderError.microphoneUnavailable
+            }
+            appliedConfigs.append(config)
+        }
+
+        func setActive(_ active: Bool, notifyOthers: Bool) throws {
+            activeCalls.append((active, notifyOthers))
+        }
+    }
+
+    private final class FakeEngine: CoordinatorAudioEngineProtocol, CoordinatorEngineNotificationSource {
+        let notificationObject = NSObject()
+        var isRunning = false
+        var outputFormat: AVAudioFormat?
+        var tapHandler: (@Sendable (Data, Double) -> Void)?
+        var tapInstalled = false
+        var scheduledBuffers: [AVAudioPCMBuffer] = []
+        var pendingCompletions: [@Sendable () -> Void] = []
+        var autoComplete: Bool
+        var stopPlaybackCalls = 0
+        var shutdownCalls = 0
+        var startTapError: Error?
+        var scheduleError: Error?
+
+        var configurationChangeObject: AnyObject? { notificationObject }
+
+        init(outputFormat: AVAudioFormat?, autoComplete: Bool = true) {
+            self.outputFormat = outputFormat
+            self.autoComplete = autoComplete
+        }
+
+        func startInputTap(onPCM: @escaping @Sendable (Data, Double) -> Void) throws {
+            if let startTapError { throw startTapError }
+            tapHandler = onPCM
+            tapInstalled = true
+            isRunning = true
+        }
+
+        func stopInputTap() {
+            tapInstalled = false
+            tapHandler = nil
+        }
+
+        func scheduleBuffer(_ buffer: AVAudioPCMBuffer, completion: @escaping @Sendable () -> Void) throws {
+            if let scheduleError { throw scheduleError }
+            scheduledBuffers.append(buffer)
+            if autoComplete {
+                completion()
+            } else {
+                pendingCompletions.append(completion)
+            }
+        }
+
+        func stopPlayback() {
+            stopPlaybackCalls += 1
+            completePending()
+        }
+
+        func completePending() {
+            let completions = pendingCompletions
+            pendingCompletions.removeAll()
+            for completion in completions {
+                completion()
+            }
+        }
+
+        func completeFirstPending() {
+            guard !pendingCompletions.isEmpty else { return }
+            let completion = pendingCompletions.removeFirst()
+            completion()
+        }
+
+        func shutdown() {
+            shutdownCalls += 1
+            stopInputTap()
+            stopPlayback()
+            isRunning = false
+        }
+
+        func emit(_ pcm: Data, level: Double = 0.5) {
+            tapHandler?(pcm, level)
+        }
+    }
+
+    @MainActor
+    private final class EngineFactory {
+        let format: AVAudioFormat?
+        let autoComplete: Bool
+        var engines: [FakeEngine] = []
+        var configure: ((FakeEngine) -> Void)?
+
+        init(format: AVAudioFormat?, autoComplete: Bool = true) {
+            self.format = format
+            self.autoComplete = autoComplete
+        }
+
+        func make() -> FakeEngine {
+            let engine = FakeEngine(outputFormat: format, autoComplete: autoComplete)
+            configure?(engine)
+            engines.append(engine)
+            return engine
+        }
+    }
+
+    @MainActor
+    private final class EventBox {
+        var events: [CoordinatorAudioEvent] = []
+    }
+
+    @MainActor
+    private final class ClockBox {
+        var now: TimeInterval
+        init(now: TimeInterval) {
+            self.now = now
+        }
+    }
+
+    @MainActor
+    private final class HeldModelStatus {
+        var started = false
+        private var continuation: CheckedContinuation<VoiceInputModelStatus, Never>?
+
+        func status(_ identifier: String) async -> VoiceInputModelStatus {
+            started = true
+            return await withCheckedContinuation { continuation in
+                self.continuation = continuation
+            }
+        }
+
+        func resume(_ status: VoiceInputModelStatus) {
+            continuation?.resume(returning: status)
+            continuation = nil
+        }
+    }
+
+    private final class FakeSynthesizer: CoordinatorSpeechSynthesizerProtocol {
+        var calls: [String] = []
+        var buffers: [AVAudioPCMBuffer] = []
+        var error: Error?
+        var cancelCalls = 0
+
+        func synthesizeBuffers(for text: String) async throws -> [AVAudioPCMBuffer] {
+            calls.append(text)
+            if let error { throw error }
+            return buffers
+        }
+
+        func cancel() {
+            cancelCalls += 1
+        }
+    }
+
+    private final class FakeRemoteBackend: CoordinatorRemoteCommandBackend {
+        var nowPlayingInfo: [String: Any]?
+        var nowPlayingSetCount = 0
+        var handlers: [CoordinatorRemoteCommand: @MainActor (CoordinatorRemoteCommand) -> Void] = [:]
+
+        var registeredCommands: Set<CoordinatorRemoteCommand> {
+            Set(handlers.keys)
+        }
+
+        func setNowPlayingInfo(_ info: [String: Any]?) {
+            nowPlayingInfo = info
+            nowPlayingSetCount += 1
+        }
+
+        func setHandler(
+            for command: CoordinatorRemoteCommand,
+            handler: (@MainActor (CoordinatorRemoteCommand) -> Void)?
+        ) {
+            if let handler {
+                handlers[command] = handler
+            } else {
+                handlers.removeValue(forKey: command)
+            }
+        }
+    }
+
+    private final class FrameRecorder: Sendable {
+        private let counts = OSAllocatedUnfairLock(initialState: [Int]())
+
+        func append(_ count: Int) {
+            counts.withLock { $0.append(count) }
+        }
+
+        func snapshot() -> [Int] {
+            counts.withLock { $0 }
+        }
+    }
+
+    @MainActor
+    private final class FakeTranscriber: VoiceStreamRecognizer {
+        let recorder = FrameRecorder()
+        var started = false
+        var finished = false
+        var cancelled = false
+        var finishCallCount = 0
+        var holdFinish = false
+        var finishReturned = false
+        var onText: (@MainActor (VoiceHeard) -> Void)?
+        var finishText = "hello world"
+        private var finishWaiters: [CheckedContinuation<Void, Never>] = []
+
+        func start(onText: @escaping @MainActor (VoiceHeard) -> Void) async throws -> VoiceAudioSink {
+            started = true
+            self.onText = onText
+            let recorder = recorder
+            return { @Sendable buffer in
+                recorder.append(Int(buffer.frameLength))
+            }
+        }
+
+        func finish() async throws -> String {
+            finishCallCount += 1
+            finished = true
+            if holdFinish {
+                await withCheckedContinuation { continuation in
+                    finishWaiters.append(continuation)
+                }
+            }
+            finishReturned = true
+            return finishText
+        }
+
+        func cancel() {
+            cancelled = true
+        }
+
+        func emit(_ heard: VoiceHeard) {
+            onText?(heard)
+        }
+
+        func releaseFinish() {
+            let waiters = finishWaiters
+            finishWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func pcm(samples: Int, value: Int16) -> Data {
+        var data = Data(capacity: samples * MemoryLayout<Int16>.size)
+        var littleEndian = value.littleEndian
+        let bytes = withUnsafeBytes(of: &littleEndian) { Array($0) }
+        for _ in 0..<samples {
+            data.append(contentsOf: bytes)
+        }
+        return data
+    }
+
+    private func wav(sampleRate: Int, channels: Int, frames: Int) -> Data {
+        let dataSize = frames * channels * 2
+        var data = Data()
+        func appendASCII(_ text: String) {
+            data.append(contentsOf: Array(text.utf8))
+        }
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        appendASCII("RIFF")
+        appendLE(UInt32(36 + dataSize))
+        appendASCII("WAVE")
+        appendASCII("fmt ")
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(UInt16(channels))
+        appendLE(UInt32(sampleRate))
+        appendLE(UInt32(sampleRate * channels * 2))
+        appendLE(UInt16(channels * 2))
+        appendLE(UInt16(16))
+        appendASCII("data")
+        appendLE(UInt32(dataSize))
+        for frame in 0..<frames {
+            for _ in 0..<channels {
+                appendLE(Int16(1_000 + (frame % 64)))
+            }
+        }
+        return data
+    }
+
+    private func wavContainer(
+        formatTag: Int,
+        channels: Int,
+        sampleRate: Int,
+        bitsPerSample: Int,
+        payload: Data
+    ) -> Data {
+        var data = Data()
+        func appendASCII(_ text: String) {
+            data.append(contentsOf: Array(text.utf8))
+        }
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        let frameBytes = channels * bitsPerSample / 8
+        appendASCII("RIFF")
+        appendLE(UInt32(36 + payload.count))
+        appendASCII("WAVE")
+        appendASCII("fmt ")
+        appendLE(UInt32(16))
+        appendLE(UInt16(formatTag))
+        appendLE(UInt16(channels))
+        appendLE(UInt32(sampleRate))
+        appendLE(UInt32(sampleRate * frameBytes))
+        appendLE(UInt16(frameBytes))
+        appendLE(UInt16(bitsPerSample))
+        appendASCII("data")
+        appendLE(UInt32(payload.count))
+        data.append(payload)
+        return data
+    }
+
+    private func settings(
+        sttMode: CoordinatorSTTMode = .studioASR,
+        tunnelHostID: UUID? = nil,
+        directBaseURL: String = "",
+        sttModelID: String = "",
+        useCarHandsFreeHFP: Bool = false,
+        vadSilenceSeconds: Double = 1.0
+    ) -> CoordinatorSettingsSnapshot {
+        var snapshot = CoordinatorSettingsSnapshot.default
+        snapshot.sttMode = sttMode
+        snapshot.tunnelHostID = tunnelHostID
+        snapshot.directBaseURL = directBaseURL
+        snapshot.sttModelID = sttModelID
+        snapshot.useCarHandsFreeHFP = useCarHandsFreeHFP
+        snapshot.vadSilenceSeconds = vadSilenceSeconds
+        return snapshot
+    }
+
+    private func studioSettings(
+        useCarHandsFreeHFP: Bool = false,
+        vadSilenceSeconds: Double = 1.0
+    ) -> CoordinatorSettingsSnapshot {
+        settings(
+            sttMode: .studioASR,
+            tunnelHostID: UUID(),
+            sttModelID: "whisper",
+            useCarHandsFreeHFP: useCarHandsFreeHFP,
+            vadSilenceSeconds: vadSilenceSeconds)
+    }
+
+    private func makePipeline(
+        format: AVAudioFormat? = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+        autoComplete: Bool = true,
+        modelStatus: @escaping @MainActor (String) async -> VoiceInputModelStatus = { _ in .unsupported },
+        makeTranscriber: @escaping @MainActor () -> (any VoiceStreamRecognizer)? = { nil },
+        synthesizer: CoordinatorSpeechSynthesizerProtocol? = nil,
+        clock: @escaping @MainActor () -> TimeInterval = { 100 },
+        configureEngine: ((FakeEngine) -> Void)? = nil
+    ) -> (
+        pipeline: CoordinatorAudioPipeline,
+        session: AppAudioSessionCoordinator,
+        backend: FakeAudioBackend,
+        factory: EngineFactory,
+        remoteBackend: FakeRemoteBackend,
+        events: EventBox
+    ) {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let factory = EngineFactory(format: format, autoComplete: autoComplete)
+        factory.configure = configureEngine
+        let remoteBackend = FakeRemoteBackend()
+        let events = EventBox()
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: synthesizer ?? FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: remoteBackend),
+            clock: clock,
+            modelStatus: modelStatus,
+            makeTranscriber: makeTranscriber,
+            requestPermission: { true })
+        pipeline.onEvent = { events.events.append($0) }
+        return (pipeline, session, backend, factory, remoteBackend, events)
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        _ condition: @MainActor () -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return condition()
+    }
+
+    private func settle() async {
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+    }
+
+    // MARK: - VAD
+
+    @Test func vadDetectsOnsetPreservesPreSpeechAndEndsOnTrailingSilence() throws {
+        var vad = CoordinatorVAD(configuration: .init(silenceDuration: 0.2, preSpeechDuration: 0.5))
+        vad.beginListening()
+        let silence = pcm(samples: 1_600, value: 0)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        var now = 0.0
+
+        for _ in 0..<3 {
+            let output = vad.process(pcm: silence, at: now)
+            #expect(!output.speechStarted)
+            #expect(!output.speechEnded)
+            now += 0.1
+        }
+        #expect(vad.phase == .listening)
+
+        let onset = vad.process(pcm: speech, at: now)
+        now += 0.1
+        #expect(onset.speechStarted)
+        #expect(vad.phase == .speech)
+        let onsetPCM = try #require(onset.utterancePCM)
+        #expect(onsetPCM.count == 4 * 1_600 * 2, "three pre-speech chunks plus the onset chunk")
+
+        let firstSilence = vad.process(pcm: silence, at: now)
+        now += 0.1
+        #expect(!firstSilence.speechEnded)
+        #expect(firstSilence.utterancePCM == silence)
+
+        let secondSilence = vad.process(pcm: silence, at: now)
+        #expect(secondSilence.speechEnded)
+        let utterance = try #require(secondSilence.utterance)
+        #expect(utterance.count == 6 * 1_600 * 2)
+        #expect(utterance.prefix(onsetPCM.count) == onsetPCM)
+    }
+
+    @Test func vadRingBufferKeepsOnlyHalfSecondOfPreSpeech() throws {
+        var vad = CoordinatorVAD(configuration: .init(silenceDuration: 0.2, preSpeechDuration: 0.5))
+        vad.beginListening()
+        let silence = pcm(samples: 1_600, value: 0)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        var now = 0.0
+        for _ in 0..<8 {
+            _ = vad.process(pcm: silence, at: now)
+            now += 0.1
+        }
+        let onset = vad.process(pcm: speech, at: now)
+        #expect(onset.speechStarted)
+        let prefix = try #require(onset.utterancePCM)
+        #expect(prefix.count == Int(0.5 * 16_000) * 2)
+    }
+
+    @Test func vadTimesOutAtThirtySeconds() {
+        var vad = CoordinatorVAD(configuration: .init(silenceDuration: 1.0, maxListenDuration: 30.0))
+        vad.beginListening()
+        let speech = pcm(samples: 1_600, value: 12_000)
+        var timeout: CoordinatorVAD.Output?
+        for index in 0..<320 {
+            let output = vad.process(pcm: speech, at: Double(index) * 0.1)
+            if output.timedOut {
+                timeout = output
+                break
+            }
+        }
+        let timedOut = timeout
+        #expect(timedOut != nil)
+        #expect(timedOut?.speechEnded == true)
+        #expect(timedOut?.utterance != nil)
+        #expect(vad.phase == .idle)
+
+        var silentVAD = CoordinatorVAD(configuration: .init(silenceDuration: 1.0, maxListenDuration: 30.0))
+        silentVAD.beginListening()
+        let silence = pcm(samples: 1_600, value: 0)
+        var silentTimeout: CoordinatorVAD.Output?
+        for index in 0..<320 {
+            let output = silentVAD.process(pcm: silence, at: Double(index) * 0.1)
+            if output.timedOut {
+                silentTimeout = output
+                break
+            }
+        }
+        #expect(silentTimeout?.timedOut == true)
+        #expect(silentTimeout?.speechStarted == false)
+        #expect(silentTimeout?.speechEnded == false)
+    }
+
+    @Test func vadDiscardsPostTTSEchoTailForAtLeastThreeHundredMilliseconds() {
+        var vad = CoordinatorVAD(configuration: .init(echoTailDuration: 0.1, speechThreshold: 0.02))
+        vad.beginListening()
+        vad.beginSpeaking(at: 10.0)
+        #expect(vad.isMuted)
+        #expect(vad.isInputGated(at: 10.1))
+        vad.endSpeaking(at: 20.0)
+        #expect(!vad.isMuted)
+        #expect(vad.isInputGated(at: 20.29))
+        #expect(!vad.isInputGated(at: 20.31))
+
+        let speech = pcm(samples: 1_600, value: 12_000)
+        let gated = vad.process(pcm: speech, at: 20.2)
+        #expect(gated.isGated)
+        #expect(!gated.speechStarted)
+        #expect(vad.phase == .listening)
+
+        let afterTail = vad.process(pcm: speech, at: 20.31)
+        #expect(!afterTail.isGated)
+        #expect(afterTail.speechStarted)
+    }
+
+    // MARK: - Speech queue
+
+    @Test func speechQueuePlaysOutOfOrderWAVsInStrictSentenceOrder() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let engine = FakeEngine(outputFormat: format)
+        let synthesizer = FakeSynthesizer()
+        let queue = CoordinatorSpeechQueue(engine: engine, synthesizer: synthesizer)
+        var finished = false
+        queue.onSpeechFinished = { finished = true }
+
+        queue.enqueue(index: 1, text: "second", wavData: wav(sampleRate: 16_000, channels: 1, frames: 320))
+        await settle()
+        #expect(engine.scheduledBuffers.isEmpty, "sentence 2 waits for sentence 1")
+
+        queue.enqueue(index: 0, text: "first", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 2 })
+        #expect(engine.scheduledBuffers.map(\.frameLength) == [160, 320])
+        #expect(synthesizer.calls.isEmpty)
+        await settle()
+        #expect(!finished, "speech does not finish before finish() is requested")
+        #expect(queue.isSpeaking)
+
+        queue.finish()
+        #expect(await waitUntil { finished })
+        #expect(!queue.isSpeaking)
+    }
+
+    @Test func speechQueuePlaysEnqueueAfterFinishInOrder() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let engine = FakeEngine(outputFormat: format)
+        let synthesizer = FakeSynthesizer()
+        let queue = CoordinatorSpeechQueue(engine: engine, synthesizer: synthesizer)
+        var finished = false
+        queue.onSpeechFinished = { finished = true }
+
+        queue.enqueue(index: 1, text: "second", wavData: wav(sampleRate: 16_000, channels: 1, frames: 320))
+        queue.finish()
+        queue.enqueue(index: 0, text: "first", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 2 && finished })
+        #expect(engine.scheduledBuffers.map(\.frameLength) == [160, 320])
+        #expect(!queue.isSpeaking)
+    }
+
+    @Test func speechQueuePlaysLateLowerIndexAfterFinishAndFinishes() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let engine = FakeEngine(outputFormat: format, autoComplete: false)
+        let synthesizer = FakeSynthesizer()
+        let queue = CoordinatorSpeechQueue(engine: engine, synthesizer: synthesizer)
+        var finished = false
+        queue.onSpeechFinished = { finished = true }
+
+        queue.enqueue(index: 1, text: "second", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        await settle()
+        queue.finish()
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 })
+        queue.enqueue(index: 0, text: "first", wavData: wav(sampleRate: 16_000, channels: 1, frames: 320))
+        engine.completePending()
+        #expect(await waitUntil { engine.scheduledBuffers.count == 2 })
+        engine.completePending()
+        #expect(await waitUntil { finished })
+        #expect(engine.scheduledBuffers.map(\.frameLength) == [160, 320])
+        #expect(!queue.isSpeaking)
+    }
+
+    @Test func wavParserReadsHeadersAndResamplesToOutputFormat() async throws {
+        let data = wav(sampleRate: 24_000, channels: 1, frames: 480)
+        let header = try #require(CoordinatorWAVDecoder.parse(data))
+        #expect(header.sampleRate == 24_000)
+        #expect(header.channels == 1)
+        #expect(header.bitsPerSample == 16)
+        #expect(header.formatTag == 1)
+        #expect(header.dataLength == 480 * 2)
+
+        let outputFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffers = try #require(CoordinatorWAVDecoder.buffers(from: data, outputFormat: outputFormat))
+        #expect(buffers.count == 1)
+        let converted = buffers[0]
+        #expect(converted.format.sampleRate == 48_000)
+        #expect(converted.format.channelCount == 2)
+        #expect(converted.frameLength == 960)
+    }
+
+    @Test func wavResamplerDrainsTrailingFramesForLongMonoInput() throws {
+        let outputFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        var rampPayload = Data(capacity: 5_000 * 2)
+        for frame in 0..<5_000 {
+            var sample = Int16(frame).littleEndian
+            withUnsafeBytes(of: &sample) { rampPayload.append(contentsOf: $0) }
+        }
+        let mono24k = wavContainer(
+            formatTag: 1, channels: 1, sampleRate: 24_000, bitsPerSample: 16, payload: rampPayload)
+        let output24k = try #require(CoordinatorWAVDecoder.buffers(from: mono24k, outputFormat: outputFormat))
+        #expect(output24k.count == 1)
+        #expect(output24k[0].frameLength == 10_000)
+        let channel = try #require(output24k[0].floatChannelData?[0])
+        #expect(channel[0] < 0.01)
+        #expect(channel[9_998] > 0.12, "later converter slices must advance through the source")
+
+        let mono16k = wavContainer(
+            formatTag: 1, channels: 1, sampleRate: 16_000, bitsPerSample: 16, payload: Data(count: 16_000 * 2))
+        let output16k = try #require(CoordinatorWAVDecoder.buffers(from: mono16k, outputFormat: outputFormat))
+        #expect(output16k.count == 1)
+        #expect(output16k[0].frameLength == 48_000)
+    }
+
+    @Test func speechQueueConcatenatesSynthesizerBuffersBeforeResamplingAndScheduling() async throws {
+        let synthFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let outputFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let engine = FakeEngine(outputFormat: outputFormat)
+        let synthesizer = FakeSynthesizer()
+        var buffers: [AVAudioPCMBuffer] = []
+        for _ in 0..<3 {
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: synthFormat, frameCapacity: 480))
+            buffer.frameLength = 480
+            let channel = try #require(buffer.floatChannelData?[0])
+            for index in 0..<480 {
+                channel[index] = 0.5
+            }
+            buffers.append(buffer)
+        }
+        synthesizer.buffers = buffers
+        let queue = CoordinatorSpeechQueue(engine: engine, synthesizer: synthesizer)
+        queue.enqueue(index: 0, text: "hello", wavData: nil)
+        queue.finish()
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && !queue.isSpeaking })
+        let scheduled = engine.scheduledBuffers[0]
+        #expect(scheduled.frameLength == 4320)
+        let channel = try #require(scheduled.floatChannelData?[0])
+        #expect(abs(channel[2_000] - 0.5) < 0.05)
+    }
+
+    @Test func speechQueueJoinsMixedFormatSynthesizerBuffers() async throws {
+        let outputFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let engine = FakeEngine(outputFormat: outputFormat)
+        let synthesizer = FakeSynthesizer()
+        var buffers: [AVAudioPCMBuffer] = []
+        for (rate, value) in [(16_000.0, Float(0.25)), (24_000.0, Float(0.5))] {
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+            buffer.frameLength = 480
+            let channel = try #require(buffer.floatChannelData?[0])
+            for index in 0..<480 {
+                channel[index] = value
+            }
+            buffers.append(buffer)
+        }
+        synthesizer.buffers = buffers
+        let queue = CoordinatorSpeechQueue(engine: engine, synthesizer: synthesizer)
+        queue.enqueue(index: 0, text: "hello", wavData: nil)
+        queue.finish()
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && !queue.isSpeaking })
+        let scheduled = engine.scheduledBuffers[0]
+        #expect(scheduled.frameLength == 2_400)
+        let channel = try #require(scheduled.floatChannelData?[0])
+        #expect(abs(channel[700] - 0.25) < 0.05)
+        #expect(abs(channel[1_800] - 0.5) < 0.05)
+    }
+
+    @Test func speechQueueFallsBackToSynthesizerForMissingOrInvalidWAV() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let engine = FakeEngine(outputFormat: format)
+        let synthBuffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 80))
+        synthBuffer.frameLength = 80
+        let synthesizer = FakeSynthesizer()
+        synthesizer.buffers = [synthBuffer]
+        let queue = CoordinatorSpeechQueue(engine: engine, synthesizer: synthesizer)
+
+        queue.enqueue(index: 0, text: "missing", wavData: nil)
+        queue.enqueue(index: 1, text: "broken", wavData: Data([0x00, 0x01, 0x02]))
+        queue.finish()
+        #expect(
+            await waitUntil {
+                engine.scheduledBuffers.count == 2 && synthesizer.calls == ["missing", "broken"]
+            })
+        #expect(engine.scheduledBuffers[0] === synthBuffer)
+        #expect(engine.scheduledBuffers[1] === synthBuffer)
+    }
+
+    @Test func speechQueueCancelAllStopsPlaybackAndDropsPendingSentences() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let engine = FakeEngine(outputFormat: format, autoComplete: false)
+        let synthesizer = FakeSynthesizer()
+        let queue = CoordinatorSpeechQueue(engine: engine, synthesizer: synthesizer)
+        var finishedCount = 0
+        queue.onSpeechFinished = { finishedCount += 1 }
+
+        queue.enqueue(index: 0, text: "one", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        queue.enqueue(index: 1, text: "two", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 })
+        #expect(queue.isSpeaking)
+
+        queue.cancelAll()
+        #expect(!queue.isSpeaking)
+        #expect(finishedCount == 1)
+        #expect(engine.stopPlaybackCalls == 1)
+        #expect(synthesizer.cancelCalls == 1)
+        await settle()
+        #expect(engine.scheduledBuffers.count == 1, "the queued second sentence never starts")
+    }
+
+    // MARK: - Remote commands
+
+    @Test func remoteCommandsHoldNowPlayingOnlyWhileActiveAndClearOnlyOwnEntry() {
+        let backend = FakeRemoteBackend()
+        backend.nowPlayingInfo = ["foreign": "other app"]
+        let commands = CoordinatorRemoteCommands(backend: backend)
+
+        commands.endHoldingNowPlaying()
+        #expect(backend.nowPlayingInfo != nil, "releasing without holding never touches now playing")
+
+        var received: [CoordinatorRemoteCommand] = []
+        commands.beginHoldingNowPlaying { command in
+            received.append(command)
+        }
+        #expect(commands.isHoldingNowPlaying)
+        #expect(backend.registeredCommands == Set([.togglePlayPause, .play, .pause]))
+        #expect(backend.nowPlayingInfo != nil)
+        backend.handlers[.pause]?(.pause)
+        #expect(received == [.pause])
+
+        commands.endHoldingNowPlaying()
+        #expect(!commands.isHoldingNowPlaying)
+        #expect(backend.registeredCommands.isEmpty)
+        #expect(backend.nowPlayingInfo == nil)
+    }
+
+    // MARK: - Pipeline
+
+    @Test func studioASRCapturesSixteenKilohertzWAVOnTrailingSilence() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format)
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: FakeRemoteBackend()),
+            clock: { 100 },
+            modelStatus: { _ in .unsupported },
+            makeTranscriber: { nil },
+            requestPermission: { true })
+        var events: [CoordinatorAudioEvent] = []
+        pipeline.onEvent = { events.append($0) }
+
+        try await pipeline.startListening(settings: studioSettings(vadSilenceSeconds: 0.2))
+        #expect(pipeline.isListening)
+        #expect(session.activeCaptureOwner == .coordinatorVoice)
+        let engine = try #require(factory.engines.first)
+        #expect(engine.tapInstalled)
+
+        let silence = pcm(samples: 1_600, value: 0)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        engine.emit(silence, level: 0)
+        engine.emit(speech, level: 0.8)
+        engine.emit(silence, level: 0)
+        engine.emit(silence, level: 0)
+
+        let finished = events.compactMap { event -> Data? in
+            if case .utteranceFinished(_, let data) = event { return data }
+            return nil
+        }
+        let wavData = try #require(finished.first)
+        let header = try #require(CoordinatorWAVDecoder.parse(wavData))
+        #expect(header.sampleRate == 16_000)
+        #expect(header.channels == 1)
+        #expect(header.bitsPerSample == 16)
+        #expect(header.dataLength >= speech.count)
+        #expect(!pipeline.isListening)
+        #expect(!engine.tapInstalled)
+        #expect(!session.isSessionActive)
+    }
+
+    @Test func failClosedWhenOnDeviceModelNotInstalledWithoutStudioEndpoint() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let factory = EngineFactory(format: nil)
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: FakeRemoteBackend()),
+            clock: { 100 },
+            modelStatus: { _ in .notInstalled },
+            makeTranscriber: { nil },
+            requestPermission: { true })
+        var events: [CoordinatorAudioEvent] = []
+        pipeline.onEvent = { events.append($0) }
+
+        try await pipeline.startListening(settings: settings(sttMode: .onDevicePreferred))
+        #expect(!pipeline.isListening)
+        #expect(factory.engines.isEmpty)
+        #expect(!session.isSessionActive)
+        #expect(events.contains(.failed(CoordinatorAudioPipeline.failClosedMessage)))
+    }
+
+    @Test func onDeviceTranscriptionUsesPreSpeechRingAndFinishesOnSilence() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format)
+        let transcriber = FakeTranscriber()
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: FakeRemoteBackend()),
+            clock: { 100 },
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber },
+            requestPermission: { true })
+        var events: [CoordinatorAudioEvent] = []
+        pipeline.onEvent = { events.append($0) }
+
+        try await pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(factory.engines.first)
+        let silence = pcm(samples: 1_600, value: 0)
+        let speech = pcm(samples: 1_600, value: 12_000)
+
+        engine.emit(silence, level: 0)
+        engine.emit(speech, level: 0.8)
+        #expect(await waitUntil { transcriber.started })
+
+        var heard = VoiceHeard()
+        heard.settled = "hello"
+        heard.revising = "wor"
+        transcriber.emit(heard)
+
+        engine.emit(speech, level: 0.8)
+        engine.emit(silence, level: 0)
+        engine.emit(silence, level: 0)
+
+        #expect(await waitUntil { transcriber.finished })
+        #expect(
+            await waitUntil {
+                events.contains(.utteranceFinished(settledText: "hello world", wavData: nil))
+            })
+        #expect(events.contains(.transcriptUpdated(settled: "hello", revising: "wor")))
+        let counts = transcriber.recorder.snapshot()
+        #expect(counts.reduce(0, +) >= 4 * 1_600, "pre-speech audio is fed before live chunks")
+        #expect(!pipeline.isListening)
+        #expect(!transcriber.cancelled)
+    }
+
+    @Test func bargeInCancelsSpeechPlaybackAndActiveTranscriber() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format, autoComplete: false)
+        let remoteBackend = FakeRemoteBackend()
+        let transcriber = FakeTranscriber()
+        let synthesizer = FakeSynthesizer()
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: synthesizer,
+            remoteCommands: CoordinatorRemoteCommands(backend: remoteBackend),
+            clock: { 100 },
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber },
+            requestPermission: { true })
+        var events: [CoordinatorAudioEvent] = []
+        pipeline.onEvent = { events.append($0) }
+
+        try await pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(factory.engines.first)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        engine.emit(speech, level: 0.8)
+        #expect(await waitUntil { transcriber.started })
+
+        await pipeline.enqueueSpeechSentence(
+            "first", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        await pipeline.enqueueSpeechSentence(
+            "second", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 })
+        #expect(pipeline.isSpeaking)
+        #expect(remoteBackend.registeredCommands == Set([.togglePlayPause, .play, .pause]))
+        #expect(remoteBackend.nowPlayingInfo != nil)
+
+        await pipeline.cancelAllAudio()
+        #expect(!pipeline.isSpeaking)
+        #expect(!pipeline.isListening)
+        #expect(transcriber.cancelled)
+        #expect(engine.stopPlaybackCalls >= 1)
+        #expect(remoteBackend.registeredCommands.isEmpty)
+        #expect(remoteBackend.nowPlayingInfo == nil)
+        #expect(events.contains(.bargeInTriggered))
+        #expect(events.contains(.speechPlaybackFinished))
+        await settle()
+        #expect(engine.scheduledBuffers.count == 1)
+        #expect(!session.isSessionActive)
+    }
+
+    @Test func configurationChangeAndInterruptionRebuildEngineAndReinstallTap() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format)
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: FakeRemoteBackend()),
+            clock: { 100 },
+            modelStatus: { _ in .unsupported },
+            makeTranscriber: { nil },
+            requestPermission: { true })
+        var events: [CoordinatorAudioEvent] = []
+        pipeline.onEvent = { events.append($0) }
+
+        try await pipeline.startListening(settings: studioSettings())
+        #expect(factory.engines.count == 1)
+        #expect(factory.engines[0].tapInstalled)
+
+        NotificationCenter.default.post(
+            name: .AVAudioEngineConfigurationChange, object: factory.engines[0].notificationObject)
+        #expect(
+            await waitUntil {
+                factory.engines.count == 2 && factory.engines[1].tapInstalled
+            })
+        #expect(factory.engines[0].shutdownCalls == 1)
+        #expect(factory.engines[1].shutdownCalls == 0)
+        #expect(pipeline.isListening)
+        #expect(events.contains(.routeOrInterruptionRecovered))
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: UInt(AVAudioSession.InterruptionType.began.rawValue)])
+        #expect(await waitUntil { !factory.engines[1].tapInstalled })
+        #expect(factory.engines.count == 2)
+        #expect(events.contains(.failed("Audio was interrupted.")))
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: UInt(AVAudioSession.InterruptionType.ended.rawValue),
+                AVAudioSessionInterruptionOptionKey: UInt(AVAudioSession.InterruptionOptions.shouldResume.rawValue),
+            ])
+        #expect(
+            await waitUntil {
+                factory.engines.count == 3 && factory.engines[2].tapInstalled
+            })
+        #expect(pipeline.isListening)
+        #expect(factory.engines[1].shutdownCalls == 1)
+        #expect(events.filter { $0 == .routeOrInterruptionRecovered }.count == 2)
+    }
+
+    @Test func teardownForBackgroundReleasesLeaseClearsNowPlayingAndShutsDownEngine() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format, autoComplete: false)
+        let remoteBackend = FakeRemoteBackend()
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: remoteBackend),
+            clock: { 100 },
+            modelStatus: { _ in .unsupported },
+            makeTranscriber: { nil },
+            requestPermission: { true })
+
+        try await pipeline.startListening(settings: studioSettings())
+        let engine = try #require(factory.engines.first)
+        await pipeline.enqueueSpeechSentence(
+            "playing", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 })
+        #expect(session.isSessionActive)
+        #expect(remoteBackend.nowPlayingInfo != nil)
+
+        await pipeline.teardownForBackground()
+        #expect(!pipeline.isListening)
+        #expect(!pipeline.isSpeaking)
+        #expect(engine.shutdownCalls == 1)
+        #expect(!engine.tapInstalled)
+        #expect(!session.isSessionActive)
+        #expect(session.activeOwners.isEmpty)
+        #expect(backend.activeCalls.last?.active == false)
+        #expect(backend.activeCalls.last?.notifyOthers == true)
+        #expect(remoteBackend.registeredCommands.isEmpty)
+        #expect(remoteBackend.nowPlayingInfo == nil)
+    }
+
+    @Test func teardownWithoutHoldingNowPlayingNeverClearsNowPlaying() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format)
+        let remoteBackend = FakeRemoteBackend()
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: remoteBackend),
+            clock: { 100 },
+            modelStatus: { _ in .unsupported },
+            makeTranscriber: { nil },
+            requestPermission: { true })
+
+        try await pipeline.startListening(settings: studioSettings())
+        await pipeline.teardownForBackground()
+        #expect(remoteBackend.nowPlayingSetCount == 0)
+        #expect(!session.isSessionActive)
+    }
+
+    @Test func hfpSelectionReplacesA2DPOptionsAndRestoresDefaultOnNextSession() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format)
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: FakeRemoteBackend()),
+            clock: { 100 },
+            modelStatus: { _ in .unsupported },
+            makeTranscriber: { nil },
+            requestPermission: { true })
+
+        try await pipeline.startListening(settings: studioSettings(useCarHandsFreeHFP: false))
+        let defaultConfig = try #require(backend.appliedConfigs.last)
+        #expect(defaultConfig.category == .playAndRecord)
+        #expect(defaultConfig.mode == .default)
+        #expect(defaultConfig.wantsExclusiveCapture)
+        #expect(defaultConfig.options.contains(.allowBluetoothA2DP))
+        #expect(defaultConfig.options.contains(.defaultToSpeaker))
+        #expect(!defaultConfig.options.contains(.allowBluetoothHFP))
+        if #available(iOS 26.0, *) {
+            #expect(defaultConfig.options.contains(.bluetoothHighQualityRecording))
+        }
+        await pipeline.teardownForBackground()
+
+        try await pipeline.startListening(settings: studioSettings(useCarHandsFreeHFP: true))
+        let hfpConfig = try #require(backend.appliedConfigs.last)
+        #expect(hfpConfig.options.contains(.allowBluetoothHFP))
+        #expect(!hfpConfig.options.contains(.allowBluetoothA2DP))
+        if #available(iOS 26.0, *) {
+            #expect(!hfpConfig.options.contains(.bluetoothHighQualityRecording))
+        }
+        await pipeline.teardownForBackground()
+
+        try await pipeline.startListening(settings: studioSettings(useCarHandsFreeHFP: false))
+        let restoredConfig = try #require(backend.appliedConfigs.last)
+        #expect(restoredConfig.options.contains(.allowBluetoothA2DP))
+        #expect(!restoredConfig.options.contains(.allowBluetoothHFP))
+        await pipeline.teardownForBackground()
+    }
+
+    @Test func earconsScheduleToneBuffersOnTheEngine() async throws {
+        let backend = FakeAudioBackend()
+        let session = AppAudioSessionCoordinator(backend: backend)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let factory = EngineFactory(format: format)
+        let pipeline = CoordinatorAudioPipeline(
+            audioSession: session,
+            engineFactory: { factory.make() },
+            synthesizer: FakeSynthesizer(),
+            remoteCommands: CoordinatorRemoteCommands(backend: FakeRemoteBackend()),
+            clock: { 100 },
+            modelStatus: { _ in .unsupported },
+            makeTranscriber: { nil },
+            requestPermission: { true })
+
+        pipeline.playEarcon(.listeningStart)
+        let engine = try #require(factory.engines.first)
+        #expect(engine.scheduledBuffers.count == 1)
+        let buffer = try #require(engine.scheduledBuffers.first)
+        #expect(buffer.format.sampleRate == 16_000)
+        #expect(buffer.frameLength > 0)
+        #expect(await waitUntil { !session.isSessionActive })
+    }
+
+    @Test func earconScheduleFailureReleasesLease() async throws {
+        let harness = makePipeline(configureEngine: { engine in
+            engine.scheduleError = CoordinatorAudioEngineError.bufferFormatMismatch
+        })
+        harness.pipeline.playEarcon(.thinkingTick)
+        #expect(await waitUntil { !harness.session.isSessionActive })
+        #expect(harness.factory.engines.first?.scheduledBuffers.isEmpty == true)
+        #expect(await waitUntil {
+            harness.events.events.contains(.failed(CoordinatorSpeechQueue.playbackFailureMessage))
+        })
+    }
+
+    @Test func vadBeginSpeakingClearsBufferedSpeech() throws {
+        var vad = CoordinatorVAD(configuration: .init(silenceDuration: 0.2, preSpeechDuration: 0.5))
+        vad.beginListening()
+        let silence = pcm(samples: 1_600, value: 0)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        _ = vad.process(pcm: silence, at: 0)
+        let onset = vad.process(pcm: speech, at: 0.1)
+        #expect(onset.speechStarted)
+        #expect(vad.phase == .speech)
+
+        vad.beginSpeaking(at: 1.0)
+        #expect(vad.phase == .listening)
+        vad.endSpeaking(at: 1.0)
+        #expect(vad.isInputGated(at: 1.29))
+        let afterTail = vad.process(pcm: speech, at: 1.31)
+        #expect(afterTail.speechStarted)
+        let prefix = try #require(afterTail.utterancePCM)
+        #expect(prefix == speech, "old pre-TTS ring audio is discarded")
+    }
+
+    @Test func wavDecoderRejectsOverlongAudioAndMalformedFmtSize() throws {
+        let overlongPayload = Data(repeating: 128, count: 8_000 * 121)
+        let overlong = wavContainer(
+            formatTag: 1, channels: 1, sampleRate: 8_000, bitsPerSample: 8, payload: overlongPayload)
+        #expect(CoordinatorWAVDecoder.parse(overlong) != nil)
+        let outputFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        #expect(CoordinatorWAVDecoder.buffers(from: overlong, outputFormat: outputFormat) == nil)
+        #expect(CoordinatorWAVDecoder.parse(Data(count: CoordinatorWAVDecoder.maximumInputBytes + 1)) == nil)
+
+        var malformed = wav(sampleRate: 16_000, channels: 1, frames: 16)
+        malformed[16] = 15
+        malformed[17] = 0
+        malformed[18] = 0
+        malformed[19] = 0
+        #expect(CoordinatorWAVDecoder.parse(malformed) == nil)
+
+        let truncatedExtensible = wavContainer(
+            formatTag: 0xFFFE, channels: 1, sampleRate: 16_000, bitsPerSample: 16,
+            payload: Data([0x01, 0x00, 0, 0, 0, 0, 0, 0]))
+        #expect(CoordinatorWAVDecoder.parse(truncatedExtensible) == nil)
+    }
+
+    @Test func wavDecoderSanitizesFloatSamples() throws {
+        var payload = Data()
+        func appendLE(_ value: UInt32) {
+            withUnsafeBytes(of: value.littleEndian) { payload.append(contentsOf: $0) }
+        }
+        appendLE(0x7FC0_0000)
+        appendLE(0x7F80_0000)
+        appendLE(0x7F7F_FFFF)
+        appendLE(0xFF80_0000)
+        let data = wavContainer(
+            formatTag: 3, channels: 1, sampleRate: 16_000, bitsPerSample: 32, payload: payload)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffers = try #require(CoordinatorWAVDecoder.buffers(from: data, outputFormat: format))
+        let channel = try #require(buffers[0].floatChannelData?[0])
+        #expect(channel[0] == 0)
+        #expect(channel[1] == 0)
+        #expect(channel[2] == 1)
+        #expect(channel[3] == 0)
+    }
+
+    @Test func synthFallbackBuffersAreConvertedToEngineOutputFormat() async throws {
+        let synthFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1))
+        let synthBuffer = try #require(AVAudioPCMBuffer(pcmFormat: synthFormat, frameCapacity: 441))
+        synthBuffer.frameLength = 441
+        let synthesizer = FakeSynthesizer()
+        synthesizer.buffers = [synthBuffer]
+        let outputFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let harness = makePipeline(format: outputFormat, synthesizer: synthesizer)
+
+        await harness.pipeline.enqueueSpeechSentence("hello", wavData: nil)
+        await harness.pipeline.finishSpeechQueue()
+        #expect(await waitUntil { harness.factory.engines.first?.scheduledBuffers.count == 1 })
+        let engine = try #require(harness.factory.engines.first)
+        let scheduled = try #require(engine.scheduledBuffers.first)
+        #expect(scheduled.format == outputFormat)
+        #expect(scheduled.format.sampleRate == 48_000)
+        #expect(scheduled.format.channelCount == 2)
+        #expect(abs(Int(scheduled.frameLength) - 960) <= 2)
+    }
+
+    @Test func emptySpeechTextSkipsSynthesizerWrite() async throws {
+        let synthesizer = CoordinatorSystemSpeechSynthesizer()
+        let buffers = try await synthesizer.synthesizeBuffers(for: " \n\t ")
+        #expect(buffers.isEmpty)
+    }
+
+    @Test func speechStartCancelsPreTTSUtterance() async throws {
+        let transcriber = FakeTranscriber()
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber })
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        engine.emit(pcm(samples: 1_600, value: 12_000), level: 0.8)
+        #expect(await waitUntil { transcriber.started })
+        #expect(!transcriber.cancelled)
+
+        await harness.pipeline.enqueueSpeechSentence(
+            "confirm", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 })
+        #expect(transcriber.cancelled)
+        await harness.pipeline.cancelAllAudio()
+        #expect(
+            !harness.events.events.contains {
+                if case .utteranceFinished(let text, _) = $0 { return text != nil }
+                return false
+            })
+    }
+
+    @Test func failClosedForUnsafeStudioEndpoints() async throws {
+        let invalidDirect = [
+            "http://evil.example/v1",
+            "https://user:pass@host/v1",
+            "https://host/v1?x=1",
+            "invalid",
+            "",
+        ]
+        for url in invalidDirect {
+            var settings = settings(
+                sttMode: .onDevicePreferred, directBaseURL: url, sttModelID: "whisper")
+            settings.endpointMode = .directHTTPS
+            let harness = makePipeline(modelStatus: { _ in .notInstalled })
+            try await harness.pipeline.startListening(settings: settings)
+            #expect(!harness.pipeline.isListening)
+            #expect(harness.factory.engines.isEmpty)
+            #expect(harness.events.events.contains(.failed(CoordinatorAudioPipeline.failClosedMessage)))
+        }
+
+        var tunnelSettings = studioSettings()
+        tunnelSettings.tunnelRemotePort = 22
+        let harness = makePipeline(modelStatus: { _ in .notInstalled })
+        try await harness.pipeline.startListening(settings: tunnelSettings)
+        #expect(!harness.pipeline.isListening)
+        #expect(harness.factory.engines.isEmpty)
+        #expect(harness.events.events.contains(.failed(CoordinatorAudioPipeline.failClosedMessage)))
+    }
+
+    @Test func interruptionWithoutShouldResumeDoesNotResumeMicrophone() async throws {
+        let harness = makePipeline()
+        try await harness.pipeline.startListening(settings: studioSettings())
+        let engine = try #require(harness.factory.engines.first)
+        #expect(engine.tapInstalled)
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: UInt(AVAudioSession.InterruptionType.began.rawValue)])
+        #expect(await waitUntil { !engine.tapInstalled })
+        #expect(harness.events.events.contains(.failed("Audio was interrupted.")))
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: UInt(AVAudioSession.InterruptionType.ended.rawValue)])
+        #expect(await waitUntil { !harness.pipeline.isListening })
+        #expect(harness.factory.engines.count == 1)
+        #expect(engine.shutdownCalls == 1)
+        #expect(!harness.session.isSessionActive)
+        #expect(!harness.events.events.contains(.routeOrInterruptionRecovered))
+    }
+
+    @Test func interruptionReactivationFailureFailsClosed() async throws {
+        let harness = makePipeline()
+        try await harness.pipeline.startListening(settings: studioSettings())
+        let engine = try #require(harness.factory.engines.first)
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: UInt(AVAudioSession.InterruptionType.began.rawValue)])
+        #expect(await waitUntil { !engine.tapInstalled })
+
+        harness.backend.failNextApply = true
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: UInt(AVAudioSession.InterruptionType.ended.rawValue),
+                AVAudioSessionInterruptionOptionKey: UInt(AVAudioSession.InterruptionOptions.shouldResume.rawValue),
+            ])
+        #expect(await waitUntil { !harness.pipeline.isListening })
+        #expect(harness.factory.engines.count == 1)
+        #expect(engine.shutdownCalls == 1)
+        #expect(!harness.session.isSessionActive)
+        #expect(harness.events.events.contains(.failed("Audio could not resume after interruption.")))
+    }
+
+    @Test func configurationChangeFromAnotherEngineIsIgnored() async throws {
+        let harness = makePipeline()
+        try await harness.pipeline.startListening(settings: studioSettings())
+        let engine = try #require(harness.factory.engines.first)
+
+        NotificationCenter.default.post(
+            name: .AVAudioEngineConfigurationChange, object: NSObject())
+        await settle()
+        #expect(harness.factory.engines.count == 1)
+        #expect(engine.tapInstalled)
+        #expect(!harness.events.events.contains(.routeOrInterruptionRecovered))
+
+        NotificationCenter.default.post(
+            name: .AVAudioEngineConfigurationChange, object: engine.notificationObject)
+        #expect(await waitUntil { harness.factory.engines.count == 2 })
+        #expect(harness.factory.engines[1].tapInstalled)
+    }
+
+    @Test func remotePauseAndToggleCancelSpeechAndClearNowPlaying() async throws {
+        for command in [CoordinatorRemoteCommand.pause, .togglePlayPause] {
+            let harness = makePipeline(autoComplete: false)
+            await harness.pipeline.enqueueSpeechSentence(
+                "hello", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+            let engine = try #require(harness.factory.engines.first)
+            #expect(await waitUntil { engine.scheduledBuffers.count == 1 && harness.pipeline.isSpeaking })
+            #expect(harness.remoteBackend.registeredCommands == Set([.togglePlayPause, .play, .pause]))
+            let handler = try #require(harness.remoteBackend.handlers[command])
+            handler(command)
+            #expect(!harness.pipeline.isSpeaking)
+            #expect(engine.stopPlaybackCalls >= 1)
+            #expect(harness.remoteBackend.registeredCommands.isEmpty)
+            #expect(harness.remoteBackend.nowPlayingInfo == nil)
+            #expect(harness.events.events.contains(.speechPlaybackFinished))
+            #expect(await waitUntil { !harness.session.isSessionActive })
+        }
+    }
+
+    @Test func startListeningTapFailureKeepsPlaybackLeaseActive() async throws {
+        let harness = makePipeline(autoComplete: false)
+        await harness.pipeline.enqueueSpeechSentence(
+            "hello", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        let engine = try #require(harness.factory.engines.first)
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && harness.pipeline.isSpeaking })
+        #expect(harness.session.isSessionActive)
+
+        engine.startTapError = VoiceRecorderError.microphoneUnavailable
+        await #expect(throws: VoiceRecorderError.self) {
+            try await harness.pipeline.startListening(settings: studioSettings())
+        }
+        #expect(harness.pipeline.isSpeaking)
+        #expect(harness.session.isSessionActive)
+        #expect(harness.session.activeOwners.contains(.coordinatorVoice))
+        #expect(harness.session.activeCaptureOwner == nil)
+    }
+
+    @Test func startListeningAcquireFailureReacquiresPlaybackLease() async throws {
+        let harness = makePipeline(autoComplete: false)
+        await harness.pipeline.enqueueSpeechSentence(
+            "hello", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        let engine = try #require(harness.factory.engines.first)
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && harness.pipeline.isSpeaking })
+        #expect(harness.session.isSessionActive)
+
+        harness.backend.failNextApply = true
+        await #expect(throws: VoiceRecorderError.self) {
+            try await harness.pipeline.startListening(settings: studioSettings())
+        }
+        #expect(harness.pipeline.isSpeaking)
+        #expect(harness.session.isSessionActive)
+        #expect(harness.session.activeOwners.contains(.coordinatorVoice))
+        #expect(harness.session.activeCaptureOwner == nil)
+    }
+
+    @Test func onDeviceStopListeningDoesNotDoubleFinishRecognizer() async throws {
+        let transcriber = FakeTranscriber()
+        transcriber.holdFinish = true
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber })
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        let silence = pcm(samples: 1_600, value: 0)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        engine.emit(silence, level: 0)
+        engine.emit(speech, level: 0.8)
+        #expect(await waitUntil { transcriber.started })
+        engine.emit(silence, level: 0)
+        engine.emit(silence, level: 0)
+        #expect(await waitUntil { transcriber.finishCallCount == 1 })
+
+        await harness.pipeline.stopListening()
+        #expect(transcriber.finishCallCount == 1)
+        #expect(!harness.pipeline.isListening)
+
+        transcriber.releaseFinish()
+        #expect(await waitUntil {
+            harness.events.events.contains {
+                if case .utteranceFinished = $0 { return true }
+                return false
+            }
+        })
+        await settle()
+        let finishedCount = harness.events.events.filter {
+            if case .utteranceFinished = $0 { return true }
+            return false
+        }.count
+        #expect(finishedCount == 1)
+        #expect(!harness.events.events.contains {
+            if case .failed = $0 { return true }
+            return false
+        })
+    }
+
+    @Test func speechSynthesisFailureEmitsFailureEvent() async throws {
+        let synthesizer = FakeSynthesizer()
+        synthesizer.error = VoiceRecorderError.recordingFailed
+        let harness = makePipeline(synthesizer: synthesizer)
+        await harness.pipeline.enqueueSpeechSentence("hello", wavData: nil)
+        await harness.pipeline.finishSpeechQueue()
+        #expect(await waitUntil {
+            harness.events.events.contains(.failed(CoordinatorSpeechQueue.synthesisFailureMessage))
+        })
+    }
+
+    @Test func speechScheduleFailureEmitsFailureEvent() async throws {
+        let harness = makePipeline(configureEngine: { engine in
+            engine.scheduleError = CoordinatorAudioEngineError.bufferFormatMismatch
+        })
+        await harness.pipeline.enqueueSpeechSentence(
+            "hello", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        await harness.pipeline.finishSpeechQueue()
+        #expect(await waitUntil {
+            harness.events.events.contains(.failed(CoordinatorSpeechQueue.playbackFailureMessage))
+        })
+    }
+
+    @Test func pipelineEchoGateIgnoresInputUntilPostTTSTailExpires() async throws {
+        let clock = ClockBox(now: 100)
+        let harness = makePipeline(clock: { clock.now })
+        try await harness.pipeline.startListening(
+            settings: studioSettings(vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        await harness.pipeline.enqueueSpeechSentence(
+            "confirm", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        await harness.pipeline.finishSpeechQueue()
+        #expect(await waitUntil {
+            harness.events.events.contains(.speechPlaybackFinished) && !harness.pipeline.isSpeaking
+        })
+        harness.events.events.removeAll()
+
+        let speech = pcm(samples: 1_600, value: 12_000)
+        let silence = pcm(samples: 1_600, value: 0)
+        clock.now = 100.1
+        engine.emit(speech)
+        engine.emit(silence)
+        engine.emit(silence)
+        await settle()
+        #expect(
+            !harness.events.events.contains {
+                if case .utteranceFinished = $0 { return true }
+                return false
+            },
+            "speech and silence inside the post-TTS echo tail must be gated")
+
+        clock.now = 100.35
+        engine.emit(speech)
+        engine.emit(silence)
+        engine.emit(silence)
+        #expect(await waitUntil {
+            harness.events.events.contains {
+                if case .utteranceFinished = $0 { return true }
+                return false
+            }
+        })
+        let utteranceCount = harness.events.events.filter {
+            if case .utteranceFinished = $0 { return true }
+            return false
+        }.count
+        #expect(utteranceCount == 1)
+    }
+
+    @Test func stopListeningDuringModelLookupDoesNotInstallTap() async throws {
+        let gate = HeldModelStatus()
+        let harness = makePipeline(
+            modelStatus: { await gate.status($0) },
+            makeTranscriber: { FakeTranscriber() })
+        let task = Task {
+            try await harness.pipeline.startListening(settings: settings(sttMode: .onDevicePreferred))
+        }
+        #expect(await waitUntil { gate.started })
+        await harness.pipeline.stopListening()
+        gate.resume(.installed)
+        try await task.value
+        #expect(!harness.pipeline.isListening)
+        #expect(harness.factory.engines.isEmpty)
+        #expect(!harness.session.isSessionActive)
+    }
+
+    @Test func composerCapturePreemptsCoordinatorListening() async throws {
+        let harness = makePipeline()
+        try await harness.pipeline.startListening(settings: studioSettings())
+        let engine = try #require(harness.factory.engines.first)
+        #expect(engine.tapInstalled)
+        #expect(harness.session.activeCaptureOwner == .coordinatorVoice)
+
+        try harness.session.acquire(
+            owner: .composerVoiceInput,
+            configuration: AppAudioLeaseConfiguration(options: [.defaultToSpeaker], wantsExclusiveCapture: true))
+        #expect(!harness.pipeline.isListening)
+        #expect(!engine.tapInstalled)
+        #expect(harness.session.activeCaptureOwner == .composerVoiceInput)
+        #expect(harness.session.activeOwners == Set([.composerVoiceInput]))
+        #expect(harness.events.events.contains(.failed(VoiceRecorderError.microphoneUnavailable.message)))
+    }
+
+    @Test func cancelledFinishRecognizerDoesNotEmitLateUtterance() async throws {
+        let transcriber = FakeTranscriber()
+        transcriber.holdFinish = true
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber })
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        let silence = pcm(samples: 1_600, value: 0)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        engine.emit(silence)
+        engine.emit(speech)
+        #expect(await waitUntil { transcriber.started })
+        engine.emit(silence)
+        engine.emit(silence)
+        #expect(await waitUntil { transcriber.finishCallCount == 1 })
+
+        await harness.pipeline.cancelAllAudio()
+        transcriber.releaseFinish()
+        #expect(await waitUntil { transcriber.finishReturned })
+        await settle()
+        #expect(
+            !harness.events.events.contains {
+                if case .utteranceFinished = $0 { return true }
+                return false
+            },
+            "a cancelled recognizer finish must not emit into the next turn")
+    }
+
+    @Test func inFlightEarconKeepsLeaseUntilPlaybackCompletes() async throws {
+        let harness = makePipeline(autoComplete: false)
+        harness.pipeline.playEarcon(.listeningStart)
+        harness.pipeline.playEarcon(.confirmPrompt)
+        let engine = try #require(harness.factory.engines.first)
+        #expect(engine.scheduledBuffers.count == 2)
+        #expect(harness.session.isSessionActive)
+        #expect(harness.session.activeOwners.contains(.coordinatorVoice))
+
+        engine.completeFirstPending()
+        await settle()
+        #expect(harness.session.isSessionActive)
+        #expect(harness.session.activeOwners.contains(.coordinatorVoice))
+
+        engine.completePending()
+        #expect(await waitUntil { !harness.session.isSessionActive })
+    }
+
+    @Test func startListeningDoesNotDropInFlightEarconLease() async throws {
+        let harness = makePipeline(autoComplete: false)
+        harness.pipeline.playEarcon(.listeningStart)
+        let engine = try #require(harness.factory.engines.first)
+        #expect(harness.session.isSessionActive)
+
+        try await harness.pipeline.startListening(settings: studioSettings())
+        #expect(engine.tapInstalled)
+        #expect(harness.session.isSessionActive)
+        #expect(harness.session.activeOwners.contains(.coordinatorVoice))
+        #expect(harness.session.activeCaptureOwner == .coordinatorVoice)
+        #expect(!harness.backend.activeCalls.contains { !$0.active })
+
+        engine.completePending()
+        await settle()
+        #expect(harness.session.isSessionActive)
+        #expect(harness.pipeline.isListening)
+
+        await harness.pipeline.stopListening()
+        #expect(await waitUntil { !harness.session.isSessionActive })
+    }
+
+    @Test func speechPlaybackMutesMicrophoneUntilPlaybackEnds() async throws {
+        let harness = makePipeline(autoComplete: false)
+        try await harness.pipeline.startListening(
+            settings: studioSettings(vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        await harness.pipeline.enqueueSpeechSentence(
+            "confirm", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && harness.pipeline.isSpeaking })
+
+        engine.emit(pcm(samples: 1_600, value: 12_000))
+        engine.emit(pcm(samples: 1_600, value: 0))
+        engine.emit(pcm(samples: 1_600, value: 0))
+        await settle()
+        #expect(
+            !harness.events.events.contains {
+                if case .utteranceFinished = $0 { return true }
+                return false
+            },
+            "audio captured while speech is playing must not become a user utterance")
+        #expect(harness.pipeline.isListening)
+        await harness.pipeline.cancelAllAudio()
+    }
+
+    @Test func staleEarconCompletionDoesNotDropNewEarconLease() async throws {
+        let harness = makePipeline(autoComplete: false)
+        harness.pipeline.playEarcon(.proactiveChime)
+        let engine = try #require(harness.factory.engines.first)
+        #expect(engine.scheduledBuffers.count == 1)
+        #expect(harness.session.isSessionActive)
+
+        await harness.pipeline.cancelAllAudio()
+        harness.pipeline.playEarcon(.listeningStart)
+        #expect(engine.scheduledBuffers.count == 2)
+        #expect(harness.session.isSessionActive)
+        await settle()
+        #expect(harness.session.isSessionActive)
+        #expect(harness.session.activeOwners.contains(.coordinatorVoice))
+
+        engine.completePending()
+        #expect(await waitUntil { !harness.session.isSessionActive })
+    }
+}
