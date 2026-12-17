@@ -8,9 +8,6 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         let handle: String
         let id: Host.ID
         let hostName: String
-        let machineName: String
-        let isConnected: Bool
-        let serverKind: ServerKind
     }
 
     struct WorkspaceEntry: Equatable, Sendable {
@@ -23,13 +20,10 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         let handle: String
         let agentID: ConsoleAgent.ID
         let agentSession: AgentSessionInfo?
-        let hostID: Host.ID
-        let workspaceID: String
         let workspaceLabel: String?
         let repoName: String?
         let hostName: String
         let kindLabel: String
-        let mappedKind: String
         let displayName: String
         let kindSearchText: String
         let displaySearchText: String
@@ -53,12 +47,12 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
     func revalidateAgent(
         handle: String,
         bridge: CoordinatorConsoleBridge
-    ) -> CoordinatorLiveAgent? {
+    ) -> ConsoleAgent? {
         guard let entry = agents[handle],
             let live = bridge.agents.first(where: { $0.id == entry.agentID }),
             live.agent.agentSession == entry.agentSession
         else { return nil }
-        return CoordinatorLiveAgent(handle: handle, agent: live)
+        return live
     }
 
     /// Resolves a stored agent id and session against the live bridge.
@@ -242,7 +236,6 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
             (entry.repoSearchText, searchTokens(entry.repoSearchText), 5),
             (entry.workspaceSearchText, searchTokens(entry.workspaceSearchText), 4),
             (entry.displaySearchText, searchTokens(entry.displaySearchText), 4),
-            (entry.displayName.lowercased(), searchTokens(entry.displayName), 3),
             (entry.cwdSearchText, searchTokens(entry.cwdSearchText), 2),
             (entry.hostName.lowercased(), searchTokens(entry.hostName), 2),
             (entry.paneID.lowercased(), searchTokens(entry.paneID), 2),
@@ -287,12 +280,6 @@ enum CoordinatorTargetResolution: Equatable, Sendable {
     case notFound
 }
 
-/// A live agent paired with the ordinal handle the snapshot showed for it.
-struct CoordinatorLiveAgent: Equatable, Sendable {
-    let handle: String
-    let agent: ConsoleAgent
-}
-
 /// Zero-injection structural snapshot. Every line is derived from Swift
 /// ordinals, mapped harness kinds, status enums, and the user-entered Host
 /// name. Remote workspace ids, agent titles, kinds, and summaries never enter
@@ -316,14 +303,10 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
             let handle = "host\(hostCounter)"
             let connected = bridge.connectedHostIDs.contains(host.id)
             let hostName = sanitizedLine(host.hostName)
-            let machineName = sanitizedLine(host.machineName)
             let entry = CoordinatorHandleRegistry.HostEntry(
                 handle: handle,
                 id: host.id,
-                hostName: hostName,
-                machineName: machineName,
-                isConnected: connected,
-                serverKind: host.serverKind)
+                hostName: hostName)
             registry.hosts[handle] = entry
             hostHandlesByID[host.id] = handle
             hostLines.append(
@@ -378,13 +361,10 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
                 handle: handle,
                 agentID: agent.id,
                 agentSession: agent.agent.agentSession,
-                hostID: agent.hostID,
-                workspaceID: agent.agent.workspaceID,
                 workspaceLabel: workspaceLabel,
                 repoName: repoName,
                 hostName: hostName,
                 kindLabel: kindLabel,
-                mappedKind: mappedKind,
                 displayName: agent.agent.displayName,
                 kindSearchText: kindSearchText(kindLabel: kindLabel, mappedKind: mappedKind),
                 displaySearchText: displaySearchText(agent: agent, hostName: hostName, workspaceLabel: workspaceLabel),

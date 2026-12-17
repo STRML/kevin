@@ -130,9 +130,6 @@ struct SentenceStreamSplitter {
         let token = String(text[start..<index]).lowercased()
         guard !token.isEmpty else { return false }
         if abbreviations.contains(token) { return true }
-        if token.contains(".") {
-            return abbreviations.contains(token)
-        }
         if token.count == 1, token.first?.isLetter == true {
             return true
         }
@@ -159,9 +156,6 @@ struct SentenceStreamSplitter {
         text = replace(#"(?m)^[ \t]*#{1,6}[ \t]+"#, in: text, with: "")
         text = replace(#"(?m)^[ \t]*[-*+][ \t]+"#, in: text, with: "")
         text = replace(#"(?m)^[ \t]*>[ \t]*"#, in: text, with: "")
-        text = text.replacingOccurrences(of: "\r", with: " ")
-        text = text.replacingOccurrences(of: "\n", with: " ")
-        text = text.replacingOccurrences(of: "\t", with: " ")
         text = replace(#"\s+"#, in: text, with: " ")
         text = replace(#"\s+([.,!?;:])"#, in: text, with: "$1")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)

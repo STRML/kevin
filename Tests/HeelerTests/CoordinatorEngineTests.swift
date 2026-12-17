@@ -19,17 +19,13 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var dismissedIDs: Set<ConsoleAgent.ID> = []
     var performChoiceResult = true
     var performChoiceHandler: ((ConsoleAgent.ID, ActionQueueChoice) -> Void)?
-    var enrichHandler: ((ConsoleAgent.ID) async -> Void)?
     var refreshCount = 0
     var enrichCalls: [(ConsoleAgent.ID, Bool)] = []
     var performCalls: [(ConsoleAgent.ID, ActionQueueChoice)] = []
     var recentTail: [CoordinatorTranscriptSnippet]?
     var screenRows: [String] = []
-    var deliverOutcomes: [AgentDeliveryOutcome] = []
-    var deliverHandler: ((String, ConsoleAgent.ID) async -> AgentDeliveryOutcome)?
     var deliveredPrompts: [(String, ConsoleAgent.ID)] = []
     var launchCalls: [(Host.ID, ConsoleWorkspace, SupportedAgentKind, Bool)] = []
-    var launchError: Error?
     var stopCalls: [ConsoleAgent.ID] = []
     var stopOutcome: AgentStopOutcome = .stopped
     var focusCalls: [(ConsoleAgent.ID, AgentDetailSurface?)] = []
@@ -48,9 +44,6 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
 
     func enrichActionQueue(agentID: ConsoleAgent.ID, force: Bool) async {
         enrichCalls.append((agentID, force))
-        if let enrichHandler {
-            await enrichHandler(agentID)
-        }
     }
 
     func isActionQueueHostReady(for hostID: Host.ID) -> Bool { hostReady }
@@ -88,12 +81,6 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
 
     func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
         deliveredPrompts.append((prompt, agentID))
-        if let deliverHandler {
-            return await deliverHandler(prompt, agentID)
-        }
-        if !deliverOutcomes.isEmpty {
-            return deliverOutcomes.removeFirst()
-        }
         return .sent(agentID)
     }
 
@@ -104,7 +91,6 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
         suppressAutoTrust: Bool
     ) async throws -> ConsoleAgent.ID {
         launchCalls.append((hostID, workspace, kind, suppressAutoTrust))
-        if let launchError { throw launchError }
         return ConsoleAgent.ID(hostID: hostID, paneID: "new-pane-\(launchCalls.count)")
     }
 
@@ -131,8 +117,6 @@ private final class FakeCoordinatorSettings: CoordinatorSettingsReading {
     func hasConsent(for destinationID: String) -> Bool { true }
 }
 
-private struct FakeTransportError: Error {}
-
 private final class FakeStudioTransport: StudioTransport, @unchecked Sendable {
     struct Script {
         var events: [StudioChatStreamEvent]
@@ -141,7 +125,6 @@ private final class FakeStudioTransport: StudioTransport, @unchecked Sendable {
 
     var scripts: [Script] = []
     var recordedMessages: [[StudioChatMessage]] = []
-    var recordedTools: [[StudioToolDefinition]] = []
     var cancelCount = 0
 
     func listModels() async throws -> [StudioModelInfo] { [] }
@@ -154,7 +137,6 @@ private final class FakeStudioTransport: StudioTransport, @unchecked Sendable {
         onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
     ) async throws {
         recordedMessages.append(messages)
-        recordedTools.append(tools)
         let script: Script
         if scripts.isEmpty {
             script = Script(events: [.finished(finishReason: "stop")], error: nil)
@@ -716,7 +698,7 @@ struct CoordinatorEngineTests {
 
     @Test func untrustedToolBodiesAreEvictedBeforeNextTurn() async throws {
         let harness = EngineHarness()
-        let agent = harness.addAgent(
+        _ = harness.addAgent(
             title: "SECRET-TITLE-MARKER",
             session: makeSession("s1"))
         harness.bridge.recentTail = [
@@ -746,7 +728,6 @@ struct CoordinatorEngineTests {
             #expect(!content.contains("SECRET-TITLE-MARKER"))
             #expect(!content.contains("TRANSCRIPT-SECRET-MARKER"))
         }
-        #expect(agent.id == harness.bridge.agents.first?.id)
     }
 
     @Test func blockedApprovalApproveUsesWordCodeAndFiltersChoices() async throws {
@@ -1062,7 +1043,7 @@ struct CoordinatorEngineTests {
 
     @Test func taintedCreateSessionConfirmsBeforeLaunching() async throws {
         let harness = EngineHarness()
-        let agent = harness.addAgent(session: makeSession("s1"))
+        _ = harness.addAgent(session: makeSession("s1"))
         harness.bridge.recentTail = []
 
         harness.transport.enqueueToolCalls([
@@ -1097,7 +1078,6 @@ struct CoordinatorEngineTests {
         }
         #expect(harness.bridge.launchCalls.count == 1)
         #expect(harness.bridge.launchCalls.first?.3 == true)
-        #expect(agent.id == harness.bridge.agents.first?.id)
     }
 
     @Test func stopSessionStatusGateSkipsNonWorkingSessions() async throws {
@@ -1113,7 +1093,6 @@ struct CoordinatorEngineTests {
         let idleRequest = try #require(harness.transport.recordedMessages.last)
         let idleTool = try #require(idleRequest.first(where: { $0.role == .tool && $0.toolCallID == "call-stop-idle" }))
         #expect(idleTool.content == "not_running: idle")
-        #expect(idle.id == harness.bridge.agents.first?.id)
 
         harness.bridge.agents[0].agent.status = .blocked
         harness.transport.enqueueToolCalls([
@@ -1238,7 +1217,7 @@ struct CoordinatorEngineTests {
                 isLinkedWorktree: false))
         let labHost = harness.addHost(name: "Lab", address: "lab.local")
         let labWorkspaceID = harness.bridge.workspacesByHost[labHost.id]?.first?.id ?? "ws-lab.local"
-        let labAgent = harness.addAgent(
+        _ = harness.addAgent(
             hostID: labHost.id,
             title: "Billing",
             workspaceID: labWorkspaceID,
@@ -1252,7 +1231,6 @@ struct CoordinatorEngineTests {
                 repoRoot: "/opt/lab.local",
                 checkoutPath: "/opt/lab.local",
                 isLinkedWorktree: false))
-        #expect(labAgent.id != studioAgent.id)
 
         harness.transport.enqueueToolCalls([
             toolCall("call-send-kevin", name: "send_prompt", arguments: ["target": "claude kevin", "prompt": "hello kevin"])
@@ -1292,7 +1270,7 @@ struct CoordinatorEngineTests {
 
     @Test func sessionDetailsCapsScreenAt24LinesAndRedactsSecrets() async throws {
         let harness = EngineHarness()
-        let agent = harness.addAgent(
+        _ = harness.addAgent(
             title: "Title Bearer tok_abcdefghij",
             session: makeSession("s1"))
         harness.bridge.recentTail = []
@@ -1314,7 +1292,6 @@ struct CoordinatorEngineTests {
         #expect(!details.contains("line-6"))
         #expect(!details.contains("tok_abcdefghij"))
         #expect(details.contains("Bearer [redacted]"))
-        #expect(agent.id == harness.bridge.agents.first?.id)
     }
 
     @Test func secretRedactorStripsCredentialShapes() {

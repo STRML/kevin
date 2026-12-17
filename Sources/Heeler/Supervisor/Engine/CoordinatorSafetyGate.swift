@@ -141,8 +141,6 @@ final class CoordinatorSafetyGate {
     private(set) var pendingAction: CoordinatorPendingAction?
 
     private var pendingAgentSession: AgentSessionInfo?
-    private var pendingAgentID: ConsoleAgent.ID?
-    private var pendingHostID: Host.ID?
     private var confirmationPromptIsImmediatelyPreceding = false
     private var lastConfirmationPromptFinishedAt: Date?
 
@@ -216,13 +214,9 @@ final class CoordinatorSafetyGate {
 
     // MARK: Pending action lifecycle
 
-    var hasPendingAction: Bool { pendingAction != nil }
-
     func cancelPendingAction() {
         pendingAction = nil
         pendingAgentSession = nil
-        pendingAgentID = nil
-        pendingHostID = nil
         confirmationPromptIsImmediatelyPreceding = false
         lastConfirmationPromptFinishedAt = nil
     }
@@ -232,15 +226,9 @@ final class CoordinatorSafetyGate {
         cancelPendingAction()
     }
 
-    func recordAssistantUtterance(isConfirmationPrompt: Bool) {
-        if isConfirmationPrompt {
-            guard pendingAction != nil else { return }
-            confirmationPromptIsImmediatelyPreceding = true
-            lastConfirmationPromptFinishedAt = nowProvider()
-        } else {
-            confirmationPromptIsImmediatelyPreceding = false
-            lastConfirmationPromptFinishedAt = nil
-        }
+    func clearConfirmationPromptRecency() {
+        confirmationPromptIsImmediatelyPreceding = false
+        lastConfirmationPromptFinishedAt = nil
     }
 
     func noteConfirmationPromptFinished() {
@@ -251,9 +239,7 @@ final class CoordinatorSafetyGate {
 
     static func allowedBlockedPromptChoices(_ choices: [ActionQueueChoice]) -> [ActionQueueChoice] {
         choices.filter { choice in
-            choice.role != .approvePersistent
-                && choice.role != .approveModeSwitch
-                && (choice.projectAllowRules?.isEmpty ?? true)
+            !choice.isPersistentOrModeSwitch && (choice.projectAllowRules?.isEmpty ?? true)
         }
     }
 
@@ -273,9 +259,7 @@ final class CoordinatorSafetyGate {
             writeSpec: writeSpec,
             spokenSummary: summary,
             expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL))
-        pendingAgentSession = agentSession
-        pendingAgentID = agentID
-        pendingHostID = nil
+        pendingAgentSession = nil
         pendingAction = action
         confirmationPromptIsImmediatelyPreceding = true
         lastConfirmationPromptFinishedAt = nil
@@ -295,8 +279,6 @@ final class CoordinatorSafetyGate {
             requiresTaintedConfirmation: requiresTaintedConfirmation,
             expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL))
         pendingAgentSession = nil
-        pendingAgentID = nil
-        pendingHostID = nil
         pendingAction = action
         confirmationPromptIsImmediatelyPreceding = true
         lastConfirmationPromptFinishedAt = nil
@@ -312,37 +294,19 @@ final class CoordinatorSafetyGate {
             agent.agent.agentSession == agentSession
         else { return .refused("That session is no longer live.") }
 
-        bridge.refreshActionQueue()
-        await bridge.enrichActionQueue(agentID: agentID, force: true)
-
-        if bridge.isLocallyDismissedInActionQueue(agentID) {
-            return .refused("That prompt was dismissed.")
-        }
-        guard let item = bridge.actionQueueItems.first(where: { $0.id == agentID }) else {
-            return .refused("That prompt is no longer listed.")
-        }
-        guard item.kind == .blocked else {
-            return .refused("That session is not waiting on a blocked prompt.")
-        }
-        guard let prompt = Self.promptDetails(from: item) else {
-            return .refused(Self.refusalDescription(for: item.prompt.state))
-        }
-        guard bridge.isActionQueueHostReady(for: agent.hostID) else {
-            return .refused("The Host is not ready.")
-        }
-        guard bridge.canAnswerInline(agent: agent) else {
-            return .refused("Open Chat or Terminal to answer this prompt.")
-        }
-        guard let choice = prompt.choices.first(where: { $0.id == choiceID }) else {
-            return .refused("That choice is not available.")
-        }
-        if choice.role == .approvePersistent || choice.role == .approveModeSwitch
-            || choice.isPersistentOrModeSwitch
-        {
-            return .refused("Persistent approvals are not allowed.")
-        }
-        if let rules = choice.projectAllowRules, !rules.isEmpty {
-            return .refused("Project allow rules are not allowed.")
+        let validation = await validatedBlockedPrompt(
+            agentID: agentID,
+            liveAgent: agent,
+            choiceID: choiceID,
+            expectedFingerprint: nil)
+        let choice: ActionQueueChoice
+        let fingerprint: DialogFingerprint
+        switch validation {
+        case .refused(let reason):
+            return .refused(reason)
+        case .valid(let validated):
+            choice = validated.choice
+            fingerprint = validated.fingerprint
         }
 
         let verb = Self.verb(for: choice.role)
@@ -354,7 +318,7 @@ final class CoordinatorSafetyGate {
         let action = CoordinatorPendingAction.blockedApproval(
             nonce: nonceProvider(),
             agentID: agentID,
-            fingerprint: prompt.fingerprint,
+            fingerprint: fingerprint,
             choice: choice,
             verb: verb,
             spokenSummary: summary,
@@ -362,8 +326,6 @@ final class CoordinatorSafetyGate {
             expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL),
             attemptsRemaining: Self.maximumBlockedApprovalAttempts)
         pendingAgentSession = agentSession
-        pendingAgentID = agentID
-        pendingHostID = agent.hostID
         pendingAction = action
         confirmationPromptIsImmediatelyPreceding = true
         lastConfirmationPromptFinishedAt = nil
@@ -486,9 +448,7 @@ final class CoordinatorSafetyGate {
                 writeSpec: spec,
                 spokenSummary: summary,
                 expiresAt: nowProvider().addingTimeInterval(Self.pendingTTL))
-            pendingAgentSession = live.agent.agentSession
-            pendingAgentID = live.id
-            pendingHostID = live.hostID
+            pendingAgentSession = nil
             pendingAction = next
             confirmationPromptIsImmediatelyPreceding = true
             lastConfirmationPromptFinishedAt = nil
@@ -575,44 +535,18 @@ final class CoordinatorSafetyGate {
             return .rejected("That session is no longer live.")
         }
 
-        bridge.refreshActionQueue()
-        await bridge.enrichActionQueue(agentID: agentID, force: true)
-        if bridge.isLocallyDismissedInActionQueue(agentID) {
+        let validation = await validatedBlockedPrompt(
+            agentID: agentID,
+            liveAgent: live,
+            choiceID: storedChoice.id,
+            expectedFingerprint: fingerprint)
+        let choice: ActionQueueChoice
+        switch validation {
+        case .refused(let reason):
             cancelPendingAction()
-            return .rejected("That prompt was dismissed.")
-        }
-        guard let item = bridge.actionQueueItems.first(where: { $0.id == agentID }),
-            item.kind == .blocked,
-            let prompt = Self.promptDetails(from: item)
-        else {
-            cancelPendingAction()
-            return .rejected("That prompt is no longer waiting.")
-        }
-        guard prompt.fingerprint.matches(fingerprint) else {
-            cancelPendingAction()
-            return .rejected("The prompt changed.")
-        }
-        guard bridge.isActionQueueHostReady(for: live.hostID) else {
-            cancelPendingAction()
-            return .rejected("The Host is not ready.")
-        }
-        guard bridge.canAnswerInline(agent: live) else {
-            cancelPendingAction()
-            return .rejected("Open Chat or Terminal to answer this prompt.")
-        }
-        guard let choice = prompt.choices.first(where: { $0.id == storedChoice.id }) else {
-            cancelPendingAction()
-            return .rejected("That choice is no longer available.")
-        }
-        if choice.role == .approvePersistent || choice.role == .approveModeSwitch
-            || choice.isPersistentOrModeSwitch
-        {
-            cancelPendingAction()
-            return .rejected("Persistent approvals are not allowed.")
-        }
-        if let rules = choice.projectAllowRules, !rules.isEmpty {
-            cancelPendingAction()
-            return .rejected("Project allow rules are not allowed.")
+            return .rejected(reason)
+        case .valid(let validated):
+            choice = validated.choice
         }
 
         let answered = await bridge.performActionQueueChoice(agentID: agentID, choice: choice)
@@ -626,6 +560,57 @@ final class CoordinatorSafetyGate {
     }
 
     // MARK: Validation and formatting helpers
+
+    private struct ValidatedBlockedPrompt {
+        let choice: ActionQueueChoice
+        let fingerprint: DialogFingerprint
+    }
+
+    private enum BlockedPromptValidation {
+        case valid(ValidatedBlockedPrompt)
+        case refused(String)
+    }
+
+    private func validatedBlockedPrompt(
+        agentID: ConsoleAgent.ID,
+        liveAgent: ConsoleAgent,
+        choiceID: String,
+        expectedFingerprint: DialogFingerprint?
+    ) async -> BlockedPromptValidation {
+        bridge.refreshActionQueue()
+        await bridge.enrichActionQueue(agentID: agentID, force: true)
+        if bridge.isLocallyDismissedInActionQueue(agentID) {
+            return .refused("That prompt was dismissed.")
+        }
+        guard let item = bridge.actionQueueItems.first(where: { $0.id == agentID }) else {
+            return .refused("That prompt is no longer listed.")
+        }
+        guard item.kind == .blocked else {
+            return .refused("That session is not waiting on a blocked prompt.")
+        }
+        guard let prompt = Self.promptDetails(from: item) else {
+            return .refused(Self.refusalDescription(for: item.prompt.state))
+        }
+        if let expectedFingerprint, !prompt.fingerprint.matches(expectedFingerprint) {
+            return .refused("The prompt changed.")
+        }
+        guard bridge.isActionQueueHostReady(for: liveAgent.hostID) else {
+            return .refused("The Host is not ready.")
+        }
+        guard bridge.canAnswerInline(agent: liveAgent) else {
+            return .refused("Open Chat or Terminal to answer this prompt.")
+        }
+        guard let choice = prompt.choices.first(where: { $0.id == choiceID }) else {
+            return .refused("That choice is not available.")
+        }
+        if choice.isPersistentOrModeSwitch {
+            return .refused("Persistent approvals are not allowed.")
+        }
+        if let rules = choice.projectAllowRules, !rules.isEmpty {
+            return .refused("Project allow rules are not allowed.")
+        }
+        return .valid(ValidatedBlockedPrompt(choice: choice, fingerprint: prompt.fingerprint))
+    }
 
     private func revalidatedLiveAgent(
         id: ConsoleAgent.ID,

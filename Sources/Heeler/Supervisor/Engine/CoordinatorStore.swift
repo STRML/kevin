@@ -151,7 +151,7 @@ final class CoordinatorStore {
 
     private func handleModelSentence(_ sentence: String) {
         appendMessage(role: .assistant, text: sentence)
-        gate.recordAssistantUtterance(isConfirmationPrompt: false)
+        gate.clearConfirmationPromptRecency()
         if pendingAction == nil {
             voiceState = .speaking
         }
@@ -171,6 +171,10 @@ final class CoordinatorStore {
         }
         await drainSpeech()
         await audio.finishSpeechQueue()
+        await presentConfirmationPrompt(for: action)
+    }
+
+    private func presentConfirmationPrompt(for action: CoordinatorPendingAction) async {
         appendMessage(role: .assistant, text: action.spokenSummary)
         isSpeakingConfirmationPrompt = true
         enqueueSpeech(action.spokenSummary)
@@ -212,13 +216,7 @@ final class CoordinatorStore {
             errorMessage = "Microphone access is required."
             return
         }
-        do {
-            try await audio.startListening(settings: settings.snapshot)
-            voiceState = .listening
-        } catch {
-            voiceState = .error
-            errorMessage = CoordinatorSafetyGate.scrubbedError(error)
-        }
+        await startAudioListening()
     }
 
     func stopListening() async {
@@ -230,6 +228,10 @@ final class CoordinatorStore {
 
     private func startListeningIfNeeded() async {
         guard isHandsFreeActive, pendingAction == nil else { return }
+        await startAudioListening()
+    }
+
+    private func startAudioListening() async {
         do {
             try await audio.startListening(settings: settings.snapshot)
             voiceState = .listening
@@ -278,7 +280,7 @@ final class CoordinatorStore {
             refreshPendingAction()
             let summary = Self.spokenSummary(for: writeOutcome)
             appendMessage(role: .assistant, text: summary)
-            gate.recordAssistantUtterance(isConfirmationPrompt: false)
+            gate.clearConfirmationPromptRecency()
             voiceState = .speaking
             enqueueSpeech(summary)
             await drainSpeech()
@@ -286,14 +288,7 @@ final class CoordinatorStore {
             await settleAfterTurn()
         case .transitionedToTaintedWrite(let action):
             refreshPendingAction()
-            appendMessage(role: .assistant, text: action.spokenSummary)
-            isSpeakingConfirmationPrompt = true
-            enqueueSpeech(action.spokenSummary)
-            await drainSpeech()
-            await audio.finishSpeechQueue()
-            audio.playEarcon(.confirmPrompt)
-            voiceState = .awaitingConfirmation
-            scheduleExpiry(for: action)
+            await presentConfirmationPrompt(for: action)
         case .wrongAttempt:
             refreshPendingAction()
             voiceState = .awaitingConfirmation
@@ -491,23 +486,23 @@ final class CoordinatorStore {
 
     static func redactingUntrustedBlocks(in text: String) -> String {
         var result = text
-        let patterns = [
-            #"<untrusted_[A-Za-z0-9_-]*>[\s\S]*?</untrusted_[A-Za-z0-9_-]*>"#,
-            #"</?untrusted_[A-Za-z0-9_-]*>"#,
+        let patterns: [(pattern: String, template: String)] = [
+            (
+                #"<untrusted_[A-Za-z0-9_-]*>[\s\S]*?</untrusted_[A-Za-z0-9_-]*>"#,
+                CoordinatorSafetyGate.redactedUntrustedOutput
+            ),
+            (#"</?untrusted_[A-Za-z0-9_-]*>"#, ""),
         ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+        for entry in patterns {
+            guard let regex = try? NSRegularExpression(pattern: entry.pattern, options: [.caseInsensitive]) else {
                 continue
             }
             let range = NSRange(result.startIndex..<result.endIndex, in: result)
-            let template = pattern.hasPrefix("<untrusted_")
-                ? CoordinatorSafetyGate.redactedUntrustedOutput
-                : ""
             result = regex.stringByReplacingMatches(
                 in: result,
                 options: [],
                 range: range,
-                withTemplate: NSRegularExpression.escapedTemplate(for: template))
+                withTemplate: NSRegularExpression.escapedTemplate(for: entry.template))
         }
         return result
     }

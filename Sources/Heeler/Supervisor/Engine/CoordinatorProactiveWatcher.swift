@@ -112,7 +112,7 @@ final class CoordinatorProactiveWatcher {
             kind = .blocked
         } else if status == .done {
             kind = .done
-        } else if status.rawValue == "error" {
+        } else if status == .error {
             kind = .error
         } else {
             return nil

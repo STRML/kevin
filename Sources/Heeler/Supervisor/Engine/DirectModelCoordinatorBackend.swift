@@ -121,12 +121,12 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         defer {
             stopWatchdog()
             currentOnSentence = nil
+            finishTurn()
         }
 
         var rounds = 0
         while rounds < Self.maximumToolRounds {
             if isCancelled || Task.isCancelled {
-                finishTurn()
                 return .cancelled
             }
             rounds += 1
@@ -143,14 +143,11 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                     })
             } catch {
                 if isCancelled || Task.isCancelled {
-                    finishTurn()
                     return .cancelled
                 }
-                finishTurn()
                 return .failed(CoordinatorSafetyGate.scrubbedError(error))
             }
             if isCancelled || Task.isCancelled {
-                finishTurn()
                 return .cancelled
             }
             flushRoundSentences()
@@ -163,14 +160,12 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                     toolCalls: toolCalls.isEmpty ? nil : toolCalls))
 
             if toolCalls.isEmpty {
-                finishTurn()
                 return .completed(assistantText: assistantText)
             }
 
             var halted = false
             for (index, call) in toolCalls.enumerated() {
                 if isCancelled || Task.isCancelled {
-                    finishTurn()
                     return .cancelled
                 }
                 onToolActivity(Self.activityLabel(for: call.name))
@@ -204,12 +199,10 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                         name: call.name))
             }
             if halted {
-                finishTurn()
                 return .pendingUserConfirmation
             }
         }
 
-        finishTurn()
         return .failed("Tool loop limit reached.")
     }
 
@@ -391,10 +384,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         includeScreen: Bool,
         snapshot: CoordinatorWorldSnapshot
     ) async -> ToolResult {
-        guard let live = snapshot.registry.revalidateAgent(handle: handle, bridge: bridge) else {
+        guard let agent = snapshot.registry.revalidateAgent(handle: handle, bridge: bridge) else {
             return errorResult("unknown handle")
         }
-        let agent = live.agent
         gate.taintCurrentTurn()
         let agentID = agent.id
         let kindLabel =
@@ -613,10 +605,10 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     }
 
     private func stopSession(handle: String, snapshot: CoordinatorWorldSnapshot) async -> ToolResult {
-        guard let live = snapshot.registry.revalidateAgent(handle: handle, bridge: bridge) else {
+        guard let agent = snapshot.registry.revalidateAgent(handle: handle, bridge: bridge) else {
             return errorResult("unknown handle")
         }
-        let status = live.agent.agent.status
+        let status = agent.agent.status
         if status == .blocked {
             return ToolResult(
                 content: "blocked_requires_prompt_answer",
@@ -631,12 +623,12 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         }
         if needsWriteConfirmation {
             gate.stageTaintedWrite(
-                agentID: live.agent.id,
-                agentSession: live.agent.agent.agentSession,
+                agentID: agent.id,
+                agentSession: agent.agent.agentSession,
                 writeSpec: .stopSession)
             return ToolResult(content: "pending_user_confirmation", untrusted: false, halt: true)
         }
-        let outcome = await bridge.stopAgent(live.agent.id)
+        let outcome = await bridge.stopAgent(agent.id)
         return ToolResult(content: stopDescription(outcome), untrusted: false, halt: false)
     }
 
@@ -664,12 +656,12 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         choiceID: String,
         snapshot: CoordinatorWorldSnapshot
     ) async -> ToolResult {
-        guard let live = snapshot.registry.revalidateAgent(handle: handle, bridge: bridge) else {
+        guard let agent = snapshot.registry.revalidateAgent(handle: handle, bridge: bridge) else {
             return errorResult("unknown handle")
         }
         let result = await gate.stageBlockedApproval(
-            agentID: live.agent.id,
-            agentSession: live.agent.agent.agentSession,
+            agentID: agent.id,
+            agentSession: agent.agent.agentSession,
             choiceID: choiceID)
         switch result {
         case .staged:
