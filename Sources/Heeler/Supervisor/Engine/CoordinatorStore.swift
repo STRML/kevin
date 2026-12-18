@@ -204,7 +204,7 @@ final class CoordinatorStore {
         // never stalls while cancelling any previous turn or audio playback.
         activeAssistantMessageID = nil
         let displayText = Self.formatDisplayedUserMessage(text: trimmed, attachments: attachments)
-        let userMessageID = appendMessage(role: .user, text: displayText)
+        appendMessage(role: .user, text: displayText)
         liveCaption = ""
         errorMessage = nil
         toolActivity = nil
@@ -248,27 +248,6 @@ final class CoordinatorStore {
             await interruptSpeech(keepListeningForHandsFree: false)
             guard turnCounter == generation else { return }
         }
-        if let existing = activeTurnTask {
-            let existingGeneration = activeTurnGeneration
-            existing.cancel()
-            speechChain?.cancel()
-            speechChain = nil
-            await backend.cancelCurrentTurn()
-            await transport.cancelInFlightRequests()
-            await existing.value
-            if activeTurnGeneration == existingGeneration {
-                activeTurnTask = nil
-                activeTurnGeneration = nil
-            }
-            guard turnCounter == generation else { return }
-        }
-        _ = userMessageID
-        liveCaption = ""
-        errorMessage = nil
-        toolActivity = nil
-        lastStagedDelivery = nil
-        turnStartedAt = Date()
-        voiceState = .thinking
         currentTurnSpeaks = fromVoice || isHandsFreeActive || isVoiceRepliesEnabled
 
         let task = Task { @MainActor [weak self] in
@@ -780,8 +759,8 @@ final class CoordinatorStore {
         case .transitionedToTaintedWrite(let action):
             refreshPendingAction()
             await presentConfirmationPrompt(for: action)
-        case .wrongAttempt:
-            refreshPendingAction()
+        case .wrongAttempt, .ignored:
+            if case .wrongAttempt = outcome { refreshPendingAction() }
             if pendingAction != nil {
                 if isHandsFreeActive {
                     await startListeningIfNeeded()
@@ -814,16 +793,6 @@ final class CoordinatorStore {
             backend.recordExternalOutcome("Pending action rejected: \(cleanReason)")
             if pendingAction != nil {
                 voiceState = .awaitingConfirmation
-            } else {
-                await settleAfterTurn()
-            }
-        case .ignored:
-            if pendingAction != nil {
-                if isHandsFreeActive {
-                    await startListeningIfNeeded()
-                } else {
-                    voiceState = .awaitingConfirmation
-                }
             } else {
                 await settleAfterTurn()
             }
@@ -992,19 +961,8 @@ final class CoordinatorStore {
             return
         }
         let confirmationWasComplete = confirmationPlaybackCompleted
-        if let active = activeTurnTask {
-            active.cancel()
-            activeTurnTask = nil
-            activeTurnGeneration = nil
-        }
-        speechChain?.cancel()
-        speechChain = nil
-        transcriptionTask?.cancel()
-        transcriptionTask = nil
-        awaitingSettledTranscript = false
-        confirmationToken = nil
-        confirmationPlaybackCompleted = false
-        modelSpeechEnqueuedForTurn = false
+        let activeTask = cancelActiveTasksAndResetFlags(cancelPending: false)
+        _ = activeTask
         outputAudioLevel = 0
         toolActivity = nil
         liveCaption = ""
@@ -1027,16 +985,7 @@ final class CoordinatorStore {
         stopAcceptingUtterances()
         let hadConfirmationPresentation = confirmationToken != nil
         let confirmationWasComplete = confirmationPlaybackCompleted
-        confirmationToken = nil
-        confirmationPlaybackCompleted = false
-        activeTurnTask?.cancel()
-        activeTurnTask = nil
-        activeTurnGeneration = nil
-        transcriptionTask?.cancel()
-        transcriptionTask = nil
-        speechChain?.cancel()
-        speechChain = nil
-        modelSpeechEnqueuedForTurn = false
+        _ = cancelActiveTasksAndResetFlags(cancelPending: false)
         await backend.cancelCurrentTurn()
         await transport.cancelInFlightRequests()
         await cancelAllAudioFromStore()
@@ -1065,31 +1014,6 @@ final class CoordinatorStore {
         } else {
             voiceState = .idle
         }
-    }
-
-    /// Called when the audio session reports an interruption (route loss,
-    /// phone call, or capture preemption). Pending confirmations never survive.
-    func handleAudioInterruption() async {
-        stopAcceptingUtterances()
-        transcriptionTask?.cancel()
-        transcriptionTask = nil
-        awaitingSettledTranscript = false
-        confirmationToken = nil
-        confirmationPlaybackCompleted = false
-        modelSpeechEnqueuedForTurn = false
-        toolActivity = nil
-        liveCaption = ""
-        gate.cancelPendingAction()
-        refreshPendingAction()
-        activeTurnTask?.cancel()
-        activeTurnTask = nil
-        activeTurnGeneration = nil
-        speechChain?.cancel()
-        speechChain = nil
-        await backend.cancelCurrentTurn()
-        await transport.cancelInFlightRequests()
-        await cancelAllAudioFromStore()
-        voiceState = .idle
     }
 
     var hasActiveTurn: Bool { activeTurnTask != nil }
@@ -1121,11 +1045,7 @@ final class CoordinatorStore {
         // even in-flight Kokoro synthesis or just-enqueued buffers.
         await cancelAllAudioFromStore()
         switch voiceState {
-        case .listening, .transcribing:
-            voiceState = activeTurnTask != nil
-                ? .thinking
-                : (pendingAction != nil ? .awaitingConfirmation : .idle)
-        case .speaking:
+        case .listening, .transcribing, .speaking:
             voiceState = activeTurnTask != nil
                 ? .thinking
                 : (pendingAction != nil ? .awaitingConfirmation : .idle)
@@ -1134,24 +1054,33 @@ final class CoordinatorStore {
         }
     }
 
-    private func teardownForegroundSession() async {
-        isHandsFreeActive = false
-        stopAcceptingUtterances()
+    @discardableResult
+    private func cancelActiveTasksAndResetFlags(cancelPending: Bool) -> Task<Void, Never>? {
+        let activeTask = activeTurnTask
+        activeTask?.cancel()
+        activeTurnTask = nil
+        activeTurnGeneration = nil
         transcriptionTask?.cancel()
         transcriptionTask = nil
+        speechChain?.cancel()
+        speechChain = nil
         awaitingSettledTranscript = false
         confirmationToken = nil
         confirmationPlaybackCompleted = false
         modelSpeechEnqueuedForTurn = false
-        gate.cancelPendingAction()
-        refreshPendingAction()
-        expiryTask?.cancel()
-        expiryTask = nil
-        activeTurnTask?.cancel()
-        activeTurnTask = nil
-        activeTurnGeneration = nil
-        speechChain?.cancel()
-        speechChain = nil
+        if cancelPending {
+            gate.cancelPendingAction()
+            refreshPendingAction()
+            expiryTask?.cancel()
+            expiryTask = nil
+        }
+        return activeTask
+    }
+
+    private func teardownForegroundSession() async {
+        isHandsFreeActive = false
+        stopAcceptingUtterances()
+        _ = cancelActiveTasksAndResetFlags(cancelPending: true)
         await backend.cancelCurrentTurn()
         await transport.cancelInFlightRequests()
         await audio.teardownForBackground()
@@ -1164,22 +1093,7 @@ final class CoordinatorStore {
 
     func clearConversation() async {
         stopAcceptingUtterances()
-        let activeTask = activeTurnTask
-        activeTurnTask = nil
-        activeTurnGeneration = nil
-        activeTask?.cancel()
-        transcriptionTask?.cancel()
-        transcriptionTask = nil
-        speechChain?.cancel()
-        speechChain = nil
-        awaitingSettledTranscript = false
-        confirmationToken = nil
-        confirmationPlaybackCompleted = false
-        modelSpeechEnqueuedForTurn = false
-        gate.cancelPendingAction()
-        refreshPendingAction()
-        expiryTask?.cancel()
-        expiryTask = nil
+        let activeTask = cancelActiveTasksAndResetFlags(cancelPending: true)
         await backend.cancelCurrentTurn()
         await transport.cancelInFlightRequests()
         await cancelAllAudioFromStore()
@@ -1228,10 +1142,10 @@ final class CoordinatorStore {
         private var untrustedDepth = 0
 
         mutating func redact(_ text: String) -> String {
-            guard let regex = try? NSRegularExpression(
-                pattern: "</?untrusted_[^>]*>",
-                options: [.caseInsensitive])
-            else {
+            if untrustedDepth == 0, text.range(of: "untrusted_", options: .caseInsensitive) == nil {
+                return text
+            }
+            guard let regex = CoordinatorSafetyGate.untrustedTagRegex else {
                 return untrustedDepth > 0 ? Self.placeholder : text
             }
             let matches = regex.matches(

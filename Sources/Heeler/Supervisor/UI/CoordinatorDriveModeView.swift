@@ -120,18 +120,6 @@ struct CoordinatorDriveModeView: View {
         }
     }
 
-    // MARK: - Ambient Backdrop
-
-    private func ambientBackdrop(for state: CoordinatorStore.VoiceState) -> some View {
-        CoordinatorDriveModeAmbientCanvas(
-            voiceState: state,
-            activeCardAccent: activeCardAccent,
-            inputLevel: 0,
-            outputLevel: 0,
-            reduceMotion: reduceMotion
-        )
-    }
-
     // MARK: - Top Bar
 
     private func topStrip(store: CoordinatorStore) -> some View {

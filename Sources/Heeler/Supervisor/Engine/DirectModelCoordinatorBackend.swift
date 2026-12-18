@@ -1417,10 +1417,26 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             spokenLabel: spoken)
     }
 
-    private func sendStagedMessage(
+    private struct ResolvedStagedDraftTarget {
+        let candidate: CoordinatorTargetCandidate
+        let live: ConsoleAgent
+        let draft: String
+        let matchedOnlyRemoteTitle: Bool
+        let isBlindHandleGuess: Bool
+    }
+
+    private enum StagedDraftResolution {
+        case resolved(ResolvedStagedDraftTarget)
+        case error(ToolResult)
+    }
+
+    private func resolveStagedDraftTarget(
         target: String,
-        snapshot: CoordinatorWorldSnapshot
-    ) async -> ToolResult {
+        snapshot: CoordinatorWorldSnapshot,
+        verb: String,
+        savedMessage: String,
+        refuseBlocked: Bool
+    ) -> StagedDraftResolution {
         let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedCandidate: CoordinatorTargetCandidate
         let matchedOnlyRemoteTitle: Bool
@@ -1434,13 +1450,13 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 return bridge.stagedDraft(for: live.id) != nil
             }
             if stagedEntries.isEmpty {
-                return errorResult("no live session has a staged Composer draft")
+                return .error(errorResult("no live session has a staged Composer draft"))
             }
             if stagedEntries.count > 1 {
                 let labels = stagedEntries.map {
                     "\($0.handle) (\(CoordinatorSafetyGate.sanitizedSpokenLabel($0.displayName, limit: 40)) on \($0.hostName))"
                 }.sorted().joined(separator: ", ")
-                return errorResult("multiple sessions have staged Composer drafts: \(labels). Specify which target to send.")
+                return .error(errorResult("multiple sessions have staged Composer drafts: \(labels). Specify which target to \(verb)."))
             }
             let only = stagedEntries[0]
             resolvedCandidate = CoordinatorTargetCandidate(
@@ -1464,20 +1480,20 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 && snapshot.registry.agents.count > 1
                 && !verifiedHandlesInTurn.contains(trimmedTarget)
                 && !userTextMentionsHandle(currentUserText, handle: trimmedTarget)
-            let resolution = snapshot.registry.resolveTarget(
+            switch snapshot.registry.resolveTarget(
                 trimmedTarget,
                 includeSaved: false,
                 savedAgentIDs: bridge.savedAgentIDs)
-            switch resolution {
+            {
             case .unique(let candidate):
                 resolvedCandidate = candidate
                 matchedOnlyRemoteTitle = candidate.matchedOnlyRemoteTitle
             case .ambiguous:
-                return errorResult("multiple sessions match that target; call list_sessions and specify the exact session")
+                return .error(errorResult("multiple sessions match that target; call list_sessions and specify the exact session"))
             case .savedNotLive:
-                return ToolResult(content: "saved, not live: no send option", untrusted: false, halt: false)
+                return .error(ToolResult(content: savedMessage, untrusted: false, halt: false))
             case .notFound:
-                return errorResult("no live session matches that target")
+                return .error(errorResult("no live session matches that target"))
             }
         }
 
@@ -1486,29 +1502,53 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 id: resolvedCandidate.agentID,
                 expectedSession: resolvedCandidate.agentSession,
                 bridge: bridge)
-        else { return errorResult("That session is no longer live.") }
+        else { return .error(errorResult("That session is no longer live.")) }
 
-        guard let draft = bridge.stagedDraft(for: live.id) else {
-            return errorResult("no staged Composer draft for that session")
+        if refuseBlocked, live.agent.status == .blocked {
+            return .error(errorResult("That session is blocked on a prompt; resolve the prompt before clearing its staged draft."))
         }
-
-        if let reason = writeConfirmationReason(
+        guard let draft = bridge.stagedDraft(for: live.id) else {
+            return .error(errorResult("no staged Composer draft for that session"))
+        }
+        return .resolved(ResolvedStagedDraftTarget(
+            candidate: resolvedCandidate,
+            live: live,
+            draft: draft,
             matchedOnlyRemoteTitle: matchedOnlyRemoteTitle,
-            isBlindHandleGuess: isBlindHandleGuess)
+            isBlindHandleGuess: isBlindHandleGuess))
+    }
+
+    private func sendStagedMessage(
+        target: String,
+        snapshot: CoordinatorWorldSnapshot
+    ) async -> ToolResult {
+        let resolved: ResolvedStagedDraftTarget
+        switch resolveStagedDraftTarget(
+            target: target,
+            snapshot: snapshot,
+            verb: "send",
+            savedMessage: "saved, not live: no send option",
+            refuseBlocked: false)
+        {
+        case .resolved(let value): resolved = value
+        case .error(let result): return result
+        }
+        if let reason = writeConfirmationReason(
+            matchedOnlyRemoteTitle: resolved.matchedOnlyRemoteTitle,
+            isBlindHandleGuess: resolved.isBlindHandleGuess)
         {
             gate.stageTaintedWrite(
-                agentID: live.id,
-                agentSession: live.agent.agentSession,
-                writeSpec: .sendStagedMessage(preview: draft))
+                agentID: resolved.live.id,
+                agentSession: resolved.live.agent.agentSession,
+                writeSpec: .sendStagedMessage(preview: resolved.draft))
             return ToolResult(
                 content: "pending_user_confirmation (reason: \(reason))",
                 untrusted: false,
                 halt: true)
         }
-
-        let outcome = await bridge.sendStagedDraft(for: live.id)
+        let outcome = await bridge.sendStagedDraft(for: resolved.live.id)
         return ToolResult(
-            content: deliveryDescription(outcome, candidate: resolvedCandidate),
+            content: deliveryDescription(outcome, candidate: resolved.candidate),
             untrusted: false,
             halt: false)
     }
@@ -1517,116 +1557,51 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         target: String,
         snapshot: CoordinatorWorldSnapshot
     ) -> ToolResult {
-        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedCandidate: CoordinatorTargetCandidate
-        let matchedOnlyRemoteTitle: Bool
-        let isBlindHandleGuess: Bool
-
-        if trimmedTarget.isEmpty {
-            let stagedEntries = snapshot.registry.agents.values.filter { entry in
-                guard let live = snapshot.registry.revalidateAgent(handle: entry.handle, bridge: bridge) else {
-                    return false
-                }
-                return bridge.stagedDraft(for: live.id) != nil
-            }
-            if stagedEntries.isEmpty {
-                return errorResult("no live session has a staged Composer draft")
-            }
-            if stagedEntries.count > 1 {
-                let labels = stagedEntries.map {
-                    "\($0.handle) (\(CoordinatorSafetyGate.sanitizedSpokenLabel($0.displayName, limit: 40)) on \($0.hostName))"
-                }.sorted().joined(separator: ", ")
-                return errorResult("multiple sessions have staged Composer drafts: \(labels). Specify which target to clear.")
-            }
-            let only = stagedEntries[0]
-            resolvedCandidate = CoordinatorTargetCandidate(
-                agentID: only.agentID,
-                agentHandle: only.handle,
-                agentSession: only.agentSession,
-                kindLabel: only.kindLabel,
-                hostName: only.hostName,
-                workspaceLabel: only.workspaceLabel,
-                repoName: only.repoName,
-                displayName: only.displayName,
-                score: Int.max,
-                matchedOnlyRemoteTitle: false,
-                isLive: true)
-            matchedOnlyRemoteTitle = false
-            isBlindHandleGuess = false
-        } else {
-            let isRawHandle = snapshot.registry.agents[trimmedTarget] != nil
-            isBlindHandleGuess =
-                isRawHandle
-                && snapshot.registry.agents.count > 1
-                && !verifiedHandlesInTurn.contains(trimmedTarget)
-                && !userTextMentionsHandle(currentUserText, handle: trimmedTarget)
-            let resolution = snapshot.registry.resolveTarget(
-                trimmedTarget,
-                includeSaved: false,
-                savedAgentIDs: bridge.savedAgentIDs)
-            switch resolution {
-            case .unique(let candidate):
-                resolvedCandidate = candidate
-                matchedOnlyRemoteTitle = candidate.matchedOnlyRemoteTitle
-            case .ambiguous:
-                return errorResult("multiple sessions match that target; call list_sessions and specify the exact session")
-            case .savedNotLive:
-                return ToolResult(content: "saved, not live: no staged draft to clear", untrusted: false, halt: false)
-            case .notFound:
-                return errorResult("no live session matches that target")
-            }
+        let resolved: ResolvedStagedDraftTarget
+        switch resolveStagedDraftTarget(
+            target: target,
+            snapshot: snapshot,
+            verb: "clear",
+            savedMessage: "saved, not live: no staged draft to clear",
+            refuseBlocked: true)
+        {
+        case .resolved(let value): resolved = value
+        case .error(let result): return result
         }
-
-        guard resolvedCandidate.isLive,
-            let live = snapshot.registry.revalidateAgent(
-                id: resolvedCandidate.agentID,
-                expectedSession: resolvedCandidate.agentSession,
-                bridge: bridge)
-        else { return errorResult("That session is no longer live.") }
-
-        if live.agent.status == .blocked {
-            return errorResult("That session is blocked on a prompt; resolve the prompt before clearing its staged draft.")
-        }
-
-        guard let draft = bridge.stagedDraft(for: live.id) else {
-            return errorResult("no staged Composer draft for that session")
-        }
-
         if let reason = writeConfirmationReason(
-            matchedOnlyRemoteTitle: matchedOnlyRemoteTitle,
-            isBlindHandleGuess: isBlindHandleGuess)
+            matchedOnlyRemoteTitle: resolved.matchedOnlyRemoteTitle,
+            isBlindHandleGuess: resolved.isBlindHandleGuess)
         {
             gate.stageTaintedWrite(
-                agentID: live.id,
-                agentSession: live.agent.agentSession,
-                writeSpec: .clearStagedMessage(preview: draft))
+                agentID: resolved.live.id,
+                agentSession: resolved.live.agent.agentSession,
+                writeSpec: .clearStagedMessage(preview: resolved.draft))
             return ToolResult(
                 content: "pending_user_confirmation (reason: \(reason))",
                 untrusted: false,
                 halt: true)
         }
-
-        guard bridge.clearStagedDraft(for: live.id) else {
+        guard bridge.clearStagedDraft(for: resolved.live.id) else {
             return errorResult("no staged Composer draft for that session")
         }
-        let display = CoordinatorSafetyGate.sanitizedSpokenLabel(resolvedCandidate.displayName, limit: 48)
-        let host = CoordinatorSafetyGate.sanitizedSpokenLabel(resolvedCandidate.hostName, limit: 40)
-        let handle = resolvedCandidate.agentHandle ?? resolvedCandidate.kindLabel
-        let targetDesc = display.isEmpty ? "\(handle) on \(host)" : "\(handle) (\(display) on \(host))"
         return ToolResult(
-            content: "cleared staged draft for \(targetDesc)",
+            content: "cleared staged draft for \(targetDescription(resolved.candidate))",
             untrusted: false,
             halt: false)
+    }
+
+    private func targetDescription(_ candidate: CoordinatorTargetCandidate) -> String {
+        let display = CoordinatorSafetyGate.sanitizedSpokenLabel(candidate.displayName, limit: 48)
+        let host = CoordinatorSafetyGate.sanitizedSpokenLabel(candidate.hostName, limit: 40)
+        let handle = candidate.agentHandle ?? candidate.kindLabel
+        return display.isEmpty ? "\(handle) on \(host)" : "\(handle) (\(display) on \(host))"
     }
 
     private func deliveryDescription(
         _ outcome: AgentDeliveryOutcome,
         candidate: CoordinatorTargetCandidate
     ) -> String {
-        let display = CoordinatorSafetyGate.sanitizedSpokenLabel(candidate.displayName, limit: 48)
-        let host = CoordinatorSafetyGate.sanitizedSpokenLabel(candidate.hostName, limit: 40)
-        let handle = candidate.agentHandle ?? candidate.kindLabel
-        let targetDesc = display.isEmpty ? "\(handle) on \(host)" : "\(handle) (\(display) on \(host))"
+        let targetDesc = targetDescription(candidate)
         switch outcome {
         case .sent:
             return "sent to \(targetDesc)"

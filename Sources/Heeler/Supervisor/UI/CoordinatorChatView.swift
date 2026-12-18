@@ -23,7 +23,6 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
@@ -1562,13 +1561,6 @@ struct CoordinatorPinnedRow: View {
         .overlay(
             RoundedRectangle(cornerRadius: isDuoOuter ? 11 : 13, style: .continuous)
                 .strokeBorder(.primary.opacity(0.08), lineWidth: 1))
-    }
-
-    private func accentColor(for store: CoordinatorStore) -> Color {
-        if store.pendingAction != nil { return .orange }
-        if store.isHandsFreeActive || store.voiceState == .listening { return .green }
-        if store.voiceState == .error { return .red }
-        return .accentColor
     }
 
     private func statusBadge(for store: CoordinatorStore) -> (text: String, color: Color)? {

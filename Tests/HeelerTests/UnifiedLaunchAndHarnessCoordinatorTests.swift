@@ -788,6 +788,29 @@ struct HarnessCoordinatorBackendTests {
         }
     }
 
+    @Test @MainActor func precompiledRedactionAndTagStrippingMeetPerfRatchet() {
+        let prose = "All 4 agents on Dunkin and BitMEX are idle; Build 141 is uploaded and valid on TestFlight."
+        let clock = ContinuousClock()
+
+        let secretStart = clock.now
+        for _ in 0..<2_000 {
+            _ = CoordinatorSecretRedactor.redact(prose)
+        }
+        let secretElapsed = secretStart.duration(to: clock.now)
+        #expect(secretElapsed < .milliseconds(100))
+        // Correctness check: real secrets still get redacted.
+        #expect(CoordinatorSecretRedactor.redact("token sk-1234567890abcdef") == "token [redacted]")
+        #expect(CoordinatorSecretRedactor.redact("ghp_1234567890abcdef") == "[redacted]")
+
+        let tagStart = clock.now
+        for _ in 0..<2_000 {
+            _ = CoordinatorSafetyGate.strippingUntrustedTags(from: prose)
+        }
+        let tagElapsed = tagStart.duration(to: clock.now)
+        #expect(tagElapsed < .milliseconds(100))
+        #expect(CoordinatorSafetyGate.strippingUntrustedTags(from: "<untrusted_abc>hi</untrusted_abc>") == "hi")
+    }
+
     private static func pcmChunk(amplitude: Int16, duration: TimeInterval) -> Data {
         let count = Int(VoicePCM.sampleRate * duration)
         var samples = [Int16](repeating: amplitude, count: count)
