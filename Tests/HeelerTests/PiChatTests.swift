@@ -1776,11 +1776,11 @@ struct PiChatTests {
     }
 
     @Test(arguments: ["omp-05-qa-working-1s", "omp-09-tool-working-3s"])
-    func ompWorkingBandHoldsWithReason(stem: String) throws {
+    func ompWorkingBandAllowsQueueingMessages(stem: String) throws {
         let screen = try ScreenFixture.screen(stem)
         let state = InputBoxStateDetector.detect(screen, program: .omp)
-        #expect(state == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
-        #expect(PreSendGate.check(screen, program: .omp, activity: .working) == .hold(state))
+        #expect(state == .empty(placeholder: nil))
+        #expect(PreSendGate.check(screen, program: .omp, activity: .working) == .send)
     }
 
     @Test(arguments: [
@@ -1844,7 +1844,7 @@ struct PiChatTests {
             let band = "\u{1B}[48;2;15;18;22m\(segment) project \u{1B}[0m──3%────272K─"
             return InputBoxStateDetector.detect(ANSIScreenDecoder.decode("\(band)\r\n╰─ "), program: .omp)
         }
-        #expect(detect("\u{E0B6} \u{2839} 1s") == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
+        #expect(detect("\u{E0B6} \u{2839} 1s") == .empty(placeholder: nil))
         #expect(!detect("pi >").isSendable)
         #expect(!detect("π- >").isSendable)
         #expect(!detect("π-work>").isSendable)
@@ -1867,15 +1867,11 @@ struct PiChatTests {
 
         let workingBox = ANSIScreenDecoder.decode(
             "╭── ⠴ 49m ▸ ◒ Gemini 4 Neon (@eu) ▸ 📁 ...rdor ─15%─┃─1M─ ──╮\r\n╰─                                                         ─╯")
-        #expect(
-            InputBoxStateDetector.detect(workingBox, program: .omp)
-                == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
+        #expect(InputBoxStateDetector.detect(workingBox, program: .omp) == .empty(placeholder: nil))
 
         let narrowWorking = ANSIScreenDecoder.decode(
             "\u{1B}[48;2;15;18;22m ⠴ 49m > ◒ Gemini 4 Neon (@eu) via agentgateway \u{1B}[0m\r\n╰─ ")
-        #expect(
-            InputBoxStateDetector.detect(narrowWorking, program: .omp)
-                == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
+        #expect(InputBoxStateDetector.detect(narrowWorking, program: .omp) == .empty(placeholder: nil))
     }
 
     @Test func ompGhostSuggestionInEmptyComposerIsEmptyAndSendable() {
@@ -1965,11 +1961,11 @@ struct PiChatTests {
             "\(darkBand)\r\n\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;143;151;165mfirst\u{1B}[39m\r\n   second")
         #expect(InputBoxStateDetector.detect(multiline, program: .omp) == .text("first\nsecond"))
 
-        // Working band still holds even if ghost text is shown.
+        // Working band with ghost text is empty and sendable (queues in OMP).
         let workingBand = "\u{1B}[48;2;18;18;18m \u{2839} 4s > ◓ Gemini 4 Neon > 📁 proj \u{1B}[0m"
         #expect(
             detect("\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;143;151;165many update from Q?\u{1B}[39m", band: workingBand)
-                == .disabled("Oh My Pi is working. Send once it's idle, or steer from the terminal."))
+                == .empty(placeholder: "any update from Q?"))
 
         // Overlay below ghost text still holds as overlay, with no hardHold.
         let ghostWithOverlay = ANSIScreenDecoder.decode(

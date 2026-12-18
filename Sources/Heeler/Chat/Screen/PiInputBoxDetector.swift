@@ -5,8 +5,8 @@ import Foundation
 /// cursors and other OMP composer shapes remain in the terminal rather than
 /// guessing Enter's role.
 enum PiInputBoxDetector {
-    /// Returns a hard hold (draft, shell mode, or OMP working turn) that
-    /// `Send Anyway` must never override even when an overlay is also visible.
+    /// Returns a hard hold (draft or shell mode) that `Send Anyway` must never
+    /// override even when an overlay is also visible.
     static func hardHold(in screen: ANSIScreen, program: ChatProgram) -> InputBoxState? {
         let state = detect(screen, program: program, ignoringOverlay: true)
         return (!state.isSendable && !state.allowsSendAnyway) ? state : nil
@@ -153,7 +153,7 @@ enum PiInputBoxDetector {
                 bandDimColor: ompBandDimColor(in: band, isWorking: isWorking),
                 bandIsLight: ompBandIsLight(in: band))
         {
-            return isWorking ? .disabled(ompWorking) : .empty(placeholder: ghost)
+            return .empty(placeholder: ghost)
         }
         var lines: [String] = []
         if hasPromptText { lines.append(promptText) }
@@ -161,9 +161,7 @@ enum PiInputBoxDetector {
         let draft = lines.joined(separator: "\n")
         if draft.hasPrefix("!") { return .shellMode(draft) }
         if !draft.isEmpty { return .text(draft) }
-        // Enter while a turn runs steers it, and OMP backgrounds a running
-        // bash command to take the message.
-        return isWorking ? .disabled(ompWorking) : .empty(placeholder: nil)
+        return .empty(placeholder: nil)
     }
 
     /// OMP 19.x boxed composer: a status-band top border (`╭── <segments> ──╮`
@@ -197,12 +195,12 @@ enum PiInputBoxDetector {
                 bandDimColor: ompBandDimColor(in: band, isWorking: isWorking),
                 bandIsLight: ompBandIsLight(in: band))
         {
-            return isWorking ? .disabled(ompWorking) : .empty(placeholder: ghost)
+            return .empty(placeholder: ghost)
         }
         let draft = nonEmptyRows.map(\.text).joined(separator: "\n")
         if draft.hasPrefix("!") { return .shellMode(draft) }
         if !draft.isEmpty { return .text(draft) }
-        return isWorking ? .disabled(ompWorking) : .empty(placeholder: nil)
+        return .empty(placeholder: nil)
     }
 
     /// Returns `(top, bottom)` for the lowest boxed OMP status-band composer on
@@ -252,8 +250,6 @@ enum PiInputBoxDetector {
         }
         return nil
     }
-
-    static let ompWorking = String(localized: "Oh My Pi is working. Send once it's idle, or steer from the terminal.")
 
     /// OMP's unboxed `╰─` prompt row under the status band.
     static func isOMPPrompt(_ row: ScreenRow) -> Bool {
