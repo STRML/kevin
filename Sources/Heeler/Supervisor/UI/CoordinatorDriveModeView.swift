@@ -45,6 +45,11 @@ struct CoordinatorDriveModeView: View {
                         controller: controller,
                         store: store,
                         reduceMotion: reduceMotion,
+                        onOpenAgent: { agentID in
+                            Task { await store.stopHandsFreeAndSilence() }
+                            onExit()
+                            controller.focusAgent(agentID, surface: nil)
+                        },
                         onActiveAccentChanged: { accent in
                             if activeCardAccent != accent {
                                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
@@ -1091,6 +1096,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
     let controller: CoordinatorController
     let store: CoordinatorStore
     let reduceMotion: Bool
+    let onOpenAgent: (ConsoleAgent.ID) -> Void
     let onActiveAccentChanged: (Color) -> Void
 
     @State private var scrolledID: ConsoleAgent.ID?
@@ -1143,7 +1149,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                                 Task { await store.sendUserText("Brief me on \(title)", fromVoice: false) }
                             },
                             onOpen: {
-                                controller.focusAgent(agent.id, surface: nil)
+                                onOpenAgent(agent.id)
                             }
                         )
                         .containerRelativeFrame(.horizontal, count: 1, spacing: 14)
@@ -1352,73 +1358,87 @@ private struct CoordinatorDriveModeSessionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: isCompactDensity ? 7 : 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    ZStack {
-                        if (isUrgent || agent.agent.status == .working) && !reduceMotion {
-                            Circle()
-                                .fill(cardAccent.opacity(0.45))
-                                .frame(width: 14, height: 14)
-                                .scaleEffect(animateBars ? 1.15 : 0.75)
-                                .opacity(animateBars ? 0.15 : 0.75)
-                                .animation(.easeInOut(duration: isUrgent ? 0.9 : 1.4).repeatForever(autoreverses: true), value: animateBars)
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: isCompactDensity ? 7 : 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            ZStack {
+                                if (isUrgent || agent.agent.status == .working) && !reduceMotion {
+                                    Circle()
+                                        .fill(cardAccent.opacity(0.45))
+                                        .frame(width: 14, height: 14)
+                                        .scaleEffect(animateBars ? 1.15 : 0.75)
+                                        .opacity(animateBars ? 0.15 : 0.75)
+                                        .animation(.easeInOut(duration: isUrgent ? 0.9 : 1.4).repeatForever(autoreverses: true), value: animateBars)
+                                }
+                                Circle()
+                                    .fill(cardAccent)
+                                    .frame(width: 8, height: 8)
+                            }
+                            Text(agent.agent.displayName)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(harnessBadge)
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.white.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.white.opacity(0.85))
+                                .fixedSize()
+                            Spacer(minLength: 4)
+                            Text(statusLabel)
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(cardAccent.opacity(isUrgent ? 0.92 : 0.24), in: Capsule())
+                                .foregroundStyle(isUrgent ? .white : cardAccent)
+                                .fixedSize()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.45))
                         }
-                        Circle()
-                            .fill(cardAccent)
-                            .frame(width: 8, height: 8)
-                    }
-                    Text(agent.agent.displayName)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(harnessBadge)
-                        .font(.system(size: 9, weight: .bold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.white.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.white.opacity(0.85))
-                        .fixedSize()
-                    Spacer(minLength: 4)
-                    Text(statusLabel)
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(cardAccent.opacity(isUrgent ? 0.92 : 0.24), in: Capsule())
-                        .foregroundStyle(isUrgent ? .white : cardAccent)
-                        .fixedSize()
-                }
 
-                HStack(spacing: 6) {
-                    Text(locationSubtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                    if hasStagedDraft {
-                        Text("Draft staged")
-                            .font(.system(size: 9, weight: .semibold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(.orange.opacity(0.24), in: Capsule())
-                            .foregroundStyle(.orange)
-                            .fixedSize()
+                        HStack(spacing: 6) {
+                            Text(locationSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.62))
+                                .lineLimit(1)
+                            if hasStagedDraft {
+                                Text("Draft staged")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(.orange.opacity(0.24), in: Capsule())
+                                    .foregroundStyle(.orange)
+                                    .fixedSize()
+                            }
+                            Spacer(minLength: 4)
+                            if let activityAt = preview?.activityAt {
+                                Text(activityAt, style: .relative)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.5))
+                                    .fixedSize()
+                            }
+                        }
                     }
-                    Spacer(minLength: 4)
-                    if let activityAt = preview?.activityAt {
-                        Text(activityAt, style: .relative)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.5))
-                            .fixedSize()
+
+                    if let bodyPreviewText {
+                        Text(bodyPreviewText)
+                            .font(.footnote.weight(isUrgent ? .semibold : .regular))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(isCompactDensity ? 2 : 3)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-
-            if let bodyPreviewText {
-                Text(bodyPreviewText)
-                    .font(.footnote.weight(isUrgent ? .semibold : .regular))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(isCompactDensity ? 2 : 3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(agent.agent.displayName)")
+            .accessibilityHint("Opens the session to inspect context and respond")
+            .accessibilityIdentifier("coordinator.driveMode.card.open.\(agent.id.paneID)")
 
             if let metrics = highlight?.metrics, !metrics.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {

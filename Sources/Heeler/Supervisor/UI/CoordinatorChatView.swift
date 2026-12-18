@@ -204,6 +204,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .onAppear {
             controller.isCoordinatorPresented = true
             controller.onFocusAgent = { agentID, surface in
+                isShowingDriveMode = false
                 if !isEmbeddedInTab { dismiss() }
                 onOpenAgent(agentID, surface)
             }

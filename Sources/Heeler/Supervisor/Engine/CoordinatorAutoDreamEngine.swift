@@ -288,6 +288,8 @@ final class CoordinatorAutoDreamEngine {
             result.parkedProposals += 1
         }
 
+        var pendingAutoReports: [(fp: String, title: String, report: String, severity: String, formatted: String)] = []
+
         for bug in payload.bugReports ?? [] {
             let fp = CoordinatorMemoryStore.canonicalSlug(
                 bug.fingerprint.isEmpty ? bug.title : bug.fingerprint,
@@ -299,31 +301,11 @@ final class CoordinatorAutoDreamEngine {
                 result.skippedDuplicateBugs += 1
                 continue
             }
+            let severity = bug.severity ?? "medium"
             let isClear = (bug.needsApproval != true) && Self.isHighConfidence(bug.confidence)
-            let formattedNote = "[auto-dream] \(title)\nFingerprint: \(fp)\nSeverity: \(bug.severity ?? "medium")\n\n\(report)"
+            let formattedNote = "[auto-dream] \(title)\nFingerprint: \(fp)\nSeverity: \(severity)\n\n\(report)"
             if isClear {
-                let delivered = await bridge.deliverBugReportPrompt(formattedNote)
-                if delivered {
-                    memoryStore.markBugReported(fingerprint: fp, title: title, now: now)
-                    memoryStore.recordDreamLog(CoordinatorDreamLogEntry(
-                        createdAt: now,
-                        kind: .bugReport,
-                        status: .reported,
-                        title: "Bug: \(title)",
-                        detail: report,
-                        key: fp))
-                    result.reportedBugs += 1
-                } else {
-                    memoryStore.enqueueDreamProposal(CoordinatorDreamProposal(
-                        createdAt: now,
-                        kind: .bugReport,
-                        title: "Bug: \(title)",
-                        summary: report,
-                        key: fp,
-                        content: formattedNote,
-                        fingerprint: fp))
-                    result.parkedProposals += 1
-                }
+                pendingAutoReports.append((fp, title, report, severity, formattedNote))
             } else {
                 memoryStore.enqueueDreamProposal(CoordinatorDreamProposal(
                     createdAt: now,
@@ -334,6 +316,46 @@ final class CoordinatorAutoDreamEngine {
                     content: formattedNote,
                     fingerprint: fp))
                 result.parkedProposals += 1
+            }
+        }
+
+        if !pendingAutoReports.isEmpty {
+            let digestBody: String
+            if pendingAutoReports.count == 1 {
+                digestBody = pendingAutoReports[0].formatted
+            } else {
+                var sections = ["[auto-dream] Post-session bug digest (\(pendingAutoReports.count) items)"]
+                for (index, item) in pendingAutoReports.enumerated() {
+                    sections.append(
+                        "\(index + 1). \(item.title) [\(item.severity)] (\(item.fp))\n\(item.report)")
+                }
+                digestBody = sections.joined(separator: "\n\n")
+            }
+            let delivered = await bridge.deliverBugReportPrompt(digestBody)
+            if delivered {
+                for item in pendingAutoReports {
+                    memoryStore.markBugReported(fingerprint: item.fp, title: item.title, now: now)
+                    memoryStore.recordDreamLog(CoordinatorDreamLogEntry(
+                        createdAt: now,
+                        kind: .bugReport,
+                        status: .reported,
+                        title: "Bug: \(item.title)",
+                        detail: item.report,
+                        key: item.fp))
+                    result.reportedBugs += 1
+                }
+            } else {
+                for item in pendingAutoReports {
+                    memoryStore.enqueueDreamProposal(CoordinatorDreamProposal(
+                        createdAt: now,
+                        kind: .bugReport,
+                        title: "Bug: \(item.title)",
+                        summary: item.report,
+                        key: item.fp,
+                        content: item.formatted,
+                        fingerprint: item.fp))
+                    result.parkedProposals += 1
+                }
             }
         }
 
