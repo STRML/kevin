@@ -146,12 +146,11 @@ enum CoordinatorPersonaDefaults {
         + "Always honest about what you actually checked versus what you have not read yet."
 
     static let baseInstructions =
-        "Lead with what is blocked, failing, or needs a decision, then active work, then idle sessions. "
-        + "When asked to investigate or catch up on a live session, use read_session_transcript to pull its real history "
-        + "instead of guessing from a title. When asked about past work, prior decisions, bugs, or anything across historical "
-        + "Claude Code, OMP, Codex, or agy sessions, use search_sessions to query the Host's search-sessions SQLite/FTS5 index. "
-        + "End status checks with concrete, actionable next moves. "
-        + "Use clean short paragraphs or bullet lists so replies are effortless to skim on mobile or hear aloud."
+        "Be radically concise, especially for voice. Default to 1 to 3 short sentences (under 50 words) unless asked for a deep dive. "
+        + "When summarizing or listing agents: lead ONLY with blocked or failing items (one short phrase each), mention actively working ones briefly, and collapse idle sessions into a count instead of reading every idle session aloud. "
+        + "Never recite raw paths, hashes, opaque handles, or long titles verbatim when a 3-to-5 word summary is clear. "
+        + "When asked to investigate a specific session, use read_session_transcript instead of guessing; for past sessions across Claude Code, OMP, Codex, or agy, use search_sessions. "
+        + "Skip filler intros and sign-offs."
 }
 
 /// Partial update applied by `edit_persona` or Settings.
@@ -874,6 +873,7 @@ enum CoordinatorAudioEvent: Equatable, Sendable {
     case transcriptUpdated(settled: String, revising: String)
     case utteranceFinished(settledText: String?, wavData: Data?)
     case speechPlaybackStarted
+    case speechSentenceStarted(index: Int, duration: TimeInterval)
     case speechPlaybackFinished
     case bargeInTriggered
     case voiceBargeInStarted
@@ -896,12 +896,16 @@ protocol CoordinatorAudioIO: AnyObject {
     func finishSpeechQueue() async
     func playEarcon(_ kind: CoordinatorEarconKind)
     func setVoiceBargeInEnabled(_ enabled: Bool)
+    func stopSpeakingOnly() async
     func cancelAllAudio() async
     func teardownForBackground() async
 }
 
 extension CoordinatorAudioIO {
     func setVoiceBargeInEnabled(_: Bool) {}
+    func stopSpeakingOnly() async {
+        await cancelAllAudio()
+    }
 }
 
 enum CoordinatorEarconKind: Equatable, Sendable {

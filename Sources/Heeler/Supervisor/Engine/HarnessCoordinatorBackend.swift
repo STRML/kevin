@@ -400,8 +400,8 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
         let instructions = settings.baseInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
         var lines: [String] = [
             preambleStartTag,
-            "You are \(resolvedName), the user's live Kevin Coordinator session. The user is talking to you from Kevin on mobile/voice (replies may be read aloud via TTS).",
-            "Keep answers concise, direct, and scannable unless the user asks for deep detail.",
+            "You are \(resolvedName), the user's live Kevin Coordinator session. The user is talking to you from Kevin on mobile/voice (replies are spoken aloud via TTS).",
+            "Keep answers radically concise: 1 to 3 short sentences by default unless asked for detail. When listing sessions or status, name only blocked/failing and active items briefly and collapse idle sessions into a count.",
         ]
         if !personality.isEmpty {
             lines.append("Personality: \(personality)")

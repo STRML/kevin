@@ -2,16 +2,17 @@ import SwiftUI
 import UIKit
 
 /// Fullscreen Live Voice / Drive Mode inspired by Claude and ChatGPT live
-/// voice interfaces: a fluid, audio-reactive organic orb for listening,
-/// thinking, and speaking; full scrollable live Markdown transcript (never
-/// truncated); hands-free voice barge-in; and foreground-only idle timer
-/// management.
+/// voice interfaces: a lightweight GPU Canvas orb isolated from transcript
+/// updates (no per-frame Markdown re-parsing), speech-following word-highlighted
+/// live transcript, hands-free voice barge-in, quick speech settings, and
+/// foreground-only idle timer management.
 struct CoordinatorDriveModeView: View {
     let controller: CoordinatorController
     let onExit: @MainActor () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isShowingSpeechSettings = false
 
     var body: some View {
         let store = controller.store
@@ -19,14 +20,22 @@ struct CoordinatorDriveModeView: View {
             ambientBackdrop(for: store.voiceState)
                 .ignoresSafeArea()
 
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 topStrip(store: store)
 
-                orbStage(store: store)
-                    .padding(.top, 8)
+                CoordinatorDriveModeOrbSection(
+                    store: store,
+                    reduceMotion: reduceMotion,
+                    onTapOrb: { Task { await handleOrbTap(store: store) } }
+                )
+                .padding(.top, 4)
 
-                transcriptStage(store: store)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                CoordinatorDriveModeTranscriptView(
+                    store: store,
+                    accentColor: Self.orbAccentColor(for: store.voiceState),
+                    reduceMotion: reduceMotion
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if let pending = store.pendingAction {
                     pendingBanner(pending, store: store)
@@ -61,14 +70,22 @@ struct CoordinatorDriveModeView: View {
                     }
                 }
             } else {
-                Task { await controller.store.stopHandsFree() }
+                Task { await controller.store.stopHandsFreeAndSilence() }
             }
         }
         .onChange(of: controller.settings.isEnabled) { _, enabled in
             if !enabled {
                 UIApplication.shared.isIdleTimerDisabled = false
+                Task { await controller.store.stopHandsFreeAndSilence() }
                 onExit()
             }
+        }
+        .sheet(isPresented: $isShowingSpeechSettings) {
+            CoordinatorQuickSpeechSettingsSheet(
+                settings: controller.settings,
+                controller: controller)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -79,15 +96,15 @@ struct CoordinatorDriveModeView: View {
             Color.black
             RadialGradient(
                 colors: [
-                    orbAccentColor(for: state).opacity(0.18),
-                    orbSecondaryColor(for: state).opacity(0.06),
+                    Self.orbAccentColor(for: state).opacity(0.18),
+                    Self.orbSecondaryColor(for: state).opacity(0.06),
                     Color.clear,
                 ],
-                center: UnitPoint(x: 0.5, y: 0.28),
+                center: UnitPoint(x: 0.5, y: 0.25),
                 startRadius: 20,
                 endRadius: 340
             )
-            .animation(.easeInOut(duration: 0.55), value: state)
+            .animation(.easeInOut(duration: 0.5), value: state)
         }
     }
 
@@ -117,7 +134,21 @@ struct CoordinatorDriveModeView: View {
                 }
             }
             Spacer()
+
             Button {
+                isShowingSpeechSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.14), in: Circle())
+                    .foregroundStyle(.white)
+            }
+            .accessibilityLabel("Speech Settings")
+            .accessibilityIdentifier("coordinator.driveMode.speechSettings")
+
+            Button {
+                Task { await controller.store.stopHandsFreeAndSilence() }
                 onExit()
             } label: {
                 Image(systemName: "xmark")
@@ -128,135 +159,6 @@ struct CoordinatorDriveModeView: View {
             }
             .accessibilityLabel("Exit")
             .accessibilityIdentifier("coordinator.driveMode.exit")
-        }
-    }
-
-    // MARK: - Fluid Living Voice Orb
-
-    private func orbStage(store: CoordinatorStore) -> some View {
-        let isCompact = store.pendingAction != nil
-        return VStack(spacing: isCompact ? 8 : 14) {
-            Button {
-                Task { await handleOrbTap(store: store) }
-            } label: {
-                CoordinatorLiveVoiceOrb(
-                    voiceState: store.voiceState,
-                    inputLevel: store.inputAudioLevel,
-                    outputLevel: store.outputAudioLevel,
-                    primaryColor: orbAccentColor(for: store.voiceState),
-                    secondaryColor: orbSecondaryColor(for: store.voiceState),
-                    reduceMotion: reduceMotion
-                )
-                .scaleEffect(isCompact ? 0.62 : 1.0)
-                .frame(width: isCompact ? 136 : 216, height: isCompact ? 136 : 216)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(orbCaption(for: store.voiceState, activity: store.toolActivity))
-            .accessibilityIdentifier("coordinator.driveMode.orb")
-
-            HStack(spacing: 6) {
-                if store.voiceState == .thinking || store.voiceState == .executingTools || store.voiceState == .transcribing {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.white.opacity(0.75))
-                }
-                Text(orbCaption(for: store.voiceState, activity: store.toolActivity))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
-            }
-            .animation(.easeInOut(duration: 0.2), value: store.voiceState)
-        }
-    }
-
-    // MARK: - Full Scrollable Live Transcript
-
-    private func transcriptStage(store: CoordinatorStore) -> some View {
-        let latestAssistant = latestAssistantMessage(in: store)
-        let latestUser = latestUserMessage(in: store)
-        let liveSpeech = store.liveCaption.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        return VStack(spacing: 8) {
-            if let errorMessage = store.errorMessage {
-                Text(errorMessage)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.orange)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if !liveSpeech.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("You")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.5))
-                                Text(liveSpeech)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.88))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        } else if let latestUser,
-                            store.voiceState == .thinking || store.voiceState == .executingTools || store.voiceState == .transcribing
-                        {
-                            Text(latestUser)
-                                .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.55))
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .multilineTextAlignment(.center)
-                        }
-
-                        if let latestAssistant, !latestAssistant.isEmpty {
-                            let blocks = ChatMarkdown.blocks(from: latestAssistant)
-                            ChatMarkdownView(blocks: blocks)
-                                .environment(\.chatTextPercent, 106)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                        } else if liveSpeech.isEmpty && store.errorMessage == nil {
-                            Text(store.isHandsFreeActive ? "Start talking anytime." : "Tap the orb or turn Hands-Free on.")
-                                .font(.body)
-                                .foregroundStyle(.white.opacity(0.45))
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.top, 12)
-                        }
-
-                        Color.clear
-                            .frame(height: 1)
-                            .id("driveMode.transcript.bottom")
-                    }
-                    .frame(maxWidth: 560, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 8)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .mask(
-                    VStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 14)
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 18)
-                    }
-                )
-                .onChange(of: latestAssistant) { _, _ in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        proxy.scrollTo("driveMode.transcript.bottom", anchor: .bottom)
-                    }
-                }
-                .onChange(of: liveSpeech) { _, _ in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        proxy.scrollTo("driveMode.transcript.bottom", anchor: .bottom)
-                    }
-                }
-            }
         }
     }
 
@@ -406,15 +308,7 @@ struct CoordinatorDriveModeView: View {
             scenePhase: phase)
     }
 
-    private func latestAssistantMessage(in store: CoordinatorStore) -> String? {
-        store.messages.last(where: { $0.role == .assistant })?.text
-    }
-
-    private func latestUserMessage(in store: CoordinatorStore) -> String? {
-        store.messages.last(where: { $0.role == .user })?.text
-    }
-
-    private func orbAccentColor(for state: CoordinatorStore.VoiceState) -> Color {
+    static func orbAccentColor(for state: CoordinatorStore.VoiceState) -> Color {
         switch state {
         case .idle: Color(red: 0.25, green: 0.56, blue: 0.96)
         case .listening: Color(red: 0.22, green: 0.78, blue: 0.98)
@@ -425,7 +319,7 @@ struct CoordinatorDriveModeView: View {
         }
     }
 
-    private func orbSecondaryColor(for state: CoordinatorStore.VoiceState) -> Color {
+    static func orbSecondaryColor(for state: CoordinatorStore.VoiceState) -> Color {
         switch state {
         case .idle: Color(red: 0.16, green: 0.34, blue: 0.78)
         case .listening: Color(red: 0.14, green: 0.48, blue: 0.94)
@@ -436,7 +330,7 @@ struct CoordinatorDriveModeView: View {
         }
     }
 
-    private func orbCaption(for state: CoordinatorStore.VoiceState, activity: String?) -> String {
+    static func orbCaption(for state: CoordinatorStore.VoiceState, activity: String?) -> String {
         switch state {
         case .idle: String(localized: "Tap to Speak")
         case .listening: String(localized: "Listening")
@@ -451,17 +345,63 @@ struct CoordinatorDriveModeView: View {
     }
 }
 
-/// Fluid, organic audio-reactive orb inspired by Claude and ChatGPT Live Voice
-/// Mode: breathes softly at rest, ripples with live microphone levels while
-/// listening, swirls luminous aurora lobes while thinking, and blooms in sync
-/// with Kev's speech output while speaking.
-private struct CoordinatorLiveVoiceOrb: View {
+// MARK: - Isolated Orb Section (reads audio levels without invalidating transcript)
+
+private struct CoordinatorDriveModeOrbSection: View {
+    let store: CoordinatorStore
+    let reduceMotion: Bool
+    let onTapOrb: () -> Void
+
+    var body: some View {
+        let isCompact = store.pendingAction != nil
+        let size: CGFloat = isCompact ? 132 : 196
+        let state = store.voiceState
+        let primary = CoordinatorDriveModeView.orbAccentColor(for: state)
+        let secondary = CoordinatorDriveModeView.orbSecondaryColor(for: state)
+        let caption = CoordinatorDriveModeView.orbCaption(for: state, activity: store.toolActivity)
+
+        return VStack(spacing: isCompact ? 6 : 10) {
+            Button(action: onTapOrb) {
+                CoordinatorLiveVoiceOrbCanvas(
+                    voiceState: state,
+                    inputLevel: store.inputAudioLevel,
+                    outputLevel: store.outputAudioLevel,
+                    primaryColor: primary,
+                    secondaryColor: secondary,
+                    reduceMotion: reduceMotion,
+                    isHandsFreeActive: store.isHandsFreeActive
+                )
+                .frame(width: size, height: size)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(caption)
+            .accessibilityIdentifier("coordinator.driveMode.orb")
+
+            HStack(spacing: 6) {
+                if state == .thinking || state == .executingTools || state == .transcribing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white.opacity(0.75))
+                }
+                Text(caption)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+/// GPU-accelerated single-pass Canvas orb: avoids offscreen `.blur()` and
+/// dynamic `.shadow()` compositing passes that stalled Drive Mode on device.
+private struct CoordinatorLiveVoiceOrbCanvas: View {
     let voiceState: CoordinatorStore.VoiceState
     let inputLevel: Double
     let outputLevel: Double
     let primaryColor: Color
     let secondaryColor: Color
     let reduceMotion: Bool
+    let isHandsFreeActive: Bool
 
     private var activeLevel: Double {
         switch voiceState {
@@ -471,151 +411,472 @@ private struct CoordinatorLiveVoiceOrb: View {
         }
     }
 
+    private var shouldAnimate: Bool {
+        guard !reduceMotion else { return false }
+        return voiceState != .idle || isHandsFreeActive
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : 1.0 / 30.0, paused: reduceMotion)) { context in
-            let t = reduceMotion ? 0.0 : context.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !shouldAnimate)) { context in
+            let t = shouldAnimate ? context.date.timeIntervalSinceReferenceDate : 0.0
             let isThinking = voiceState == .thinking || voiceState == .executingTools || voiceState == .transcribing
             let isSpeaking = voiceState == .speaking
             let isListening = voiceState == .listening
-
-            let breathe = sin(t * (isThinking ? 3.2 : (isSpeaking ? 4.4 : 1.6)))
             let energy = activeLevel
-            let coreScale = 1.0 + (energy * 0.14) + (breathe * (isThinking ? 0.045 : 0.025))
-            let outerScale = 1.0 + (energy * 0.26) + (breathe * 0.05)
 
             ZStack {
-                // Soft ambient outer bloom
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                primaryColor.opacity(0.32 + energy * 0.25),
-                                secondaryColor.opacity(0.12 + energy * 0.1),
+                Canvas { ctx, size in
+                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                    let radius = min(size.width, size.height) * 0.5
+                    let breathe = sin(t * (isThinking ? 3.2 : (isSpeaking ? 4.4 : 1.6)))
+                    let coreRadius = radius * (0.64 + energy * 0.08 + breathe * (isThinking ? 0.028 : 0.016))
+                    let bloomRadius = radius * (0.95 + energy * 0.12 + breathe * 0.03)
+
+                    // Outer ambient bloom (native radial gradient, zero offscreen blur).
+                    let bloomRect = CGRect(
+                        x: center.x - bloomRadius, y: center.y - bloomRadius,
+                        width: bloomRadius * 2, height: bloomRadius * 2)
+                    ctx.fill(
+                        Path(ellipseIn: bloomRect),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                primaryColor.opacity(0.36 + energy * 0.24),
+                                secondaryColor.opacity(0.12 + energy * 0.08),
                                 .clear,
-                            ],
-                            center: .center,
-                            startRadius: 36,
-                            endRadius: 112))
-                    .frame(width: 224, height: 224)
-                    .scaleEffect(outerScale)
+                            ]),
+                            center: center,
+                            startRadius: coreRadius * 0.55,
+                            endRadius: bloomRadius))
 
-                // Expanding acoustic ripple ring when listening or speaking
-                if (isListening || isSpeaking) && !reduceMotion {
-                    let ripplePhase = (t * (isSpeaking ? 1.15 : 0.85)).truncatingRemainder(dividingBy: 1.0)
-                    Circle()
-                        .strokeBorder(
-                            primaryColor.opacity((1.0 - ripplePhase) * (0.35 + energy * 0.45)),
+                    // Expanding acoustic ripple ring.
+                    if (isListening || isSpeaking) && shouldAnimate {
+                        let phase = (t * (isSpeaking ? 1.1 : 0.85)).truncatingRemainder(dividingBy: 1.0)
+                        let rippleR = coreRadius * (1.02 + phase * (0.34 + energy * 0.18))
+                        let rippleRect = CGRect(
+                            x: center.x - rippleR, y: center.y - rippleR,
+                            width: rippleR * 2, height: rippleR * 2)
+                        ctx.stroke(
+                            Path(ellipseIn: rippleRect),
+                            with: .color(primaryColor.opacity((1.0 - phase) * (0.38 + energy * 0.4))),
                             lineWidth: 2)
-                        .frame(width: 152, height: 152)
-                        .scaleEffect(1.0 + ripplePhase * (0.32 + energy * 0.24))
-                }
+                    }
 
-                // Swirling orbital halo arcs while thinking or running tools
-                if isThinking {
-                    Circle()
-                        .trim(from: 0.04, to: 0.42)
-                        .stroke(
-                            AngularGradient(
-                                colors: [.clear, primaryColor, .white.opacity(0.85)],
-                                center: .center),
-                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                        .frame(width: 174, height: 174)
-                        .rotationEffect(.degrees(t * 140))
+                    // Swirling orbital arcs while thinking.
+                    if isThinking {
+                        let arcR1 = coreRadius * 1.18
+                        let start1 = Angle.degrees(t * 140)
+                        var p1 = Path()
+                        p1.addArc(center: center, radius: arcR1, startAngle: start1, endAngle: start1 + .degrees(135), clockwise: false)
+                        ctx.stroke(p1, with: .color(primaryColor.opacity(0.9)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
 
-                    Circle()
-                        .trim(from: 0.54, to: 0.86)
-                        .stroke(
-                            AngularGradient(
-                                colors: [.clear, secondaryColor, primaryColor.opacity(0.9)],
-                                center: .center),
-                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .frame(width: 190, height: 190)
-                        .rotationEffect(.degrees(-t * 95))
-                }
+                        let arcR2 = coreRadius * 1.29
+                        let start2 = Angle.degrees(-t * 95 + 180)
+                        var p2 = Path()
+                        p2.addArc(center: center, radius: arcR2, startAngle: start2, endAngle: start2 + .degrees(110), clockwise: false)
+                        ctx.stroke(p2, with: .color(secondaryColor.opacity(0.8)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    }
 
-                // Liquid multi-lobe orb body
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    .white.opacity(0.92),
-                                    primaryColor,
-                                    secondaryColor.opacity(0.88),
-                                ],
-                                center: UnitPoint(
-                                    x: 0.44 + cos(t * (isThinking ? 2.4 : 1.1)) * 0.14,
-                                    y: 0.38 + sin(t * (isThinking ? 2.0 : 0.9)) * 0.14),
-                                startRadius: 6,
-                                endRadius: 84))
+                    // Core orb clipped circle with drifting internal aurora gradients.
+                    let coreRect = CGRect(
+                        x: center.x - coreRadius, y: center.y - coreRadius,
+                        width: coreRadius * 2, height: coreRadius * 2)
+                    let corePath = Path(ellipseIn: coreRect)
+                    let focal = CGPoint(
+                        x: center.x + cos(t * (isThinking ? 2.4 : 1.1)) * coreRadius * 0.24 - coreRadius * 0.1,
+                        y: center.y + sin(t * (isThinking ? 2.0 : 0.9)) * coreRadius * 0.24 - coreRadius * 0.16)
+                    ctx.fill(
+                        corePath,
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                .white.opacity(0.92),
+                                primaryColor,
+                                secondaryColor.opacity(0.88),
+                            ]),
+                            center: focal,
+                            startRadius: coreRadius * 0.06,
+                            endRadius: coreRadius * 1.15))
 
-                    // Drifting fluid aurora highlight lobe
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    secondaryColor.opacity(0.75),
-                                    primaryColor.opacity(0.25),
+                    let lobeCenter = CGPoint(
+                        x: center.x - cos(t * 1.4) * coreRadius * 0.28,
+                        y: center.y + sin(t * 1.2) * coreRadius * 0.28)
+                    ctx.drawLayer { layer in
+                        layer.clip(to: corePath)
+                        layer.fill(
+                            corePath,
+                            with: .radialGradient(
+                                Gradient(colors: [
+                                    secondaryColor.opacity(0.62),
+                                    primaryColor.opacity(0.15),
                                     .clear,
-                                ],
-                                center: .center,
-                                startRadius: 4,
-                                endRadius: 62))
-                        .frame(width: 112, height: 112)
-                        .offset(
-                            x: cos(t * (isThinking ? 2.8 : 1.4)) * (16 + energy * 10),
-                            y: sin(t * (isThinking ? 2.3 : 1.1)) * (16 + energy * 10))
-                        .blur(radius: 14)
-
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    .white.opacity(0.55 + energy * 0.25),
-                                    .clear,
-                                ],
-                                center: .center,
+                                ]),
+                                center: lobeCenter,
                                 startRadius: 2,
-                                endRadius: 46))
-                        .frame(width: 82, height: 82)
-                        .offset(
-                            x: -cos(t * 1.3) * 14,
-                            y: -sin(t * 1.5) * 14 - 8)
-                        .blur(radius: 10)
-                }
-                .frame(width: 144, height: 144)
-                .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .strokeBorder(.white.opacity(0.28 + energy * 0.2), lineWidth: 1))
-                .shadow(color: primaryColor.opacity(0.5), radius: 22 + energy * 14)
-                .scaleEffect(coreScale)
+                                endRadius: coreRadius * 0.85))
+                    }
 
-                // Crisp voice equalizer bars when listening or speaking
-                if isListening || isSpeaking {
-                    HStack(spacing: 6) {
-                        ForEach(0..<5, id: \.self) { index in
-                            let phase = sin(t * (isSpeaking ? 9.0 : 7.5) + Double(index) * 1.05)
-                            let envelope: Double = (index == 2 ? 1.0 : (index == 1 || index == 3 ? 0.78 : 0.52))
-                            let baseHeight: Double = isSpeaking ? 12 : 9
-                            let dynamicHeight = (26 + energy * 34) * envelope * (0.45 + 0.55 * abs(phase))
-                            Capsule()
-                                .fill(.white.opacity(0.92))
-                                .frame(width: 5, height: max(8, baseHeight + dynamicHeight * (0.3 + energy * 0.9)))
+                    ctx.stroke(corePath, with: .color(.white.opacity(0.28 + energy * 0.2)), lineWidth: 1)
+
+                    // Equalizer bars when listening or speaking.
+                    if isListening || isSpeaking {
+                        let barWidth = max(4.0, coreRadius * 0.075)
+                        let spacing = barWidth * 1.25
+                        let totalWidth = barWidth * 5 + spacing * 4
+                        let startX = center.x - totalWidth * 0.5
+                        for idx in 0..<5 {
+                            let phase = sin(t * (isSpeaking ? 8.5 : 7.0) + Double(idx) * 1.05)
+                            let envelope: Double = (idx == 2 ? 1.0 : (idx == 1 || idx == 3 ? 0.78 : 0.52))
+                            let minH = coreRadius * 0.16
+                            let maxH = coreRadius * (0.58 + energy * 0.52) * envelope
+                            let barH = max(minH, minH + (maxH - minH) * (0.28 + 0.72 * abs(phase)) * (0.35 + energy * 0.85))
+                            let rect = CGRect(
+                                x: startX + CGFloat(idx) * (barWidth + spacing),
+                                y: center.y - barH * 0.5,
+                                width: barWidth,
+                                height: barH)
+                            ctx.fill(
+                                Path(roundedRect: rect, cornerRadius: barWidth * 0.5),
+                                with: .color(.white.opacity(0.94)))
                         }
                     }
-                    .shadow(color: .black.opacity(0.25), radius: 4)
-                } else if voiceState == .awaitingConfirmation {
+                }
+
+                if voiceState == .awaitingConfirmation {
                     Image(systemName: "hand.raised.fill")
-                        .font(.system(size: 38, weight: .semibold))
+                        .font(.system(size: 34, weight: .semibold))
                         .foregroundStyle(.white)
                 } else if voiceState == .error {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 36, weight: .semibold))
+                        .font(.system(size: 32, weight: .semibold))
                         .foregroundStyle(.white)
                 }
             }
-            .frame(width: 216, height: 216)
+        }
+    }
+}
+
+// MARK: - Isolated Speech-Following Transcript View
+
+/// Renders the live transcript completely isolated from 30Hz audio meter ticks.
+/// While Kev is speaking, displays sentences in order with word-by-word karaoke
+/// highlighting and smoothly scrolls to keep the currently spoken sentence centered.
+private struct CoordinatorDriveModeTranscriptView: View {
+    let store: CoordinatorStore
+    let accentColor: Color
+    let reduceMotion: Bool
+
+    @State private var cachedMarkdownText = ""
+    @State private var cachedMarkdownBlocks: [ChatMarkdownBlock] = []
+
+    private var latestAssistant: String? {
+        store.messages.last(where: { $0.role == .assistant })?.text
+    }
+
+    private var latestUser: String? {
+        store.messages.last(where: { $0.role == .user })?.text
+    }
+
+    private var liveSpeech: String {
+        store.liveCaption.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isFollowingSpeech: Bool {
+        !store.spokenSegments.isEmpty
+            && (store.voiceState == .speaking || store.activeSpokenSegmentIndex != nil)
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let errorMessage = store.errorMessage {
+                Text(errorMessage)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if !liveSpeech.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("You")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.5))
+                                Text(liveSpeech)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .id("driveMode.liveSpeech")
+                        } else if let latestUser,
+                            store.voiceState == .thinking || store.voiceState == .executingTools || store.voiceState == .transcribing
+                        {
+                            Text(latestUser)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.55))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .multilineTextAlignment(.center)
+                        }
+
+                        if isFollowingSpeech {
+                            let activeIndex = store.activeSpokenSegmentIndex ?? 0
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(store.spokenSegments) { segment in
+                                    if segment.id == activeIndex {
+                                        CoordinatorHighlightedSpeechSegment(
+                                            text: segment.text,
+                                            startedAt: store.activeSpokenSegmentStartedAt ?? Date(),
+                                            duration: store.activeSpokenSegmentDuration,
+                                            accentColor: accentColor,
+                                            reduceMotion: reduceMotion
+                                        )
+                                        .id("driveMode.seg.\(segment.id)")
+                                    } else {
+                                        let alreadySpoken = segment.id < activeIndex
+                                        Text(segment.text)
+                                            .font(.title3.weight(.regular))
+                                            .foregroundStyle(.white.opacity(alreadySpoken ? 0.92 : 0.30))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .id("driveMode.seg.\(segment.id)")
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 6)
+                        } else if let latestAssistant, !latestAssistant.isEmpty {
+                            ChatMarkdownView(blocks: cachedMarkdownBlocks)
+                                .environment(\.chatTextPercent, 106)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        } else if liveSpeech.isEmpty && store.errorMessage == nil {
+                            Text(store.isHandsFreeActive ? "Start talking anytime." : "Tap the orb or turn Hands-Free on.")
+                                .font(.body)
+                                .foregroundStyle(.white.opacity(0.45))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.top, 12)
+                        }
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("driveMode.transcript.bottom")
+                    }
+                    .frame(maxWidth: 560, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 8)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onAppear {
+                    refreshMarkdownCache(for: latestAssistant)
+                }
+                .onChange(of: latestAssistant) { _, updated in
+                    refreshMarkdownCache(for: updated)
+                    // Only auto-scroll to bottom when NOT following active speech segments.
+                    if !isFollowingSpeech {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            proxy.scrollTo("driveMode.transcript.bottom", anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: store.activeSpokenSegmentIndex) { _, activeIndex in
+                    guard let activeIndex else { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        proxy.scrollTo("driveMode.seg.\(activeIndex)", anchor: .center)
+                    }
+                }
+                .onChange(of: liveSpeech) { _, value in
+                    guard !value.isEmpty else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                        proxy.scrollTo("driveMode.liveSpeech", anchor: .top)
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshMarkdownCache(for text: String?) {
+        let next = text ?? ""
+        guard next != cachedMarkdownText else { return }
+        cachedMarkdownText = next
+        cachedMarkdownBlocks = next.isEmpty ? [] : ChatMarkdown.blocks(from: next)
+    }
+}
+
+/// Highlights the currently spoken sentence word-by-word in sync with its
+/// scheduled audio buffer duration, using a lightweight 15fps local timeline
+/// scoped ONLY to this single active sentence.
+private struct CoordinatorHighlightedSpeechSegment: View {
+    let text: String
+    let startedAt: Date
+    let duration: TimeInterval
+    let accentColor: Color
+    let reduceMotion: Bool
+
+    private let tokens: [String]
+    private let cumulativeWeights: [Double]
+
+    init(
+        text: String,
+        startedAt: Date,
+        duration: TimeInterval,
+        accentColor: Color,
+        reduceMotion: Bool
+    ) {
+        self.text = text
+        self.startedAt = startedAt
+        self.duration = max(0.25, duration)
+        self.accentColor = accentColor
+        self.reduceMotion = reduceMotion
+
+        let split = Self.tokenize(text)
+        self.tokens = split
+        var weights: [Double] = []
+        weights.reserveCapacity(split.count)
+        var running = 0.0
+        for token in split {
+            let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            let w = trimmed.isEmpty ? 0.2 : Double(max(2, trimmed.count))
+            running += w
+            weights.append(running)
+        }
+        let total = max(1.0, running)
+        self.cumulativeWeights = weights.map { $0 / total }
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: reduceMotion)) { context in
+            let progress: Double = reduceMotion
+                ? 1.0
+                : min(1.0, max(0.0, context.date.timeIntervalSince(startedAt)) / duration)
+            Text(attributedLine(progress: progress))
+                .font(.title3.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func attributedLine(progress: Double) -> AttributedString {
+        guard !tokens.isEmpty else { return AttributedString(text) }
+        let activeIdx = cumulativeWeights.firstIndex(where: { $0 >= progress }) ?? (tokens.count - 1)
+        var result = AttributedString()
+        for (idx, token) in tokens.enumerated() {
+            var part = AttributedString(token)
+            if idx < activeIdx {
+                part.foregroundColor = .white.opacity(0.95)
+            } else if idx == activeIdx {
+                part.foregroundColor = .white
+                part.backgroundColor = accentColor.opacity(0.28)
+            } else {
+                part.foregroundColor = .white.opacity(0.42)
+            }
+            result.append(part)
+        }
+        return result
+    }
+
+    private static func tokenize(_ text: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for ch in text {
+            if ch.isWhitespace {
+                current.append(ch)
+                if !current.isEmpty {
+                    result.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty {
+            result.append(current)
+        }
+        return result
+    }
+}
+
+// MARK: - Quick Speech Settings Sheet
+
+private struct CoordinatorQuickSpeechSettingsSheet: View {
+    @Bindable var settings: CoordinatorSettings
+    let controller: CoordinatorController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Voice & Speech") {
+                    Picker("Voice Replies", selection: $settings.ttsMode) {
+                        Text("On-Device Kokoro").tag(CoordinatorTTSMode.onDeviceKokoro)
+                        Text("Remote TTS").tag(CoordinatorTTSMode.studioTTSPreferred)
+                        Text("System Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
+                    }
+
+                    if settings.ttsMode == .onDeviceKokoro {
+                        Picker("Voice", selection: $settings.ttsVoice) {
+                            ForEach(KokoroCoreMLTTSProvider.curatedVoices) { voice in
+                                Text(voice.label).tag(voice.id)
+                            }
+                            if !KokoroCoreMLTTSProvider.curatedVoices.contains(where: { $0.id == settings.ttsVoice }),
+                                !settings.ttsVoice.isEmpty
+                            {
+                                Text(settings.ttsVoice).tag(settings.ttsVoice)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Speech Speed")
+                            Spacer()
+                            Text(String(format: "%.2fx", settings.ttsSpeed))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $settings.ttsSpeed, in: 0.75...1.5, step: 0.05)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Pause Before Sending")
+                            Spacer()
+                            Text(String(format: "%.1fs", settings.vadSilenceSeconds))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $settings.vadSilenceSeconds, in: 0.5...2.5, step: 0.1)
+                    }
+                }
+
+                Section("Audio & Listening") {
+                    Picker("Speech-to-Text", selection: $settings.sttMode) {
+                        Text("On Device").tag(CoordinatorSTTMode.onDevicePreferred)
+                        Text("Remote STT").tag(CoordinatorSTTMode.studioASR)
+                    }
+
+                    Toggle("Use Connected Bluetooth Device", isOn: $settings.useCarHandsFreeHFP)
+                    Toggle("Proactive Alerts in Drive Mode", isOn: $settings.proactiveAlertsInDriveMode)
+                }
+
+                Section {
+                    NavigationLink {
+                        CoordinatorSettingsView(settings: settings, controller: controller, isSheet: false)
+                    } label: {
+                        Label("All Coordinator Settings", systemImage: "gearshape")
+                    }
+                    .accessibilityIdentifier("coordinator.driveMode.allSettings")
+                }
+            }
+            .navigationTitle("Speech Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }

@@ -474,4 +474,110 @@ struct HarnessCoordinatorBackendTests {
         #expect(synced?[1].role == .assistant)
         #expect(synced?[1].text == "Build 135 is uploaded.")
     }
+
+    @Test func pronunciationNormalizesOmpAndEngineeringTerms() {
+        #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Your omp session on cmux is idle.") == "Your O M P session on C mux is idle.")
+        #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Check tmux, herdr, and agy-sigint.") == "Check T mux, herder, and A G Y sigint.")
+        #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("CI/CD passed for PR #42 on SQLite FTS5.") == "C I C D passed for P R number 42 on sequel lite F T S 5.")
+        #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Run `omp` over SSH using JSON.") == "Run O M P over S S H using jay-son.")
+    }
+
+    @Test func vadAllowsBargeInDuringEchoTailAndBriefConsonantDip() {
+        var vad = CoordinatorVAD()
+        vad.configuration.allowsVoiceBargeIn = true
+        vad.beginListening()
+        vad.beginSpeaking(at: 1.0)
+        // Enter post-speech echo tail (isMuted == false, now < muteUntil)
+        vad.endSpeaking(at: 1.3)
+
+        let loud = Self.pcmChunk(amplitude: 4000, duration: 0.06)
+        let dip = Self.pcmChunk(amplitude: 100, duration: 0.04)
+
+        let out1 = vad.process(pcm: loud, at: 1.35)
+        #expect(!out1.bargeInTriggered)
+        // One quiet consonant frame must not reset accumulated barge-in speech duration.
+        let out2 = vad.process(pcm: dip, at: 1.39)
+        #expect(!out2.bargeInTriggered)
+        let out3 = vad.process(pcm: loud, at: 1.45)
+        #expect(out3.bargeInTriggered)
+        #expect(out3.speechStarted)
+    }
+
+    @Test @MainActor func controllerAudioGateForwardsVoiceBargeInAndSilencesOnDriveModeExit() async {
+        final class SpyAudio: CoordinatorAudioIO {
+            var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)?
+            var isListening = false
+            var isSpeaking = false
+            var voiceBargeInHistory: [Bool] = []
+            var cancelAllCount = 0
+            var stopSpeakingOnlyCount = 0
+
+            func requestPermission() async -> Bool { true }
+            func startListening(settings _: CoordinatorSettingsSnapshot) async throws { isListening = true }
+            func stopListening() async { isListening = false }
+            func enqueueSpeechSentence(_ _: String, wavData _: Data?) async { isSpeaking = true }
+            func finishSpeechQueue() async {}
+            func playEarcon(_ _: CoordinatorEarconKind) {}
+            func setVoiceBargeInEnabled(_ enabled: Bool) { voiceBargeInHistory.append(enabled) }
+            func stopSpeakingOnly() async {
+                stopSpeakingOnlyCount += 1
+                isSpeaking = false
+            }
+            func cancelAllAudio() async {
+                cancelAllCount += 1
+                isSpeaking = false
+                isListening = false
+            }
+            func teardownForBackground() async {
+                isSpeaking = false
+                isListening = false
+            }
+        }
+
+        let suiteName = "ControllerAudioGate-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        settings.isEnabled = true
+        let bridge = FakeHarnessBridge()
+        let spyAudio = SpyAudio()
+        let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        let controller = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: spyAudio,
+            transportRouter: router)
+
+        controller.isCoordinatorPresented = true
+        controller.driveModeDidAppear()
+        await controller.store.startHandsFree()
+        // Regression test: CoordinatorEnabledAudioGate MUST forward setVoiceBargeInEnabled(true)!
+        #expect(spyAudio.voiceBargeInHistory.contains(true))
+
+        // Simulate active speech, then exit Drive Mode back to Chat: must silence immediately.
+        spyAudio.isSpeaking = true
+        await controller.driveModeDidDisappear()
+        #expect(spyAudio.cancelAllCount >= 1)
+        #expect(!spyAudio.isSpeaking)
+        #expect(spyAudio.voiceBargeInHistory.last == false)
+
+        // Closing Kev while synthesis may be queued (even if isSpeaking == false) must still cancelAllAudio.
+        let beforeCloseCancel = spyAudio.cancelAllCount
+        await controller.coordinatorDidDisappear()
+        #expect(spyAudio.cancelAllCount > beforeCloseCancel)
+    }
+
+    @Test @MainActor func systemPromptEnforcesConciseVoiceAgentSummaries() {
+        let prompt = DirectModelCoordinatorBackend.systemPrompt(snapshot: "No hosts.")
+        #expect(prompt.contains("Output brevity"))
+        #expect(prompt.contains("idle"))
+        #expect(CoordinatorPersonaDefaults.baseInstructions.contains("concise"))
+    }
+
+    private static func pcmChunk(amplitude: Int16, duration: TimeInterval) -> Data {
+        let count = Int(VoicePCM.sampleRate * duration)
+        var samples = [Int16](repeating: amplitude, count: count)
+        return Data(bytes: &samples, count: samples.count * MemoryLayout<Int16>.size)
+    }
 }

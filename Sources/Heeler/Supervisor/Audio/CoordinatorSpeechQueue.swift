@@ -318,6 +318,7 @@ final class CoordinatorSpeechQueue {
     static let playbackFailureMessage = String(localized: "Audio playback failed.")
 
     var onSpeechStarted: (() -> Void)?
+    var onSentenceStarted: ((_ index: Int, _ duration: TimeInterval) -> Void)?
     var onSpeechFinished: (() -> Void)?
     var onPlaybackLevel: ((Double) -> Void)?
     var onError: ((String) -> Void)?
@@ -420,6 +421,12 @@ final class CoordinatorSpeechQueue {
             guard let sentence = takeNextSentence() else { return }
             let buffers = await prepare(sentence, generation: gen)
             guard gen == generation else { return }
+            let totalDuration = buffers.reduce(0.0) { partial, buffer in
+                let rate = buffer.format.sampleRate
+                guard rate > 0 else { return partial }
+                return partial + Double(buffer.frameLength) / rate
+            }
+            onSentenceStarted?(sentence.index, totalDuration)
             for buffer in buffers {
                 guard gen == generation else { return }
                 let scheduled = await scheduleAndWait(buffer)

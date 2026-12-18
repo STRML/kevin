@@ -26,9 +26,9 @@ struct CoordinatorVAD: Sendable {
             echoTailDuration: TimeInterval = 0.3,
             speechThreshold: Double = 0.02,
             allowsVoiceBargeIn: Bool = false,
-            bargeInSpeechThreshold: Double = 0.028,
-            bargeInMinDuration: TimeInterval = 0.12,
-            bargeInOnsetGuard: TimeInterval = 0.15
+            bargeInSpeechThreshold: Double = 0.022,
+            bargeInMinDuration: TimeInterval = 0.10,
+            bargeInOnsetGuard: TimeInterval = 0.12
         ) {
             self.sampleRate = sampleRate
             self.silenceDuration = silenceDuration
@@ -72,6 +72,7 @@ struct CoordinatorVAD: Sendable {
     private var trailingSilence: TimeInterval = 0
     private var speakingStartedAt: TimeInterval = 0
     private var bargeInSpeechDuration: TimeInterval = 0
+    private var bargeInQuietFrames = 0
     private var ringBuffer = Data()
     private var utterance = Data()
 
@@ -106,6 +107,7 @@ struct CoordinatorVAD: Sendable {
         trailingSilence = 0
         speakingStartedAt = 0
         bargeInSpeechDuration = 0
+        bargeInQuietFrames = 0
         ringBuffer.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
@@ -114,6 +116,7 @@ struct CoordinatorVAD: Sendable {
         isMuted = true
         speakingStartedAt = now
         bargeInSpeechDuration = 0
+        bargeInQuietFrames = 0
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
         trailingSilence = 0
         ringBuffer.removeAll(keepingCapacity: true)
@@ -126,6 +129,7 @@ struct CoordinatorVAD: Sendable {
     mutating func endSpeaking(at now: TimeInterval) {
         isMuted = false
         bargeInSpeechDuration = 0
+        bargeInQuietFrames = 0
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
     }
 
@@ -144,8 +148,7 @@ struct CoordinatorVAD: Sendable {
         guard phase != .idle else { return output }
 
         if gated {
-            guard isMuted,
-                configuration.allowsVoiceBargeIn,
+            guard configuration.allowsVoiceBargeIn,
                 now >= speakingStartedAt + configuration.bargeInOnsetGuard
             else {
                 return output
@@ -155,11 +158,13 @@ struct CoordinatorVAD: Sendable {
             let rms = Self.rms(of: pcm)
             appendToRingBuffer(pcm)
             if rms >= configuration.bargeInSpeechThreshold {
+                bargeInQuietFrames = 0
                 bargeInSpeechDuration += duration
                 if bargeInSpeechDuration >= configuration.bargeInMinDuration {
                     isMuted = false
                     muteUntil = 0
                     bargeInSpeechDuration = 0
+                    bargeInQuietFrames = 0
                     phase = .speech
                     listenedDuration = 0
                     trailingSilence = 0
@@ -172,8 +177,13 @@ struct CoordinatorVAD: Sendable {
                     output.speechStarted = true
                     output.utterancePCM = utterance
                 }
-            } else {
-                bargeInSpeechDuration = 0
+            } else if bargeInSpeechDuration > 0 {
+                // Allow a single brief consonant/breath dip without resetting barge-in onset.
+                bargeInQuietFrames += 1
+                if bargeInQuietFrames > 1 {
+                    bargeInSpeechDuration = 0
+                    bargeInQuietFrames = 0
+                }
             }
             return output
         }

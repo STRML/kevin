@@ -18,7 +18,7 @@ protocol CoordinatorEngineNotificationSource: AnyObject {
 final class CoordinatorSystemAudioEngine: CoordinatorAudioEngineProtocol, CoordinatorEngineNotificationSource {
     private let engine: AVAudioEngine
     private let player: AVAudioPlayerNode
-    private let format: AVAudioFormat?
+    private var format: AVAudioFormat?
     private var tapInstalled = false
 
     init() {
@@ -44,7 +44,20 @@ final class CoordinatorSystemAudioEngine: CoordinatorAudioEngineProtocol, Coordi
         guard let pcmFormat = VoicePCM.format else { throw VoiceRecorderError.microphoneUnavailable }
         let input = engine.inputNode
         if !input.isVoiceProcessingEnabled {
+            let wasRunning = engine.isRunning
+            if wasRunning {
+                player.stop()
+                engine.stop()
+            }
             try? input.setVoiceProcessingEnabled(true)
+            let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
+            let sampleRate = mixerFormat.sampleRate > 0 ? mixerFormat.sampleRate : 48_000
+            let channels: AVAudioChannelCount = mixerFormat.channelCount > 0 ? min(mixerFormat.channelCount, 2) : 2
+            if let refreshed = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels) {
+                engine.disconnectNodeOutput(player)
+                engine.connect(player, to: engine.mainMixerNode, format: refreshed)
+                self.format = refreshed
+            }
         }
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
@@ -187,6 +200,9 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         queue.onSpeechStarted = { [weak self] in
             self?.speechDidStart()
         }
+        queue.onSentenceStarted = { [weak self] index, duration in
+            self?.onEvent?(.speechSentenceStarted(index: index, duration: duration))
+        }
         queue.onSpeechFinished = { [weak self] in
             self?.speechDidFinish()
         }
@@ -306,6 +322,19 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 self?.earconFinished(generation: generation)
             }
         }
+    }
+
+    func stopSpeakingOnly() async {
+        invalidateEarcons()
+        if isSpeaking {
+            isCancellingForVoiceBargeIn = true
+            speechQueue.cancelAll()
+            isCancellingForVoiceBargeIn = false
+            vad.endSpeaking(at: clock())
+        } else {
+            speechQueue.cancelAll()
+        }
+        releaseLeaseIfIdle()
     }
 
     func cancelAllAudio() async {

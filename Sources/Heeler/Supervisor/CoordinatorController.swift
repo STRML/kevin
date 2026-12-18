@@ -352,6 +352,14 @@ private final class CoordinatorEnabledAudioGate: CoordinatorAudioIO {
         wrapped.playEarcon(kind)
     }
 
+    func setVoiceBargeInEnabled(_ enabled: Bool) {
+        wrapped.setVoiceBargeInEnabled(enabled)
+    }
+
+    func stopSpeakingOnly() async {
+        await wrapped.stopSpeakingOnly()
+    }
+
     func cancelAllAudio() async {
         await wrapped.cancelAllAudio()
     }
@@ -1119,7 +1127,7 @@ final class CoordinatorController {
         if !isCoordinatorPresented {
             await store.viewDidDisappear()
         } else {
-            await store.stopHandsFree()
+            await store.stopHandsFreeAndSilence()
         }
     }
 

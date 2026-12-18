@@ -45,6 +45,11 @@ final class CoordinatorStore {
         let reason: String
     }
 
+    struct SpokenSegment: Identifiable, Equatable, Sendable {
+        let id: Int
+        let text: String
+    }
+
     private(set) var messages: [ConversationMessage] = []
     private(set) var voiceState: VoiceState = .idle
     private(set) var pendingAction: CoordinatorPendingAction?
@@ -56,6 +61,10 @@ final class CoordinatorStore {
     private(set) var errorMessage: String?
     private(set) var isHandsFreeActive = false
     private(set) var turnStartedAt: Date = Date()
+    private(set) var spokenSegments: [SpokenSegment] = []
+    private(set) var activeSpokenSegmentIndex: Int?
+    private(set) var activeSpokenSegmentStartedAt: Date?
+    private(set) var activeSpokenSegmentDuration: TimeInterval = 0
     /// Spoken replies for typed text chat are opt-in (off by default); voice
     /// turns, Hands-Free, and Drive Mode always speak automatically.
     var isVoiceRepliesEnabled = false
@@ -72,6 +81,7 @@ final class CoordinatorStore {
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var activeTurnGeneration: UInt64?
     @ObservationIgnored private var activeAssistantMessageID: UUID?
+    @ObservationIgnored private var spokenSegmentCounter = 0
     @ObservationIgnored private var receivedTextDeltaInTurn = false
     @ObservationIgnored private var needsParagraphBreakBeforeNextDelta = false
     @ObservationIgnored private var currentTurnSpeaks = false
@@ -268,6 +278,9 @@ final class CoordinatorStore {
 
     private func executeTurn(userText: String, attachments: [CoordinatorAttachment] = []) async {
         activeAssistantMessageID = nil
+        spokenSegments = []
+        spokenSegmentCounter = 0
+        clearActiveSpokenSegment()
         receivedTextDeltaInTurn = false
         needsParagraphBreakBeforeNextDelta = false
         modelSpeechEnqueuedForTurn = false
@@ -350,6 +363,9 @@ final class CoordinatorStore {
             }
         }
         gate.clearConfirmationPromptRecency()
+        let segmentID = spokenSegmentCounter
+        spokenSegmentCounter += 1
+        spokenSegments.append(SpokenSegment(id: segmentID, text: trimmed))
         guard currentTurnSpeaks else { return }
         modelSpeechEnqueuedForTurn = true
         if pendingAction == nil {
@@ -503,6 +519,28 @@ final class CoordinatorStore {
         await audio.stopListening()
         if voiceState == .listening {
             voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
+        }
+    }
+
+    /// Exits Hands-Free / Drive Mode and immediately silences any active or queued speech.
+    func stopHandsFreeAndSilence() async {
+        isHandsFreeActive = false
+        currentTurnSpeaks = false
+        audio.setVoiceBargeInEnabled(false)
+        inputAudioLevel = 0
+        outputAudioLevel = 0
+        stopAcceptingUtterances()
+        transcriptionTask?.cancel()
+        transcriptionTask = nil
+        awaitingSettledTranscript = false
+        speechChain?.cancel()
+        speechChain = nil
+        clearActiveSpokenSegment()
+        await cancelAllAudioFromStore()
+        if voiceState == .listening || voiceState == .speaking || voiceState == .transcribing {
+            voiceState = activeTurnTask != nil
+                ? .thinking
+                : (pendingAction != nil ? .awaitingConfirmation : .idle)
         }
     }
 
@@ -764,8 +802,13 @@ final class CoordinatorStore {
             if pendingAction == nil {
                 voiceState = .speaking
             }
+        case .speechSentenceStarted(let index, let duration):
+            activeSpokenSegmentIndex = index
+            activeSpokenSegmentStartedAt = Date()
+            activeSpokenSegmentDuration = max(0.25, duration)
         case .speechPlaybackFinished:
             outputAudioLevel = 0
+            clearActiveSpokenSegment()
             guard audioCancelSuppressionDepth == 0 else { return }
             playbackFinishedCount += 1
             if confirmationToken != nil {
@@ -794,12 +837,14 @@ final class CoordinatorStore {
             }
         case .bargeInTriggered:
             outputAudioLevel = 0
+            clearActiveSpokenSegment()
             guard audioCancelSuppressionDepth == 0, !isHandlingBargeIn else { return }
             Task { @MainActor [weak self] in
                 await self?.bargeIn()
             }
         case .voiceBargeInStarted:
             outputAudioLevel = 0
+            clearActiveSpokenSegment()
             guard audioCancelSuppressionDepth == 0 else { return }
             Task { @MainActor [weak self] in
                 await self?.handleVoiceBargeInStarted()
@@ -957,26 +1002,29 @@ final class CoordinatorStore {
     func viewDidDisappear() async {
         isHandsFreeActive = false
         currentTurnSpeaks = false
+        audio.setVoiceBargeInEnabled(false)
         stopAcceptingUtterances()
         transcriptionTask?.cancel()
         transcriptionTask = nil
         awaitingSettledTranscript = false
         liveCaption = ""
+        inputAudioLevel = 0
+        outputAudioLevel = 0
         speechChain?.cancel()
         speechChain = nil
-        await audio.stopListening()
-        if audio.isSpeaking {
-            await cancelAllAudioFromStore()
-        }
+        clearActiveSpokenSegment()
+        // Always cancel playback & mic unconditionally so closing Kev silences
+        // even in-flight Kokoro synthesis or just-enqueued buffers.
+        await cancelAllAudioFromStore()
         switch voiceState {
         case .listening, .transcribing:
             voiceState = activeTurnTask != nil
                 ? .thinking
                 : (pendingAction != nil ? .awaitingConfirmation : .idle)
         case .speaking:
-            if activeTurnTask == nil {
-                voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
-            }
+            voiceState = activeTurnTask != nil
+                ? .thinking
+                : (pendingAction != nil ? .awaitingConfirmation : .idle)
         default:
             break
         }
@@ -1204,6 +1252,8 @@ final class CoordinatorStore {
     }
 
     private func enqueueSpeech(_ text: String) {
+        let spokenText = CoordinatorSpeechPronunciation.normalizeForSpeech(text)
+        guard !spokenText.isEmpty else { return }
         let previous = speechChain
         let snapshot = settings.snapshot
         // Start synthesis immediately so sentence N+1 is already synthesizing
@@ -1213,12 +1263,12 @@ final class CoordinatorStore {
             switch snapshot.ttsMode {
             case .onDeviceKokoro:
                 return await self.synthesizeLocalKokoro(
-                    text: text, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
+                    text: spokenText, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
             case .studioTTSPreferred:
                 var wavData: Data?
                 do {
                     let data = try await self.transport.synthesizeSpeech(
-                        text: text,
+                        text: spokenText,
                         model: snapshot.ttsModelID,
                         voice: snapshot.ttsVoice,
                         speed: snapshot.ttsSpeed)
@@ -1228,7 +1278,7 @@ final class CoordinatorStore {
                 }
                 if wavData == nil, !Task.isCancelled {
                     wavData = await self.synthesizeLocalKokoro(
-                        text: text, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
+                        text: spokenText, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
                 }
                 return wavData
             case .onDeviceSpeech:
@@ -1240,7 +1290,7 @@ final class CoordinatorStore {
                 let wavData = await synthesisTask.value
                 await previous?.value
                 guard !Task.isCancelled, let self else { return }
-                await self.audio.enqueueSpeechSentence(text, wavData: wavData)
+                await self.audio.enqueueSpeechSentence(spokenText, wavData: wavData)
             } onCancel: {
                 synthesisTask.cancel()
             }
@@ -1301,12 +1351,26 @@ final class CoordinatorStore {
         confirmationToken = nil
         confirmationPlaybackCompleted = false
         modelSpeechEnqueuedForTurn = false
-        let shouldCancelAudio = keepListeningForHandsFree
-            ? audio.isSpeaking
-            : (audio.isSpeaking || audio.isListening)
-        if shouldCancelAudio {
+        clearActiveSpokenSegment()
+        if keepListeningForHandsFree {
+            if audio.isSpeaking {
+                await stopSpeakingOnlyFromStore()
+            }
+        } else if audio.isSpeaking || audio.isListening {
             await cancelAllAudioFromStore()
         }
+    }
+
+    private func clearActiveSpokenSegment() {
+        activeSpokenSegmentIndex = nil
+        activeSpokenSegmentStartedAt = nil
+        activeSpokenSegmentDuration = 0
+    }
+
+    private func stopSpeakingOnlyFromStore() async {
+        audioCancelSuppressionDepth += 1
+        await audio.stopSpeakingOnly()
+        audioCancelSuppressionDepth -= 1
     }
 
     private func stopAcceptingUtterances() {

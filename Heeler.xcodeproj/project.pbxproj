@@ -293,6 +293,7 @@
 		2D7A4526AD24DAC4133B25BC /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60A3266F97C243598703DB0A /* JSONValue.swift */; };
 		2D7DC2A884FB9BA311D265A6 /* SkillProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176C059114F4646026196943 /* SkillProbeTests.swift */; };
 		2DA91A8C0CF7BCA0C02EEE5D /* TmuxComposerSend.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2761370EAB433FD41B1102 /* TmuxComposerSend.swift */; };
+		2DB9169961ABA10E68928E3D /* CoordinatorSpeechPronunciation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 415E589706566A0CCD0AF542 /* CoordinatorSpeechPronunciation.swift */; };
 		2DBFA48945D299B45EA7BDEC /* HerdrCoreConsoleProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79887E955BAAF7654E81B1ED /* HerdrCoreConsoleProjectionTests.swift */; };
 		2E00E51B67FB381127C54963 /* ChatCacheSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75AD4D2E9AF7A381719AB084 /* ChatCacheSettingsSection.swift */; };
 		2E5E49E9A4C75AFA1C864732 /* HerdrCoreHostSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D1CE4F1E0CACFDFEABE7823 /* HerdrCoreHostSession.swift */; };
@@ -2106,6 +2107,7 @@
 		41234EB3A4D26FF87A07F9D3 /* WorkspaceTerminalDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceTerminalDrawer.swift; sourceTree = "<group>"; };
 		413474595511E9245BA3BE2B /* TerminalHistoryScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHistoryScrollView.swift; sourceTree = "<group>"; };
 		414B652A16576BEDEE9AE000 /* ClosePaneStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClosePaneStoreTests.swift; sourceTree = "<group>"; };
+		415E589706566A0CCD0AF542 /* CoordinatorSpeechPronunciation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatorSpeechPronunciation.swift; sourceTree = "<group>"; };
 		420215D46945C73ACD04105D /* CoordinatorKokoroTTS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatorKokoroTTS.swift; sourceTree = "<group>"; };
 		422841675A480B72CC88FFEF /* RexTerminalPaintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexTerminalPaintTests.swift; sourceTree = "<group>"; };
 		423EDC5B2A1A0A20551CF9D9 /* ChatConversationStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatConversationStatus.swift; sourceTree = "<group>"; };
@@ -4637,6 +4639,7 @@
 				13F0F3DFB0206266ABFFD2A6 /* CoordinatorAudioPipeline.swift */,
 				420215D46945C73ACD04105D /* CoordinatorKokoroTTS.swift */,
 				0294043CCAF6BAE186CFEBE5 /* CoordinatorRemoteCommands.swift */,
+				415E589706566A0CCD0AF542 /* CoordinatorSpeechPronunciation.swift */,
 				A9688B666991D6B32C856ED3 /* CoordinatorSpeechQueue.swift */,
 				2412E5EC1CB21F6216E755B2 /* CoordinatorVAD.swift */,
 			);
@@ -6260,6 +6263,7 @@
 				D16FB51343FEB2CDA9A1B505 /* CoordinatorSafetyGate.swift in Sources */,
 				CC8BDFCA3D89BF60F4CC5168 /* CoordinatorSettings.swift in Sources */,
 				B91FD8D36A4995AFB986657A /* CoordinatorSettingsView.swift in Sources */,
+				2DB9169961ABA10E68928E3D /* CoordinatorSpeechPronunciation.swift in Sources */,
 				14ABF57F6CF8B279755E681A /* CoordinatorSpeechQueue.swift in Sources */,
 				C9F8F55F853D8F2E6D78D100 /* CoordinatorStore.swift in Sources */,
 				AC4498E34BFA3CE1857FFD83 /* CoordinatorVAD.swift in Sources */,
