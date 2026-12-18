@@ -590,11 +590,6 @@ extension ConsoleView {
                     if console.isGitHubEnabled {
                         Button(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol, action: showGitHub)
                     }
-                    if coordinator?.settings.isEnabled == true {
-                        Button("Coordinator", systemImage: "waveform.circle") {
-                            isShowingCoordinatorSheet = true
-                        }
-                    }
                 }
             }
         } else if usesSidebarNavigation {
@@ -615,19 +610,6 @@ extension ConsoleView {
            offersFilters(for: tab), !foldsListFilters {
             ToolbarItem(placement: .primaryAction) {
                 filterButton(for: tab).hoverEffect(.highlight)
-            }
-        }
-        if !usesSidebarNavigation, horizontalSizeClass != .regular,
-           tab == .agents, coordinator?.settings.isEnabled == true
-        {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    isShowingCoordinatorSheet = true
-                } label: {
-                    Label("Coordinator", systemImage: "waveform.circle")
-                }
-                .accessibilityIdentifier("console.agents.coordinator")
-                .hoverEffect(.highlight)
             }
         }
         if !usesSidebarNavigation, horizontalSizeClass != .regular, !hosts.consoleHosts.isEmpty {

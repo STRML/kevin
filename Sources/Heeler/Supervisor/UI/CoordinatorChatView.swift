@@ -7,6 +7,7 @@ import SwiftUI
 struct CoordinatorChatView: View {
     let controller: CoordinatorController
     let console: ConsoleStore
+    var initialDriveMode: Bool = false
     let onOpenAgent: @MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +18,7 @@ struct CoordinatorChatView: View {
     @State private var isShowingSettings = false
     @State private var isShowingHandOffSheet = false
     @State private var isShowingDriveMode = false
+    @State private var hasAppliedInitialDriveMode = false
 
     var body: some View {
         let store = controller.store
@@ -104,6 +106,10 @@ struct CoordinatorChatView: View {
                 onOpenAgent(agentID, surface)
             }
             controller.refreshProactiveAlerts()
+            if initialDriveMode, !hasAppliedInitialDriveMode {
+                hasAppliedInitialDriveMode = true
+                isShowingDriveMode = true
+            }
         }
         .onDisappear {
             Task { await controller.coordinatorDidDisappear() }
@@ -688,5 +694,109 @@ private struct CoordinatorHandOffSheet: View {
         } catch {
             errorMessage = fallbackError
         }
+    }
+}
+
+/// Pinned quick-access Coordinator row shown at the top of the Agents list
+/// whenever Coordinator is enabled in Settings.
+struct CoordinatorPinnedRow: View {
+    let controller: CoordinatorController
+    let onOpenChat: @MainActor () -> Void
+    let onOpenDriveMode: @MainActor () -> Void
+
+    var body: some View {
+        let store = controller.store
+        HStack(spacing: 12) {
+            Button(action: onOpenChat) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(accentColor(for: store).opacity(0.18))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: "waveform.circle.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(accentColor(for: store))
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Coordinator")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            if let badge = statusBadge(for: store) {
+                                Text(badge.text)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(badge.color)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(badge.color.opacity(0.16), in: Capsule())
+                            }
+                        }
+                        Text(subtitle(for: store))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("console.agents.coordinator")
+
+            Button(action: onOpenDriveMode) {
+                Image(systemName: "car.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 34, height: 30)
+                    .background(.secondary.opacity(0.18), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Coordinator Drive Mode")
+            .accessibilityIdentifier("console.agents.coordinator.driveMode")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+    }
+
+    private func accentColor(for store: CoordinatorStore) -> Color {
+        if store.pendingAction != nil { return .orange }
+        if store.isHandsFreeActive || store.voiceState == .listening { return .green }
+        if store.voiceState == .error { return .red }
+        return .accentColor
+    }
+
+    private func statusBadge(for store: CoordinatorStore) -> (text: String, color: Color)? {
+        if store.pendingAction != nil {
+            return (String(localized: "Confirm"), .orange)
+        }
+        if store.isHandsFreeActive {
+            return (String(localized: "Live"), .green)
+        }
+        if store.voiceState == .thinking || store.voiceState == .executingTools {
+            return (String(localized: "Working"), .orange)
+        }
+        if controller.attentionCount > 0 {
+            return (String(localized: "\(controller.attentionCount) waiting"), .orange)
+        }
+        return nil
+    }
+
+    private func subtitle(for store: CoordinatorStore) -> String {
+        if let pending = store.pendingAction {
+            return pending.spokenSummary
+        }
+        if let last = store.messages.last {
+            return last.text
+        }
+        if controller.workingCount > 0 {
+            return String(localized: "\(controller.workingCount) working across Hosts")
+        }
+        return String(localized: "Ask across all Hosts or tap Drive Mode")
     }
 }

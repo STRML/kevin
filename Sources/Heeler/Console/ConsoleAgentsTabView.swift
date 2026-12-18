@@ -22,6 +22,16 @@ extension ConsoleView {
             } description: {
                 Text("Agents detected on your Hosts appear here.")
             } actions: {
+                if let coordinator, coordinator.settings.isEnabled {
+                    Button {
+                        openCoordinator(driveMode: false)
+                    } label: {
+                        Label("Coordinator", systemImage: "waveform.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("console.agents.coordinator")
+                }
                 if offersNewItem(on: .agents) {
                     Button("New Agent") { startAgentRequest = StartAgentRequest() }
                         .buttonStyle(.borderedProminent)
@@ -84,6 +94,24 @@ extension ConsoleView {
                     isRetrying: isRetryingAnyHost(in: visibleIssues))
             } else {
                 List(selection: selectedItem) {
+                    if let coordinator, coordinator.settings.isEnabled,
+                        agentSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        Section {
+                            CoordinatorPinnedRow(
+                                controller: coordinator,
+                                onOpenChat: { openCoordinator(driveMode: false) },
+                                onOpenDriveMode: { openCoordinator(driveMode: true) }
+                            )
+                            .listRowInsets(
+                                mode == .byWorkspace
+                                    ? EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+                                    : EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .selectionDisabled()
+                        }
+                    }
                     let deckItems = actionQueueDeckItems
                     if !deckItems.isEmpty {
                         Section {

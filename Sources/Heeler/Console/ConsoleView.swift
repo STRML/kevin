@@ -75,6 +75,7 @@ struct ConsoleView: View {
     @State var isShowingHostIssues = false
     @State var isShowingActionQueueTriage = false
     @State var isShowingCoordinatorSheet = false
+    @State var launchCoordinatorInDriveMode = false
     @State private var queueSceneID = UUID()
     @State var hostIssuesLastFailures: [Host.ID: TransportError] = [:]
     @State var manualReconnectInFlightHostIDs: Set<Host.ID> = []
@@ -217,11 +218,14 @@ struct ConsoleView: View {
                     onOpenTerminal: { openAgentInTerminal($0) },
                     onDismissItem: { dismissActionQueueItem($0) })
             }
-            .sheet(isPresented: $isShowingCoordinatorSheet) {
+            .sheet(isPresented: $isShowingCoordinatorSheet, onDismiss: {
+                launchCoordinatorInDriveMode = false
+            }) {
                 if let coordinator {
                     CoordinatorChatView(
                         controller: coordinator,
                         console: console,
+                        initialDriveMode: launchCoordinatorInDriveMode,
                         onOpenAgent: { id, surface in
                             openAgentFromCoordinator(id, surface: surface)
                         })
@@ -859,6 +863,11 @@ struct ConsoleView: View {
         isShowingCoordinatorSheet = false
         selectAgent(id)
         detailDidOpenFromSidebar()
+    }
+
+    func openCoordinator(driveMode: Bool = false) {
+        launchCoordinatorInDriveMode = driveMode
+        isShowingCoordinatorSheet = true
     }
 
     func openAgentFromCoordinator(_ id: ConsoleAgent.ID, surface: AgentDetailSurface?) {
