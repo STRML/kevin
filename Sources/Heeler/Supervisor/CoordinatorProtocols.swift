@@ -63,12 +63,13 @@ extension CoordinatorLocalTTSProvider {
     func prewarm(voice _: String) async {}
 }
 
-/// Confirmation policy for medium-risk write actions (`send_prompt`, `create_session`, `stop_session`).
+/// Confirmation policy for medium-risk write actions (`send_prompt`, `send_staged_message`,
+/// `clear_staged_message`, `create_session`, `stop_session`).
 /// High-risk `answer_blocked_prompt`, ambiguous targets, blind unverified handles,
-/// remote-title-only matches, and discarding staged drafts ALWAYS require deterministic confirmation.
+/// and remote-title-only matches ALWAYS require deterministic confirmation.
 enum CoordinatorConfirmationPolicy: String, CaseIterable, Codable, Identifiable, Sendable {
-    /// Read-then-send and verified-handle writes run immediately; blocked dialogs,
-    /// ambiguous/unverified targets, and draft discards still require confirmation.
+    /// Read-then-send, verified-handle writes, and draft clears run immediately;
+    /// blocked dialogs and ambiguous/unverified targets still require confirmation.
     case confirmApprovalsOnly
     /// Untainted, unambiguous medium writes run immediately; tainted writes and
     /// all blocked-prompt approvals require deterministic confirmation.

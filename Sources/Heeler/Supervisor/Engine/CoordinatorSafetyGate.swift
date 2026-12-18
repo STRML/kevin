@@ -268,11 +268,13 @@ final class CoordinatorSafetyGate {
         confirmationPromptIsImmediatelyPreceding = true
     }
 
-    func noteConfirmationPromptFinished() {
+    func noteConfirmationPromptFinished(bypassEchoGate: Bool = false) {
         guard pendingAction != nil else { return }
         confirmationPromptFinished = true
         confirmationPromptIsImmediatelyPreceding = true
-        lastConfirmationPromptFinishedAt = nowProvider()
+        lastConfirmationPromptFinishedAt = bypassEchoGate
+            ? nowProvider().addingTimeInterval(-Self.echoGateDelay)
+            : nowProvider()
     }
 
     static func allowedBlockedPromptChoices(_ choices: [ActionQueueChoice]) -> [ActionQueueChoice] {
@@ -1186,15 +1188,33 @@ enum CoordinatorSpeechMatcher {
             || !verbTokenIndices(tokens, verb: .confirm).isEmpty
     }
 
+    private static let taintedConfirmationHeads: Set<String> = [
+        "confirm", "confirmed", "yes", "yeah", "yep", "yup",
+        "ok", "okay", "sure", "approve", "approved",
+    ]
+
+    private static let taintedConfirmationAllowedTokens: Set<String> = [
+        "confirm", "confirmed", "yes", "yeah", "yep", "yup",
+        "ok", "okay", "sure", "please", "now", "approve", "approved",
+        "go", "ahead", "and", "send", "do", "clear", "discard", "delete", "it",
+    ]
+
+    private static let taintedConfirmationActionPhrases: Set<String> = [
+        "go ahead", "send it", "do it", "clear it", "discard it", "delete it",
+    ]
+
     static func matchesTaintedConfirmation(_ text: String) -> Bool {
-        let phrase = normalizedPhrase(text)
-        return phrase == "confirm"
-            || phrase == "yes"
-            || phrase == "yeah"
-            || phrase == "yep"
-            || phrase == "yes send it"
-            || phrase == "yes do it"
-            || phrase == "go ahead"
+        let tokens = normalizedTokens(text)
+        guard !tokens.isEmpty, tokens.count <= 4 else { return false }
+        guard !tokens.contains(where: { negationWords.contains($0) }) else { return false }
+        guard tokens.allSatisfy({ taintedConfirmationAllowedTokens.contains($0) }) else {
+            return false
+        }
+        if tokens.contains(where: { taintedConfirmationHeads.contains($0) }) {
+            return true
+        }
+        let phrase = tokens.joined(separator: " ")
+        return taintedConfirmationActionPhrases.contains(where: { phrase.contains($0) })
     }
 
     private static func parsedNumbers(in tokens: [String]) -> [ParsedNumber] {

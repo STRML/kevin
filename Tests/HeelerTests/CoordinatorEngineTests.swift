@@ -3681,8 +3681,8 @@ struct CoordinatorEngineTests {
         #expect(harness.bridge.sentStagedDraftCalls == [agent.id, agent.id])
     }
 
-    @Test func clearStagedMessageRequiresConfirmationDiscardsDraftAndRefusesBlockedSessions() async throws {
-        let harness = EngineHarness()
+    @Test func clearStagedMessageFollowsConfirmationPolicyDiscardsDraftAndRefusesBlockedSessions() async throws {
+        let harness = EngineHarness(confirmationPolicy: .confirmAllWrites)
         let agent = harness.addAgent(status: .working, session: makeSession("s-clear"))
         harness.bridge.stagedDrafts[agent.id] = "draft to discard"
         let store = CoordinatorStore(
@@ -3693,7 +3693,7 @@ struct CoordinatorEngineTests {
             gate: harness.gate,
             backend: harness.backend)
 
-        // Calling clear_staged_message with omitted target stages deterministic confirmation.
+        // Under .confirmAllWrites, clear_staged_message stages deterministic confirmation.
         harness.transport.enqueueToolCalls([
             toolCall("call-clear-staged", name: "clear_staged_message", arguments: [:])
         ])
@@ -3714,7 +3714,6 @@ struct CoordinatorEngineTests {
         #expect(harness.bridge.stagedDrafts[agent.id] == nil)
         #expect(harness.bridge.deliveredPrompts.isEmpty)
         #expect(store.messages.last?.text == "Discarded the staged draft.")
-
         // Blocked sessions are refused before staging confirmation.
         let blockedHarness = EngineHarness()
         let blockedAgent = blockedHarness.addAgent(status: .blocked, session: makeSession("s-blocked"))
@@ -4258,17 +4257,34 @@ struct CoordinatorEngineTests {
         #expect(harness.bridge.deliveredPrompts.count == 2)
         harness.gate.cancelPendingAction()
 
-        // 4. Discarding a staged draft STILL confirms even in confirmApprovalsOnly mode.
+        // 4. Clearing a staged draft follows confirmationPolicy: blind handle still confirms,
+        // while a verified handle clears immediately under .confirmApprovalsOnly.
         harness.bridge.stagedDrafts[aeron.id] = "draft to discard"
         harness.transport.enqueueToolCalls([
-            toolCall("call-clear", name: "clear_staged_message", arguments: ["target": "a1"])
+            toolCall("call-clear-blind", name: "clear_staged_message", arguments: ["target": "a1"])
         ])
-        let clearResult = await harness.backend.runTurn(
+        let clearBlind = await harness.backend.runTurn(
             userText: "Discard Aeron's draft",
             onSentence: { _ in },
             onToolActivity: { _ in })
-        #expect(clearResult == .pendingUserConfirmation)
+        #expect(clearBlind == .pendingUserConfirmation)
+        #expect(harness.bridge.stagedDrafts[aeron.id] == "draft to discard")
         harness.gate.cancelPendingAction()
+
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list-clear", name: "list_sessions", arguments: ["query": "AERON"])
+        ])
+        harness.transport.enqueueToolCalls([
+            toolCall("call-clear-verified", name: "clear_staged_message", arguments: ["target": "a1"])
+        ])
+        harness.transport.enqueueText("Cleared Aeron's draft.")
+        let clearVerified = await harness.backend.runTurn(
+            userText: "Discard Aeron's draft",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(clearVerified == .completed(assistantText: "Cleared Aeron's draft."))
+        #expect(harness.bridge.stagedDrafts[aeron.id] == nil)
+        #expect(harness.bridge.clearedStagedDraftCalls == [aeron.id])
     }
 
     @Test func voiceBargeInDuringConfirmationAcceptsSpokenYesWithoutLooping() async throws {
@@ -4301,6 +4317,58 @@ struct CoordinatorEngineTests {
         #expect(harness.bridge.deliveredPrompts.count == 1)
         #expect(harness.bridge.deliveredPrompts[0].0 == "Run checks")
         #expect(harness.bridge.deliveredPrompts[0].1 == agent.id)
+    }
+
+    @Test func voiceConfirmationMatchesConfirmOKAndImmediateBargeInWithoutEchoDrop() async throws {
+        #expect(CoordinatorSpeechMatcher.matchesTaintedConfirmation("confirm OK"))
+        #expect(CoordinatorSpeechMatcher.matchesTaintedConfirmation("Confirm, okay!"))
+        #expect(CoordinatorSpeechMatcher.matchesTaintedConfirmation("ok"))
+        #expect(CoordinatorSpeechMatcher.matchesTaintedConfirmation("sure, send it"))
+        #expect(CoordinatorSpeechMatcher.matchesTaintedConfirmation("yes clear it"))
+        #expect(!CoordinatorSpeechMatcher.matchesTaintedConfirmation("no don't confirm"))
+        #expect(!CoordinatorSpeechMatcher.matchesTaintedConfirmation("wait cancel ok"))
+        #expect(!CoordinatorSpeechMatcher.matchesTaintedConfirmation("yes tell kevin to run tests"))
+
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsAndTaintedWrites)
+        let agent = harness.addAgent(title: "Aeron", status: .idle, session: makeSession("s1"))
+        let audio = FakeCoordinatorAudio()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: harness.backend)
+
+        await store.startHandsFree()
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list", name: "list_sessions", arguments: [:]),
+            toolCall("call-send", name: "send_prompt", arguments: ["target": "a1", "prompt": "Check CI"]),
+        ])
+        await store.handleSettledUtterance("Send that prompt to Aeron")
+        #expect(store.pendingAction != nil)
+
+        // User barges in and immediately says "confirm OK" (even before 0.3s echoGateDelay elapses).
+        audio.emit(.voiceBargeInStarted)
+        await waitUntil { store.voiceState == .listening }
+        await store.handleSettledUtterance("confirm OK")
+
+        #expect(store.pendingAction == nil)
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+        #expect(harness.bridge.deliveredPrompts[0].0 == "Check CI")
+        #expect(harness.bridge.deliveredPrompts[0].1 == agent.id)
+
+        // Typed "confirm OK" also resolves a pending confirmation instead of cancelling it.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list-2", name: "list_sessions", arguments: [:]),
+            toolCall("call-send-2", name: "send_prompt", arguments: ["target": "a1", "prompt": "Run lint"]),
+        ])
+        await store.sendUserText("Tell Aeron to run lint")
+        #expect(store.pendingAction != nil)
+        await store.sendUserText("confirm OK")
+        #expect(store.pendingAction == nil)
+        #expect(harness.bridge.deliveredPrompts.count == 2)
+        #expect(harness.bridge.deliveredPrompts[1].0 == "Run lint")
     }
 
     @Test func ompGhostAutocompleteIsStrippedFromSessionDetailsScreen() async throws {

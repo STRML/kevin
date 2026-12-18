@@ -140,6 +140,18 @@ final class CoordinatorStore {
     ) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        if !fromVoice, attachments.isEmpty, gate.pendingAction != nil {
+            refreshPendingAction()
+            await stopConfirmationSpeechForForegroundTap()
+            gate.noteConfirmationPromptFinished(bypassEchoGate: true)
+            let outcome = await gate.handleSettledHeard(trimmed)
+            if !(outcome == .ignored && gate.pendingAction == nil) {
+                appendMessage(role: .user, text: trimmed)
+                await applyGateOutcome(outcome)
+                return
+            }
+            refreshPendingAction()
+        }
         stopAcceptingUtterances()
         turnCounter &+= 1
         let generation = turnCounter
@@ -829,8 +841,8 @@ final class CoordinatorStore {
         await transport.cancelInFlightRequests()
         if gate.pendingAction != nil {
             refreshPendingAction()
-            if hadConfirmationPresentation && !confirmationWasComplete {
-                gate.noteConfirmationPromptFinished()
+            if !confirmationWasComplete {
+                gate.noteConfirmationPromptFinished(bypassEchoGate: true)
             }
         }
         acceptsSettledUtterance = true
@@ -862,7 +874,7 @@ final class CoordinatorStore {
             refreshPendingAction()
             if hadConfirmationPresentation {
                 if !confirmationWasComplete {
-                    gate.noteConfirmationPromptFinished()
+                    gate.noteConfirmationPromptFinished(bypassEchoGate: true)
                 }
             } else {
                 gate.cancelPendingAction()
