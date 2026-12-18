@@ -392,6 +392,39 @@ extension Set<ConsoleAgentStatusFilter> {
     }
 }
 
+/// Optional recency window for the Agents list filter: keeps every active
+/// session (`working`, `blocked`, `error`) plus any session that was active or
+/// completed within the chosen lookback window.
+enum ConsoleRecentActivityWindow: Int, CaseIterable, Identifiable, Sendable {
+    case minutes5 = 5
+    case minutes15 = 15
+    case minutes30 = 30
+    case minutes60 = 60
+
+    var id: Int { rawValue }
+
+    var timeInterval: TimeInterval { TimeInterval(rawValue * 60) }
+
+    var title: String {
+        switch self {
+        case .minutes5: String(localized: "Last 5 min")
+        case .minutes15: String(localized: "Last 15 min")
+        case .minutes30: String(localized: "Last 30 min")
+        case .minutes60: String(localized: "Last 60 min")
+        }
+    }
+
+    func admits(_ agent: ConsoleAgent, lastActivity: Date?, now: Date = Date()) -> Bool {
+        switch agent.agent.status {
+        case .working, .blocked, .error:
+            return true
+        default:
+            guard let lastActivity else { return false }
+            return now.timeIntervalSince(lastActivity) <= timeInterval
+        }
+    }
+}
+
 struct ConsoleHostAgentStatusCount: Identifiable, Equatable {
     let status: AgentStatus
     let count: Int
@@ -523,6 +556,8 @@ final class ConsoleListPresentationStore {
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
         let showsUnreadOnly: Bool
+        let recentWindow: ConsoleRecentActivityWindow?
+        let recentBucket: Int
     }
 
     private struct ConsoleSectionsCacheKey: Equatable {
@@ -541,6 +576,8 @@ final class ConsoleListPresentationStore {
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
         let showsUnreadOnly: Bool
+        let recentWindow: ConsoleRecentActivityWindow?
+        let recentBucket: Int
         let collapsedHostsRevision: UInt64
     }
 
@@ -560,6 +597,8 @@ final class ConsoleListPresentationStore {
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
         let showsUnreadOnly: Bool
+        let recentWindow: ConsoleRecentActivityWindow?
+        let recentBucket: Int
         let collapsedWorkspacesRevision: UInt64
     }
 
@@ -786,6 +825,9 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let showsUnreadOnly = self.showsUnreadOnly
+        let recentWindow = self.recentWindow
+        let now = Date()
+        let recentBucket = recentWindow == nil ? 0 : Int(now.timeIntervalSinceReferenceDate / 30)
         let switcherOrder = syncListOrder(with: console)
         let agentsRevision = console.switcherAgentsRevision
         let unreadRevision: UInt64 = showsUnreadOnly ? console.unread.revision : 0
@@ -804,7 +846,9 @@ final class ConsoleListPresentationStore {
             filteredHostIDs: filteredHostIDs,
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
-            showsUnreadOnly: showsUnreadOnly)
+            showsUnreadOnly: showsUnreadOnly,
+            recentWindow: recentWindow,
+            recentBucket: recentBucket)
         if let cached = cachedFilteredSlice, cached.key == key {
             return cached.value
         }
@@ -813,6 +857,12 @@ final class ConsoleListPresentationStore {
             let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
                 ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
                 : []
+            let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
+                ? [:]
+                : Dictionary(
+                    uniqueKeysWithValues: ordered.compactMap { row in
+                        console.recentActivityDate(for: row).map { (row.id, $0) }
+                    })
             let hostFiltered =
                 filteredHostIDs.isEmpty
                 ? ordered
@@ -822,10 +872,10 @@ final class ConsoleListPresentationStore {
                 ? hostFiltered
                 : hostFiltered.filter { $0.matchesAgentSearch(trimmedSearch) }
             let filtered =
-                (statusFilter.isEmpty && !showsUnreadOnly)
+                !hasAgentFilter
                 ? searched
                 : searched.filter {
-                    statusFilter.admits($0) && (!showsUnreadOnly || unreadAgentIDs.contains($0.id))
+                    admitsAgent($0, unreadAgentIDs: unreadAgentIDs, activityDates: activityDates, now: now)
                 }
             let slice = FilteredAgentSlice(
                 hostFiltered: hostFiltered,
@@ -958,13 +1008,20 @@ final class ConsoleListPresentationStore {
         hosts: [Host], agents: [ConsoleAgent],
         savedStructures: [Host.ID: [ChatCachedWorkspace]] = [:],
         filteredHostIDs: Set<Host.ID> = [], searchQuery: String = "",
-        unreadAgentIDs: Set<ConsoleAgent.ID> = []
+        unreadAgentIDs: Set<ConsoleAgent.ID> = [],
+        activityDates: [ConsoleAgent.ID: Date] = [:],
+        now: Date = Date()
     ) -> [ConsoleWorkspaceSection] {
         let isSearching = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || hasAgentFilter
         let effectiveAgents = orderedAgents(agents, searchQuery: searchQuery)
         let collapsedIDs = collapsedWorkspaceIDs
-        let searched = searchedAgents(effectiveAgents, searchQuery: searchQuery, unreadAgentIDs: unreadAgentIDs)
+        let searched = searchedAgents(
+            effectiveAgents,
+            searchQuery: searchQuery,
+            unreadAgentIDs: unreadAgentIDs,
+            activityDates: activityDates,
+            now: now)
         let groups = ConsoleHostSectionGroup.grouping(
             hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) })
         let freezeSections = isOrderFrozen && !isSearching
@@ -1207,6 +1264,7 @@ final class ConsoleListPresentationStore {
     private static let hostFilterDefaultsKey = "console-list.host-filter"
     private static let statusFilterDefaultsKey = "console-list.status-filter"
     private static let unreadFilterDefaultsKey = "console-list.unread-filter"
+    private static let recentWindowDefaultsKey = "console-list.recent-window-minutes"
 
     /// The Hosts both lists show, held as the records of their Servers: a
     /// record's id outlasts an edit of its Host, and any one of them selects
@@ -1260,10 +1318,12 @@ final class ConsoleListPresentationStore {
 
     /// The statuses the Agents list shows; empty shows every Agent.
     private(set) var statusFilter: Set<ConsoleAgentStatusFilter>
-    /// Whether the Agents list narrows to unread Agents only.
+    /// Whether the Agents list includes unread Agents alongside any selected statuses (OR).
     private(set) var showsUnreadOnly: Bool
+    /// Optional lookback window for keeping active or recently active/completed sessions.
+    private(set) var recentWindow: ConsoleRecentActivityWindow?
 
-    var hasAgentFilter: Bool { !statusFilter.isEmpty || showsUnreadOnly }
+    var hasAgentFilter: Bool { !statusFilter.isEmpty || showsUnreadOnly || recentWindow != nil }
 
     static func unreadFilterTitle(count: Int) -> String {
         String(localized: "Unread (\(count))")
@@ -1294,6 +1354,17 @@ final class ConsoleListPresentationStore {
         }
     }
 
+    func setRecentWindow(_ window: ConsoleRecentActivityWindow?) {
+        guard recentWindow != window else { return }
+        clearFrozenRanks()
+        recentWindow = window
+        if let window {
+            defaults.set(window.rawValue, forKey: Self.recentWindowDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.recentWindowDefaultsKey)
+        }
+    }
+
     func clearStatusFilter() {
         clearFrozenRanks()
         statusFilter = []
@@ -1303,6 +1374,28 @@ final class ConsoleListPresentationStore {
     func clearAgentFilters() {
         clearStatusFilter()
         setUnreadFilter(false)
+        setRecentWindow(nil)
+    }
+
+    /// Applies the Agent Status choices as a union (OR) across any selected
+    /// statuses and Unread, then intersects with the optional Recent activity
+    /// window when enabled.
+    func admitsAgent(
+        _ agent: ConsoleAgent,
+        unreadAgentIDs: Set<ConsoleAgent.ID>,
+        activityDates: [ConsoleAgent.ID: Date] = [:],
+        now: Date = Date()
+    ) -> Bool {
+        if !statusFilter.isEmpty || showsUnreadOnly {
+            let matchesStatus = !statusFilter.isEmpty
+                && statusFilter.contains(ConsoleAgentStatusFilter(agent.agent.status))
+            let matchesUnread = showsUnreadOnly && unreadAgentIDs.contains(agent.id)
+            guard matchesStatus || matchesUnread else { return false }
+        }
+        if let recentWindow {
+            return recentWindow.admits(agent, lastActivity: activityDates[agent.id], now: now)
+        }
+        return true
     }
 
     private(set) var mode: ConsoleListPresentationMode
@@ -1331,6 +1424,8 @@ final class ConsoleListPresentationStore {
             (defaults.stringArray(forKey: Self.statusFilterDefaultsKey) ?? [])
                 .compactMap(ConsoleAgentStatusFilter.init(rawValue:)))
         showsUnreadOnly = defaults.bool(forKey: Self.unreadFilterDefaultsKey)
+        let savedMinutes = defaults.integer(forKey: Self.recentWindowDefaultsKey)
+        recentWindow = savedMinutes > 0 ? ConsoleRecentActivityWindow(rawValue: savedMinutes) : nil
     }
 
     func select(_ mode: ConsoleListPresentationMode) {
@@ -1401,6 +1496,9 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let showsUnreadOnly = self.showsUnreadOnly
+        let recentWindow = self.recentWindow
+        let now = Date()
+        let recentBucket = recentWindow == nil ? 0 : Int(now.timeIntervalSinceReferenceDate / 30)
         let collapsedHostsRev = self.collapsedHostsRevision
         let switcherOrder = syncListOrder(with: console)
         let agentsRevision = console.switcherAgentsRevision
@@ -1424,6 +1522,8 @@ final class ConsoleListPresentationStore {
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
             showsUnreadOnly: showsUnreadOnly,
+            recentWindow: recentWindow,
+            recentBucket: recentBucket,
             collapsedHostsRevision: collapsedHostsRev)
         if let cached = cachedConsoleSections, cached.key == key {
             return (cached.sections, cached.visibleAgentIDs)
@@ -1436,6 +1536,12 @@ final class ConsoleListPresentationStore {
             let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
                 ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
                 : []
+            let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
+                ? [:]
+                : Dictionary(
+                    uniqueKeysWithValues: ordered.compactMap { row in
+                        console.recentActivityDate(for: row).map { (row.id, $0) }
+                    })
             let issuesByHost = Dictionary(
                 issues.map { ($0.hostID, $0) },
                 uniquingKeysWith: { first, _ in first })
@@ -1447,7 +1553,9 @@ final class ConsoleListPresentationStore {
                 statusPresentations: issuesByHost,
                 filteredHostIDs: filteredHostIDs,
                 searchQuery: trimmedSearch,
-                unreadAgentIDs: unreadAgentIDs)
+                unreadAgentIDs: unreadAgentIDs,
+                activityDates: activityDates,
+                now: now)
             let visibleIDs = built.filter { !$0.isCollapsed }.flatMap { $0.agents.map(\.id) }
             cachedConsoleSections = (key, built, visibleIDs)
             return (built, visibleIDs)
@@ -1462,16 +1570,25 @@ final class ConsoleListPresentationStore {
         filteredHostIDs: Set<Host.ID> = [],
         searchQuery: String = ""
     ) -> [ConsoleWorkspaceSection] {
+        let now = Date()
         let agents = orderedAgents(in: console, searchQuery: searchQuery)
         let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
             ? Set(agents.lazy.map(\.id).filter { console.unread.isUnread($0) })
             : []
+        let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
+            ? [:]
+            : Dictionary(
+                uniqueKeysWithValues: agents.compactMap { row in
+                    console.recentActivityDate(for: row).map { (row.id, $0) }
+                })
         return workspaceSections(
             hosts: hosts,
             agents: agents,
             savedStructures: console.savedWorkspaceStructures,
             filteredHostIDs: filteredHostIDs, searchQuery: searchQuery,
-            unreadAgentIDs: unreadAgentIDs)
+            unreadAgentIDs: unreadAgentIDs,
+            activityDates: activityDates,
+            now: now)
     }
 
     func workspaceCardsWithVisibleIDs(
@@ -1483,6 +1600,9 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let showsUnreadOnly = self.showsUnreadOnly
+        let recentWindow = self.recentWindow
+        let now = Date()
+        let recentBucket = recentWindow == nil ? 0 : Int(now.timeIntervalSinceReferenceDate / 30)
         let collapsedWorkspacesRev = self.collapsedWorkspacesRevision
         let switcherOrder = syncListOrder(with: console)
         let agentsRevision = console.switcherAgentsRevision
@@ -1506,6 +1626,8 @@ final class ConsoleListPresentationStore {
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
             showsUnreadOnly: showsUnreadOnly,
+            recentWindow: recentWindow,
+            recentBucket: recentBucket,
             collapsedWorkspacesRevision: collapsedWorkspacesRev)
         if let cached = cachedConsoleWorkspaceCards, cached.key == key {
             return (cached.cards, cached.visibleAgentIDs)
@@ -1516,6 +1638,12 @@ final class ConsoleListPresentationStore {
             let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
                 ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
                 : []
+            let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
+                ? [:]
+                : Dictionary(
+                    uniqueKeysWithValues: ordered.compactMap { row in
+                        console.recentActivityDate(for: row).map { (row.id, $0) }
+                    })
             let cards = ConsoleWorkspaceCard.cards(
                 workspaceSections(
                     hosts: hosts,
@@ -1523,7 +1651,9 @@ final class ConsoleListPresentationStore {
                     savedStructures: savedStructures,
                     filteredHostIDs: filteredHostIDs,
                     searchQuery: trimmedSearch,
-                    unreadAgentIDs: unreadAgentIDs))
+                    unreadAgentIDs: unreadAgentIDs,
+                    activityDates: activityDates,
+                    now: now))
             let visibleIDs = cards.flatMap(\.visibleAgentIDs)
             cachedConsoleWorkspaceCards = (key, cards, visibleIDs)
             return (cards, visibleIDs)
@@ -1544,13 +1674,20 @@ final class ConsoleListPresentationStore {
         statusPresentations: [Host.ID: ConsoleHostStatusPresentation]? = nil,
         filteredHostIDs: Set<Host.ID> = [],
         searchQuery: String = "",
-        unreadAgentIDs: Set<ConsoleAgent.ID> = []
+        unreadAgentIDs: Set<ConsoleAgent.ID> = [],
+        activityDates: [ConsoleAgent.ID: Date] = [:],
+        now: Date = Date()
     ) -> [ConsoleHostSection] {
         // A status filter narrows like a query: only matches, never folded away.
         let isNarrowed = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || hasAgentFilter
         let effectiveAgents = orderedAgents(agents, searchQuery: searchQuery)
-        let searched = searchedAgents(effectiveAgents, searchQuery: searchQuery, unreadAgentIDs: unreadAgentIDs)
+        let searched = searchedAgents(
+            effectiveAgents,
+            searchQuery: searchQuery,
+            unreadAgentIDs: unreadAgentIDs,
+            activityDates: activityDates,
+            now: now)
         let agentsByHost = Dictionary(grouping: searched, by: \.hostID)
         let visible = hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) }
 
@@ -1602,15 +1739,18 @@ final class ConsoleListPresentationStore {
         }
     }
 
-    /// `agents` that the search, status, and unread filters keep, in order.
+    /// `agents` that the search, status/unread (OR), and recent-window filters keep, in order.
     private func searchedAgents(
-        _ agents: [ConsoleAgent], searchQuery: String, unreadAgentIDs: Set<ConsoleAgent.ID>
+        _ agents: [ConsoleAgent],
+        searchQuery: String,
+        unreadAgentIDs: Set<ConsoleAgent.ID>,
+        activityDates: [ConsoleAgent.ID: Date] = [:],
+        now: Date = Date()
     ) -> [ConsoleAgent] {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return agents.filter {
             (trimmedQuery.isEmpty || $0.matchesAgentSearch(trimmedQuery))
-                && statusFilter.admits($0)
-                && (!showsUnreadOnly || unreadAgentIDs.contains($0.id))
+                && admitsAgent($0, unreadAgentIDs: unreadAgentIDs, activityDates: activityDates, now: now)
         }
     }
 

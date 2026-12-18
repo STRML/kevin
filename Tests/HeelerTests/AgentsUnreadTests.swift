@@ -255,10 +255,11 @@ struct AgentsUnreadTests {
         #expect(workspaceSections.flatMap { $0.agents.map(\.id) } == [a1.id, a2.id])
         #expect(workspaceSections.allSatisfy { !$0.isCollapsed })
 
-        // Combining Unread with a status filter intersects both.
-        store.toggleStatusFilter(.working)
+        // Combining Unread with status filters unions them (OR) so picking
+        // Unread + Working or Unread + Done never collapses to zero items.
+        store.toggleStatusFilter(.done)
         #expect(store.sections(hosts: [host, quiet], agents: agents, unreadAgentIDs: unreadIDs)
-            .flatMap { $0.agents.map(\.id) } == [a2.id])
+            .flatMap { $0.agents.map(\.id) } == [a1.id, a2.id, a3.id])
 
         // Empty unread state maps to .noSearchResults so Show All is offered.
         #expect(ConsoleAgentsSurface(

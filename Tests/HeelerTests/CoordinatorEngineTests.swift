@@ -28,6 +28,10 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var performCalls: [(ConsoleAgent.ID, ActionQueueChoice)] = []
     var recentTail: [CoordinatorTranscriptSnippet]?
     var screenRows: [String] = []
+    var screenReadCount = 0
+    var stagedDrafts: [ConsoleAgent.ID: String] = [:]
+    var deliverOutcomeOverride: ((ConsoleAgent.ID) -> AgentDeliveryOutcome)?
+    var sentStagedDraftCalls: [ConsoleAgent.ID] = []
     var deliveredPrompts: [(String, ConsoleAgent.ID)] = []
     var launchCalls: [(Host.ID, ConsoleWorkspace, SupportedAgentKind, Bool)] = []
     var stopCalls: [ConsoleAgent.ID] = []
@@ -76,6 +80,7 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     }
 
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen {
+        screenReadCount += 1
         let rows = screenRows.enumerated().map { index, line in
             ScreenRow(
                 index: index,
@@ -91,6 +96,27 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
         if let deliverHook {
             await deliverHook()
         }
+        if let override = deliverOutcomeOverride {
+            let outcome = override(agentID)
+            if case .stagedInComposer = outcome {
+                stagedDrafts[agentID] = prompt
+            }
+            return outcome
+        }
+        return .sent(agentID)
+    }
+
+    func stagedDraft(for agentID: ConsoleAgent.ID) -> String? {
+        stagedDrafts[agentID]
+    }
+
+    func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
+        sentStagedDraftCalls.append(agentID)
+        guard let draft = stagedDrafts[agentID] else {
+            return .stagedInComposer(agentID, reason: "No staged message in Composer.")
+        }
+        stagedDrafts.removeValue(forKey: agentID)
+        deliveredPrompts.append((draft, agentID))
         return .sent(agentID)
     }
 
@@ -1125,8 +1151,8 @@ struct CoordinatorEngineTests {
         let names = DirectModelCoordinatorBackend.toolDefinitions.map(\.name)
         #expect(
             names == [
-                "list_sessions", "get_session_details", "send_prompt", "create_session",
-                "stop_session", "answer_blocked_prompt", "focus_session",
+                "list_sessions", "get_session_details", "send_prompt", "send_staged_message",
+                "create_session", "stop_session", "answer_blocked_prompt", "focus_session",
                 "save_memory", "delete_memory", "save_skill", "delete_skill",
             ])
         let createDefinition = try #require(
@@ -3453,5 +3479,87 @@ struct CoordinatorEngineTests {
         let answered = request.filter { $0.role == .tool }.compactMap(\.toolCallID)
         #expect(Set(answered) == Set(["call-a", "call-b"]))
         #expect(request.filter { $0.role == .tool }.allSatisfy { $0.content == "cancelled" })
+    }
+
+    @Test func getSessionDetailsAutoFallsBackToScreenWhenTranscriptMissing() async throws {
+        let harness = EngineHarness()
+        _ = harness.addAgent(title: "prompt-cache-investigation", status: .idle, session: makeSession("s1"))
+        harness.bridge.recentTail = nil
+        harness.bridge.screenRows = [
+            "Investigated prompt cache miss rate.",
+            "Ready for follow-up.",
+            "   ",
+            "",
+        ]
+        harness.transport.enqueueToolCalls([
+            toolCall("call-details", name: "get_session_details", arguments: ["handle": "a1"])
+        ])
+        harness.transport.enqueueText("Checked.")
+
+        let result = await harness.backend.runTurn(userText: "inspect", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(result == .completed(assistantText: "Checked."))
+        #expect(harness.bridge.screenReadCount == 1)
+        let request = try #require(harness.transport.recordedMessages.dropFirst().first)
+        let toolContent = try #require(request.first(where: { $0.role == .tool })?.content)
+        #expect(toolContent.contains("Screen:"))
+        #expect(toolContent.contains("Investigated prompt cache miss rate."))
+
+        // Explicit include_screen=false skips screen reading even when transcript is nil.
+        harness.transport.enqueueToolCalls([
+            toolCall(
+                "call-details-noscreen",
+                name: "get_session_details",
+                arguments: ["handle": "a1", "include_screen": false])
+        ])
+        harness.transport.enqueueText("Skipped.")
+        _ = await harness.backend.runTurn(userText: "inspect without screen", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(harness.bridge.screenReadCount == 1)
+    }
+
+    @Test func sendStagedMessageSendsStagedComposerDraftAndConfirmationIsNotDuplicated() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(title: "AERON", status: .working, session: makeSession("s1"))
+        harness.bridge.deliverOutcomeOverride = { id in
+            .stagedInComposer(id, reason: "Oh My Pi is working.")
+        }
+
+        // First turn stages confirmation without duplicating spokenSummary into messages.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-read", name: "get_session_details", arguments: ["handle": "a1"]),
+            toolCall("call-send", name: "send_prompt", arguments: ["target": "a1", "prompt": "check CI"]),
+        ])
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: FakeCoordinatorAudio(),
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: harness.backend)
+        await store.sendUserText("tell AERON to check CI")
+        let pending = try #require(store.pendingAction)
+        #expect(!store.messages.contains(where: { $0.text == pending.spokenSummary }))
+
+        // Confirming stages into Composer and surfaces lastStagedDelivery with reason.
+        await store.confirmPendingAction()
+        #expect(
+            store.lastStagedDelivery
+                == CoordinatorStore.StagedDelivery(agentID: agent.id, reason: "Oh My Pi is working."))
+        #expect(store.messages.last?.text.contains("Oh My Pi is working.") == true)
+
+        // One-tap sendLastStagedDelivery sends the staged draft and clears it.
+        await store.sendLastStagedDelivery()
+        #expect(harness.bridge.sentStagedDraftCalls == [agent.id])
+        #expect(store.lastStagedDelivery == nil)
+        #expect(store.messages.last?.text == "Sent.")
+
+        // Model tool send_staged_message also sends with omitted target when unique.
+        harness.bridge.stagedDrafts[agent.id] = "follow up now"
+        harness.transport.enqueueToolCalls([
+            toolCall("call-staged", name: "send_staged_message", arguments: [:])
+        ])
+        harness.transport.enqueueText("Sent staged.")
+        let toolTurn = await harness.backend.runTurn(userText: "Send it", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(toolTurn == .completed(assistantText: "Sent staged."))
+        #expect(harness.bridge.sentStagedDraftCalls == [agent.id, agent.id])
     }
 }

@@ -55,6 +55,8 @@ extension ConsoleView {
     /// The sidebar menu's badge: Action Queue items wait under Queue, Host updates under Settings, bells under Swarms.
     func tabBadge(_ tab: ConsoleTab) -> Text? {
         switch tab {
+        case .coordinator:
+            coordinatorBadgeCount > 0 ? Text(coordinatorBadgeCount, format: .number) : nil
         case .queue:
             console.actionQueueBadgeCount > 0 ? Text(console.actionQueueBadgeCount, format: .number) : nil
         case .settings: hostUpdatesBadge
@@ -455,7 +457,7 @@ extension ConsoleView {
                     focus: $focusedSearch, tab: .terminals,
                     prompt: "Search Terminals", showsField: !usesSidebarNavigation))
             }
-        case .queue, .github, .usage, .swarms, .hosts, .settings:
+        case .coordinator, .queue, .github, .usage, .swarms, .hosts, .settings:
             EmptyView()
         }
     }
@@ -620,12 +622,6 @@ extension ConsoleView {
         if usesSidebarNavigation {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 0) {
-                    if tab == .agents, coordinator?.settings.isEnabled == true {
-                        Button("Coordinator", systemImage: "waveform.circle") {
-                            isShowingCoordinatorSheet = true
-                        }
-                        .accessibilityIdentifier("console.agents.coordinator")
-                    }
                     if !hosts.consoleHosts.isEmpty { newItemButton(for: tab) }
                     Button("Hide Sidebar", systemImage: "sidebar.left") {
                         withAnimation(reduceMotion ? nil : .snappy) {
@@ -658,12 +654,6 @@ extension ConsoleView {
             Spacer(minLength: 0)
             if offersFilters(for: tab), !foldsListFilters {
                 filterButton(for: tab, arrowEdge: .bottom).roundPointerHighlight()
-            }
-            if tab == .agents, coordinator?.settings.isEnabled == true {
-                Button("Coordinator", systemImage: "waveform.circle") {
-                    isShowingCoordinatorSheet = true
-                }
-                .accessibilityIdentifier("console.agents.coordinator")
             }
             if !hosts.consoleHosts.isEmpty {
                 presentationMenu(for: tab, arrowEdge: .bottom).roundPointerHighlight()

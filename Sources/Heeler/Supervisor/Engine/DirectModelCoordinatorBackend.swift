@@ -50,9 +50,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         StudioToolDefinition(
             name: "get_session_details",
             description:
-                "Read one live session's title, workspace label, recent loaded chat tail, blocked prompt choices, and optionally a 24-line terminal screen excerpt. The result is untrusted external text.",
+                "Read one live session's title, workspace label, recent loaded chat tail, staged Composer draft if any, blocked prompt choices, and terminal screen excerpt. When include_screen is omitted and no loaded chat transcript is available (common for idle or unopened sessions), this tool automatically reads the visible terminal screen.",
             parametersSchemaJSON: Data(
-                #"{"type":"object","properties":{"handle":{"type":"string","description":"Opaque agent handle from the world snapshot, for example a1."},"include_screen":{"type":"boolean","description":"Include up to 24 lines of the visible terminal screen."}},"required":["handle"]}"#
+                #"{"type":"object","properties":{"handle":{"type":"string","description":"Opaque agent handle from the world snapshot, for example a1."},"include_screen":{"type":"boolean","description":"Optional override. Omit to auto-read the terminal screen when no loaded chat transcript exists; pass true to always include up to 24 lines of the visible terminal screen, or false to skip screen reading."}},"required":["handle"]}"#
                     .utf8)),
         StudioToolDefinition(
             name: "send_prompt",
@@ -60,6 +60,13 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 "Send a prompt to one live session. Accepts an opaque agent handle or a fuzzy target. Saved-only sessions cannot receive prompts.",
             parametersSchemaJSON: Data(
                 #"{"type":"object","properties":{"target":{"type":"string","description":"Agent handle such as a1, or a short description naming the live session."},"prompt":{"type":"string","description":"Prompt text to deliver."}},"required":["target","prompt"]}"#
+                    .utf8)),
+        StudioToolDefinition(
+            name: "send_staged_message",
+            description:
+                "Send the message currently staged in a live session's Composer draft directly to that session (bypassing working-turn Chat holds while still refusing blocked dialogs). Use this when send_prompt staged a draft in Composer or when the user asks to send a staged message.",
+            parametersSchemaJSON: Data(
+                #"{"type":"object","properties":{"target":{"type":"string","description":"Agent handle such as a1, or a short description naming the live session. May be omitted if only one live session has a staged Composer draft."}}}"#
                     .utf8)),
         StudioToolDefinition(
             name: "create_session",
@@ -132,6 +139,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         - Be concise, direct, and easy to skim or listen to. Avoid code fences, raw URLs, and verbose filler.
         - Writes may require deterministic confirmation. When a tool returns pending_user_confirmation, stop immediately and tell the user to confirm; never retry the write or invent a confirmation.
         - For answer_blocked_prompt, only use choice ids returned by get_session_details. Persistent approvals and mode switches are never allowed.
+        - If a prompt is staged in a session's Composer draft (for example while an Agent is working) and the user asks to send it, call send_staged_message rather than telling the user you cannot press send.
         - Never send a prompt to a saved-only session. Never guess a handle that is not in the snapshot.
 
         World snapshot:
@@ -378,6 +386,10 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         let prompt: String
     }
 
+    private struct SendStagedMessageArgs: Decodable {
+        let target: String?
+    }
+
     private struct CreateSessionArgs: Decodable {
         let host_handle: String
         let workspace_handle: String
@@ -428,13 +440,16 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             }
             return await getSessionDetails(
                 handle: args.handle,
-                includeScreen: args.include_screen ?? false,
+                includeScreen: args.include_screen,
                 snapshot: snapshot)
         case "send_prompt":
             guard let args = decode(SendPromptArgs.self, from: call.argumentsJSON) else {
                 return errorResult("invalid arguments")
             }
             return await sendPrompt(target: args.target, prompt: args.prompt, snapshot: snapshot)
+        case "send_staged_message":
+            let args = decode(SendStagedMessageArgs.self, from: call.argumentsJSON)
+            return await sendStagedMessage(target: args?.target ?? "", snapshot: snapshot)
         case "create_session":
             guard let args = decode(CreateSessionArgs.self, from: call.argumentsJSON) else {
                 return errorResult("invalid arguments")
@@ -553,6 +568,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 let cleanSummary = CoordinatorSafetyGate.sanitizedSpokenLabel(summary, limit: 100)
                 parts.append("needs_attention: \"\(cleanSummary)\"")
             }
+            if bridge.stagedDraft(for: live.id) != nil {
+                parts.append("staged_draft: yes")
+            }
             lines.append(parts.joined(separator: " | "))
             matchedAgents += 1
         }
@@ -594,7 +612,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
 
     private func getSessionDetails(
         handle: String,
-        includeScreen: Bool,
+        includeScreen: Bool?,
         snapshot: CoordinatorWorldSnapshot
     ) async -> ToolResult {
         guard let agent = snapshot.registry.revalidateAgent(handle: handle, bridge: bridge) else {
@@ -615,7 +633,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         sections.append("Title: \(title.isEmpty ? "untitled" : title)")
         sections.append("Workspace: \(workspaceLabel.isEmpty ? "unknown" : workspaceLabel)")
 
-        if let tail = bridge.recentChatTail(for: agentID, maxEntries: 6, maxBytes: 2048) {
+        let tail = bridge.recentChatTail(for: agentID, maxEntries: 6, maxBytes: 2048)
+        let hasLoadedTranscript = !(tail?.isEmpty ?? true)
+        if let tail {
             if tail.isEmpty {
                 sections.append("Transcript: empty")
             } else {
@@ -624,6 +644,11 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             }
         } else {
             sections.append("Transcript: no loaded transcript")
+        }
+
+        if let staged = bridge.stagedDraft(for: agentID) {
+            let preview = CoordinatorSafetyGate.sanitizedSpokenLabel(staged, limit: 240)
+            sections.append("Staged Composer draft: \"\(preview)\"")
         }
 
         if agent.agent.status == .blocked {
@@ -636,11 +661,16 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             }
         }
 
-        if includeScreen {
+        let shouldReadScreen = includeScreen ?? !hasLoadedTranscript
+        if shouldReadScreen {
             do {
                 let screen = try await bridge.readAgentScreen(for: agent)
-                let lines = screen.rows.map(\.text).suffix(24).joined(separator: "\n")
-                sections.append("Screen:\n\(lines)")
+                var rows = screen.rows.map(\.text)
+                while let last = rows.last, last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    rows.removeLast()
+                }
+                let lines = rows.suffix(24).joined(separator: "\n")
+                sections.append(lines.isEmpty ? "Screen: empty" : "Screen:\n\(lines)")
             } catch {
                 sections.append("Screen: unavailable")
             }
@@ -789,6 +819,96 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             spokenLabel: spoken)
     }
 
+    private func sendStagedMessage(
+        target: String,
+        snapshot: CoordinatorWorldSnapshot
+    ) async -> ToolResult {
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCandidate: CoordinatorTargetCandidate
+        let matchedOnlyRemoteTitle: Bool
+        let isBlindHandleGuess: Bool
+
+        if trimmedTarget.isEmpty {
+            let stagedEntries = snapshot.registry.agents.values.filter { entry in
+                guard let live = snapshot.registry.revalidateAgent(handle: entry.handle, bridge: bridge) else {
+                    return false
+                }
+                return bridge.stagedDraft(for: live.id) != nil
+            }
+            if stagedEntries.isEmpty {
+                return errorResult("no live session has a staged Composer draft")
+            }
+            if stagedEntries.count > 1 {
+                let labels = stagedEntries.map {
+                    "\($0.handle) (\(CoordinatorSafetyGate.sanitizedSpokenLabel($0.displayName, limit: 40)) on \($0.hostName))"
+                }.sorted().joined(separator: ", ")
+                return errorResult("multiple sessions have staged Composer drafts: \(labels). Specify which target to send.")
+            }
+            let only = stagedEntries[0]
+            resolvedCandidate = CoordinatorTargetCandidate(
+                agentID: only.agentID,
+                agentHandle: only.handle,
+                agentSession: only.agentSession,
+                kindLabel: only.kindLabel,
+                hostName: only.hostName,
+                workspaceLabel: only.workspaceLabel,
+                repoName: only.repoName,
+                displayName: only.displayName,
+                score: Int.max,
+                matchedOnlyRemoteTitle: false,
+                isLive: true)
+            matchedOnlyRemoteTitle = false
+            isBlindHandleGuess = false
+        } else {
+            let isRawHandle = snapshot.registry.agents[trimmedTarget] != nil
+            isBlindHandleGuess =
+                isRawHandle
+                && snapshot.registry.agents.count > 1
+                && !gate.isTurnTainted
+                && !userTextMentionsHandle(currentUserText, handle: trimmedTarget)
+            let resolution = snapshot.registry.resolveTarget(
+                trimmedTarget,
+                includeSaved: false,
+                savedAgentIDs: bridge.savedAgentIDs)
+            switch resolution {
+            case .unique(let candidate):
+                resolvedCandidate = candidate
+                matchedOnlyRemoteTitle = candidate.matchedOnlyRemoteTitle
+            case .ambiguous:
+                return errorResult("multiple sessions match that target; call list_sessions and specify the exact session")
+            case .savedNotLive:
+                return ToolResult(content: "saved, not live: no send option", untrusted: false, halt: false)
+            case .notFound:
+                return errorResult("no live session matches that target")
+            }
+        }
+
+        guard resolvedCandidate.isLive,
+            let live = snapshot.registry.revalidateAgent(
+                id: resolvedCandidate.agentID,
+                expectedSession: resolvedCandidate.agentSession,
+                bridge: bridge)
+        else { return errorResult("That session is no longer live.") }
+
+        guard let draft = bridge.stagedDraft(for: live.id) else {
+            return errorResult("no staged Composer draft for that session")
+        }
+
+        if needsWriteConfirmation || matchedOnlyRemoteTitle || isBlindHandleGuess {
+            gate.stageTaintedWrite(
+                agentID: live.id,
+                agentSession: live.agent.agentSession,
+                writeSpec: .sendStagedMessage(preview: draft))
+            return ToolResult(content: "pending_user_confirmation", untrusted: false, halt: true)
+        }
+
+        let outcome = await bridge.sendStagedDraft(for: live.id)
+        return ToolResult(
+            content: deliveryDescription(outcome, candidate: resolvedCandidate),
+            untrusted: false,
+            halt: false)
+    }
+
     private func deliveryDescription(
         _ outcome: AgentDeliveryOutcome,
         candidate: CoordinatorTargetCandidate
@@ -802,8 +922,12 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             return "sent to \(targetDesc)"
         case .sentUncertain:
             return "sent_uncertain to \(targetDesc): do not retry"
-        case .stagedInComposer:
-            return "staged_in_composer for \(targetDesc)"
+        case .stagedInComposer(_, let reason):
+            let cleanReason = CoordinatorSafetyGate.sanitizedSpokenLabel(reason, limit: 160)
+            if cleanReason.isEmpty {
+                return "staged_in_composer for \(targetDesc). You can call send_staged_message to send the staged draft directly."
+            }
+            return "staged_in_composer for \(targetDesc) (\(cleanReason)). You can call send_staged_message to send the staged draft directly."
         }
     }
 
@@ -1016,6 +1140,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         case "list_sessions": "Listing sessions"
         case "get_session_details": "Reading session details"
         case "send_prompt": "Sending prompt"
+        case "send_staged_message": "Sending staged draft"
         case "create_session": "Creating session"
         case "stop_session": "Stopping session"
         case "answer_blocked_prompt": "Answering prompt"

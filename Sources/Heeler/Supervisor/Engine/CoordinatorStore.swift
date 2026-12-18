@@ -40,13 +40,20 @@ final class CoordinatorStore {
         }
     }
 
+    struct StagedDelivery: Equatable, Sendable {
+        let agentID: ConsoleAgent.ID
+        let reason: String
+    }
+
     private(set) var messages: [ConversationMessage] = []
     private(set) var voiceState: VoiceState = .idle
     private(set) var pendingAction: CoordinatorPendingAction?
+    private(set) var lastStagedDelivery: StagedDelivery?
     private(set) var liveCaption: String = ""
     private(set) var toolActivity: String?
     private(set) var errorMessage: String?
     private(set) var isHandsFreeActive = false
+    private(set) var turnStartedAt: Date = Date()
     /// Spoken replies for typed text chat are opt-in (off by default); voice
     /// turns, Hands-Free, and Drive Mode always speak automatically.
     var isVoiceRepliesEnabled = false
@@ -133,6 +140,8 @@ final class CoordinatorStore {
         liveCaption = ""
         errorMessage = nil
         toolActivity = nil
+        lastStagedDelivery = nil
+        turnStartedAt = Date()
         voiceState = .thinking
 
         if let previous = activeTurnTask {
@@ -180,6 +189,8 @@ final class CoordinatorStore {
         liveCaption = ""
         errorMessage = nil
         toolActivity = nil
+        lastStagedDelivery = nil
+        turnStartedAt = Date()
         voiceState = .thinking
         currentTurnSpeaks = fromVoice || isHandsFreeActive || isVoiceRepliesEnabled
 
@@ -334,7 +345,6 @@ final class CoordinatorStore {
             return
         }
         activeAssistantMessageID = nil
-        appendMessage(role: .assistant, text: action.spokenSummary)
         gate.noteConfirmationPromptPresented()
         guard currentTurnSpeaks else {
             gate.noteConfirmationPromptFinished()
@@ -486,6 +496,29 @@ final class CoordinatorStore {
         await applyGateOutcome(outcome)
     }
 
+    func sendLastStagedDelivery() async {
+        guard let staged = lastStagedDelivery else { return }
+        lastStagedDelivery = nil
+        let outcome = await bridge.sendStagedDraft(for: staged.agentID)
+        let writeOutcome = CoordinatorSafetyGate.writeOutcome(outcome)
+        if case .stagedInComposer(let agentID, let reason) = writeOutcome {
+            lastStagedDelivery = StagedDelivery(agentID: agentID, reason: reason)
+        }
+        let summary = Self.spokenSummary(for: writeOutcome)
+        appendMessage(role: .assistant, text: summary)
+        if isHandsFreeActive || isVoiceRepliesEnabled {
+            voiceState = .speaking
+            enqueueSpeech(summary)
+            await drainSpeech()
+            await audio.finishSpeechQueue()
+        }
+        await settleAfterTurn()
+    }
+
+    func dismissLastStagedDelivery() {
+        lastStagedDelivery = nil
+    }
+
     private func stopConfirmationSpeechForForegroundTap() async {
         guard confirmationToken != nil || audio.isSpeaking else { return }
         confirmationToken = nil
@@ -502,6 +535,11 @@ final class CoordinatorStore {
             expiryTask = nil
             refreshPendingAction()
             activeAssistantMessageID = nil
+            if case .stagedInComposer(let agentID, let reason) = writeOutcome {
+                lastStagedDelivery = StagedDelivery(agentID: agentID, reason: reason)
+            } else {
+                lastStagedDelivery = nil
+            }
             let summary = Self.spokenSummary(for: writeOutcome)
             appendMessage(role: .assistant, text: summary)
             gate.clearConfirmationPromptRecency()
@@ -1088,8 +1126,12 @@ final class CoordinatorStore {
             return "Sent."
         case .sentUncertain:
             return "The prompt was sent, but the Host did not confirm it."
-        case .stagedInComposer:
-            return "I staged that in the Composer draft."
+        case .stagedInComposer(_, let reason):
+            let clean = CoordinatorSafetyGate.sanitizedSpokenLabel(reason, limit: 160)
+            if clean.isEmpty {
+                return "Staged in the Composer draft."
+            }
+            return "Staged in the Composer draft: \(clean)"
         case .created:
             return "Session created."
         case .answered:

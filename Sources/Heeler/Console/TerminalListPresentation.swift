@@ -7,6 +7,7 @@ import Observation
 /// open from the top of Settings (and from the Console tabs menu).
 enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     case agents
+    case coordinator
     case queue
     case terminals
     case github
@@ -20,6 +21,7 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .agents: String(localized: "Agents")
+        case .coordinator: String(localized: "Coordinator")
         case .queue: String(localized: "Queue")
         case .terminals: String(localized: "Terminals")
         case .github: String(localized: "GitHub")
@@ -34,13 +36,14 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     static let gitHubSymbol = "arrow.triangle.pull"
 
     /// Agents and Terminals are the lists the Console reopens on; Queue, Swarms,
-    /// and Settings sit on top of the remembered one.
+    /// Coordinator, and Settings sit on top of the remembered one.
     var isList: Bool { self == .agents || self == .terminals }
 
     /// The tab's symbol in the sidebar's menu and the compact list's tab menu.
     var symbol: String {
         switch self {
         case .agents: "sparkles"
+        case .coordinator: "waveform.circle"
         case .queue: "tray.full"
         case .terminals: "terminal"
         case .github: Self.gitHubSymbol
@@ -61,10 +64,15 @@ struct ConsoleTabVisibility: Equatable, Sendable {
     var isUsageEnabled: Bool
     /// Some connected Host has the swarm CLI (`SwarmTabStore.isTabShown`).
     var isSwarmsShown = false
+    /// Top-level Coordinator tab on regular-width layouts (unfolded Duo / iPad)
+    /// when Coordinator is enabled. Compact iPhone keeps its 5-tab maximum and
+    /// surfaces Coordinator via `CoordinatorPinnedRow` at the top of Agents.
+    var isCoordinatorShown = false
 
     func isShown(_ tab: ConsoleTab) -> Bool {
         switch tab {
         case .agents, .queue, .terminals, .settings: true
+        case .coordinator: isCoordinatorShown
         case .swarms: isSwarmsShown
         case .hosts, .usage, .github: false
         }

@@ -275,6 +275,8 @@ protocol CoordinatorConsoleBridge: AnyObject {
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen
 
     func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome
+    func stagedDraft(for agentID: ConsoleAgent.ID) -> String?
+    func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome
     func launchAgentSession(
         on hostID: Host.ID,
         workspace: ConsoleWorkspace,
@@ -283,6 +285,17 @@ protocol CoordinatorConsoleBridge: AnyObject {
     ) async throws -> ConsoleAgent.ID
     func stopAgent(_ agentID: ConsoleAgent.ID) async -> AgentStopOutcome
     func focusAgent(_ agentID: ConsoleAgent.ID, surface: AgentDetailSurface?)
+}
+
+extension CoordinatorConsoleBridge {
+    func stagedDraft(for _: ConsoleAgent.ID) -> String? { nil }
+
+    func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
+        guard let draft = stagedDraft(for: agentID) else {
+            return .stagedInComposer(agentID, reason: String(localized: "No staged message in Composer."))
+        }
+        return await deliverAgentPrompt(draft, to: agentID)
+    }
 }
 
 // MARK: - Audio Pipeline & Hardware Test Seams

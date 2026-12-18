@@ -65,14 +65,16 @@ extension ConsoleView {
                     Label("No Results for \u{201C}\(agentSearchText)\u{201D}", systemImage: "magnifyingglass")
                 } description: {
                     Text(
-                        listPresentation.statusFilter.isEmpty
-                            ? String(localized: "The unread filter is on.")
-                            : listPresentation.showsUnreadOnly
-                                ? String(localized: "The status and unread filters are on.")
-                                : String(localized: "The status filter is on."))
+                        listPresentation.recentWindow != nil
+                            ? String(localized: "The recent and agent filters are on.")
+                            : listPresentation.statusFilter.isEmpty
+                                ? String(localized: "The unread filter is on.")
+                                : listPresentation.showsUnreadOnly
+                                    ? String(localized: "The status and unread filters are on.")
+                                    : String(localized: "The status filter is on."))
                 } actions: {
                     Button(
-                        listPresentation.statusFilter.isEmpty
+                        listPresentation.statusFilter.isEmpty || listPresentation.recentWindow != nil
                             ? String(localized: "Show All")
                             : String(localized: "Show All Statuses")
                     ) {

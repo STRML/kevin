@@ -1,52 +1,116 @@
 import SwiftUI
 
 /// Persistent Duet-style voice and text supervisor conversation view.
-/// Supports hands-free streaming voice, push-to-talk, instant barge-in,
-/// typed prompts, proactive attention cards, nonce-bound confirmations,
-/// fullscreen Drive Mode, and redacted Send to Desktop Session hand-off.
-struct CoordinatorChatView: View {
+/// Reuses Kevin's Agent Chat timeline (`ChatTimelineView`, `ChatRowView`,
+/// `ChatMarkdownView`, `ChatVisualStyle`) so typography, markdown rendering,
+/// Emerald OLED surfaces, copy/select actions, jump-to-latest, and automatic
+/// scroll-to-bottom on open match every Agent Chat screen.
+struct CoordinatorChatView<TabMenu: View>: View {
     let controller: CoordinatorController
     let console: ConsoleStore
     var initialDriveMode: Bool = false
+    var isEmbeddedInTab: Bool = false
+    var showsTabMenu: Bool = false
+    var hidesTabBar: Bool = false
     let onOpenAgent: @MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void
+    private let tabMenu: () -> TabMenu
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.themeColors) private var themeColors
+
+    @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
+    @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
 
     @State private var draftText = ""
     @State private var isShowingSettings = false
     @State private var isShowingHandOffSheet = false
     @State private var isShowingDriveMode = false
     @State private var hasAppliedInitialDriveMode = false
+    @State private var timelineAdapter = CoordinatorTimelineAdapter()
+    @State private var followRequest = 0
+    @State private var jumpToLatestRequest = 0
+    @State private var isFollowingTimeline = true
+
+    init(
+        controller: CoordinatorController,
+        console: ConsoleStore,
+        initialDriveMode: Bool = false,
+        isEmbeddedInTab: Bool = false,
+        showsTabMenu: Bool = false,
+        hidesTabBar: Bool = false,
+        onOpenAgent: @escaping @MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void,
+        @ViewBuilder tabMenu: @escaping () -> TabMenu
+    ) {
+        self.controller = controller
+        self.console = console
+        self.initialDriveMode = initialDriveMode
+        self.isEmbeddedInTab = isEmbeddedInTab
+        self.showsTabMenu = showsTabMenu
+        self.hidesTabBar = hidesTabBar
+        self.onOpenAgent = onOpenAgent
+        self.tabMenu = tabMenu
+    }
+
+    init(
+        controller: CoordinatorController,
+        console: ConsoleStore,
+        initialDriveMode: Bool = false,
+        onOpenAgent: @escaping @MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void
+    ) where TabMenu == EmptyView {
+        self.init(
+            controller: controller,
+            console: console,
+            initialDriveMode: initialDriveMode,
+            isEmbeddedInTab: false,
+            showsTabMenu: false,
+            hidesTabBar: false,
+            onOpenAgent: onOpenAgent,
+            tabMenu: { EmptyView() })
+    }
+
+    private var chatThemeColors: ThemeColors {
+        ChatVisualStyle.themeColors(for: colorScheme)
+    }
 
     var body: some View {
         let store = controller.store
         NavigationStack {
             VStack(spacing: 0) {
                 statusHeader(store: store)
-                Divider()
-                conversationScroll(store: store)
-                if let pending = store.pendingAction {
-                    pendingActionCard(pending, store: store)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                Rectangle()
+                    .fill(ChatVisualStyle.dividerLine)
+                    .frame(height: 1)
+
+                if !controller.proactiveCards.isEmpty {
+                    proactiveStrip
                 }
-                if let errorMessage = store.errorMessage {
-                    errorBanner(errorMessage)
-                }
-                if !store.liveCaption.isEmpty {
-                    liveCaptionStrip(store.liveCaption)
-                }
-                Divider()
-                composerBar(store: store)
+
+                conversationStage(store: store)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                bottomChrome(store: store)
             }
-            .background(themeColors.background.ignoresSafeArea())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ChatVisualStyle.canvas.ignoresSafeArea())
+            .wearsTheme(chatThemeColors)
+            .environment(\.agentDisplayDensity, density)
+            .environment(\.chatTextPercent, ChatTextSettings.percent(stored: storedChatSize))
             .navigationTitle("Coordinator")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                if isEmbeddedInTab {
+                    if showsTabMenu {
+                        ToolbarItem(placement: .topBarLeading) {
+                            tabMenu()
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                    }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
@@ -87,6 +151,7 @@ struct CoordinatorChatView: View {
                             Task {
                                 await store.clearConversation()
                                 controller.clearProactiveCards()
+                                timelineAdapter.reset()
                             }
                         } label: {
                             Label("Clear Conversation", systemImage: "trash")
@@ -99,13 +164,16 @@ struct CoordinatorChatView: View {
                 }
             }
         }
+        .toolbarVisibility(isEmbeddedInTab && hidesTabBar ? .hidden : .automatic, for: .tabBar)
         .onAppear {
             controller.isCoordinatorPresented = true
             controller.onFocusAgent = { agentID, surface in
-                dismiss()
+                if !isEmbeddedInTab { dismiss() }
                 onOpenAgent(agentID, surface)
             }
             controller.refreshProactiveAlerts()
+            timelineAdapter.reloadToBottom(for: store)
+            followRequest += 1
             if initialDriveMode, !hasAppliedInitialDriveMode {
                 hasAppliedInitialDriveMode = true
                 isShowingDriveMode = true
@@ -117,8 +185,17 @@ struct CoordinatorChatView: View {
         .onChange(of: controller.settings.isEnabled) { _, enabled in
             if !enabled {
                 isShowingDriveMode = false
-                dismiss()
+                if !isEmbeddedInTab { dismiss() }
             }
+        }
+        .onChange(of: store.messages) { _, _ in
+            timelineAdapter.sync(with: store)
+        }
+        .onChange(of: store.voiceState) { _, _ in
+            timelineAdapter.sync(with: store)
+        }
+        .onChange(of: store.toolActivity) { _, _ in
+            timelineAdapter.sync(with: store)
         }
         .sheet(isPresented: $isShowingSettings) {
             NavigationStack {
@@ -131,7 +208,7 @@ struct CoordinatorChatView: View {
                 console: console,
                 onHandedOff: { agentID in
                     isShowingHandOffSheet = false
-                    dismiss()
+                    if !isEmbeddedInTab { dismiss() }
                     onOpenAgent(agentID, .chat)
                 })
         }
@@ -146,7 +223,7 @@ struct CoordinatorChatView: View {
         HStack(spacing: 10) {
             Circle()
                 .fill(stateAccentColor(for: store.voiceState))
-                .frame(width: 9, height: 9)
+                .frame(width: 8, height: 8)
             Text(stateLabel(for: store.voiceState))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -154,7 +231,7 @@ struct CoordinatorChatView: View {
             if let activity = store.toolActivity, !activity.isEmpty {
                 Text(activity)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
                     .lineLimit(1)
             }
 
@@ -163,101 +240,112 @@ struct CoordinatorChatView: View {
             if controller.attentionCount > 0 {
                 Label("\(controller.attentionCount)", systemImage: "exclamationmark.circle.fill")
                     .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(ChatVisualStyle.amberInk)
             }
             if controller.workingCount > 0 {
                 Label("\(controller.workingCount)", systemImage: "bolt.fill")
                     .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
+        .frame(maxWidth: .infinity)
     }
 
-    private func conversationScroll(store: CoordinatorStore) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if !controller.proactiveCards.isEmpty {
-                        ForEach(controller.proactiveCards) { card in
-                            proactiveCardView(card)
-                        }
-                    }
+    private var proactiveStrip: some View {
+        VStack(spacing: 8) {
+            ForEach(controller.proactiveCards) { card in
+                proactiveCardView(card)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+        .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
+        .frame(maxWidth: .infinity)
+    }
 
-                    if store.messages.isEmpty {
-                        emptyPromptView
-                    } else {
-                        ForEach(store.messages) { message in
-                            messageRow(message)
-                                .id(message.id)
-                        }
-                        if store.voiceState == .thinking || store.voiceState == .executingTools {
-                            thinkingRow(activity: store.toolActivity)
-                                .id("coordinator.thinkingRow")
-                        }
-                    }
+    private func conversationStage(store: CoordinatorStore) -> some View {
+        let isThinking = store.voiceState == .thinking || store.voiceState == .executingTools
+        return ZStack(alignment: .bottom) {
+            if store.messages.isEmpty && !isThinking {
+                ScrollView {
+                    emptyPromptView
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-            }
-            .onChange(of: store.messages.count) { _, _ in
-                scrollToLatest(proxy: proxy, store: store)
-            }
-            .onChange(of: store.messages.last?.text) { _, _ in
-                scrollToLatest(proxy: proxy, store: store)
-            }
-            .onChange(of: store.voiceState) { _, state in
-                if state == .thinking || state == .executingTools {
-                    scrollToLatest(proxy: proxy, store: store)
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                ChatTimelineView(
+                    state: timelineAdapter.state,
+                    followRequest: followRequest,
+                    jumpToLatestRequest: jumpToLatestRequest,
+                    topObstruction: 12,
+                    textSize: dynamicTypeSize,
+                    textPercent: ChatTextSettings.percent(stored: storedChatSize),
+                    density: density,
+                    font: chatFont,
+                    actions: ChatTimelineActions(
+                        followingChanged: { following in
+                            if isFollowingTimeline != following {
+                                isFollowingTimeline = following
+                            }
+                        }
+                    )
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                ChatJumpToLatestButton(isVisible: !isFollowingTimeline) {
+                    jumpToLatestRequest += 1
                 }
+                .padding(.bottom, 12)
             }
         }
     }
 
-    private func scrollToLatest(proxy: ScrollViewProxy, store: CoordinatorStore) {
-        let target: AnyHashable?
-        if store.voiceState == .thinking || store.voiceState == .executingTools {
-            target = AnyHashable("coordinator.thinkingRow")
-        } else if let lastID = store.messages.last?.id {
-            target = AnyHashable(lastID)
-        } else {
-            target = nil
-        }
-        guard let target else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-            proxy.scrollTo(target, anchor: .bottom)
-        }
-    }
-
-    private func thinkingRow(activity: String?) -> some View {
-        HStack {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(activity?.isEmpty == false ? (activity ?? "") : String(localized: "Thinking…"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+    private func bottomChrome(store: CoordinatorStore) -> some View {
+        VStack(spacing: 0) {
+            if let pending = store.pendingAction {
+                pendingActionCard(pending, store: store)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                    .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
+                    .frame(maxWidth: .infinity)
+            } else if let staged = store.lastStagedDelivery {
+                stagedDeliveryCard(staged, store: store)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                    .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
+                    .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            Spacer(minLength: 36)
+            if let errorMessage = store.errorMessage {
+                errorBanner(errorMessage)
+            }
+            if !store.liveCaption.isEmpty {
+                liveCaptionStrip(store.liveCaption)
+            }
+            Rectangle()
+                .fill(ChatVisualStyle.dividerLine)
+                .frame(height: 1)
+            composerBar(store: store)
         }
+        .background(ChatVisualStyle.canvas)
     }
 
     private var emptyPromptView: some View {
         VStack(spacing: 14) {
             Image(systemName: "waveform.circle.fill")
                 .font(.system(size: 46))
-                .foregroundStyle(.tint)
+                .foregroundStyle(ChatVisualStyle.emerald)
             Text("Talk or type to control Kevin")
                 .font(.headline)
             Text(
                 "Ask which sessions need attention, inspect an Agent, send follow-up prompts, or switch to Drive Mode for hands-free voice."
             )
             .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ChatVisualStyle.mutedInk)
             .multilineTextAlignment(.center)
             .frame(maxWidth: 320)
 
@@ -266,10 +354,12 @@ struct CoordinatorChatView: View {
                     isShowingSettings = true
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(ChatVisualStyle.emerald)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 48)
     }
 
     private func proactiveCardView(_ card: CoordinatorController.ProactiveCard) -> some View {
@@ -285,20 +375,20 @@ struct CoordinatorChatView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ChatVisualStyle.mutedInk)
                 }
                 .buttonStyle(.plain)
             }
             HStack(spacing: 8) {
                 Button("Open Chat") {
-                    dismiss()
+                    if !isEmbeddedInTab { dismiss() }
                     onOpenAgent(card.alert.agentID, .chat)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
                 Button("Open Terminal") {
-                    dismiss()
+                    if !isEmbeddedInTab { dismiss() }
                     onOpenAgent(card.alert.agentID, .terminal)
                 }
                 .buttonStyle(.bordered)
@@ -306,66 +396,56 @@ struct CoordinatorChatView: View {
             }
         }
         .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private func messageRow(_ message: CoordinatorStore.ConversationMessage) -> some View {
-        HStack {
-            if message.role == .user { Spacer(minLength: 36) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(message.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                message.role == .user
-                    ? AnyShapeStyle(Color.accentColor.opacity(0.18))
-                    : AnyShapeStyle(.secondary.opacity(0.12)),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            if message.role != .user { Spacer(minLength: 36) }
-        }
+        .background(ChatVisualStyle.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ChatVisualStyle.dividerLine, lineWidth: 1))
     }
 
     @ViewBuilder
     private func pendingActionCard(_ action: CoordinatorPendingAction, store: CoordinatorStore) -> some View {
+        let voiceActive = store.isVoiceRepliesEnabled || store.isHandsFreeActive
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "shield.lefthalf.filled")
-                    .foregroundStyle(.orange)
-                Text("Confirmation Required")
+                    .foregroundStyle(ChatVisualStyle.amberInk)
+                Text(pendingTitle(for: action))
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                 Spacer()
                 if case .blockedApproval(_, _, _, _, _, _, let code, _, _) = action {
                     Text(verbatim: code)
                         .font(.headline.monospacedDigit())
-                        .padding(.horizontal, 8)
+                        .foregroundStyle(ChatVisualStyle.amberInk)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 3)
-                        .background(.orange.opacity(0.2), in: Capsule())
+                        .background(ChatVisualStyle.amberPillFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ChatVisualStyle.amberPillBorder, lineWidth: 1))
                 }
             }
-            Text(action.spokenSummary)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
 
             switch action {
-            case .blockedApproval, .taintedWrite:
-                HStack(spacing: 10) {
-                    Button("Confirm") {
-                        Task { await store.confirmPendingAction() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                    .accessibilityIdentifier("coordinator.pending.confirm")
-
-                    Button("Cancel", role: .cancel) {
-                        Task { await store.cancelPendingAction() }
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("coordinator.pending.cancel")
+            case .taintedWrite(_, let agentID, _, let writeSpec, let spokenSummary, _):
+                taintedWriteBody(agentID: agentID, writeSpec: writeSpec, fallbackSummary: spokenSummary)
+                if voiceActive {
+                    Text("Say \"confirm\" or \"cancel\"")
+                        .font(.caption)
+                        .foregroundStyle(ChatVisualStyle.mutedInk)
                 }
+                confirmCancelButtons(
+                    confirmLabel: pendingConfirmLabel(for: writeSpec),
+                    store: store)
+
+            case .blockedApproval(_, _, _, _, _, let spokenSummary, _, _, _):
+                Text(spokenSummary)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                confirmCancelButtons(confirmLabel: String(localized: "Confirm"), store: store)
+
             case .disambiguation(_, let candidates, _, _, _):
+                Text("Choose which session should receive this prompt:")
+                    .font(.subheadline)
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(candidates.enumerated()), id: \.element.agentID) { index, candidate in
                         Button {
@@ -374,30 +454,220 @@ struct CoordinatorChatView: View {
                             HStack {
                                 Text("\(index + 1). \(candidate.spokenLabel)")
                                     .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
                                 Spacer()
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(
+                                ChatVisualStyle.approvalOptionSurface,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.plain)
                     }
                     Button("Cancel", role: .cancel) {
                         Task { await store.cancelPendingAction() }
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("coordinator.pending.cancel")
                 }
             }
         }
         .padding(14)
-        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(ChatVisualStyle.approvalCardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.orange.opacity(0.45), lineWidth: 1))
+                .strokeBorder(ChatVisualStyle.approvalCardBorder, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func taintedWriteBody(
+        agentID: ConsoleAgent.ID?,
+        writeSpec: CoordinatorWriteSpec,
+        fallbackSummary: String
+    ) -> some View {
+        switch writeSpec {
+        case .sendPrompt(let prompt), .sendStagedMessage(let prompt):
+            if let target = resolvedTargetLabel(for: agentID) {
+                Text(target)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
+            }
+            let preview = CoordinatorSecretRedactor.redact(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !preview.isEmpty {
+                ScrollView {
+                    Text(preview)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 140)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(
+                    ChatVisualStyle.approvalOptionSurface,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
+            } else {
+                Text(fallbackSummary)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+            }
+        case .createSession, .stopSession:
+            Text(fallbackSummary)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+        }
+    }
+
+    private func confirmCancelButtons(confirmLabel: String, store: CoordinatorStore) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await store.confirmPendingAction() }
+            } label: {
+                Text(confirmLabel)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ChatVisualStyle.emeraldOnAccent)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(ChatVisualStyle.emerald, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("coordinator.pending.confirm")
+
+            Button(role: .cancel) {
+                Task { await store.cancelPendingAction() }
+            } label: {
+                Text("Cancel")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(ChatVisualStyle.approvalSecondaryFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("coordinator.pending.cancel")
+        }
+    }
+
+    private func stagedDeliveryCard(
+        _ staged: CoordinatorStore.StagedDelivery,
+        store: CoordinatorStore
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "tray.and.arrow.up")
+                    .foregroundStyle(ChatVisualStyle.amberInk)
+                Text("Staged in Composer")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    store.dismissLastStagedDelivery()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ChatVisualStyle.mutedInk)
+                }
+                .buttonStyle(.plain)
+            }
+            if let target = resolvedTargetLabel(for: staged.agentID) {
+                Text(target)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
+            }
+            if !staged.reason.isEmpty {
+                Text(staged.reason)
+                    .font(.caption)
+                    .foregroundStyle(ChatVisualStyle.mutedInk)
+                    .lineLimit(3)
+            }
+            HStack(spacing: 10) {
+                Button {
+                    Task { await store.sendLastStagedDelivery() }
+                } label: {
+                    Text("Send Staged")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ChatVisualStyle.emeraldOnAccent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(ChatVisualStyle.emerald, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("coordinator.staged.send")
+
+                Button {
+                    if !isEmbeddedInTab { dismiss() }
+                    onOpenAgent(staged.agentID, .chat)
+                } label: {
+                    Text("Open Session")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(ChatVisualStyle.approvalSecondaryFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(ChatVisualStyle.approvalCardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(ChatVisualStyle.amberPillBorder, lineWidth: 1))
+    }
+
+    private func pendingTitle(for action: CoordinatorPendingAction) -> String {
+        switch action {
+        case .taintedWrite(_, _, _, let writeSpec, _, _):
+            switch writeSpec {
+            case .sendPrompt: String(localized: "Confirm Send")
+            case .sendStagedMessage: String(localized: "Confirm Send Staged Draft")
+            case .createSession: String(localized: "Confirm New Session")
+            case .stopSession: String(localized: "Confirm Stop Session")
+            }
+        case .blockedApproval:
+            String(localized: "Approval Required")
+        case .disambiguation:
+            String(localized: "Choose Session")
+        }
+    }
+
+    private func pendingConfirmLabel(for writeSpec: CoordinatorWriteSpec) -> String {
+        switch writeSpec {
+        case .sendPrompt, .sendStagedMessage: String(localized: "Send")
+        case .createSession: String(localized: "Create")
+        case .stopSession: String(localized: "Stop")
+        }
+    }
+
+    private func resolvedTargetLabel(for agentID: ConsoleAgent.ID?) -> String? {
+        guard let agentID, let agent = console.agents.first(where: { $0.id == agentID }) else {
+            return nil
+        }
+        let kind = CoordinatorWorldSnapshot.mappedAgentKind(for: agent.agent.kind)
+        let title = CoordinatorWorldSnapshot.preferredSessionTitle(for: agent)
+        var label = "\(kind) on \(agent.hostName)"
+        if !title.isEmpty, title.lowercased() != kind.lowercased() {
+            label += " · \(title)"
+        }
+        return label
     }
 
     private func errorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(ChatVisualStyle.amberInk)
             Text(message)
                 .font(.footnote)
                 .foregroundStyle(.primary)
@@ -406,19 +676,20 @@ struct CoordinatorChatView: View {
                 isShowingSettings = true
             }
             .font(.footnote.weight(.semibold))
+            .foregroundStyle(ChatVisualStyle.emerald)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.orange.opacity(0.12))
+        .background(ChatVisualStyle.amberPillFill)
     }
 
     private func liveCaptionStrip(_ caption: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform")
-                .foregroundStyle(.tint)
+                .foregroundStyle(ChatVisualStyle.emerald)
             Text(caption)
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ChatVisualStyle.mutedInk)
                 .lineLimit(2)
             Spacer(minLength: 0)
         }
@@ -427,70 +698,96 @@ struct CoordinatorChatView: View {
     }
 
     private func composerBar(store: CoordinatorStore) -> some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .bottom, spacing: 10) {
             Button {
                 Task { await handleVoiceOrbTap(store: store) }
             } label: {
                 ZStack {
                     Circle()
                         .fill(stateAccentColor(for: store.voiceState).opacity(0.18))
-                        .frame(width: 42, height: 42)
+                        .frame(width: 40, height: 40)
                     Image(systemName: voiceOrbSymbol(for: store))
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(stateAccentColor(for: store.voiceState))
                 }
             }
             .accessibilityLabel(voiceOrbAccessibilityLabel(for: store))
             .accessibilityIdentifier("coordinator.voiceOrb")
 
-            TextField("Ask Coordinator...", text: $draftText, axis: .vertical)
-                .lineLimit(1...4)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .onSubmit { submitDraft(store: store) }
-                .accessibilityIdentifier("coordinator.textField")
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Ask Coordinator...", text: $draftText, axis: .vertical)
+                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .padding(.leading, 14)
+                    .padding(.vertical, 10)
+                    .onSubmit { submitDraft(store: store) }
+                    .accessibilityIdentifier("coordinator.textField")
 
-            if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button {
-                    Task {
-                        if store.isHandsFreeActive {
-                            await store.stopHandsFree()
-                        } else {
-                            await store.startHandsFree()
+                if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        Task {
+                            if store.isHandsFreeActive {
+                                await store.stopHandsFree()
+                            } else {
+                                await store.startHandsFree()
+                            }
                         }
+                    } label: {
+                        Text(store.isHandsFreeActive ? "Live" : "Hands-Free")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                store.isHandsFreeActive
+                                    ? ChatVisualStyle.emeraldPillFill
+                                    : ChatVisualStyle.toolSurface,
+                                in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    store.isHandsFreeActive
+                                        ? ChatVisualStyle.emeraldPillBorder
+                                        : ChatVisualStyle.toolBorder,
+                                    lineWidth: 1))
+                            .foregroundStyle(
+                                store.isHandsFreeActive ? ChatVisualStyle.emeraldPillInk : .primary)
                     }
-                } label: {
-                    Text(store.isHandsFreeActive ? "Live" : "Hands-Free")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(
-                            store.isHandsFreeActive ? Color.green.opacity(0.22) : Color.secondary.opacity(0.15),
-                            in: Capsule())
-                        .foregroundStyle(store.isHandsFreeActive ? .green : .primary)
+                    .padding(.trailing, 6)
+                    .padding(.bottom, 5)
+                    .accessibilityIdentifier("coordinator.handsFreeToggle")
+                } else {
+                    Button {
+                        submitDraft(store: store)
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(ChatVisualStyle.emeraldOnAccent)
+                            .frame(width: 32, height: 32)
+                            .background(ChatVisualStyle.emerald, in: Circle())
+                    }
+                    .padding(.trailing, 5)
+                    .padding(.bottom, 4)
+                    .accessibilityLabel("Send")
+                    .accessibilityIdentifier("coordinator.sendButton")
                 }
-                .accessibilityIdentifier("coordinator.handsFreeToggle")
-            } else {
-                Button {
-                    submitDraft(store: store)
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 32))
-                }
-                .accessibilityLabel("Send")
-                .accessibilityIdentifier("coordinator.sendButton")
             }
+            .background(
+                ChatVisualStyle.composerPillFill,
+                in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(ChatVisualStyle.composerPillBorder, lineWidth: 1))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
+        .frame(maxWidth: .infinity)
     }
 
     private func submitDraft(store: CoordinatorStore) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         draftText = ""
+        followRequest += 1
         Task { await store.sendUserText(text) }
     }
 
@@ -539,12 +836,12 @@ struct CoordinatorChatView: View {
 
     private func stateAccentColor(for state: CoordinatorStore.VoiceState) -> Color {
         switch state {
-        case .idle: .accentColor
-        case .listening: .red
-        case .transcribing, .thinking, .executingTools: .indigo
-        case .speaking: .green
-        case .awaitingConfirmation: .orange
-        case .error: .red
+        case .idle: ChatVisualStyle.emerald
+        case .listening: ChatVisualStyle.diffRemovedInk
+        case .transcribing, .thinking, .executingTools: ChatVisualStyle.violetBadgeFill
+        case .speaking: ChatVisualStyle.emerald
+        case .awaitingConfirmation: ChatVisualStyle.amberInk
+        case .error: ChatVisualStyle.diffRemovedInk
         }
     }
 
@@ -558,10 +855,119 @@ struct CoordinatorChatView: View {
 
     private func proactiveColor(for kind: CoordinatorProactiveAlert.Kind) -> Color {
         switch kind {
-        case .blocked: .orange
-        case .error: .red
-        case .done: .green
+        case .blocked: ChatVisualStyle.amberInk
+        case .error: ChatVisualStyle.diffRemovedInk
+        case .done: ChatVisualStyle.emerald
         }
+    }
+}
+
+/// Maps `CoordinatorStore` messages and live thinking state into a
+/// `ChatTimelineState` consumed by Kevin's real `ChatTimelineView`, caching
+/// parsed `ChatMarkdownBlock`s per message so unchanged rows keep pointer
+/// identity and O(1) incremental diffing.
+@MainActor
+@Observable
+private final class CoordinatorTimelineAdapter {
+    private(set) var state = ChatTimelineState.empty
+
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var rowCache: [UUID: (text: String, rowRevision: Int, row: ChatRow)] = [:]
+
+    func reloadToBottom(for store: CoordinatorStore) {
+        generation &+= 1
+        rebuild(for: store)
+    }
+
+    func sync(with store: CoordinatorStore) {
+        rebuild(for: store)
+    }
+
+    func reset() {
+        generation &+= 1
+        revision &+= 1
+        rowCache.removeAll()
+        state = ChatTimelineState(
+            generation: generation,
+            revision: revision,
+            rows: [],
+            isReady: true,
+            signals: ChatTurnSignals(activity: .idle, foldsFinishedTurns: false, isLive: true))
+    }
+
+    private func rebuild(for store: CoordinatorStore) {
+        revision &+= 1
+        var rows: [ChatRow] = []
+        rows.reserveCapacity(store.messages.count + 1)
+        var liveIDs = Set<UUID>()
+        var previousRole: CoordinatorStore.ConversationMessage.Role?
+
+        for message in store.messages {
+            liveIDs.insert(message.id)
+            let topSpacing: CGFloat = previousRole == nil ? 0 : (previousRole == message.role ? 8 : 16)
+            previousRole = message.role
+
+            if let cached = rowCache[message.id], cached.text == message.text {
+                var reused = cached.row
+                reused.topSpacing = topSpacing
+                rows.append(reused)
+                continue
+            }
+
+            let nextRowRev = (rowCache[message.id]?.rowRevision ?? 0) + 1
+            let entryID = ChatEntryID(rawValue: "coordinator.\(message.id.uuidString)")
+            let content: ChatRow.Content
+            switch message.role {
+            case .user:
+                content = .user(ChatUserMessage(text: message.text))
+            case .assistant, .tool:
+                let blocks = ChatMarkdown.blocks(from: message.text)
+                content = .assistant(source: message.text, blocks: blocks)
+            }
+            let marked = ChatRow.computeMarkedText(for: content)
+            let row = ChatRow(
+                id: .entry(entryID),
+                content: content,
+                revision: nextRowRev,
+                topSpacing: topSpacing,
+                precomputedMarkedText: marked,
+                precomputedMinimumLines: ChatRow.computeMinimumLines(for: content),
+                precomputedUserDisplayedBytes: ChatRow.computeUserDisplayedBytes(
+                    for: content, markedText: marked))
+            rowCache[message.id] = (text: message.text, rowRevision: nextRowRev, row: row)
+            rows.append(row)
+        }
+
+        if rowCache.count > liveIDs.count {
+            rowCache = rowCache.filter { liveIDs.contains($0.key) }
+        }
+
+        let isThinking = store.voiceState == .thinking || store.voiceState == .executingTools
+        if isThinking {
+            let liveStep = store.toolActivity?.isEmpty == false ? store.toolActivity : String(localized: "Thinking")
+            let header = ChatTurnHeader(
+                state: .working(since: store.turnStartedAt),
+                isOpen: false,
+                stepCount: 0,
+                liveStep: liveStep)
+            rows.append(
+                ChatRow(
+                    id: .liveTurn,
+                    content: .turnHeader(header),
+                    revision: revision,
+                    topSpacing: rows.isEmpty ? 0 : 12))
+        }
+
+        state = ChatTimelineState(
+            generation: generation,
+            revision: revision,
+            rows: rows,
+            isReady: true,
+            signals: ChatTurnSignals(
+                activity: isThinking ? .working : .idle,
+                foldsFinishedTurns: false,
+                isLive: true))
     }
 }
 

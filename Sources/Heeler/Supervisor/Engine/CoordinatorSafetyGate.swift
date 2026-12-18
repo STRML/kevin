@@ -13,6 +13,7 @@ struct CoordinatorPendingPrompt: Equatable, Sendable {
 
 enum CoordinatorWriteSpec: Equatable, Sendable {
     case sendPrompt(prompt: String)
+    case sendStagedMessage(preview: String)
     case createSession(
         hostID: Host.ID,
         workspaceID: String,
@@ -587,6 +588,23 @@ final class CoordinatorSafetyGate {
             let outcome = await bridge.deliverAgentPrompt(prompt, to: live.id)
             finishClaim(claimToken, nonce: action.nonce)
             return .executed(Self.writeOutcome(outcome))
+        case .sendStagedMessage:
+            guard let agentID else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("That session is no longer available.")
+            }
+            guard let live = revalidatedLiveAgent(id: agentID, expectedSession: agentSession) else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("That session is no longer live.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .expired
+            }
+            let outcome = await bridge.sendStagedDraft(for: live.id)
+            finishClaim(claimToken, nonce: action.nonce)
+            return .executed(Self.writeOutcome(outcome))
         case .createSession(let hostID, let workspaceID, let checkoutPath, let launchDirectory, let kind):
             guard bridge.hosts.contains(where: { $0.id == hostID }),
                 bridge.connectedHostIDs.contains(hostID)
@@ -828,6 +846,13 @@ final class CoordinatorSafetyGate {
                 return "Confirm sending that prompt to \(target)? Say confirm or yes send it."
             }
             return "Confirm sending \"\(preview)\" to \(target)? Say confirm or yes send it."
+        case .sendStagedMessage(let previewText):
+            let target = agentLabel(for: agentID)
+            let preview = Self.sanitizedSpokenLabel(previewText, limit: 80)
+            if preview.isEmpty {
+                return "Confirm sending the staged Composer draft to \(target)? Say confirm or yes send it."
+            }
+            return "Confirm sending the staged draft \"\(preview)\" to \(target)? Say confirm or yes send it."
         case .createSession(let hostID, let workspaceID, _, _, let kind):
             let hostName = bridge.hosts.first(where: { $0.id == hostID })?.hostName ?? "that Host"
             let workspaceLabel = bridge.workspacesByHost[hostID]?
@@ -896,7 +921,9 @@ final class CoordinatorSafetyGate {
             .split(whereSeparator: { $0 == " " })
             .joined(separator: " ")
         let trimmed = collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(trimmed.prefix(limit))
+        guard trimmed.count > limit else { return trimmed }
+        if limit <= 1 { return String(trimmed.prefix(limit)) }
+        return String(trimmed.prefix(limit - 1)) + "…"
     }
 
     static func writeOutcome(_ outcome: AgentDeliveryOutcome) -> CoordinatorWriteOutcome {

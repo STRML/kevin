@@ -456,6 +456,7 @@ final class ConsoleStore {
     @ObservationIgnored private var lastTerminalsByHost: [Host.ID: [String: ConsoleTerminal]] = [:]
     @ObservationIgnored private var lastDepartedByHost: [Host.ID: [String: ConsoleAgent]] = [:]
     @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = [:]
+    @ObservationIgnored private var observedActivityAt: [ConsoleAgent.ID: Date] = [:]
     @ObservationIgnored private var lastSwitcherSignature: SwitcherOrderSignature?
     @ObservationIgnored private var cachedSwitcherAgents: [ConsoleAgent] = []
     #if DEBUG
@@ -1206,6 +1207,21 @@ final class ConsoleStore {
               let cell = cmux.summaryCells[agent.id.paneID] else { return nil }
         let title = agent.agent.terminalTitleStripped?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return AgentListMessageMember(cell: cell, status: agent.agent.status, name: title.isEmpty ? agent.agent.displayName : title)
+    }
+
+    /// Most recent known activity timestamp for `agent`, combining server-side
+    /// summary timestamps (cmux) with live observed status changes on this device.
+    func recentActivityDate(for agent: ConsoleAgent) -> Date? {
+        let cmuxDate: Date? = listMessageMember(for: agent)?.activityAt.map {
+            Date(timeIntervalSince1970: Double($0) / 1000)
+        }
+        let observed = observedActivityAt[agent.id]
+        switch (cmuxDate, observed) {
+        case (let lhs?, let rhs?): return max(lhs, rhs)
+        case (let lhs?, nil): return lhs
+        case (nil, let rhs?): return rhs
+        case (nil, nil): return nil
+        }
     }
 
     func tmuxProjection(on hostID: Host.ID) -> TmuxConsoleProjection? {
@@ -5098,6 +5114,15 @@ final class ConsoleStore {
             }
         }
         if unreadChanged {
+            let previousObservations = lastObservedUnreadObservations
+            let wallNow = Date()
+            for (id, observation) in nextObservations {
+                if observation.status == .working {
+                    observedActivityAt[id] = wallNow
+                } else if let previous = previousObservations[id], previous.status != observation.status {
+                    observedActivityAt[id] = wallNow
+                }
+            }
             lastObservedUnreadObservations = nextObservations
             let viewed = Set(agentViewers.values.map(\.agent))
             unread.observe(observations: nextObservations, viewed: viewed)
@@ -6915,11 +6940,61 @@ extension ConsoleStore {
         return id
     }
 
+    /// Returns the non-empty Composer draft currently staged for `agentID`, if any.
+    func stagedDraft(for agentID: ConsoleAgent.ID) -> String? {
+        if let liveDraft = composerSessions[agentID]?.composer.draft {
+            let trimmed = liveDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return liveDraft }
+        }
+        if let saved = composerDrafts.draft(for: agentID.hostID, paneID: agentID.paneID) {
+            let trimmed = saved.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return saved }
+        }
+        return nil
+    }
+
+    /// Sends whatever draft is currently staged in `agentID`'s Composer using
+    /// the direct terminal route when supported (bypassing working-turn Chat
+    /// holds while still refusing blocked dialogs), and clears the draft on
+    /// successful submission.
+    func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
+        guard let draft = stagedDraft(for: agentID) else {
+            return .stagedInComposer(agentID, reason: String(localized: "No staged message in Composer."))
+        }
+        let outcome = await deliverAgentPrompt(draft, to: agentID, allowTerminalRoute: true)
+        switch outcome {
+        case .sent, .sentUncertain:
+            clearStagedDraftIfUnchanged(draft, for: agentID)
+        case .stagedInComposer:
+            break
+        }
+        return outcome
+    }
+
+    private func clearStagedDraftIfUnchanged(_ sent: String, for agentID: ConsoleAgent.ID) {
+        if let session = composerSessions[agentID], session.composer.draft == sent {
+            session.composer.replaceDraft(with: "")
+        }
+        if composerDrafts.draft(for: agentID.hostID, paneID: agentID.paneID) == sent {
+            composerDrafts.clearDraft(for: agentID.hostID, paneID: agentID.paneID)
+        }
+    }
+
+    private func stageDraftIfNotAlreadyMatching(_ prompt: String, to agentID: ConsoleAgent.ID) async {
+        if stagedDraft(for: agentID) == prompt { return }
+        try? await deliverDraft(prompt, to: agentID)
+    }
+
     /// Auto-sends a prompt directly to `agentID`, falling back to staging in
     /// that Agent's Composer draft if direct send is refused or unavailable.
+    /// When `allowTerminalRoute` is true, submits any withheld paste first or
+    /// sends on `.terminal` for headless-capable transports (`cmux`, `rex`) so
+    /// confirmed sends and staged drafts can steer working sessions without
+    /// bypassing blocked-dialog or foreground-process safety checks.
     func deliverAgentPrompt(
         _ prompt: String,
-        to agentID: ConsoleAgent.ID
+        to agentID: ConsoleAgent.ID,
+        allowTerminalRoute: Bool = false
     ) async -> AgentDeliveryOutcome {
         await waitForAgent(agentID, timeout: .seconds(6))
         guard let target = agents.first(where: { $0.id == agentID }) else {
@@ -6932,17 +7007,31 @@ extension ConsoleStore {
             keepingTo: corePin,
             live: { [weak self] in self?.projections[hostID] })
         {
-            let outcome = await sender.send(prompt, route: .chat, attach: nil)
+            if allowTerminalRoute, let ticket = sender.withheldTicket {
+                let withheldOutcome = await sender.submitWithheld(ticket: ticket, verifying: nil)
+                switch withheldOutcome {
+                case .submitted:
+                    return .sent(agentID)
+                case .outcomeUnknown:
+                    return .sentUncertain(agentID)
+                case .refused, .failed:
+                    break
+                }
+            }
+            let route: ComposerRoute =
+                allowTerminalRoute && (sender is CmuxComposerSend || sender is RexComposerSend)
+                ? .terminal : .chat
+            let outcome = await sender.send(prompt, route: route, attach: nil)
             switch outcome {
             case .submitted:
                 return .sent(agentID)
             case .outcomeUnknown:
                 return .sentUncertain(agentID)
             case .refused(let refusal):
-                try? await deliverDraft(prompt, to: agentID)
+                await stageDraftIfNotAlreadyMatching(prompt, to: agentID)
                 return .stagedInComposer(agentID, reason: refusal.message)
             case .failed(let detail):
-                try? await deliverDraft(prompt, to: agentID)
+                await stageDraftIfNotAlreadyMatching(prompt, to: agentID)
                 return .stagedInComposer(agentID, reason: detail)
             }
         }
@@ -6950,7 +7039,7 @@ extension ConsoleStore {
             _ = try await promptAgent(AgentPromptParams(target: target.agent.paneID, text: prompt), on: hostID)
             return .sent(agentID)
         } catch {
-            try? await deliverDraft(prompt, to: agentID)
+            await stageDraftIfNotAlreadyMatching(prompt, to: agentID)
             let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
             return .stagedInComposer(agentID, reason: reason)
         }

@@ -146,6 +146,14 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         await console.deliverAgentPrompt(prompt, to: agentID)
     }
 
+    func stagedDraft(for agentID: ConsoleAgent.ID) -> String? {
+        console.stagedDraft(for: agentID)
+    }
+
+    func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
+        await console.sendStagedDraft(for: agentID)
+    }
+
     func launchAgentSession(
         on hostID: Host.ID,
         workspace: ConsoleWorkspace,

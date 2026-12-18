@@ -23,6 +23,7 @@ struct ConsoleView: View {
     @AppStorage("console.last-list-tab") var lastListTab: ConsoleTab = .agents
     @State var listTab: ConsoleTab? = nil
     @State var isSettingsTabSelected = false
+    @State var isCoordinatorTabSelected = false
     @State var isQueueTabSelected = false
     @State var isUsageTabSelected = false
     @State var isSwarmsTabSelected = false
@@ -234,6 +235,7 @@ struct ConsoleView: View {
             .onChange(of: coordinator?.settings.isEnabled) { _, enabled in
                 if enabled == false {
                     isShowingCoordinatorSheet = false
+                    isCoordinatorTabSelected = false
                 }
             }
             .onOpenURL { url in
@@ -319,6 +321,26 @@ struct ConsoleView: View {
             Tab(ConsoleTab.agents.title, systemImage: "sparkles", value: ConsoleTab.agents) {
                 splitView(for: usesSidebarNavigation ? shownListTab : .agents)
             }
+            Tab(ConsoleTab.coordinator.title, systemImage: ConsoleTab.coordinator.symbol, value: ConsoleTab.coordinator) {
+                if let coordinator {
+                    CoordinatorChatView(
+                        controller: coordinator,
+                        console: console,
+                        isEmbeddedInTab: true,
+                        showsTabMenu: usesSidebarNavigation || movesTabsForTyping,
+                        hidesTabBar: movesTabsForTyping || usesSidebarNavigation,
+                        onOpenAgent: { id, surface in
+                            openAgentFromCoordinator(id, surface: surface)
+                        }
+                    ) {
+                        tabMenu(for: .coordinator)
+                    }
+                } else {
+                    Color.clear
+                }
+            }
+            .badge(coordinatorBadgeCount)
+            .hidden(!tabVisibility.isShown(.coordinator))
             Tab(ConsoleTab.queue.title, systemImage: ConsoleTab.queue.symbol, value: ConsoleTab.queue) {
                 ActionQueueTabView(
                     store: console.actionQueue,
@@ -330,7 +352,7 @@ struct ConsoleView: View {
                     onDismiss: { dismissActionQueueItem($0) },
                     onDismissAllRead: { dismissAllActionQueueReadItems() },
                     onOpenCoordinator: coordinator?.settings.isEnabled == true
-                        ? { isShowingCoordinatorSheet = true }
+                        ? { openCoordinator(driveMode: false) }
                         : nil,
                     showsTabMenu: usesSidebarNavigation || movesTabsForTyping,
                     hidesTabBar: movesTabsForTyping || usesSidebarNavigation
@@ -380,12 +402,16 @@ struct ConsoleView: View {
         .onChange(of: tabVisibility.isShown(.swarms)) { _, isShown in
             if !isShown { isSwarmsTabSelected = false }
         }
+        .onChange(of: tabVisibility.isShown(.coordinator)) { _, isShown in
+            if !isShown { isCoordinatorTabSelected = false }
+        }
     }
 
     var selectedTab: Binding<ConsoleTab> {
         Binding(
             get: {
                 if isSettingsTabSelected { return .settings }
+                if isCoordinatorTabSelected, tabVisibility.isShown(.coordinator) { return .coordinator }
                 if isQueueTabSelected { return .queue }
                 if isSwarmsTabSelected, tabVisibility.isShown(.swarms) { return .swarms }
                 return shownListTab
@@ -409,6 +435,7 @@ struct ConsoleView: View {
                 let leavingList = shownListTab
                 if tab != currentTab { focusedSearch = nil }
                 isSettingsTabSelected = tab == .settings
+                isCoordinatorTabSelected = tab == .coordinator
                 isQueueTabSelected = tab == .queue
                 isUsageTabSelected = false
                 isSwarmsTabSelected = tab == .swarms
@@ -449,8 +476,16 @@ struct ConsoleView: View {
 
     var tabVisibility: ConsoleTabVisibility {
         ConsoleTabVisibility(
-            isGitHubEnabled: console.isGitHubEnabled, isUsageEnabled: console.isUsageEnabled,
-            isSwarmsShown: console.swarmTab.isTabShown)
+            isGitHubEnabled: console.isGitHubEnabled,
+            isUsageEnabled: console.isUsageEnabled,
+            isSwarmsShown: console.swarmTab.isTabShown,
+            isCoordinatorShown: horizontalSizeClass == .regular && coordinator?.settings.isEnabled == true)
+    }
+
+    var coordinatorBadgeCount: Int {
+        guard let coordinator, coordinator.settings.isEnabled else { return 0 }
+        if coordinator.store.pendingAction != nil { return 1 }
+        return coordinator.attentionCount
     }
 
     /// Every tab the tab bar and the sidebar list, in order.
@@ -847,6 +882,7 @@ struct ConsoleView: View {
             openAnew(.agent(id))
             showAgentsList(parking: parkedSelection)
             isSettingsTabSelected = false
+            isCoordinatorTabSelected = false
             isQueueTabSelected = false
             isUsageTabSelected = false
             isSwarmsTabSelected = false
@@ -866,12 +902,19 @@ struct ConsoleView: View {
     }
 
     func openCoordinator(driveMode: Bool = false) {
+        if !driveMode, tabVisibility.isShown(.coordinator) {
+            isShowingCoordinatorSheet = false
+            launchCoordinatorInDriveMode = false
+            selectedTab.wrappedValue = .coordinator
+            return
+        }
         launchCoordinatorInDriveMode = driveMode
         isShowingCoordinatorSheet = true
     }
 
     func openAgentFromCoordinator(_ id: ConsoleAgent.ID, surface: AgentDetailSurface?) {
         isShowingCoordinatorSheet = false
+        isCoordinatorTabSelected = false
         switch surface {
         case .chat:
             openAgentInChat(id)

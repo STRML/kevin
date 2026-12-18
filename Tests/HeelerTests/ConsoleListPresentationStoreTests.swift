@@ -93,6 +93,52 @@ struct ConsoleListPresentationStoreTests {
             isStatusFiltered: true) == .noSearchResults)
     }
 
+    @Test func recentActivityWindowKeepsActiveAndRecentlyCompletedAgentsAndPersists() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let host = Host.fixture()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let working = consoleAgent(host: host, paneID: "p1", status: .working)
+        let recentDone = consoleAgent(host: host, paneID: "p2", status: .done)
+        let staleDone = consoleAgent(host: host, paneID: "p3", status: .done)
+        let staleIdle = consoleAgent(host: host, paneID: "p4", status: .idle)
+        let agents = [working, recentDone, staleDone, staleIdle]
+        let dates: [ConsoleAgent.ID: Date] = [
+            recentDone.id: now.addingTimeInterval(-10 * 60),
+            staleDone.id: now.addingTimeInterval(-45 * 60),
+            staleIdle.id: now.addingTimeInterval(-120 * 60),
+        ]
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        store.setRecentWindow(.minutes15)
+        #expect(store.hasAgentFilter)
+        #expect(ConsoleListPresentationStore(defaults: defaults).recentWindow == .minutes15)
+
+        let narrow = store.sections(hosts: [host], agents: agents, activityDates: dates, now: now)
+            .flatMap { $0.agents.map(\.id) }
+        #expect(narrow == [working.id, recentDone.id])
+
+        store.setRecentWindow(.minutes60)
+        let wider = store.sections(hosts: [host], agents: agents, activityDates: dates, now: now)
+            .flatMap { $0.agents.map(\.id) }
+        #expect(wider == [working.id, recentDone.id, staleDone.id])
+
+        store.clearAgentFilters()
+        #expect(store.recentWindow == nil)
+        #expect(ConsoleListPresentationStore(defaults: defaults).recentWindow == nil)
+    }
+
+    @Test func regularWidthIncludesTopLevelCoordinatorTabWhileCompactStaysAtFiveMax() {
+        let compact = ConsoleTab.shown(ConsoleTabVisibility(
+            isGitHubEnabled: true, isUsageEnabled: true, isSwarmsShown: true, isCoordinatorShown: false))
+        #expect(!compact.contains(.coordinator))
+        #expect(compact.count <= 5)
+
+        let regular = ConsoleTab.shown(ConsoleTabVisibility(
+            isGitHubEnabled: true, isUsageEnabled: true, isSwarmsShown: true, isCoordinatorShown: true))
+        #expect(regular == [.agents, .coordinator, .queue, .terminals, .swarms, .settings])
+    }
+
     @Test func theTabListsKeepFiveSlotsMaxAndMoveHostsUsageGitHubIntoSettings() {
         func shown(github: Bool, usage: Bool, swarms: Bool = false) -> [ConsoleTab] {
             ConsoleTab.shown(ConsoleTabVisibility(

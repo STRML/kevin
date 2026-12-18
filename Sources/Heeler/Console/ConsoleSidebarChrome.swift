@@ -134,6 +134,35 @@ struct ConsoleListFilterChoices: View {
                 if agentStatuses != nil { Divider().padding(.vertical, 6) }
             }
             if let agentStatuses {
+                Menu {
+                    Picker(
+                        "Recent",
+                        selection: Binding(
+                            get: { agentStatuses.recentWindow },
+                            set: { agentStatuses.setRecentWindow($0) }
+                        )
+                    ) {
+                        Text("All Time").tag(Optional<ConsoleRecentActivityWindow>.none)
+                        ForEach(ConsoleRecentActivityWindow.allCases) { window in
+                            Text(window.title).tag(Optional(window))
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text("Recent")
+                        Spacer()
+                        Text(agentStatuses.recentWindow?.title ?? String(localized: "All Time"))
+                            .foregroundStyle(agentStatuses.recentWindow != nil ? Color.accentColor : .secondary)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Recent")
+                .accessibilityValue(agentStatuses.recentWindow?.title ?? String(localized: "All Time"))
+                .accessibilityIdentifier("agents.filter.recent")
+                Divider().padding(.vertical, 6)
                 heading("Agent Status")
                 ScrollView {
                     VStack(spacing: 0) {
@@ -141,7 +170,8 @@ struct ConsoleListFilterChoices: View {
                             String(localized: "All Status"),
                             selected: agentStatuses.statusFilter.isEmpty && !agentStatuses.showsUnreadOnly
                         ) {
-                            agentStatuses.clearAgentFilters()
+                            agentStatuses.clearStatusFilter()
+                            agentStatuses.setUnreadFilter(false)
                         }
                         .accessibilityIdentifier("agents.status-filter.all")
                         choice(
