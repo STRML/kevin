@@ -52,11 +52,20 @@ enum CoordinatorDriveModePolicy {
 final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     private let console: ConsoleStore
     private let hostStore: HostStore
+    private let appearance: AppAppearanceSettings?
+    private let defaults: UserDefaults
     var onFocusAgent: (@MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void)?
 
-    init(console: ConsoleStore, hostStore: HostStore) {
+    init(
+        console: ConsoleStore,
+        hostStore: HostStore,
+        appearance: AppAppearanceSettings? = nil,
+        defaults: UserDefaults = .standard
+    ) {
         self.console = console
         self.hostStore = hostStore
+        self.appearance = appearance
+        self.defaults = defaults
     }
 
     var hosts: [Host] {
@@ -138,6 +147,23 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         console.recentChatTail(for: agentID, maxEntries: maxEntries, maxBytes: maxBytes)
     }
 
+    func loadSessionTranscript(
+        for agentID: ConsoleAgent.ID,
+        offset: Int?,
+        limit: Int,
+        maxBytes: Int,
+        includeTools: Bool,
+        includeReasoning: Bool
+    ) async -> CoordinatorTranscriptPage? {
+        await console.loadSessionTranscript(
+            for: agentID,
+            offset: offset,
+            limit: limit,
+            maxBytes: maxBytes,
+            includeTools: includeTools,
+            includeReasoning: includeReasoning)
+    }
+
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen {
         try await console.readAgentScreen(agent.agent.paneID, on: agent.hostID)
     }
@@ -173,6 +199,79 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
 
     func focusAgent(_ agentID: ConsoleAgent.ID, surface: AgentDetailSurface?) {
         onFocusAgent?(agentID, surface)
+    }
+
+    func readAppSettings() -> CoordinatorAppSettingsSummary? {
+        let appearanceValue = appearance?.selection.rawValue
+            ?? defaults.string(forKey: "app-appearance")
+            ?? AppAppearanceOption.system.rawValue
+        let showLastMessage = defaults.object(forKey: AgentListMessagePreference.key) as? Bool
+            ?? AgentListMessagePreference.defaultValue
+        let storedChatSize = defaults.object(forKey: ChatTextSettings.sizeOffsetKey) as? Int
+            ?? ChatTextSettings.defaultPercent
+        let density = defaults.string(forKey: AgentDisplayDensity.key)
+            ?? AgentDisplayDensity.defaultValue.rawValue
+        let foldTurns = defaults.object(forKey: ChatFoldSettings.defaultsKey) as? Bool
+            ?? ChatFoldSettings.defaultValue
+        return CoordinatorAppSettingsSummary(
+            appearance: appearanceValue,
+            agentSwitcherOrder: console.switcherOrder.rawValue,
+            showLastMessage: showLastMessage,
+            usageEnabled: console.isUsageEnabled,
+            githubEnabled: console.isGitHubEnabled,
+            chatTextPercent: ChatTextSettings.percent(stored: storedChatSize),
+            agentDisplayDensity: density,
+            foldFinishedTurns: foldTurns)
+    }
+
+    func applyAppSettings(_ patch: CoordinatorAppSettingsPatch) -> [String] {
+        var changed: [String] = []
+        if let rawAppearance = patch.appearance?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            let option = AppAppearanceOption(rawValue: rawAppearance)
+        {
+            if let appearance {
+                appearance.select(option)
+            } else {
+                defaults.set(option.rawValue, forKey: "app-appearance")
+            }
+            changed.append("appearance=\(option.rawValue)")
+        }
+        if let rawOrder = patch.agentSwitcherOrder?.trimmingCharacters(in: .whitespacesAndNewlines),
+            let order = AgentSwitcherOrder.allCases.first(where: {
+                $0.rawValue.caseInsensitiveCompare(rawOrder) == .orderedSame
+            })
+        {
+            console.setSwitcherOrder(order)
+            changed.append("agent_switcher_order=\(order.rawValue)")
+        }
+        if let showLast = patch.showLastMessage {
+            defaults.set(showLast, forKey: AgentListMessagePreference.key)
+            changed.append("show_last_message=\(showLast)")
+        }
+        if let usage = patch.usageEnabled {
+            console.setUsageEnabled(usage)
+            changed.append("usage_enabled=\(usage)")
+        }
+        if let github = patch.githubEnabled {
+            console.setGitHubEnabled(github)
+            changed.append("github_enabled=\(github)")
+        }
+        if let percent = patch.chatTextPercent {
+            let clamped = min(max(percent, ChatTextSettings.percentRange.lowerBound), ChatTextSettings.percentRange.upperBound)
+            defaults.set(clamped, forKey: ChatTextSettings.sizeOffsetKey)
+            changed.append("chat_text_percent=\(clamped)")
+        }
+        if let rawDensity = patch.agentDisplayDensity?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            let density = AgentDisplayDensity(rawValue: rawDensity)
+        {
+            defaults.set(density.rawValue, forKey: AgentDisplayDensity.key)
+            changed.append("agent_display_density=\(density.rawValue)")
+        }
+        if let fold = patch.foldFinishedTurns {
+            defaults.set(fold, forKey: ChatFoldSettings.defaultsKey)
+            changed.append("fold_finished_turns=\(fold)")
+        }
+        return changed
     }
 }
 
@@ -546,11 +645,16 @@ final class CoordinatorController {
         console: ConsoleStore,
         hostStore: HostStore,
         audioCoordinator: AppAudioSessionCoordinator,
+        appearance: AppAppearanceSettings? = nil,
         defaults: UserDefaults = .standard,
         secrets: any SecretStore = KeychainSecretStore(service: CoordinatorSettings.keychainService)
     ) {
         let settings = CoordinatorSettings(defaults: defaults, secrets: secrets)
-        let bridge = ConsoleCoordinatorBridge(console: console, hostStore: hostStore)
+        let bridge = ConsoleCoordinatorBridge(
+            console: console,
+            hostStore: hostStore,
+            appearance: appearance,
+            defaults: defaults)
         let audio = CoordinatorAudioPipeline(audioSession: audioCoordinator)
         let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
         let localTTS = KokoroCoreMLTTSProvider()

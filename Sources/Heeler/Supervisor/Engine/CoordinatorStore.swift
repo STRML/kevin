@@ -69,6 +69,8 @@ final class CoordinatorStore {
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var activeTurnGeneration: UInt64?
     @ObservationIgnored private var activeAssistantMessageID: UUID?
+    @ObservationIgnored private var receivedTextDeltaInTurn = false
+    @ObservationIgnored private var needsParagraphBreakBeforeNextDelta = false
     @ObservationIgnored private var currentTurnSpeaks = false
     @ObservationIgnored private var speechChain: Task<Void, Never>?
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
@@ -225,10 +227,15 @@ final class CoordinatorStore {
 
     private func executeTurn(userText: String) async {
         activeAssistantMessageID = nil
+        receivedTextDeltaInTurn = false
+        needsParagraphBreakBeforeNextDelta = false
         modelSpeechEnqueuedForTurn = false
         turnPlaybackBaseline = playbackFinishedCount
         let result = await backend.runTurn(
             userText: userText,
+            onTextDelta: { [weak self] delta in
+                self?.handleTextDelta(delta)
+            },
             onSentence: { [weak self] sentence in
                 self?.handleModelSentence(sentence)
             },
@@ -261,15 +268,40 @@ final class CoordinatorStore {
         }
     }
 
-    private func handleModelSentence(_ sentence: String) {
-        let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+    private func handleTextDelta(_ delta: String) {
+        guard !delta.isEmpty else { return }
+        receivedTextDeltaInTurn = true
         if let id = activeAssistantMessageID,
             let index = messages.lastIndex(where: { $0.id == id && $0.role == .assistant })
         {
-            messages[index].text += " " + trimmed
+            if needsParagraphBreakBeforeNextDelta {
+                needsParagraphBreakBeforeNextDelta = false
+                let existing = messages[index].text
+                if !existing.isEmpty, !existing.hasSuffix("\n\n") {
+                    messages[index].text += existing.hasSuffix("\n") ? "\n" : "\n\n"
+                }
+            }
+            messages[index].text += delta
         } else {
-            activeAssistantMessageID = appendMessage(role: .assistant, text: trimmed)
+            needsParagraphBreakBeforeNextDelta = false
+            let cleaned = delta.drop(while: { $0 == "\n" || $0 == "\r" })
+            guard !cleaned.isEmpty else { return }
+            activeAssistantMessageID = appendMessage(role: .assistant, text: String(cleaned))
+        }
+        gate.clearConfirmationPromptRecency()
+    }
+
+    private func handleModelSentence(_ sentence: String) {
+        let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !receivedTextDeltaInTurn {
+            if let id = activeAssistantMessageID,
+                let index = messages.lastIndex(where: { $0.id == id && $0.role == .assistant })
+            {
+                messages[index].text += " " + trimmed
+            } else {
+                activeAssistantMessageID = appendMessage(role: .assistant, text: trimmed)
+            }
         }
         gate.clearConfirmationPromptRecency()
         guard currentTurnSpeaks else { return }
@@ -283,6 +315,9 @@ final class CoordinatorStore {
     private func handleToolActivity(_ activity: String) {
         toolActivity = activity
         voiceState = .executingTools
+        if activeAssistantMessageID != nil {
+            needsParagraphBreakBeforeNextDelta = true
+        }
     }
 
     private func handlePendingConfirmation() async {

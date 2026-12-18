@@ -150,7 +150,8 @@ final class HeelerAppModel {
         coordinator = CoordinatorController(
             console: console,
             hostStore: hostStore,
-            audioCoordinator: audioCoordinator)
+            audioCoordinator: audioCoordinator,
+            appearance: appearance)
         // Preference reads/writes borrow the Console's live per-Host SSH
         // connections (#75); the token comes from push bootstrap (#71).
         // One gate for every registration-file write: Hosts on several herdr

@@ -608,6 +608,11 @@ extension ConsoleView {
                 tabMenu(for: tab)
             }
         }
+        if !usesSidebarNavigation, horizontalSizeClass != .regular, tab == .agents, console.swarmTab.isTabShown {
+            ToolbarItem(placement: .primaryAction) {
+                swarmsToolbarButton.hoverEffect(.highlight)
+            }
+        }
         if !usesSidebarNavigation, horizontalSizeClass != .regular,
            offersFilters(for: tab), !foldsListFilters {
             ToolbarItem(placement: .primaryAction) {
@@ -622,6 +627,9 @@ extension ConsoleView {
         if usesSidebarNavigation {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 0) {
+                    if tab == .agents, console.swarmTab.isTabShown {
+                        swarmsToolbarButton
+                    }
                     if !hosts.consoleHosts.isEmpty { newItemButton(for: tab) }
                     Button("Hide Sidebar", systemImage: "sidebar.left") {
                         withAnimation(reduceMotion ? nil : .snappy) {
@@ -652,6 +660,9 @@ extension ConsoleView {
     func wideSidebarListMenus(for tab: ConsoleTab) -> some View {
         HStack(spacing: 4) {
             Spacer(minLength: 0)
+            if tab == .agents, console.swarmTab.isTabShown {
+                swarmsToolbarButton.roundPointerHighlight()
+            }
             if offersFilters(for: tab), !foldsListFilters {
                 filterButton(for: tab, arrowEdge: .bottom).roundPointerHighlight()
             }
@@ -665,6 +676,27 @@ extension ConsoleView {
         .menuStyle(.button)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+    }
+
+    var swarmsToolbarButton: some View {
+        Button {
+            isShowingSwarmsSheet = true
+        } label: {
+            Label(ConsoleTab.swarms.title, systemImage: ConsoleTab.swarms.symbol)
+                .overlay(alignment: .topTrailing) {
+                    if console.swarmTab.unseenBells > 0 {
+                        Circle()
+                            .fill(.red)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 2, y: -2)
+                    }
+                }
+        }
+        .accessibilityLabel(
+            console.swarmTab.unseenBells > 0
+                ? String(localized: "Swarms, \(console.swarmTab.unseenBells) unseen")
+                : ConsoleTab.swarms.title)
+        .accessibilityIdentifier("console.agents.swarms")
     }
 
     func newItemButton(for tab: ConsoleTab) -> some View {

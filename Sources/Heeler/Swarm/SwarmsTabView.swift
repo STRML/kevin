@@ -10,6 +10,8 @@ struct SwarmsTabView<TabMenu: View>: View {
     let isSelected: Bool
     /// An iPad's sidebar navigation has no tab bar to show.
     var hidesTabBar = false
+    /// Closes Swarms when presented as a sheet from the Agents list toolbar.
+    var onDone: (@MainActor () -> Void)? = nil
     private let showsTabMenu: Bool
     /// The Console's menu of every tab: the board has no tab bar of its own to return by.
     @ViewBuilder private let tabMenu: () -> TabMenu
@@ -22,6 +24,7 @@ struct SwarmsTabView<TabMenu: View>: View {
         terminal: TerminalSettings,
         isSelected: Bool,
         hidesTabBar: Bool = false,
+        onDone: (@MainActor () -> Void)? = nil,
         @ViewBuilder tabMenu: @escaping () -> TabMenu
     ) {
         self.init(
@@ -29,6 +32,7 @@ struct SwarmsTabView<TabMenu: View>: View {
             terminal: terminal,
             isSelected: isSelected,
             hidesTabBar: hidesTabBar,
+            onDone: onDone,
             showsTabMenu: true,
             tabMenu: tabMenu)
     }
@@ -38,6 +42,7 @@ struct SwarmsTabView<TabMenu: View>: View {
         terminal: TerminalSettings,
         isSelected: Bool,
         hidesTabBar: Bool,
+        onDone: (@MainActor () -> Void)?,
         showsTabMenu: Bool,
         @ViewBuilder tabMenu: @escaping () -> TabMenu
     ) {
@@ -45,6 +50,7 @@ struct SwarmsTabView<TabMenu: View>: View {
         self.terminal = terminal
         self.isSelected = isSelected
         self.hidesTabBar = hidesTabBar
+        self.onDone = onDone
         self.showsTabMenu = showsTabMenu
         self.tabMenu = tabMenu
     }
@@ -110,7 +116,11 @@ struct SwarmsTabView<TabMenu: View>: View {
                     }
                     .navigationTitle("Swarms")
                     .toolbar {
-                        if showsTabMenu {
+                        if let onDone {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done", action: onDone)
+                            }
+                        } else if showsTabMenu {
                             ToolbarItem(placement: .topBarLeading) { tabMenu() }
                         }
                         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -138,7 +148,11 @@ struct SwarmsTabView<TabMenu: View>: View {
                     Color.clear.overlay { ProgressView() }
                         .navigationTitle("Swarms")
                         .toolbar {
-                            if showsTabMenu {
+                            if let onDone {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Done", action: onDone)
+                                }
+                            } else if showsTabMenu {
                                 ToolbarItem(placement: .topBarLeading) { tabMenu() }
                             }
                             ToolbarItem(placement: .topBarTrailing) {
@@ -276,13 +290,15 @@ extension SwarmsTabView where TabMenu == EmptyView {
         console: ConsoleStore,
         terminal: TerminalSettings,
         isSelected: Bool,
-        hidesTabBar: Bool = false
+        hidesTabBar: Bool = false,
+        onDone: (@MainActor () -> Void)? = nil
     ) {
         self.init(
             console: console,
             terminal: terminal,
             isSelected: isSelected,
             hidesTabBar: hidesTabBar,
+            onDone: onDone,
             showsTabMenu: false
         ) { EmptyView() }
     }

@@ -45,6 +45,12 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         static let proactiveAlertsInDriveMode = "coordinator-proactive-alerts-in-drive-mode"
         static let vadSilenceSeconds = "coordinator-vad-silence-seconds"
         static let disableReasoningForVoice = "coordinator-disable-reasoning-for-voice"
+        static let assistantName = "coordinator-assistant-name"
+        static let avatarStyle = "coordinator-avatar-style"
+        static let avatarColor = "coordinator-avatar-color"
+        static let avatarCustomSymbol = "coordinator-avatar-custom-symbol"
+        static let personality = "coordinator-personality"
+        static let baseInstructions = "coordinator-base-instructions"
         static let consents = "coordinator-consents"
     }
 
@@ -212,6 +218,64 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         }
     }
 
+    var assistantName: String {
+        didSet {
+            guard assistantName != oldValue else { return }
+            defaults.set(assistantName, forKey: Key.assistantName)
+        }
+    }
+
+    var avatarStyle: CoordinatorAvatarStyle {
+        didSet {
+            guard avatarStyle != oldValue else { return }
+            defaults.set(avatarStyle.rawValue, forKey: Key.avatarStyle)
+        }
+    }
+
+    var avatarColor: CoordinatorAvatarColor {
+        didSet {
+            guard avatarColor != oldValue else { return }
+            defaults.set(avatarColor.rawValue, forKey: Key.avatarColor)
+        }
+    }
+
+    var avatarCustomSymbol: String {
+        didSet {
+            guard avatarCustomSymbol != oldValue else { return }
+            defaults.set(avatarCustomSymbol, forKey: Key.avatarCustomSymbol)
+        }
+    }
+
+    var personality: String {
+        didSet {
+            guard personality != oldValue else { return }
+            defaults.set(personality, forKey: Key.personality)
+        }
+    }
+
+    var baseInstructions: String {
+        didSet {
+            guard baseInstructions != oldValue else { return }
+            defaults.set(baseInstructions, forKey: Key.baseInstructions)
+        }
+    }
+
+    /// Trimmed display name (falls back to "Kev" when blank; capped to 24 chars).
+    var displayName: String {
+        let trimmed = assistantName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return CoordinatorPersonaDefaults.name }
+        return String(trimmed.prefix(24))
+    }
+
+    func resetPersonaToDefaults() {
+        assistantName = CoordinatorPersonaDefaults.name
+        avatarStyle = .orb
+        avatarColor = .emerald
+        avatarCustomSymbol = CoordinatorPersonaDefaults.customSymbol
+        personality = CoordinatorPersonaDefaults.personality
+        baseInstructions = CoordinatorPersonaDefaults.baseInstructions
+    }
+
     private(set) var consents: Set<String> {
         didSet {
             defaults.set(consents.sorted(), forKey: Key.consents)
@@ -264,6 +328,14 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         disableReasoningForVoice = defaults.object(forKey: Key.disableReasoningForVoice) == nil
             ? defaultsSnapshot.disableReasoningForVoice
             : defaults.bool(forKey: Key.disableReasoningForVoice)
+        assistantName = defaults.string(forKey: Key.assistantName) ?? defaultsSnapshot.assistantName
+        avatarStyle = defaults.string(forKey: Key.avatarStyle)
+            .flatMap(CoordinatorAvatarStyle.init(rawValue:)) ?? defaultsSnapshot.avatarStyle
+        avatarColor = defaults.string(forKey: Key.avatarColor)
+            .flatMap(CoordinatorAvatarColor.init(rawValue:)) ?? defaultsSnapshot.avatarColor
+        avatarCustomSymbol = defaults.string(forKey: Key.avatarCustomSymbol) ?? defaultsSnapshot.avatarCustomSymbol
+        personality = defaults.string(forKey: Key.personality) ?? defaultsSnapshot.personality
+        baseInstructions = defaults.string(forKey: Key.baseInstructions) ?? defaultsSnapshot.baseInstructions
         consents = Set(defaults.stringArray(forKey: Key.consents) ?? [])
     }
 
@@ -288,7 +360,120 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
             confirmationPolicy: confirmationPolicy,
             proactiveAlertsInDriveMode: proactiveAlertsInDriveMode,
             vadSilenceSeconds: vadSilenceSeconds,
-            disableReasoningForVoice: disableReasoningForVoice)
+            disableReasoningForVoice: disableReasoningForVoice,
+            assistantName: displayName,
+            avatarStyle: avatarStyle,
+            avatarColor: avatarColor,
+            avatarCustomSymbol: avatarCustomSymbol,
+            personality: personality,
+            baseInstructions: baseInstructions)
+    }
+
+    func applyPersona(_ patch: CoordinatorPersonaPatch) -> [String] {
+        var changed: [String] = []
+        if let rawName = patch.name {
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let bounded = String(trimmed.prefix(24))
+                assistantName = bounded
+                changed.append("name=\(bounded)")
+            }
+        }
+        if let style = patch.avatarStyle {
+            avatarStyle = style
+            changed.append("avatar_style=\(style.rawValue)")
+        }
+        if let color = patch.avatarColor {
+            avatarColor = color
+            changed.append("avatar_color=\(color.rawValue)")
+        }
+        if let rawSymbol = patch.avatarCustomSymbol {
+            let trimmed = rawSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let bounded = String(trimmed.prefix(4))
+                avatarCustomSymbol = bounded
+                if patch.avatarStyle == nil {
+                    avatarStyle = .emoji
+                }
+                changed.append("avatar_emoji=\(bounded)")
+            }
+        }
+        if let rawPersonality = patch.personality {
+            let trimmed = rawPersonality.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased() == "default" {
+                personality = CoordinatorPersonaDefaults.personality
+                changed.append("personality=default")
+            } else if !trimmed.isEmpty {
+                personality = String(trimmed.prefix(1200))
+                changed.append("personality=updated")
+            }
+        }
+        if let rawInstructions = patch.baseInstructions {
+            let trimmed = rawInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased() == "default" {
+                baseInstructions = CoordinatorPersonaDefaults.baseInstructions
+                changed.append("base_instructions=default")
+            } else if !trimmed.isEmpty {
+                baseInstructions = String(trimmed.prefix(2000))
+                changed.append("base_instructions=updated")
+            }
+        }
+        return changed
+    }
+
+    func applyVoiceSettings(_ patch: CoordinatorVoiceSettingsPatch) -> [String] {
+        var changed: [String] = []
+        if let rawVoice = patch.ttsVoice {
+            let resolved = Self.resolveVoiceIdentifier(rawVoice)
+            if !resolved.isEmpty {
+                ttsVoice = resolved
+                changed.append("tts_voice=\(resolved)")
+            }
+        }
+        if let speed = patch.ttsSpeed {
+            ttsSpeed = speed
+            changed.append(String(format: "tts_speed=%.2f", ttsSpeed))
+        }
+        if let mode = patch.ttsMode {
+            ttsMode = mode
+            changed.append("tts_mode=\(mode.rawValue)")
+        }
+        if let mode = patch.sttMode {
+            sttMode = mode
+            changed.append("stt_mode=\(mode.rawValue)")
+        }
+        if let silence = patch.vadSilenceSeconds {
+            vadSilenceSeconds = silence
+            changed.append(String(format: "vad_silence_seconds=%.2f", vadSilenceSeconds))
+        }
+        if let disableReasoning = patch.disableReasoningForVoice {
+            disableReasoningForVoice = disableReasoning
+            changed.append("disable_reasoning_for_voice=\(disableReasoning)")
+        }
+        if let proactive = patch.proactiveAlertsInDriveMode {
+            proactiveAlertsInDriveMode = proactive
+            changed.append("proactive_alerts_in_drive_mode=\(proactive)")
+        }
+        if let hfp = patch.useCarHandsFreeHFP {
+            useCarHandsFreeHFP = hfp
+            changed.append("car_hands_free_hfp=\(hfp)")
+        }
+        return changed
+    }
+
+    static func resolveVoiceIdentifier(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lower = trimmed.lowercased()
+        if let exact = KokoroCoreMLTTSProvider.curatedVoices.first(where: { $0.id.lowercased() == lower }) {
+            return exact.id
+        }
+        if let byName = KokoroCoreMLTTSProvider.curatedVoices.first(where: {
+            $0.label.lowercased().hasPrefix(lower) || $0.id.lowercased().hasSuffix("_\(lower)")
+        }) {
+            return byName.id
+        }
+        return trimmed
     }
 
     func apiKey(for destinationID: String) -> String? {

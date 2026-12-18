@@ -119,7 +119,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         case studioWAV
     }
 
-    static let failClosedMessage = String(localized: "Download on-device speech model or configure a Studio endpoint")
+    static let failClosedMessage = String(
+        localized: "Download the on-device speech model or set an STT model in Settings")
 
     var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)?
     private(set) var isListening = false

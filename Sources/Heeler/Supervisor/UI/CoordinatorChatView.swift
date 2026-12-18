@@ -98,7 +98,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
             .wearsTheme(chatThemeColors)
             .environment(\.agentDisplayDensity, density)
             .environment(\.chatTextPercent, ChatTextSettings.percent(stored: storedChatSize))
-            .navigationTitle("Coordinator")
+            .navigationTitle(controller.settings.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if isEmbeddedInTab {
@@ -113,6 +113,14 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        clearChat(store: store)
+                    } label: {
+                        Label("New Conversation", systemImage: "square.and.pencil")
+                    }
+                    .disabled(store.messages.isEmpty && controller.proactiveCards.isEmpty)
+                    .accessibilityIdentifier("coordinator.clearButton")
+
                     Button {
                         Task { await store.setVoiceRepliesEnabled(!store.isVoiceRepliesEnabled) }
                     } label: {
@@ -148,11 +156,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
                         Divider()
 
                         Button(role: .destructive) {
-                            Task {
-                                await store.clearConversation()
-                                controller.clearProactiveCards()
-                                timelineAdapter.reset()
-                            }
+                            clearChat(store: store)
                         } label: {
                             Label("Clear Conversation", systemImage: "trash")
                         }
@@ -221,9 +225,12 @@ struct CoordinatorChatView<TabMenu: View>: View {
 
     private func statusHeader(store: CoordinatorStore) -> some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(stateAccentColor(for: store.voiceState))
-                .frame(width: 8, height: 8)
+            KevAvatarView(
+                style: controller.settings.avatarStyle,
+                color: controller.settings.avatarColor,
+                customSymbol: controller.settings.avatarCustomSymbol,
+                voiceState: store.voiceState,
+                size: 26)
             Text(stateLabel(for: store.voiceState))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -335,14 +342,18 @@ struct CoordinatorChatView<TabMenu: View>: View {
     }
 
     private var emptyPromptView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 46))
-                .foregroundStyle(ChatVisualStyle.emerald)
-            Text("Talk or type to control Kevin")
+        let name = controller.settings.displayName
+        return VStack(spacing: 16) {
+            KevAvatarView(
+                style: controller.settings.avatarStyle,
+                color: controller.settings.avatarColor,
+                customSymbol: controller.settings.avatarCustomSymbol,
+                voiceState: controller.store.voiceState,
+                size: 68)
+            Text("Talk or type to \(name)")
                 .font(.headline)
             Text(
-                "Ask which sessions need attention, inspect an Agent, send follow-up prompts, or switch to Drive Mode for hands-free voice."
+                "Ask what needs attention, inspect full session transcripts, send prompts, switch voices or settings, or hop into Drive Mode."
             )
             .font(.subheadline)
             .foregroundStyle(ChatVisualStyle.mutedInk)
@@ -350,7 +361,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
             .frame(maxWidth: 320)
 
             if !controller.hasActiveConsent {
-                Button("Finish Coordinator Setup") {
+                Button("Finish \(name) Setup") {
                     isShowingSettings = true
                 }
                 .buttonStyle(.borderedProminent)
@@ -715,7 +726,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
             .accessibilityIdentifier("coordinator.voiceOrb")
 
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask Coordinator...", text: $draftText, axis: .vertical)
+                TextField("Ask \(controller.settings.displayName)...", text: $draftText, axis: .vertical)
                     .lineLimit(1...5)
                     .textFieldStyle(.plain)
                     .padding(.leading, 14)
@@ -783,9 +794,23 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func clearChat(store: CoordinatorStore) {
+        draftText = ""
+        Task {
+            await store.clearConversation()
+            controller.clearProactiveCards()
+            timelineAdapter.reset()
+        }
+    }
+
     private func submitDraft(store: CoordinatorStore) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        let lower = text.lowercased()
+        if lower == "/clear" || lower == "/new" {
+            clearChat(store: store)
+            return
+        }
         draftText = ""
         followRequest += 1
         Task { await store.sendUserText(text) }
@@ -1115,18 +1140,16 @@ struct CoordinatorPinnedRow: View {
         HStack(spacing: 12) {
             Button(action: onOpenChat) {
                 HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(accentColor(for: store).opacity(0.18))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: "waveform.circle.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(accentColor(for: store))
-                    }
+                    KevAvatarView(
+                        style: controller.settings.avatarStyle,
+                        color: controller.settings.avatarColor,
+                        customSymbol: controller.settings.avatarCustomSymbol,
+                        voiceState: store.voiceState,
+                        size: 38)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text("Coordinator")
+                            Text(controller.settings.displayName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                             if let badge = statusBadge(for: store) {
@@ -1204,5 +1227,212 @@ struct CoordinatorPinnedRow: View {
             return String(localized: "\(controller.workingCount) working across Hosts")
         }
         return String(localized: "Ask across all Hosts or tap Drive Mode")
+    }
+}
+
+extension CoordinatorAvatarColor {
+    var swatchColor: Color {
+        switch self {
+        case .emerald: ChatVisualStyle.emerald
+        case .cyan: ChatVisualStyle.cyanInk
+        case .violet: ChatVisualStyle.violetBadgeFill
+        case .amber: ChatVisualStyle.amberInk
+        case .rose: ChatVisualStyle.diffRemovedInk
+        case .blue: Color(red: 0.24, green: 0.56, blue: 0.98)
+        }
+    }
+}
+
+/// Animated expressive avatar for Kev (and custom personas), reacting smoothly
+/// to idle breathing/blinking, listening sonar pulses, thinking scans,
+/// speaking voice energy, confirmation alerts, and error states.
+struct KevAvatarView: View {
+    let style: CoordinatorAvatarStyle
+    let color: CoordinatorAvatarColor
+    let customSymbol: String
+    let voiceState: CoordinatorStore.VoiceState
+    var size: CGFloat = 36
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isBlinking = false
+    @State private var pulsePhase = false
+    @State private var orbitAngle: Double = 0
+    @State private var glanceOffset: CGFloat = 0
+
+    private var activeTint: Color {
+        switch voiceState {
+        case .awaitingConfirmation: ChatVisualStyle.amberInk
+        case .error: ChatVisualStyle.diffRemovedInk
+        case .listening: ChatVisualStyle.diffRemovedInk
+        default: color.swatchColor
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            // Soft outer halo / sonar ring
+            Circle()
+                .fill(activeTint.opacity(pulsePhase ? 0.24 : 0.10))
+                .frame(width: size * (pulsePhase ? 1.18 : 1.0), height: size * (pulsePhase ? 1.18 : 1.0))
+
+            // Thinking / executing orbiting arc
+            if voiceState == .thinking || voiceState == .executingTools || voiceState == .transcribing {
+                Circle()
+                    .trim(from: 0.0, to: 0.34)
+                    .stroke(
+                        activeTint,
+                        style: StrokeStyle(lineWidth: max(1.5, size * 0.065), lineCap: .round))
+                    .frame(width: size * 1.06, height: size * 1.06)
+                    .rotationEffect(.degrees(orbitAngle))
+            }
+
+            // Core obsidian-tinted disc
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            activeTint.opacity(0.32),
+                            Color(red: 0.09, green: 0.10, blue: 0.12),
+                        ],
+                        center: .topLeading,
+                        startRadius: size * 0.05,
+                        endRadius: size * 0.62))
+                .frame(width: size, height: size)
+                .overlay(
+                    Circle()
+                        .strokeBorder(activeTint.opacity(0.75), lineWidth: max(1, size * 0.045)))
+
+            avatarGlyph
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .onAppear { startAnimations() }
+        .onChange(of: voiceState) { _, _ in startAnimations() }
+        .task(id: reduceMotion) {
+            guard !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(Int.random(in: 2800...5200)))
+                guard !Task.isCancelled else { break }
+                withAnimation(.easeInOut(duration: 0.10)) { isBlinking = true }
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { break }
+                withAnimation(.easeInOut(duration: 0.12)) { isBlinking = false }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var avatarGlyph: some View {
+        switch style {
+        case .orb:
+            expressiveFace(hasEars: false, hasAntenna: false)
+        case .bot:
+            expressiveFace(hasEars: false, hasAntenna: true)
+        case .cat:
+            expressiveFace(hasEars: true, hasAntenna: false)
+        case .spark:
+            Image(systemName: "sparkle")
+                .font(.system(size: size * 0.46, weight: .bold))
+                .foregroundStyle(activeTint)
+                .scaleEffect(pulsePhase ? 1.12 : 0.94)
+        case .emoji:
+            let trimmed = customSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
+            Text(trimmed.isEmpty ? CoordinatorPersonaDefaults.customSymbol : trimmed)
+                .font(.system(size: size * 0.50))
+                .scaleEffect(pulsePhase ? 1.06 : 0.96)
+        }
+    }
+
+    private func expressiveFace(hasEars: Bool, hasAntenna: Bool) -> some View {
+        let eyeW = max(2.2, size * 0.125)
+        let baseEyeH = max(3.0, size * (voiceState == .listening ? 0.22 : 0.18))
+        let eyeH: CGFloat = isBlinking ? max(1.2, size * 0.03) : (voiceState == .speaking ? baseEyeH * 0.78 : baseEyeH)
+        let spacing = size * 0.16
+
+        return ZStack {
+            if hasEars {
+                HStack(spacing: size * 0.30) {
+                    Image(systemName: "triangle.fill")
+                        .font(.system(size: size * 0.20))
+                        .foregroundStyle(activeTint.opacity(0.85))
+                        .rotationEffect(.degrees(-14))
+                    Image(systemName: "triangle.fill")
+                        .font(.system(size: size * 0.20))
+                        .foregroundStyle(activeTint.opacity(0.85))
+                        .rotationEffect(.degrees(14))
+                }
+                .offset(y: -size * 0.35)
+            }
+            if hasAntenna {
+                VStack(spacing: 0) {
+                    Circle()
+                        .fill(activeTint)
+                        .frame(width: max(2.5, size * 0.10), height: max(2.5, size * 0.10))
+                    Rectangle()
+                        .fill(activeTint.opacity(0.75))
+                        .frame(width: max(1.2, size * 0.04), height: size * 0.10)
+                }
+                .offset(y: -size * 0.42)
+            }
+
+            VStack(spacing: size * 0.08) {
+                HStack(spacing: spacing) {
+                    Capsule()
+                        .fill(activeTint)
+                        .frame(width: eyeW, height: eyeH)
+                    Capsule()
+                        .fill(activeTint)
+                        .frame(width: eyeW, height: eyeH)
+                }
+                .offset(x: glanceOffset)
+
+                if voiceState == .speaking || voiceState == .listening {
+                    HStack(spacing: max(1.5, size * 0.05)) {
+                        ForEach(0..<3, id: \.self) { index in
+                            let h: CGFloat = pulsePhase
+                                ? size * (index == 1 ? 0.16 : 0.09)
+                                : size * (index == 1 ? 0.08 : 0.14)
+                            Capsule()
+                                .fill(activeTint.opacity(0.9))
+                                .frame(width: max(1.6, size * 0.055), height: h)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func startAnimations() {
+        guard !reduceMotion else {
+            pulsePhase = false
+            orbitAngle = 0
+            glanceOffset = 0
+            return
+        }
+        let pulseDuration: Double
+        switch voiceState {
+        case .listening, .speaking: pulseDuration = 0.45
+        case .thinking, .executingTools, .transcribing: pulseDuration = 0.85
+        case .awaitingConfirmation, .error: pulseDuration = 0.70
+        case .idle: pulseDuration = 2.2
+        }
+        pulsePhase = false
+        withAnimation(.easeInOut(duration: pulseDuration).repeatForever(autoreverses: true)) {
+            pulsePhase = true
+        }
+        if voiceState == .thinking || voiceState == .executingTools || voiceState == .transcribing {
+            orbitAngle = 0
+            withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
+                orbitAngle = 360
+            }
+            glanceOffset = -size * 0.08
+            withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
+                glanceOffset = size * 0.08
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                glanceOffset = 0
+            }
+        }
     }
 }

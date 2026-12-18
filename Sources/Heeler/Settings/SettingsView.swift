@@ -231,7 +231,42 @@ struct SettingsView: View {
                 }
             }
 
+            if coordinator != nil || voiceInput != nil {
+                Section("Kev & Voice") {
+                    if let coordinator {
+                        NavigationLink {
+                            CoordinatorSettingsView(settings: coordinator.settings, controller: coordinator)
+                        } label: {
+                            LabeledContent {
+                                Text(coordinator.settings.isEnabled ? String(localized: "On") : String(localized: "Off"))
+                            } label: {
+                                Label("Kev", systemImage: "waveform.circle")
+                            }
+                        }
+                        .accessibilityIdentifier("settings.coordinator")
+                    }
+                    if let voiceInput {
+                        NavigationLink {
+                            VoiceInputSettingsView(settings: voiceInput.settings)
+                        } label: {
+                            LabeledContent {
+                                Text(voiceInput.settings.service?.displayName ?? String(localized: "Off"))
+                            } label: {
+                                Label("Voice Input", systemImage: "mic")
+                            }
+                        }
+                        .accessibilityIdentifier("settings.voiceInput")
+                    }
+                }
+            }
+
             Section {
+                NavigationLink {
+                    AgentsAndAccountsSettingsView(console: console, hosts: hosts)
+                } label: {
+                    Label("Agents & Accounts", systemImage: "person.crop.rectangle.stack")
+                }
+                .accessibilityIdentifier("settings.agentsAndAccounts")
                 NavigationLink {
                     Self.agentListDestination.destinationView(console: console, hosts: rowLayoutHosts)
                 } label: {
@@ -247,11 +282,40 @@ struct SettingsView: View {
                     }
                 }
                 NavigationLink {
-                    AgentsAndAccountsSettingsView(console: console, hosts: hosts)
+                    AgentUsageSettingsView(console: console)
                 } label: {
-                    Label("Agents & Accounts", systemImage: "person.crop.rectangle.stack")
+                    LabeledContent {
+                        Text(console.isUsageEnabled ? String(localized: "On") : String(localized: "Off"))
+                    } label: {
+                        Label(ConsoleTab.usage.title, systemImage: "chart.bar.xaxis")
+                    }
                 }
-                .accessibilityIdentifier("settings.agentsAndAccounts")
+                .accessibilityIdentifier("settings.usage")
+                Toggle(isOn: Binding(
+                    get: { console.isGitHubEnabled },
+                    set: { console.setGitHubEnabled($0) }
+                )) {
+                    Label(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol)
+                }
+                .accessibilityIdentifier("settings.github")
+            } header: {
+                Text("Agents")
+            } footer: {
+                Text(Self.gitHubFooter)
+            }
+
+            Section("Interface") {
+                NavigationLink {
+                    AppearanceSettingsView(terminal: terminal, appearance: appearance)
+                } label: {
+                    Label("Appearance", systemImage: "paintpalette")
+                }
+                NavigationLink {
+                    TerminalKeysSettingsView()
+                } label: {
+                    Label("Terminal Keys", systemImage: "keyboard")
+                }
+                .accessibilityIdentifier("settings.terminal.keys")
                 NavigationLink {
                     NotificationSettingsView(
                         pushRegistration: pushRegistration,
@@ -265,11 +329,6 @@ struct SettingsView: View {
                 } label: {
                     Label("Notifications", systemImage: "bell.badge")
                 }
-                NavigationLink {
-                    AppearanceSettingsView(terminal: terminal, appearance: appearance)
-                } label: {
-                    Label("Appearance", systemImage: "paintpalette")
-                }
                 // iOS keeps an app's language in the app's own Settings page.
                 if let appSettings = URL(string: UIApplication.openSettingsURLString) {
                     ExternalLinkRow(
@@ -277,64 +336,6 @@ struct SettingsView: View {
                         value: Self.languageName)
                         .accessibilityIdentifier("settings.language")
                 }
-                if let voiceInput {
-                    NavigationLink {
-                        VoiceInputSettingsView(settings: voiceInput.settings)
-                    } label: {
-                        LabeledContent {
-                            Text(voiceInput.settings.service?.displayName ?? String(localized: "Off"))
-                        } label: {
-                            Label("Voice Input", systemImage: "mic")
-                        }
-                    }
-                    .accessibilityIdentifier("settings.voiceInput")
-                }
-                if let coordinator {
-                    NavigationLink {
-                        CoordinatorSettingsView(settings: coordinator.settings, controller: coordinator)
-                    } label: {
-                        LabeledContent {
-                            Text(coordinator.settings.isEnabled ? String(localized: "On") : String(localized: "Off"))
-                        } label: {
-                            Label("Coordinator", systemImage: "waveform.circle")
-                        }
-                    }
-                    .accessibilityIdentifier("settings.coordinator")
-                }
-            }
-
-            Section("Terminal") {
-                NavigationLink {
-                    TerminalKeysSettingsView()
-                } label: {
-                    Label("Keys", systemImage: "keyboard")
-                }
-                .accessibilityIdentifier("settings.terminal.keys")
-            }
-
-            Section {
-                NavigationLink {
-                    AgentUsageSettingsView(console: console)
-                } label: {
-                    LabeledContent {
-                        Text(console.isUsageEnabled ? String(localized: "On") : String(localized: "Off"))
-                    } label: {
-                        Label(ConsoleTab.usage.title, systemImage: "chart.bar.xaxis")
-                    }
-                }
-                .accessibilityIdentifier("settings.usage")
-            }
-
-            Section {
-                Toggle(isOn: Binding(
-                    get: { console.isGitHubEnabled },
-                    set: { console.setGitHubEnabled($0) }
-                )) {
-                    Label(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol)
-                }
-                .accessibilityIdentifier("settings.github")
-            } footer: {
-                Text(Self.gitHubFooter)
             }
 
             if overlayNetworks != nil || backgroundKeepAlive != nil {

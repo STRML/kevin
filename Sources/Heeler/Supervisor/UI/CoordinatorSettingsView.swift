@@ -16,11 +16,16 @@ struct CoordinatorSettingsView: View {
     @State private var isShowingConsentSheet = false
     @State private var remoteHostDraft = ""
     @State private var portDraft = ""
+    @State private var onDeviceSTTStatus: VoiceInputModelStatus = .notInstalled
+    @State private var isDownloadingOnDeviceSTT = false
+    @State private var onDeviceSTTDownloadProgress: Double = 0
+    @State private var onDeviceSTTError: String?
 
     var body: some View {
         Form {
             enableSection
             if settings.isEnabled {
+                personaSection
                 destinationSection
                 consentSection
                 modelsSection
@@ -29,7 +34,7 @@ struct CoordinatorSettingsView: View {
                 safetySection
             }
         }
-        .navigationTitle("Coordinator")
+        .navigationTitle(settings.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isSheet {
@@ -45,6 +50,7 @@ struct CoordinatorSettingsView: View {
         }
         .task {
             await controller.refreshKokoroStatus()
+            await refreshOnDeviceSTTStatus()
         }
         .sheet(isPresented: $isShowingConsentSheet) {
             CoordinatorConsentSheet(
@@ -77,6 +83,77 @@ struct CoordinatorSettingsView: View {
             Text(
                 "Control sessions across your connected Hosts by voice or text, including fullscreen Drive Mode. Coordinator stays off until you turn it on and approve its destination."
             )
+        }
+    }
+
+    private var personaSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                KevAvatarView(
+                    style: settings.avatarStyle,
+                    color: settings.avatarColor,
+                    customSymbol: settings.avatarCustomSymbol,
+                    voiceState: controller.store.voiceState,
+                    size: 52)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Kev", text: $settings.assistantName)
+                        .font(.headline)
+                        .accessibilityIdentifier("settings.coordinator.assistantName")
+                    Text("Ask \(settings.displayName) to change its name, avatar, voice, or personality anytime.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+
+            Picker("Avatar Style", selection: $settings.avatarStyle) {
+                ForEach(CoordinatorAvatarStyle.allCases) { style in
+                    Text(style.displayName).tag(style)
+                }
+            }
+            .accessibilityIdentifier("settings.coordinator.avatarStyle")
+
+            if settings.avatarStyle == .emoji {
+                LabeledContent("Emoji") {
+                    TextField("⚡️", text: $settings.avatarCustomSymbol)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 80)
+                        .accessibilityIdentifier("settings.coordinator.avatarEmoji")
+                }
+            }
+
+            HStack {
+                Text("Avatar Color")
+                Spacer()
+                HStack(spacing: 10) {
+                    ForEach(CoordinatorAvatarColor.allCases) { option in
+                        Button {
+                            settings.avatarColor = option
+                        } label: {
+                            Circle()
+                                .fill(option.swatchColor)
+                                .frame(width: 22, height: 22)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            settings.avatarColor == option ? Color.primary : Color.clear,
+                                            lineWidth: 2)
+                                        .padding(-3))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(option.displayName)
+                    }
+                }
+            }
+
+            NavigationLink {
+                CoordinatorPersonaEditorView(settings: settings)
+            } label: {
+                Label("Personality & Instructions", systemImage: "sparkles")
+            }
+            .accessibilityIdentifier("settings.coordinator.personaEditor")
+        } header: {
+            Text("Persona & Avatar")
         }
     }
 
@@ -308,9 +385,12 @@ struct CoordinatorSettingsView: View {
             }
 
             modelField(title: String(localized: "Chat Model"), binding: $settings.chatModelID, placeholder: "DeepSeek-V4.1-Flash")
-            if settings.sttMode == .studioASR || !settings.sttModelID.isEmpty {
-                modelField(title: String(localized: "STT Model"), binding: $settings.sttModelID, placeholder: "Qwen3-ASR-1.7B-8bit")
-            }
+            modelField(
+                title: settings.sttMode == .studioASR
+                    ? String(localized: "STT Model")
+                    : String(localized: "Fallback STT Model"),
+                binding: $settings.sttModelID,
+                placeholder: "Qwen3-ASR-1.7B-8bit")
             if settings.ttsMode == .studioTTSPreferred {
                 modelField(title: String(localized: "TTS Model"), binding: $settings.ttsModelID, placeholder: "kokoro-82m")
                 LabeledContent("TTS Voice") {
@@ -351,11 +431,85 @@ struct CoordinatorSettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private var onDeviceSTTModelRows: some View {
+        switch onDeviceSTTStatus {
+        case .installed:
+            HStack {
+                Label("On-Device Speech Model", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Spacer()
+                Text("Ready")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .notInstalled:
+            if isDownloadingOnDeviceSTT {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Downloading Speech Model…")
+                        Spacer()
+                        Text("\(Int((onDeviceSTTDownloadProgress * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: onDeviceSTTDownloadProgress)
+                }
+            } else {
+                Button {
+                    Task { await downloadOnDeviceSTTModel() }
+                } label: {
+                    Label("Download On-Device Speech Model", systemImage: "arrow.down.circle")
+                }
+                .accessibilityIdentifier("settings.coordinator.downloadSTT")
+            }
+        case .unsupported:
+            Text("On-device speech model is unavailable for this locale; pick a Remote STT model above.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if let onDeviceSTTError {
+            Text(onDeviceSTTError)
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+    }
+
+    private func refreshOnDeviceSTTStatus() async {
+        if #available(iOS 26.0, *) {
+            onDeviceSTTStatus = await DeviceVoiceTranscriber.modelStatus(for: Locale.current.identifier)
+        } else {
+            onDeviceSTTStatus = .unsupported
+        }
+    }
+
+    private func downloadOnDeviceSTTModel() async {
+        guard #available(iOS 26.0, *) else {
+            onDeviceSTTStatus = .unsupported
+            return
+        }
+        isDownloadingOnDeviceSTT = true
+        onDeviceSTTDownloadProgress = 0
+        onDeviceSTTError = nil
+        defer { isDownloadingOnDeviceSTT = false }
+        do {
+            try await DeviceVoiceTranscriber.downloadModel(for: Locale.current.identifier) { progress in
+                onDeviceSTTDownloadProgress = progress
+            }
+            await refreshOnDeviceSTTStatus()
+        } catch {
+            onDeviceSTTError = String(localized: "Could not download the on-device speech model.")
+        }
+    }
+
     private var voiceAudioSection: some View {
         Section {
             Picker("Speech-to-Text", selection: $settings.sttMode) {
                 Text("On Device Preferred").tag(CoordinatorSTTMode.onDevicePreferred)
                 Text("Remote STT").tag(CoordinatorSTTMode.studioASR)
+            }
+            if settings.sttMode == .onDevicePreferred {
+                onDeviceSTTModelRows
             }
             Picker("Voice Replies", selection: $settings.ttsMode) {
                 Text("On-Device Kokoro (CoreML)").tag(CoordinatorTTSMode.onDeviceKokoro)
@@ -660,6 +814,42 @@ private struct CoordinatorMemorySkillsView: View {
             }
         }
         .navigationTitle("Memories & Skills")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct CoordinatorPersonaEditorView: View {
+    @Bindable var settings: CoordinatorSettings
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $settings.personality)
+                    .frame(minHeight: 110)
+                    .font(.body)
+            } header: {
+                Text("Personality")
+            } footer: {
+                Text("Shapes tone, humor, and conversational style. You can also ask \(settings.displayName) to adjust this in chat.")
+            }
+
+            Section {
+                TextEditor(text: $settings.baseInstructions)
+                    .frame(minHeight: 140)
+                    .font(.body)
+            } header: {
+                Text("Base Instructions")
+            } footer: {
+                Text("Standing rules injected into every turn alongside your saved memories and skills.")
+            }
+
+            Section {
+                Button("Reset Persona & Instructions to Defaults", role: .destructive) {
+                    settings.resetPersonaToDefaults()
+                }
+            }
+        }
+        .navigationTitle("Personality & Instructions")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

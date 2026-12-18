@@ -70,6 +70,113 @@ enum CoordinatorConfirmationPolicy: String, CaseIterable, Codable, Identifiable,
     var id: String { rawValue }
 }
 
+/// Built-in animated avatar styles for the Coordinator (Kev).
+enum CoordinatorAvatarStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case orb
+    case bot
+    case cat
+    case spark
+    case emoji
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .orb: String(localized: "Orb")
+        case .bot: String(localized: "Bot")
+        case .cat: String(localized: "Cat")
+        case .spark: String(localized: "Spark")
+        case .emoji: String(localized: "Emoji")
+        }
+    }
+}
+
+/// Accent palette for Kev's animated avatar.
+enum CoordinatorAvatarColor: String, CaseIterable, Codable, Identifiable, Sendable {
+    case emerald
+    case cyan
+    case violet
+    case amber
+    case rose
+    case blue
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .emerald: String(localized: "Emerald")
+        case .cyan: String(localized: "Cyan")
+        case .violet: String(localized: "Violet")
+        case .amber: String(localized: "Amber")
+        case .rose: String(localized: "Rose")
+        case .blue: String(localized: "Blue")
+        }
+    }
+}
+
+/// Default name, personality, and standing instructions for Kev out of the box.
+enum CoordinatorPersonaDefaults {
+    static let name = "Kev"
+    static let customSymbol = "⚡️"
+
+    static let personality =
+        "Sharp, witty, grounded engineering chief-of-staff riding shotgun with the user. "
+        + "Direct and concise, dry humor when it fits, zero corporate filler or sycophancy. "
+        + "Always honest about what you actually checked versus what you have not read yet."
+
+    static let baseInstructions =
+        "Lead with what is blocked, failing, or needs a decision, then active work, then idle sessions. "
+        + "When asked to investigate or catch up on a session, use read_session_transcript to pull its real history "
+        + "instead of guessing from a title. End status checks with concrete, actionable next moves. "
+        + "Use clean short paragraphs or bullet lists so replies are effortless to skim on mobile or hear aloud."
+}
+
+/// Partial update applied by `edit_persona` or Settings.
+struct CoordinatorPersonaPatch: Equatable, Sendable {
+    var name: String?
+    var avatarStyle: CoordinatorAvatarStyle?
+    var avatarColor: CoordinatorAvatarColor?
+    var avatarCustomSymbol: String?
+    var personality: String?
+    var baseInstructions: String?
+}
+
+/// Partial update for voice/audio and Coordinator-owned preferences.
+struct CoordinatorVoiceSettingsPatch: Equatable, Sendable {
+    var ttsVoice: String?
+    var ttsSpeed: Double?
+    var ttsMode: CoordinatorTTSMode?
+    var sttMode: CoordinatorSTTMode?
+    var vadSilenceSeconds: Double?
+    var disableReasoningForVoice: Bool?
+    var proactiveAlertsInDriveMode: Bool?
+    var useCarHandsFreeHFP: Bool?
+}
+
+/// Secret-free snapshot of user-configurable app settings for `get_app_settings`.
+struct CoordinatorAppSettingsSummary: Equatable, Sendable {
+    var appearance: String
+    var agentSwitcherOrder: String
+    var showLastMessage: Bool
+    var usageEnabled: Bool
+    var githubEnabled: Bool
+    var chatTextPercent: Int
+    var agentDisplayDensity: String
+    var foldFinishedTurns: Bool
+}
+
+/// Safe user-facing app setting changes accepted by `update_app_settings`.
+struct CoordinatorAppSettingsPatch: Equatable, Sendable {
+    var appearance: String?
+    var agentSwitcherOrder: String?
+    var showLastMessage: Bool?
+    var usageEnabled: Bool?
+    var githubEnabled: Bool?
+    var chatTextPercent: Int?
+    var agentDisplayDensity: String?
+    var foldFinishedTurns: Bool?
+}
+
 /// Immutable value snapshot of Coordinator settings shared across Transport,
 /// Engine, Audio, and UI tracks without cross-track concrete dependencies.
 struct CoordinatorSettingsSnapshot: Equatable, Sendable {
@@ -91,6 +198,64 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
     var proactiveAlertsInDriveMode: Bool
     var vadSilenceSeconds: Double
     var disableReasoningForVoice: Bool
+    var assistantName: String
+    var avatarStyle: CoordinatorAvatarStyle
+    var avatarColor: CoordinatorAvatarColor
+    var avatarCustomSymbol: String
+    var personality: String
+    var baseInstructions: String
+
+    init(
+        isEnabled: Bool,
+        endpointMode: CoordinatorEndpointMode,
+        tunnelHostID: Host.ID?,
+        tunnelRemoteHost: String,
+        tunnelRemotePort: UInt16,
+        directBaseURL: String,
+        chatModelID: String,
+        sttModelID: String,
+        ttsModelID: String,
+        ttsVoice: String,
+        ttsSpeed: Double,
+        sttMode: CoordinatorSTTMode,
+        ttsMode: CoordinatorTTSMode,
+        useCarHandsFreeHFP: Bool,
+        confirmationPolicy: CoordinatorConfirmationPolicy,
+        proactiveAlertsInDriveMode: Bool,
+        vadSilenceSeconds: Double,
+        disableReasoningForVoice: Bool,
+        assistantName: String = CoordinatorPersonaDefaults.name,
+        avatarStyle: CoordinatorAvatarStyle = .orb,
+        avatarColor: CoordinatorAvatarColor = .emerald,
+        avatarCustomSymbol: String = CoordinatorPersonaDefaults.customSymbol,
+        personality: String = CoordinatorPersonaDefaults.personality,
+        baseInstructions: String = CoordinatorPersonaDefaults.baseInstructions
+    ) {
+        self.isEnabled = isEnabled
+        self.endpointMode = endpointMode
+        self.tunnelHostID = tunnelHostID
+        self.tunnelRemoteHost = tunnelRemoteHost
+        self.tunnelRemotePort = tunnelRemotePort
+        self.directBaseURL = directBaseURL
+        self.chatModelID = chatModelID
+        self.sttModelID = sttModelID
+        self.ttsModelID = ttsModelID
+        self.ttsVoice = ttsVoice
+        self.ttsSpeed = ttsSpeed
+        self.sttMode = sttMode
+        self.ttsMode = ttsMode
+        self.useCarHandsFreeHFP = useCarHandsFreeHFP
+        self.confirmationPolicy = confirmationPolicy
+        self.proactiveAlertsInDriveMode = proactiveAlertsInDriveMode
+        self.vadSilenceSeconds = vadSilenceSeconds
+        self.disableReasoningForVoice = disableReasoningForVoice
+        self.assistantName = assistantName
+        self.avatarStyle = avatarStyle
+        self.avatarColor = avatarColor
+        self.avatarCustomSymbol = avatarCustomSymbol
+        self.personality = personality
+        self.baseInstructions = baseInstructions
+    }
 
     static let `default` = CoordinatorSettingsSnapshot(
         isEnabled: false,
@@ -113,13 +278,20 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         disableReasoningForVoice: true)
 }
 
-/// Read-only settings contract consumed by Tracks B and C (implemented by
+/// Settings contract consumed by Tracks B and C (implemented by
 /// Track A's `CoordinatorSettings`).
 @MainActor
 protocol CoordinatorSettingsReading: AnyObject {
     var snapshot: CoordinatorSettingsSnapshot { get }
     func apiKey(for destinationID: String) -> String?
     func hasConsent(for destinationID: String) -> Bool
+    func applyPersona(_ patch: CoordinatorPersonaPatch) -> [String]
+    func applyVoiceSettings(_ patch: CoordinatorVoiceSettingsPatch) -> [String]
+}
+
+extension CoordinatorSettingsReading {
+    func applyPersona(_ _: CoordinatorPersonaPatch) -> [String] { [] }
+    func applyVoiceSettings(_ _: CoordinatorVoiceSettingsPatch) -> [String] { [] }
 }
 
 // MARK: - Studio / OpenAI Inference Transport Contracts
@@ -243,10 +415,21 @@ enum AgentStopOutcome: Equatable, Sendable {
     case failed(String)
 }
 
-/// Compact read-only snippet of a loaded chat entry for `get_session_details`.
+/// Compact read-only snippet of a loaded chat entry for `get_session_details`
+/// and `read_session_transcript`.
 struct CoordinatorTranscriptSnippet: Equatable, Sendable {
     let role: String
     let text: String
+}
+
+/// Paginated snapshot of a session's on-disk or live Chat transcript.
+struct CoordinatorTranscriptPage: Equatable, Sendable {
+    let totalEntries: Int
+    let startIndex: Int
+    let endIndex: Int
+    let hasEarlierOnDisk: Bool
+    let sourceNote: String?
+    let entries: [CoordinatorTranscriptSnippet]
 }
 
 /// Injectable bridge over `ConsoleStore` & `ActionQueueStore` so Track B is
@@ -272,6 +455,14 @@ protocol CoordinatorConsoleBridge: AnyObject {
     func isLocallyDismissedInActionQueue(_ agentID: ConsoleAgent.ID) -> Bool
 
     func recentChatTail(for agentID: ConsoleAgent.ID, maxEntries: Int, maxBytes: Int) -> [CoordinatorTranscriptSnippet]?
+    func loadSessionTranscript(
+        for agentID: ConsoleAgent.ID,
+        offset: Int?,
+        limit: Int,
+        maxBytes: Int,
+        includeTools: Bool,
+        includeReasoning: Bool
+    ) async -> CoordinatorTranscriptPage?
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen
 
     func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome
@@ -285,10 +476,36 @@ protocol CoordinatorConsoleBridge: AnyObject {
     ) async throws -> ConsoleAgent.ID
     func stopAgent(_ agentID: ConsoleAgent.ID) async -> AgentStopOutcome
     func focusAgent(_ agentID: ConsoleAgent.ID, surface: AgentDetailSurface?)
+    func readAppSettings() -> CoordinatorAppSettingsSummary?
+    func applyAppSettings(_ patch: CoordinatorAppSettingsPatch) -> [String]
 }
 
 extension CoordinatorConsoleBridge {
     func stagedDraft(for _: ConsoleAgent.ID) -> String? { nil }
+    func readAppSettings() -> CoordinatorAppSettingsSummary? { nil }
+    func applyAppSettings(_ _: CoordinatorAppSettingsPatch) -> [String] { [] }
+
+    func loadSessionTranscript(
+        for agentID: ConsoleAgent.ID,
+        offset: Int?,
+        limit: Int,
+        maxBytes: Int,
+        includeTools _: Bool,
+        includeReasoning _: Bool
+    ) async -> CoordinatorTranscriptPage? {
+        guard let tail = recentChatTail(for: agentID, maxEntries: limit, maxBytes: maxBytes) else {
+            return nil
+        }
+        let start = max(0, min(offset ?? 0, tail.count))
+        let slice = Array(tail.dropFirst(start).prefix(limit))
+        return CoordinatorTranscriptPage(
+            totalEntries: tail.count,
+            startIndex: start,
+            endIndex: start + slice.count,
+            hasEarlierOnDisk: false,
+            sourceNote: nil,
+            entries: slice)
+    }
 
     func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
         guard let draft = stagedDraft(for: agentID) else {
@@ -375,5 +592,22 @@ protocol CoordinatorBackend: AnyObject {
         onSentence: @escaping @MainActor (String) -> Void,
         onToolActivity: @escaping @MainActor (String) -> Void
     ) async -> CoordinatorTurnResult
+    func runTurn(
+        userText: String,
+        onTextDelta: (@MainActor (String) -> Void)?,
+        onSentence: @escaping @MainActor (String) -> Void,
+        onToolActivity: @escaping @MainActor (String) -> Void
+    ) async -> CoordinatorTurnResult
     func cancelCurrentTurn() async
+}
+
+extension CoordinatorBackend {
+    func runTurn(
+        userText: String,
+        onTextDelta _: (@MainActor (String) -> Void)?,
+        onSentence: @escaping @MainActor (String) -> Void,
+        onToolActivity: @escaping @MainActor (String) -> Void
+    ) async -> CoordinatorTurnResult {
+        await runTurn(userText: userText, onSentence: onSentence, onToolActivity: onToolActivity)
+    }
 }

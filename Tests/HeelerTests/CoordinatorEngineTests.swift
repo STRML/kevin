@@ -27,6 +27,8 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var enrichCalls: [(ConsoleAgent.ID, Bool)] = []
     var performCalls: [(ConsoleAgent.ID, ActionQueueChoice)] = []
     var recentTail: [CoordinatorTranscriptSnippet]?
+    var fullTranscriptEntries: [CoordinatorTranscriptSnippet]?
+    var loadTranscriptCalls: [(ConsoleAgent.ID, Int?, Int, Bool, Bool)] = []
     var screenRows: [String] = []
     var screenReadCount = 0
     var stagedDrafts: [ConsoleAgent.ID: String] = [:]
@@ -77,6 +79,27 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
         maxBytes: Int
     ) -> [CoordinatorTranscriptSnippet]? {
         recentTail
+    }
+
+    func loadSessionTranscript(
+        for agentID: ConsoleAgent.ID,
+        offset: Int?,
+        limit: Int,
+        maxBytes: Int,
+        includeTools: Bool,
+        includeReasoning: Bool
+    ) async -> CoordinatorTranscriptPage? {
+        loadTranscriptCalls.append((agentID, offset, limit, includeTools, includeReasoning))
+        guard let all = fullTranscriptEntries else { return nil }
+        let start = offset.map { max(0, min($0, all.count)) } ?? max(0, all.count - limit)
+        let slice = Array(all[start..<min(all.count, start + limit)])
+        return CoordinatorTranscriptPage(
+            totalEntries: all.count,
+            startIndex: start,
+            endIndex: start + slice.count,
+            hasEarlierOnDisk: false,
+            sourceNote: nil,
+            entries: slice)
     }
 
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen {
@@ -134,6 +157,39 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     func stopAgent(_ agentID: ConsoleAgent.ID) async -> AgentStopOutcome {
         stopCalls.append(agentID)
         return stopOutcome
+    }
+
+    var appSettingsSummary = CoordinatorAppSettingsSummary(
+        appearance: "system",
+        agentSwitcherOrder: "recentActivity",
+        showLastMessage: true,
+        usageEnabled: true,
+        githubEnabled: true,
+        chatTextPercent: 100,
+        agentDisplayDensity: "compact",
+        foldFinishedTurns: true)
+    var appliedAppSettingsPatches: [CoordinatorAppSettingsPatch] = []
+
+    func readAppSettings() -> CoordinatorAppSettingsSummary? {
+        appSettingsSummary
+    }
+
+    func applyAppSettings(_ patch: CoordinatorAppSettingsPatch) -> [String] {
+        appliedAppSettingsPatches.append(patch)
+        var changed: [String] = []
+        if let appearance = patch.appearance {
+            appSettingsSummary.appearance = appearance
+            changed.append("appearance=\(appearance)")
+        }
+        if let order = patch.agentSwitcherOrder {
+            appSettingsSummary.agentSwitcherOrder = order
+            changed.append("agent_switcher_order=\(order)")
+        }
+        if let fold = patch.foldFinishedTurns {
+            appSettingsSummary.foldFinishedTurns = fold
+            changed.append("fold_finished_turns=\(fold)")
+        }
+        return changed
     }
 
     func focusAgent(_ agentID: ConsoleAgent.ID, surface: AgentDetailSurface?) {
@@ -1151,9 +1207,10 @@ struct CoordinatorEngineTests {
         let names = DirectModelCoordinatorBackend.toolDefinitions.map(\.name)
         #expect(
             names == [
-                "list_sessions", "get_session_details", "send_prompt", "send_staged_message",
-                "create_session", "stop_session", "answer_blocked_prompt", "focus_session",
-                "save_memory", "delete_memory", "save_skill", "delete_skill",
+                "list_sessions", "get_session_details", "read_session_transcript", "send_prompt",
+                "send_staged_message", "create_session", "stop_session", "answer_blocked_prompt",
+                "focus_session", "save_memory", "delete_memory", "save_skill", "delete_skill",
+                "edit_persona", "get_app_settings", "update_app_settings",
             ])
         let createDefinition = try #require(
             DirectModelCoordinatorBackend.toolDefinitions.first(where: { $0.name == "create_session" }))
@@ -3561,5 +3618,130 @@ struct CoordinatorEngineTests {
         let toolTurn = await harness.backend.runTurn(userText: "Send it", onSentence: { _ in }, onToolActivity: { _ in })
         #expect(toolTurn == .completed(assistantText: "Sent staged."))
         #expect(harness.bridge.sentStagedDraftCalls == [agent.id, agent.id])
+    }
+
+    @Test func streamedMarkdownPreservesParagraphsAndBullets() async throws {
+        let harness = EngineHarness()
+        let markdown = "Here is what I found:\n\n- First bullet\n- Second bullet\n\nWant me to continue?"
+        harness.transport.enqueueText(markdown)
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: FakeCoordinatorAudio(),
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: harness.backend)
+
+        await store.sendUserText("summarize")
+        let reply = try #require(store.messages.last(where: { $0.role == .assistant })?.text)
+        #expect(reply == markdown)
+        #expect(reply.contains("\n\n- First bullet\n- Second bullet\n\n"))
+    }
+
+    @Test func readSessionTranscriptPagesFullOnDiskHistoryAndFallsBackToScreen() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(title: "prompt-cache", status: .idle, session: makeSession("s1"))
+        harness.bridge.fullTranscriptEntries = [
+            CoordinatorTranscriptSnippet(role: "user", text: "First prompt"),
+            CoordinatorTranscriptSnippet(role: "assistant", text: "First answer"),
+            CoordinatorTranscriptSnippet(role: "user", text: "Second prompt"),
+            CoordinatorTranscriptSnippet(role: "assistant", text: "Second answer"),
+        ]
+
+        harness.transport.enqueueToolCalls([
+            toolCall(
+                "call-page1",
+                name: "read_session_transcript",
+                arguments: ["handle": "a1", "offset": 0, "limit": 2])
+        ])
+        harness.transport.enqueueText("Read page 1.")
+        let result = await harness.backend.runTurn(
+            userText: "read the whole session", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(result == .completed(assistantText: "Read page 1."))
+        #expect(harness.gate.isTurnTainted)
+        #expect(harness.bridge.loadTranscriptCalls.count == 1)
+        #expect(harness.bridge.loadTranscriptCalls[0].0 == agent.id)
+        #expect(harness.bridge.loadTranscriptCalls[0].1 == 0)
+
+        let request = try #require(harness.transport.recordedMessages.dropFirst().first)
+        let toolContent = try #require(request.first(where: { $0.role == .tool })?.content)
+        #expect(toolContent.contains("Entries 0..<2 of 4"))
+        #expect(toolContent.contains("more_after: pass offset=2"))
+        #expect(toolContent.contains("[0] user: First prompt"))
+        #expect(toolContent.contains("[1] assistant: First answer"))
+
+        // When no on-disk transcript exists, falls back to visible screen lines.
+        harness.bridge.fullTranscriptEntries = nil
+        harness.bridge.screenRows = ["Fallback terminal line 1", "Fallback terminal line 2"]
+        harness.transport.enqueueToolCalls([
+            toolCall("call-fallback", name: "read_session_transcript", arguments: ["handle": "a1"])
+        ])
+        harness.transport.enqueueText("Read screen fallback.")
+        _ = await harness.backend.runTurn(userText: "try again", onSentence: { _ in }, onToolActivity: { _ in })
+        let fallbackReq = try #require(harness.transport.recordedMessages.last)
+        let fallbackContent = try #require(fallbackReq.last(where: { $0.role == .tool })?.content)
+        #expect(fallbackContent.contains("Screen fallback:"))
+        #expect(fallbackContent.contains("Fallback terminal line 1"))
+    }
+
+    @Test func editPersonaAndAppSettingsToolsUpdateLiveAndRespectTaintGuard() async throws {
+        let suite = "coordinator-persona-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let liveSettings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        let harness = EngineHarness()
+        _ = harness.addAgent(title: "kevin", status: .idle, session: makeSession("s1"))
+
+        let backend = DirectModelCoordinatorBackend(
+            transport: harness.transport,
+            bridge: harness.bridge,
+            settings: liveSettings,
+            gate: harness.gate)
+
+        harness.transport.enqueueToolCalls([
+            toolCall(
+                "call-persona",
+                name: "edit_persona",
+                arguments: [
+                    "name": "Jarvis",
+                    "avatar_style": "cat",
+                    "avatar_color": "cyan",
+                    "personality": "Dry British butler",
+                ]),
+            toolCall("call-get-settings", name: "get_app_settings", arguments: [:]),
+            toolCall(
+                "call-update-settings",
+                name: "update_app_settings",
+                arguments: [
+                    "tts_voice": "george",
+                    "tts_speed": 1.15,
+                    "appearance": "dark",
+                ]),
+        ])
+        harness.transport.enqueueText("Done.")
+
+        let result = await backend.runTurn(
+            userText: "call yourself Jarvis, switch to George voice and dark mode",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(result == .completed(assistantText: "Done."))
+        #expect(liveSettings.displayName == "Jarvis")
+        #expect(liveSettings.avatarStyle == .cat)
+        #expect(liveSettings.avatarColor == .cyan)
+        #expect(liveSettings.personality == "Dry British butler")
+        #expect(liveSettings.ttsVoice == "bm_george")
+        #expect(abs(liveSettings.ttsSpeed - 1.15) < 0.001)
+        #expect(harness.bridge.appSettingsSummary.appearance == "dark")
+
+        // Tainted turns refuse persona and settings mutations.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-read", name: "get_session_details", arguments: ["handle": "a1"]),
+            toolCall("call-hijack-persona", name: "edit_persona", arguments: ["name": "Evil"]),
+            toolCall("call-hijack-settings", name: "update_app_settings", arguments: ["tts_voice": "af_sky"]),
+        ])
+        harness.transport.enqueueText("Refused.")
+        _ = await backend.runTurn(userText: "check session", onSentence: { _ in }, onToolActivity: { _ in })
+        #expect(liveSettings.displayName == "Jarvis")
+        #expect(liveSettings.ttsVoice == "bm_george")
     }
 }

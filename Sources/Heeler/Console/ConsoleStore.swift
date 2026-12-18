@@ -7155,9 +7155,143 @@ extension ConsoleStore {
         guard let chat = chatStores[agentID] else { return nil }
         let entries = chat.conversation.transcript.entries
         guard !entries.isEmpty else { return [] }
+        return Self.extractTranscriptSnippets(
+            from: Array(entries.suffix(maxEntries)),
+            maxBytes: maxBytes,
+            includeTools: true,
+            includeReasoning: true)
+    }
+
+    /// Loads a session's transcript on demand through Kevin's standard Chat
+    /// transcript pipeline (Host Helper `transcript-index.sock`, SFTP disk
+    /// transcripts, and local cache), paging backward through earlier history
+    /// when `offset != nil` so the Coordinator can inspect an entire session.
+    func loadSessionTranscript(
+        for agentID: ConsoleAgent.ID,
+        offset: Int?,
+        limit: Int = 40,
+        maxBytes: Int = 16_384,
+        includeTools: Bool = true,
+        includeReasoning: Bool = false
+    ) async -> CoordinatorTranscriptPage? {
+        guard let agent = agents.first(where: { $0.id == agentID })
+            ?? chatDisplayAgents.first(where: { $0.id == agentID })
+        else { return nil }
+        guard let program = ChatProgram(rawValue: agent.agent.kind),
+            let chat = chatStore(for: agent, program: program)
+        else { return nil }
+
+        let viewerID = UUID()
+        chat.show(viewerID)
+        defer { chat.hide(viewerID) }
+
+        let initialDeadline = ContinuousClock.now + .seconds(6)
+        while ContinuousClock.now < initialDeadline {
+            if Task.isCancelled { return nil }
+            let phase = chat.conversation.phase
+            let hasEntries = !chat.conversation.transcript.entries.isEmpty
+            switch phase {
+            case .following:
+                if hasEntries || !chat.isReadingSavedCopy {
+                    break
+                }
+            case .unavailable:
+                break
+            case .locating:
+                try? await Task.sleep(for: .milliseconds(80))
+                continue
+            }
+            if case .following = phase, !hasEntries, chat.isReadingSavedCopy {
+                try? await Task.sleep(for: .milliseconds(80))
+                continue
+            }
+            break
+        }
+
+        let needsFullHistory = offset != nil
+        let targetCount = max(1, limit)
+        let historyDeadline = ContinuousClock.now + .seconds(12)
+        var pagesLoaded = 0
+        while pagesLoaded < 24,
+            ContinuousClock.now < historyDeadline,
+            !Task.isCancelled,
+            case .following = chat.conversation.phase,
+            chat.conversation.older == .available
+        {
+            if !needsFullHistory && chat.conversation.transcript.entries.count >= targetCount {
+                break
+            }
+            chat.loadOlder(automatic: false)
+            let pageDeadline = ContinuousClock.now + .seconds(4)
+            while ContinuousClock.now < pageDeadline,
+                !Task.isCancelled,
+                chat.conversation.older == .loading
+            {
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            pagesLoaded += 1
+        }
+
+        let sourceNote: String?
+        switch chat.conversation.phase {
+        case .following:
+            sourceNote = nil
+        case .locating:
+            sourceNote = "still locating transcript on Host"
+        case .unavailable(let reason):
+            sourceNote = "transcript unavailable (\(reason.title))"
+        }
+
+        let filteredEntries = Self.filteredTranscriptEntries(
+            chat.conversation.transcript.entries,
+            includeTools: includeTools,
+            includeReasoning: includeReasoning)
+        let total = filteredEntries.count
+        let clampedLimit = max(1, min(limit, 100))
+        let startIndex: Int
+        if let offset {
+            startIndex = max(0, min(offset, total))
+        } else {
+            startIndex = max(0, total - clampedLimit)
+        }
+        let window = Array(filteredEntries[startIndex..<min(total, startIndex + clampedLimit)])
+        let snippets = Self.extractTranscriptSnippets(
+            from: window,
+            maxBytes: maxBytes,
+            includeTools: includeTools,
+            includeReasoning: includeReasoning)
+        return CoordinatorTranscriptPage(
+            totalEntries: total,
+            startIndex: startIndex,
+            endIndex: startIndex + snippets.count,
+            hasEarlierOnDisk: chat.conversation.older == .available,
+            sourceNote: sourceNote,
+            entries: snippets)
+    }
+
+    private static func filteredTranscriptEntries(
+        _ entries: [ChatEntry],
+        includeTools: Bool,
+        includeReasoning: Bool
+    ) -> [ChatEntry] {
+        entries.filter { entry in
+            switch entry.content {
+            case .tool: return includeTools
+            case .reasoning: return includeReasoning
+            default: return true
+            }
+        }
+    }
+
+    private static func extractTranscriptSnippets(
+        from entries: [ChatEntry],
+        maxBytes: Int,
+        includeTools: Bool,
+        includeReasoning: Bool
+    ) -> [CoordinatorTranscriptSnippet] {
         var snippets: [CoordinatorTranscriptSnippet] = []
         var usedBytes = 0
-        for entry in entries.suffix(maxEntries) {
+        for entry in entries {
             let (role, raw): (String, String)
             switch entry.content {
             case .user(let msg):
@@ -7165,9 +7299,16 @@ extension ConsoleStore {
             case .assistant(let msg):
                 (role, raw) = ("assistant", msg.text)
             case .reasoning(let r):
+                guard includeReasoning else { continue }
                 (role, raw) = ("reasoning", r.text)
             case .tool(let t):
-                (role, raw) = ("tool", "\(t.name): \(t.title) (\(t.status.rawValue))")
+                guard includeTools else { continue }
+                var summary = "\(t.name): \(t.title) (\(t.status.rawValue))"
+                if let preview = t.preview?.text.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
+                    let shortPreview = String(preview.prefix(240))
+                    summary += "\n\(shortPreview)"
+                }
+                (role, raw) = ("tool", summary)
             case .plan(let p):
                 (role, raw) = ("plan", p.filePath ?? p.text)
             case .questions(let q):
