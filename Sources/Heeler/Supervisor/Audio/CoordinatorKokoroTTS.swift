@@ -46,6 +46,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     private static let readyMarkerFilename = ".kokoro-ane-v3-ready"
     private let rootDirectoryURL: URL?
     private var manager: KokoroAneManager?
+    private var warmedVoices: Set<String> = []
     private var activeDownloadTask: Task<Int64, Error>?
     private var activePrepareTask: Task<KokoroAneManager, Error>?
 
@@ -128,9 +129,24 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     }
 
     func prewarm(voice: String) async {
-        guard manager == nil else { return }
         guard let root = resolvedRootURL(), isInstalledOnDisk(at: root) else { return }
-        _ = try? await ensurePreparedManager(root: root, voice: Self.resolvedVoice(voice))
+        let chosenVoice = Self.resolvedVoice(voice)
+        if manager != nil, warmedVoices.contains(chosenVoice) { return }
+        guard let activeManager = try? await ensurePreparedManager(root: root, voice: chosenVoice) else {
+            return
+        }
+        guard !Task.isCancelled else { return }
+        if !warmedVoices.contains(chosenVoice) {
+            // Run a tiny 1-word warmup so CoreML compiles & caches this voice's
+            // embedding graph ahead of time instead of stalling 20s on first speech.
+            if let wav = try? await activeManager.synthesize(
+                text: "ok",
+                voice: chosenVoice,
+                speed: KokoroAneConstants.defaultSpeed
+            ), !wav.isEmpty {
+                warmedVoices.insert(chosenVoice)
+            }
+        }
     }
 
     func synthesize(text: String, voice: String, speed: Double) async throws -> Data {
@@ -147,6 +163,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             voice: chosenVoice,
             speed: speedValue)
         guard !wav.isEmpty else { throw KokoroError.emptyOutput }
+        warmedVoices.insert(chosenVoice)
         return wav
     }
 
@@ -182,6 +199,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     func unloadFromMemory() async {
         activePrepareTask?.cancel()
         activePrepareTask = nil
+        warmedVoices.removeAll()
         let existing = manager
         manager = nil
         if let existing {

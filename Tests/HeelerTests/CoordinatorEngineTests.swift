@@ -759,12 +759,15 @@ struct CoordinatorEngineTests {
         #expect(result == .completed(assistantText: "Nothing is pending."))
         let firstRequest = try #require(harness.transport.recordedMessages.first)
         let systemPrompt = try #require(firstRequest.first?.content)
+        let combinedTurnOne = firstRequest.compactMap(\.content).joined(separator: "\n")
         for marker in markers {
-            #expect(!systemPrompt.contains(marker))
+            #expect(!combinedTurnOne.contains(marker))
         }
-        #expect(systemPrompt.contains("a1: agent 1"))
-        #expect(systemPrompt.contains("host1"))
-        #expect(systemPrompt.contains("ws1"))
+        // World snapshot is attached to the current turn's user message so messages[0] stays KV-cache stable.
+        #expect(!systemPrompt.contains("a1: agent 1"))
+        #expect(combinedTurnOne.contains("a1: agent 1"))
+        #expect(combinedTurnOne.contains("host1"))
+        #expect(combinedTurnOne.contains("ws1"))
     }
 
     @Test func taintedWriteRequiresConfirmationAndValidatesSession() async throws {

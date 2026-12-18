@@ -482,6 +482,103 @@ struct HarnessCoordinatorBackendTests {
         #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Run `omp` over SSH using JSON.") == "Run O M P over S S H using jay-son.")
     }
 
+    @Test func vadAdaptiveNoiseFloorRejectsSteadyRoadNoiseWhileDetectingSpeech() {
+        var vad = CoordinatorVAD()
+        vad.configuration.allowsVoiceBargeIn = true
+        vad.beginListening()
+
+        // Simulate steady car cabin road hum (~0.03 RMS, above base 0.02 threshold).
+        let roadNoise = Self.pcmChunk(amplitude: 1000, duration: 0.1)
+        var t = 0.0
+        for _ in 0..<25 {
+            _ = vad.process(pcm: roadNoise, at: t)
+            t += 0.1
+        }
+        #expect(vad.noiseFloorRMS > 0.015)
+
+        // Start speaking: steady road hum must NOT trigger barge-in.
+        vad.beginSpeaking(at: t)
+        t += 0.2
+        for _ in 0..<6 {
+            let out = vad.process(pcm: roadNoise, at: t)
+            #expect(!out.bargeInTriggered)
+            t += 0.1
+        }
+
+        // Clear human speech (~0.18 RMS >> 2.5x noise floor) triggers barge-in cleanly.
+        let humanVoice = Self.pcmChunk(amplitude: 6000, duration: 0.08)
+        let first = vad.process(pcm: humanVoice, at: t)
+        #expect(!first.bargeInTriggered)
+        let second = vad.process(pcm: humanVoice, at: t + 0.08)
+        #expect(second.bargeInTriggered)
+    }
+
+    @Test @MainActor func directModelBackendKeepsSystemPromptStableForKVCacheAcrossTurns() async {
+        final class RecordingTransport: StudioTransport, @unchecked Sendable {
+            var recordedMessages: [[StudioChatMessage]] = []
+
+            func listModels() async throws -> [StudioModelInfo] { [] }
+            func streamChat(
+                messages: [StudioChatMessage],
+                tools _: [StudioToolDefinition],
+                model _: String,
+                disableReasoning _: Bool,
+                onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
+            ) async throws {
+                recordedMessages.append(messages)
+                await onEvent(.textDelta("OK."))
+                await onEvent(.finished(finishReason: "stop"))
+            }
+            func transcribeAudio(wavData _: Data, model _: String, prompt _: String?) async throws -> String { "" }
+            func synthesizeSpeech(text _: String, model _: String, voice _: String, speed _: Double) async throws -> Data { Data() }
+            func cancelInFlightRequests() async {}
+        }
+
+        let host = Host(name: "Dunkin", address: "dunkin.local", username: "dev", serverKind: .cmux)
+        let bridge = FakeHarnessBridge()
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [host.id]
+        var snap = CoordinatorSettingsSnapshot.default
+        snap.isEnabled = true
+        snap.chatModelID = "test-model"
+        let settings = FakeHarnessSettings(snapshot: snap)
+        let transport = RecordingTransport()
+        let gate = CoordinatorSafetyGate(bridge: bridge)
+        let backend = DirectModelCoordinatorBackend(
+            transport: transport,
+            bridge: bridge,
+            settings: settings,
+            gate: gate)
+
+        _ = await backend.runTurn(userText: "Status?", onSentence: { _ in }, onToolActivity: { _ in })
+
+        // Mutate live world state between turns (new agent appears).
+        bridge.agents.append(
+            ConsoleAgent(
+                hostID: host.id,
+                hostName: "Dunkin",
+                agent: Agent(
+                    terminalID: "p2", kind: "omp", title: "New Session", status: .working,
+                    workspaceID: "ws-1", tabID: "p2", paneID: "p2", cwd: "/tmp", revision: 2, name: "omp"),
+                workspaceLabel: "Kevin",
+                repositoryCheckout: nil))
+
+        _ = await backend.runTurn(userText: "Any updates?", onSentence: { _ in }, onToolActivity: { _ in })
+
+        #expect(transport.recordedMessages.count == 2)
+        // System prompt (message 0) MUST remain byte-for-byte identical for KV-cache hits!
+        #expect(transport.recordedMessages[0].first?.content == transport.recordedMessages[1].first?.content)
+        // Fresh world snapshot rides on the current turn's user message.
+        let turn2User = transport.recordedMessages[1].last(where: { $0.role == .user })?.content ?? ""
+        #expect(turn2User.contains("Current world snapshot:"))
+        #expect(turn2User.contains("Any updates?"))
+    }
+
+    @Test func turnTimingsSummaryFormatsMeasuredStages() {
+        let timings = CoordinatorTurnTimings(sttMs: 280, llmFirstTokenMs: 740, ttsFirstChunkMs: 520, totalEndToEndMs: 1540)
+        #expect(timings.summaryLine == "Total 1.54s · STT 280ms · LLM 740ms · TTS 520ms")
+    }
+
     @Test func vadAllowsBargeInDuringEchoTailAndBriefConsonantDip() {
         var vad = CoordinatorVAD()
         vad.configuration.allowsVoiceBargeIn = true

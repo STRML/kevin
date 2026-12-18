@@ -212,10 +212,10 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         - For answer_blocked_prompt, only use choice ids returned by get_session_details. Persistent approvals and mode switches are never allowed.
         - Only treat a session as having a staged Composer draft when list_sessions reports staged_draft: yes or get_session_details reports Staged Composer draft:. Never treat terminal prompt autocomplete/ghost suggestions as staged drafts. If a prompt is staged in a session's Composer draft, call send_staged_message when the user asks to send it, or clear_staged_message when the user asks to discard or clear it.
         - Never send a prompt to a saved-only session. Never guess a handle that is not in the snapshot.
-
-        World snapshot:
-        \(snapshot)
         """
+        if !snapshot.isEmpty {
+            prompt += "\n\nWorld snapshot:\n\(snapshot)"
+        }
         if !memoryContext.isEmpty {
             prompt += "\n\n\(memoryContext)"
         }
@@ -481,17 +481,43 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         }
     }
 
+    /// Builds the outgoing chat payload with a byte-for-byte stable KV-cache
+    /// prefix (`system` + previous `history` turns), injecting the volatile
+    /// `World snapshot` at the tail right alongside the current user message so
+    /// local MLX / OpenAI servers reuse their prompt cache across turns and tool rounds.
     private func requestMessages(snapshot: CoordinatorWorldSnapshot) -> [StudioChatMessage] {
         let memoryContext = memoryStore?.promptContextBlock() ?? ""
         var messages: [StudioChatMessage] = [
             StudioChatMessage(
                 role: .system,
                 content: Self.systemPrompt(
-                    snapshot: snapshot.text,
+                    snapshot: "",
                     memoryContext: memoryContext,
                     persona: settings.snapshot))
         ]
-        messages.append(contentsOf: history)
+        if let lastUserIndex = history.lastIndex(where: { $0.role == .user }),
+            !snapshot.text.isEmpty
+        {
+            if lastUserIndex > 0 {
+                messages.append(contentsOf: history[0..<lastUserIndex])
+            }
+            let currentUser = history[lastUserIndex]
+            let userBody = currentUser.content ?? ""
+            let prefixed = "Current world snapshot:\n\(snapshot.text)\n\nUser request:\n\(userBody)"
+            messages.append(
+                StudioChatMessage(
+                    role: .user,
+                    content: prefixed,
+                    imageDataURLs: currentUser.imageDataURLs,
+                    toolCalls: currentUser.toolCalls,
+                    toolCallID: currentUser.toolCallID,
+                    name: currentUser.name))
+            if lastUserIndex + 1 < history.count {
+                messages.append(contentsOf: history[(lastUserIndex + 1)...])
+            }
+        } else {
+            messages.append(contentsOf: history)
+        }
         return messages
     }
 

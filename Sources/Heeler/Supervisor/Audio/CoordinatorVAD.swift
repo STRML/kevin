@@ -67,6 +67,9 @@ struct CoordinatorVAD: Sendable {
     private(set) var phase: Phase = .idle
     private(set) var isMuted = false
     private(set) var muteUntil: TimeInterval = 0
+    /// Adaptive ambient noise floor (exponential moving average of quiet/cabin RMS),
+    /// preventing steady car road noise from triggering false speech or barge-in.
+    private(set) var noiseFloorRMS: Double = 0
 
     private var listenedDuration: TimeInterval = 0
     private var trailingSilence: TimeInterval = 0
@@ -108,6 +111,7 @@ struct CoordinatorVAD: Sendable {
         speakingStartedAt = 0
         bargeInSpeechDuration = 0
         bargeInQuietFrames = 0
+        noiseFloorRMS = 0
         ringBuffer.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
@@ -133,6 +137,42 @@ struct CoordinatorVAD: Sendable {
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
     }
 
+    /// Re-engages muted speaking state if a candidate voice barge-in turned out to be
+    /// non-speech noise (e.g. a road bump in the car) while TTS is still playing.
+    mutating func resumeSpeakingMute(at now: TimeInterval) {
+        isMuted = true
+        bargeInSpeechDuration = 0
+        bargeInQuietFrames = 0
+        trailingSilence = 0
+        if phase == .speech {
+            phase = .listening
+        }
+        utterance.removeAll(keepingCapacity: true)
+        ringBuffer.removeAll(keepingCapacity: true)
+        muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
+    }
+
+    /// Adaptive threshold: in a quiet room equals `base`; in a noisy car cabin
+    /// rises above steady ambient hum while capping at 0.08 so deliberate human
+    /// speech can always interrupt reliably.
+    func effectiveThreshold(base: Double) -> Double {
+        max(base, min(noiseFloorRMS, 0.032) * 2.5)
+    }
+
+    private mutating func updateNoiseFloor(with rms: Double) {
+        // Track steady ambient noise (up to 0.045 RMS) while ignoring clear speech bursts.
+        guard rms <= 0.045 else { return }
+        let cap = 0.032
+        let sample = min(rms, cap)
+        if sample < noiseFloorRMS {
+            // Adapt down quickly when the cabin quiets (e.g. stopping at a red light).
+            noiseFloorRMS = noiseFloorRMS * 0.85 + sample * 0.15
+        } else {
+            // Adapt smoothly upward over ~1s of steady hum so brief quiet speech isn't swallowed.
+            noiseFloorRMS = noiseFloorRMS * 0.92 + sample * 0.08
+        }
+    }
+
     mutating func process(pcm: Data, at now: TimeInterval) -> Output {
         let gated = isInputGated(at: now)
         var output = Output(
@@ -148,6 +188,10 @@ struct CoordinatorVAD: Sendable {
         guard phase != .idle else { return output }
 
         if gated {
+            let rms = Self.rms(of: pcm)
+            if rms <= 0.045 {
+                updateNoiseFloor(with: rms)
+            }
             guard configuration.allowsVoiceBargeIn,
                 now >= speakingStartedAt + configuration.bargeInOnsetGuard
             else {
@@ -155,9 +199,9 @@ struct CoordinatorVAD: Sendable {
             }
             let sampleCount = pcm.count / MemoryLayout<Int16>.size
             let duration = Double(sampleCount) / configuration.sampleRate
-            let rms = Self.rms(of: pcm)
             appendToRingBuffer(pcm)
-            if rms >= configuration.bargeInSpeechThreshold {
+            let bargeInThreshold = effectiveThreshold(base: configuration.bargeInSpeechThreshold)
+            if rms >= bargeInThreshold {
                 bargeInQuietFrames = 0
                 bargeInSpeechDuration += duration
                 if bargeInSpeechDuration >= configuration.bargeInMinDuration {
@@ -177,12 +221,14 @@ struct CoordinatorVAD: Sendable {
                     output.speechStarted = true
                     output.utterancePCM = utterance
                 }
-            } else if bargeInSpeechDuration > 0 {
-                // Allow a single brief consonant/breath dip without resetting barge-in onset.
-                bargeInQuietFrames += 1
-                if bargeInQuietFrames > 1 {
-                    bargeInSpeechDuration = 0
-                    bargeInQuietFrames = 0
+            } else {
+                if bargeInSpeechDuration > 0 {
+                    // Allow a single brief consonant/breath dip without resetting barge-in onset.
+                    bargeInQuietFrames += 1
+                    if bargeInQuietFrames > 1 {
+                        bargeInSpeechDuration = 0
+                        bargeInQuietFrames = 0
+                    }
                 }
             }
             return output
@@ -191,10 +237,14 @@ struct CoordinatorVAD: Sendable {
         let sampleCount = pcm.count / MemoryLayout<Int16>.size
         let duration = Double(sampleCount) / configuration.sampleRate
         let rms = Self.rms(of: pcm)
+        if rms <= 0.045 {
+            updateNoiseFloor(with: rms)
+        }
         let decibels = rms > 0 ? Float(20 * log10(rms)) : -160
         output.level = SystemVoiceRecorder.level(decibels: decibels)
         listenedDuration += duration
-        let hasSpeech = rms >= configuration.speechThreshold
+        let speechThreshold = effectiveThreshold(base: configuration.speechThreshold)
+        let hasSpeech = rms >= speechThreshold
 
         switch phase {
         case .listening:

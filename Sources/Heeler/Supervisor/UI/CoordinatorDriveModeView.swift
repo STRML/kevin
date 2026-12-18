@@ -378,12 +378,12 @@ private struct CoordinatorDriveModeOrbSection: View {
             .accessibilityIdentifier("coordinator.driveMode.orb")
 
             HStack(spacing: 6) {
-                if state == .thinking || state == .executingTools || state == .transcribing {
+                if store.isPreparingVoice || state == .thinking || state == .executingTools || state == .transcribing {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(.white.opacity(0.75))
                 }
-                Text(caption)
+                Text(store.isPreparingVoice ? String(localized: "Loading voice…") : caption)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
@@ -826,6 +826,19 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
                                 Text(settings.ttsVoice).tag(settings.ttsVoice)
                             }
                         }
+                        .onChange(of: settings.ttsVoice) { _, newVoice in
+                            controller.store.prewarmTTS(voice: newVoice)
+                        }
+
+                        if controller.store.isPreparingVoice {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Loading voice model…")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -836,18 +849,23 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
-                        Slider(value: $settings.ttsSpeed, in: 0.75...1.5, step: 0.05)
+                        Slider(value: $settings.ttsSpeed, in: 0.5...2.0, step: 0.05)
+                            .accessibilityIdentifier("coordinator.driveMode.ttsSpeed")
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("Pause Before Sending")
                             Spacer()
-                            Text(String(format: "%.1fs", settings.vadSilenceSeconds))
+                            Text(String(format: "%.2fs", settings.vadSilenceSeconds))
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
-                        Slider(value: $settings.vadSilenceSeconds, in: 0.5...2.5, step: 0.1)
+                        Slider(value: $settings.vadSilenceSeconds, in: 0.25...5.0, step: 0.05)
+                            .accessibilityIdentifier("coordinator.driveMode.vadSilence")
+                            .onChange(of: settings.vadSilenceSeconds) { _, newSeconds in
+                                controller.store.updateVADSilenceDuration(newSeconds)
+                            }
                     }
                 }
 
@@ -859,6 +877,13 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
 
                     Toggle("Use Connected Bluetooth Device", isOn: $settings.useCarHandsFreeHFP)
                     Toggle("Proactive Alerts in Drive Mode", isOn: $settings.proactiveAlertsInDriveMode)
+                    if let timings = controller.store.lastTurnTimings, !timings.summaryLine.isEmpty {
+                        LabeledContent("Last Reply Timing") {
+                            Text(timings.summaryLine)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
 
                 Section {

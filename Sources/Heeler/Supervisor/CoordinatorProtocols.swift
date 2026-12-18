@@ -323,7 +323,7 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         useCarHandsFreeHFP: true,
         confirmationPolicy: .confirmApprovalsOnly,
         proactiveAlertsInDriveMode: true,
-        vadSilenceSeconds: 1.0,
+        vadSilenceSeconds: 0.65,
         disableReasoningForVoice: true)
 }
 
@@ -866,10 +866,37 @@ extension CoordinatorConsoleBridge {
 
 // MARK: - Audio Pipeline & Hardware Test Seams
 
+/// Per-stage latency measurements for the most recent voice turn, surfaced in
+/// Drive Mode Speech Settings and diagnostics so voice responsiveness is measurable.
+struct CoordinatorTurnTimings: Equatable, Sendable {
+    var sttMs: Int?
+    var llmFirstTokenMs: Int?
+    var ttsFirstChunkMs: Int?
+    var totalEndToEndMs: Int?
+
+    var summaryLine: String {
+        var parts: [String] = []
+        if let totalEndToEndMs {
+            parts.append(String(format: "Total %.2fs", Double(totalEndToEndMs) / 1000.0))
+        }
+        if let sttMs {
+            parts.append("STT \(sttMs)ms")
+        }
+        if let llmFirstTokenMs {
+            parts.append("LLM \(llmFirstTokenMs)ms")
+        }
+        if let ttsFirstChunkMs {
+            parts.append("TTS \(ttsFirstChunkMs)ms")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// Events pushed from `CoordinatorAudioIO` to `CoordinatorStore`.
 enum CoordinatorAudioEvent: Equatable, Sendable {
     case levelChanged(Double)
     case playbackLevelChanged(Double)
+    case speechEndpointDetected
     case transcriptUpdated(settled: String, revising: String)
     case utteranceFinished(settledText: String?, wavData: Data?)
     case speechPlaybackStarted
@@ -896,6 +923,7 @@ protocol CoordinatorAudioIO: AnyObject {
     func finishSpeechQueue() async
     func playEarcon(_ kind: CoordinatorEarconKind)
     func setVoiceBargeInEnabled(_ enabled: Bool)
+    func setVADSilenceDuration(_ seconds: TimeInterval)
     func stopSpeakingOnly() async
     func cancelAllAudio() async
     func teardownForBackground() async
@@ -903,6 +931,7 @@ protocol CoordinatorAudioIO: AnyObject {
 
 extension CoordinatorAudioIO {
     func setVoiceBargeInEnabled(_: Bool) {}
+    func setVADSilenceDuration(_: TimeInterval) {}
     func stopSpeakingOnly() async {
         await cancelAllAudio()
     }

@@ -356,6 +356,10 @@ private final class CoordinatorEnabledAudioGate: CoordinatorAudioIO {
         wrapped.setVoiceBargeInEnabled(enabled)
     }
 
+    func setVADSilenceDuration(_ seconds: TimeInterval) {
+        wrapped.setVADSilenceDuration(seconds)
+    }
+
     func stopSpeakingOnly() async {
         await wrapped.stopSpeakingOnly()
     }
@@ -1148,9 +1152,9 @@ final class CoordinatorController {
             proactiveSpeechTask?.cancel()
             proactiveSpeechTask = nil
             await store.viewDidDisappear()
-            if !store.hasActiveTurn {
-                await localTTS?.unloadFromMemory()
-            }
+            // Keep Kokoro CoreML warm in RAM across tab switches so returning
+            // to Kev or Drive Mode has zero model cold-reload latency; memory
+            // is still freed on app backgrounding or disabling Coordinator.
         }
     }
 

@@ -65,6 +65,8 @@ final class CoordinatorStore {
     private(set) var activeSpokenSegmentIndex: Int?
     private(set) var activeSpokenSegmentStartedAt: Date?
     private(set) var activeSpokenSegmentDuration: TimeInterval = 0
+    private(set) var lastTurnTimings: CoordinatorTurnTimings?
+    private(set) var isPreparingVoice = false
     /// Spoken replies for typed text chat are opt-in (off by default); voice
     /// turns, Hands-Free, and Drive Mode always speak automatically.
     var isVoiceRepliesEnabled = false
@@ -83,9 +85,16 @@ final class CoordinatorStore {
     @ObservationIgnored private var activeAssistantMessageID: UUID?
     @ObservationIgnored private var spokenSegmentCounter = 0
     @ObservationIgnored private var receivedTextDeltaInTurn = false
+    @ObservationIgnored private var lastSpeechEndpointAt: Date?
+    @ObservationIgnored private var turnDispatchedAt: Date?
+    @ObservationIgnored private var turnFirstTokenAt: Date?
+    @ObservationIgnored private var turnFirstSentenceAt: Date?
+    @ObservationIgnored private var turnFirstAudioAt: Date?
     @ObservationIgnored private var needsParagraphBreakBeforeNextDelta = false
     @ObservationIgnored private var currentTurnSpeaks = false
     @ObservationIgnored private var speechChain: Task<Void, Never>?
+    @ObservationIgnored private var prewarmTTSTask: Task<Void, Never>?
+    @ObservationIgnored private var prewarmTTSGeneration: UInt64 = 0
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var transcriptionTask: Task<Void, Never>?
     @ObservationIgnored private var confirmationToken: UInt64?
@@ -282,6 +291,10 @@ final class CoordinatorStore {
         spokenSegmentCounter = 0
         clearActiveSpokenSegment()
         receivedTextDeltaInTurn = false
+        turnDispatchedAt = Date()
+        turnFirstTokenAt = nil
+        turnFirstSentenceAt = nil
+        turnFirstAudioAt = nil
         needsParagraphBreakBeforeNextDelta = false
         modelSpeechEnqueuedForTurn = false
         turnPlaybackBaseline = playbackFinishedCount
@@ -329,6 +342,10 @@ final class CoordinatorStore {
 
     private func handleTextDelta(_ delta: String) {
         guard !delta.isEmpty else { return }
+        if turnFirstTokenAt == nil {
+            turnFirstTokenAt = Date()
+            updateTurnTimings()
+        }
         receivedTextDeltaInTurn = true
         if let id = activeAssistantMessageID,
             let index = messages.lastIndex(where: { $0.id == id && $0.role == .assistant })
@@ -367,6 +384,9 @@ final class CoordinatorStore {
         spokenSegmentCounter += 1
         spokenSegments.append(SpokenSegment(id: segmentID, text: trimmed))
         guard currentTurnSpeaks else { return }
+        if turnFirstSentenceAt == nil {
+            turnFirstSentenceAt = Date()
+        }
         modelSpeechEnqueuedForTurn = true
         if pendingAction == nil {
             voiceState = .speaking
@@ -485,14 +505,31 @@ final class CoordinatorStore {
 
     // MARK: Voice input
 
-    func prewarmTTS() {
+    func prewarmTTS(voice overrideVoice: String? = nil) {
         guard let localTTS else { return }
         let snapshot = settings.snapshot
-        guard snapshot.ttsMode == .onDeviceKokoro || snapshot.ttsMode == .studioTTSPreferred else { return }
-        let voice = snapshot.ttsVoice
-        Task {
-            await localTTS.prewarm(voice: voice)
+        guard snapshot.ttsMode == .onDeviceKokoro || snapshot.ttsMode == .studioTTSPreferred else {
+            isPreparingVoice = false
+            return
         }
+        let voice = overrideVoice ?? snapshot.ttsVoice
+        prewarmTTSTask?.cancel()
+        prewarmTTSGeneration &+= 1
+        let gen = prewarmTTSGeneration
+        prewarmTTSTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let installed = await localTTS.isInstalled()
+            guard installed, !Task.isCancelled, self.prewarmTTSGeneration == gen else { return }
+            self.isPreparingVoice = true
+            await localTTS.prewarm(voice: voice)
+            if self.prewarmTTSGeneration == gen {
+                self.isPreparingVoice = false
+            }
+        }
+    }
+
+    func updateVADSilenceDuration(_ seconds: TimeInterval) {
+        audio.setVADSilenceDuration(seconds)
     }
 
     func startHandsFree() async {
@@ -746,6 +783,8 @@ final class CoordinatorStore {
             inputAudioLevel = level
         case .playbackLevelChanged(let level):
             outputAudioLevel = level
+        case .speechEndpointDetected:
+            lastSpeechEndpointAt = Date()
         case .transcriptUpdated(let settled, let revising):
             liveCaption = revising.isEmpty ? settled : revising
             if awaitingSettledTranscript, revising.isEmpty, !settled.isEmpty {
@@ -799,6 +838,10 @@ final class CoordinatorStore {
                 }
             }
         case .speechPlaybackStarted:
+            if turnFirstAudioAt == nil, turnDispatchedAt != nil {
+                turnFirstAudioAt = Date()
+                updateTurnTimings()
+            }
             if pendingAction == nil {
                 voiceState = .speaking
             }
@@ -876,9 +919,13 @@ final class CoordinatorStore {
     /// Cancels any active LLM turn or queued speech while keeping the live
     /// microphone utterance intact so the user never has to repeat themselves.
     private func handleVoiceBargeInStarted() async {
+        // `CoordinatorAudioPipeline` only emits `.voiceBargeInStarted` after
+        // speech confirmation (never on raw road noise), so cancelling any
+        // active turn or playback here is always a deliberate user interrupt.
         let shouldCancelTurn = activeTurnTask != nil
             || speechChain != nil
             || confirmationToken != nil
+            || audio.isSpeaking
             || voiceState == .speaking
             || voiceState == .thinking
             || voiceState == .executingTools
@@ -1365,6 +1412,37 @@ final class CoordinatorStore {
         activeSpokenSegmentIndex = nil
         activeSpokenSegmentStartedAt = nil
         activeSpokenSegmentDuration = 0
+    }
+
+    private func updateTurnTimings() {
+        guard let dispatched = turnDispatchedAt else { return }
+        let sttMs: Int?
+        if let endpoint = lastSpeechEndpointAt, endpoint <= dispatched,
+            dispatched.timeIntervalSince(endpoint) < 15
+        {
+            sttMs = Int((dispatched.timeIntervalSince(endpoint) * 1000).rounded())
+        } else {
+            sttMs = nil
+        }
+        let llmMs = turnFirstTokenAt.map { max(0, Int(($0.timeIntervalSince(dispatched) * 1000).rounded())) }
+        let ttsMs: Int?
+        if let audioStart = turnFirstAudioAt, let sentenceStart = turnFirstSentenceAt ?? turnFirstTokenAt {
+            ttsMs = max(0, Int((audioStart.timeIntervalSince(sentenceStart) * 1000).rounded()))
+        } else {
+            ttsMs = nil
+        }
+        let totalMs: Int?
+        if let audioStart = turnFirstAudioAt {
+            let origin = (sttMs != nil ? lastSpeechEndpointAt : nil) ?? dispatched
+            totalMs = max(0, Int((audioStart.timeIntervalSince(origin) * 1000).rounded()))
+        } else {
+            totalMs = nil
+        }
+        lastTurnTimings = CoordinatorTurnTimings(
+            sttMs: sttMs,
+            llmFirstTokenMs: llmMs,
+            ttsFirstChunkMs: ttsMs,
+            totalEndToEndMs: totalMs)
     }
 
     private func stopSpeakingOnlyFromStore() async {
