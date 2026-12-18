@@ -1009,12 +1009,16 @@ final class RexConsoleProjection: ConsoleHostProjection {
     }
 
     func availableAgentKinds() async throws -> [SupportedAgentKind] {
+        try await availableAgentDiscovery().kinds
+    }
+
+    func availableAgentDiscovery() async throws -> HerdrCoreLaunch.InstalledAgents {
         guard acceptsAgentCommand else { throw Self.unavailable }
         let (server, projects) = try await agentDiscoveryConnection()
         let found = try await projects.discoverRexAgents()
         guard self.server == server else { throw TransportError.rexServerGone }
         openCodeVersion = found.openCodeVersion
-        return found.kinds
+        return found
     }
 
     func listAgyModels() async throws -> [AgyModelCatalog.Choice] {

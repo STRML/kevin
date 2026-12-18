@@ -15,6 +15,14 @@ enum HerdrCoreShellLaunch {
         let executables: Set<String>
         /// The asked-for program's own words for its version, as it printed them.
         let version: String?
+        /// Account aliases discovered on the Host (e.g. `claude-rush`, `claude-sigint`, `agy-sigint`).
+        let aliases: [AgentAccountAlias]
+
+        init(executables: Set<String>, version: String?, aliases: [AgentAccountAlias] = []) {
+            self.executables = executables
+            self.version = version
+            self.aliases = aliases
+        }
     }
 
     /// A native Windows launch goes through Windows PowerShell: always there, and
@@ -81,6 +89,11 @@ enum HerdrCoreShellLaunch {
         for executable in executables {
             lines.append("\(isOnPath(executable)) && printf 'agent %s\\n' \(quoted(executable))")
         }
+        // Discover harness account aliases (ccam allowlist + ~/.<exec>-<label> profiles
+        // backed by either a PATH wrapper like claude-rush/agy-sigint or harness markers).
+        // Run inside /bin/sh with the interactive shell's PATH so it parses identically
+        // under bash, zsh, and fish.
+        lines.append(aliasDiscoverySubshell)
         lines += [
             "printf 'version '",
             "\(isOnPath(versioned)) && \(quoted(versioned)) --version </dev/null 2>/dev/null",
@@ -90,6 +103,51 @@ enum HerdrCoreShellLaunch {
         let executable = shell.map(quoted) ?? #""${SHELL:-/bin/sh}""#
         return Data("\(executable) -lic \(quoted(lines.joined(separator: "\n")))".utf8)
     }
+
+    /// POSIX `/bin/sh` snippet invoked from the user's interactive shell (inheriting its PATH)
+    /// to emit `alias <kind> <name> <exec|env> <target>` lines for harness account aliases.
+    private static let aliasDiscoverySubshell: String = {
+        let body = #"""
+            has_ccam=0
+            if [ -f "$HOME/.config/ccam/accounts" ]; then
+              has_ccam=1
+              while IFS= read -r raw || [ -n "$raw" ]; do
+                label=$(printf '%s' "$raw" | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//')
+                [ -z "$label" ] && continue
+                dir="$HOME/.claude-$label"
+                [ -d "$dir" ] || continue
+                cmd="claude-$label"
+                if command -v "$cmd" >/dev/null 2>&1; then
+                  printf 'alias claude %s exec %s\n' "$cmd" "$cmd"
+                else
+                  printf 'alias claude %s env %s\n' "$cmd" "$dir"
+                fi
+              done < "$HOME/.config/ccam/accounts"
+            fi
+            for kind in claude codex agy omp pi gemini grok opencode droid; do
+              for dir in "$HOME/.${kind}-"*; do
+                [ -d "$dir" ] || continue
+                base=${dir##*/}
+                label=${base#."${kind}"-}
+                case "$label" in ""|*.*|*[[:space:]]*|*/*) continue ;; esac
+                cmd="${kind}-${label}"
+                if command -v "$cmd" >/dev/null 2>&1; then
+                  printf 'alias %s %s exec %s\n' "$kind" "$cmd" "$cmd"
+                else
+                  marker=0
+                  case "$kind" in
+                    claude) [ "$has_ccam" = 0 ] && { [ -f "$dir/.claude.json" ] || [ -d "$dir/projects" ]; } && marker=1 ;;
+                    codex) [ -f "$dir/auth.json" ] || [ -f "$dir/config.toml" ] || [ -d "$dir/sessions" ] && marker=1 ;;
+                    omp|pi|grok) [ -d "$dir/sessions" ] && marker=1 ;;
+                  esac
+                  [ "$marker" = 1 ] && printf 'alias %s %s env %s\n' "$kind" "$cmd" "$dir"
+                fi
+              done
+            done
+            true
+            """#
+        return "/bin/sh -c \(HerdrCoreLocator.quoted(body)) 2>/dev/null"
+    }()
 
     /// A script for `/bin/sh` that asks the program an Agent runs for its version,
     /// found as that Agent found it: with its own PATH, from its own directory, and
@@ -152,15 +210,61 @@ enum HerdrCoreShellLaunch {
         else { throw MalformedOutput() }
         var executables: Set<String> = []
         var version: String?
+        var execAliases: [String: AgentAccountAlias] = [:]
+        var envAliases: [String: AgentAccountAlias] = [:]
         for line in lines[(begin + 1)..<end] {
             if line.hasPrefix("agent ") {
                 executables.insert(String(line.dropFirst("agent ".count)))
+            } else if line.hasPrefix("alias ") {
+                if let parsed = parseAliasLine(String(line.dropFirst("alias ".count))) {
+                    let key = "\(parsed.kind.rawValue)|\(parsed.name.lowercased())"
+                    switch parsed.mechanism {
+                    case .executable:
+                        execAliases[key] = parsed
+                    case .configDirectory:
+                        envAliases[key] = parsed
+                    }
+                }
             } else if version == nil, line.hasPrefix("version ") {
                 let text = line.dropFirst("version ".count).trimmingCharacters(in: .whitespaces)
                 version = text.isEmpty ? nil : text
             }
         }
-        return Discovery(executables: executables, version: version)
+        var aliases: [AgentAccountAlias] = Array(execAliases.values)
+        for (key, alias) in envAliases where execAliases[key] == nil {
+            aliases.append(alias)
+        }
+        aliases.sort { lhs, rhs in
+            if lhs.kind.rawValue != rhs.kind.rawValue {
+                return lhs.kind.rawValue < rhs.kind.rawValue
+            }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        return Discovery(executables: executables, version: version, aliases: aliases)
+    }
+
+    private static func parseAliasLine(_ body: String) -> AgentAccountAlias? {
+        let parts = body.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+        guard parts.count == 4,
+            let kind = SupportedAgentKind(rawValue: String(parts[0]))
+        else { return nil }
+        let name = String(parts[1])
+        let mode = String(parts[2])
+        let target = String(parts[3]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !target.isEmpty else { return nil }
+        switch mode {
+        case "exec":
+            guard AgentAccountAlias.isSafeExecutableName(target) else { return nil }
+            return AgentAccountAlias(kind: kind, name: name, mechanism: .executable(target))
+        case "env":
+            guard RemoteHostPath.isAbsolute(target) || target.hasPrefix("~/") else { return nil }
+            return AgentAccountAlias(
+                kind: kind,
+                name: name,
+                mechanism: .configDirectory(path: target, variable: kind.configDirectoryVariable))
+        default:
+            return nil
+        }
     }
 
     private static func isFish(_ shell: String) -> Bool {

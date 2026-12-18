@@ -416,10 +416,15 @@ struct AgentLaunchRequest: Sendable, Equatable {
     /// It rides on the call that creates the pane; values are passed as
     /// given, the home folder already expanded.
     let environment: [String: String]
+    /// Optional wrapper executable on PATH for harness account aliases
+    /// (e.g. `claude-rush`, `claude-sigint`, `agy-sigint`). Nil launches
+    /// `SupportedAgentKind.executable`.
+    let executableOverride: String?
 
     init(
         kind: String, name: String, arguments: [String] = [], workspaceID: String? = nil,
-        cwd: String? = nil, tabLabel: String? = nil, environment: [String: String] = [:]
+        cwd: String? = nil, tabLabel: String? = nil, environment: [String: String] = [:],
+        executableOverride: String? = nil
     ) {
         self.kind = kind
         self.name = name
@@ -428,6 +433,7 @@ struct AgentLaunchRequest: Sendable, Equatable {
         self.cwd = cwd
         self.tabLabel = tabLabel
         self.environment = environment
+        self.executableOverride = executableOverride
     }
 
     /// The creating call's `env`; nil keeps it off the wire.

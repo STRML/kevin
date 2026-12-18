@@ -203,9 +203,11 @@ final class StartAgentStore {
                 }
                 pickedWorkspaceID = nil
                 availableAgentKinds = []
+                availableAccountAliases = []
                 withAutomaticPreset {
                     selectedAgentKind = nil
                     selectedPresetID = nil
+                    selectedAccountAliasID = nil
                 }
                 availableTemplates = []
                 selectedTemplate = nil
@@ -317,9 +319,20 @@ final class StartAgentStore {
             if selectedAgentKind != nil { selectedTemplate = nil }
             guard selectedAgentKind != oldValue else { return }
             if let selectedPreset, selectedPreset.kind == selectedAgentKind {
+                applyRememberedAccountAlias(for: selectedAgentKind)
                 return
             }
             applyRememberedPreset(for: selectedAgentKind)
+            applyRememberedAccountAlias(for: selectedAgentKind)
+        }
+    }
+    /// Selected account alias (e.g. `claude-rush`, `claude-sigint`, `agy-sigint`) for the
+    /// chosen harness; nil launches the harness's default account.
+    var selectedAccountAliasID: AgentAccountAlias.ID? {
+        didSet {
+            guard !isApplyingAutomaticPreset else { return }
+            guard let selectedAgentKind else { return }
+            recents.rememberAccountAlias(selectedAccountAlias?.name, for: selectedAgentKind)
         }
     }
     /// The Launch Preset the Agent starts from (#622); nil starts the
@@ -369,6 +382,20 @@ final class StartAgentStore {
         }
         withAutomaticPreset {
             selectedPresetID = chosen
+        }
+    }
+
+    private func applyRememberedAccountAlias(for kind: SupportedAgentKind?) {
+        let chosen: AgentAccountAlias.ID?
+        if let kind, let rememberedName = recents.accountAliasName(for: kind) {
+            chosen = availableAccountAliases.first {
+                $0.kind == kind && $0.name.caseInsensitiveCompare(rememberedName) == .orderedSame
+            }?.id
+        } else {
+            chosen = nil
+        }
+        withAutomaticPreset {
+            selectedAccountAliasID = chosen
         }
     }
     /// The Template selected in place of a kind.
@@ -609,6 +636,15 @@ final class StartAgentStore {
         } else {
             selectedPresetID = nil
         }
+        if let aliasName = entry.accountAliasName,
+           let matched = selectedAgentAliases.first(where: {
+               $0.name.caseInsensitiveCompare(aliasName) == .orderedSame
+           })
+        {
+            selectedAccountAliasID = matched.id
+        } else {
+            selectedAccountAliasID = nil
+        }
         await submit()
     }
 
@@ -629,6 +665,16 @@ final class StartAgentStore {
                 selectedPresetID = presetID
             } else {
                 selectedPresetID = nil
+            }
+            if let aliasName = pending.accountAliasName,
+               let matched = availableAccountAliases.first(where: {
+                   $0.kind == pending.agentKind
+                       && $0.name.caseInsensitiveCompare(aliasName) == .orderedSame
+               })
+            {
+                selectedAccountAliasID = matched.id
+            } else {
+                selectedAccountAliasID = nil
             }
         }
     }
@@ -695,6 +741,8 @@ final class StartAgentStore {
     private(set) var state: State = .editing
     private(set) var agentDiscoveryState: AgentDiscoveryState = .idle
     private(set) var availableAgentKinds: [SupportedAgentKind] = []
+    /// Discovered and configured account aliases on the selected Host.
+    private(set) var availableAccountAliases: [AgentAccountAlias] = []
     /// The Host's Templates, offered beside the kinds.
     private(set) var availableTemplates: [AgentTemplate] = []
 
@@ -706,6 +754,7 @@ final class StartAgentStore {
     /// suffix.
     private let existingAgentNames: (Host.ID) -> Set<String>
     private let discoverAgentKinds: (Host.ID) async throws -> [SupportedAgentKind]
+    private let discoverAgentDiscovery: ((Host.ID) async throws -> HerdrCoreLaunch.InstalledAgents)?
     private let discoverTemplates: (Host.ID) async throws -> [AgentTemplate]
     /// Resolves the Host's home directory for a name-only New Workspace
     /// launch; fetched at submit so an unreachable Host never blocks editing.
@@ -747,6 +796,7 @@ final class StartAgentStore {
         workspaces: @escaping (Host.ID) -> [ConsoleWorkspace],
         existingAgentNames: @escaping (Host.ID) -> Set<String>,
         discoverAgentKinds: @escaping (Host.ID) async throws -> [SupportedAgentKind],
+        discoverAgentDiscovery: ((Host.ID) async throws -> HerdrCoreLaunch.InstalledAgents)? = nil,
         discoverTemplates: @escaping (Host.ID) async throws -> [AgentTemplate] = { _ in [] },
         startTemplate: @escaping (TemplateLaunchRequest, Host.ID) async throws -> Agent = { _, _ in
             throw TransportError.hostFeatureUnavailable(feature: String(localized: "Templates"))
@@ -783,6 +833,7 @@ final class StartAgentStore {
         self.workspacesProvider = workspaces
         self.existingAgentNames = existingAgentNames
         self.discoverAgentKinds = discoverAgentKinds
+        self.discoverAgentDiscovery = discoverAgentDiscovery
         self.discoverTemplates = discoverTemplates
         self.remoteHome = remoteHome
         self.start = start
@@ -1007,8 +1058,23 @@ final class StartAgentStore {
             return Self.defaultAgentName(forTemplate: selectedTemplate.name, taken: taken)
         }
         guard let kind = selectedAgentKind else { return nil }
-        let base = selectedPreset.flatMap(Self.agentNameBase) ?? kind.rawValue
+        let aliasBase = selectedAccountAlias.flatMap { alias -> String? in
+            let lower = alias.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return AgentName.validationError(lower) == nil ? lower : nil
+        }
+        let base = selectedPreset.flatMap(Self.agentNameBase) ?? aliasBase ?? kind.rawValue
         return Self.defaultAgentName(base: base, taken: taken)
+    }
+
+    /// Account aliases available for the currently selected harness on the selected Host.
+    var selectedAgentAliases: [AgentAccountAlias] {
+        guard let selectedAgentKind else { return [] }
+        return availableAccountAliases.filter { $0.kind == selectedAgentKind }
+    }
+
+    var selectedAccountAlias: AgentAccountAlias? {
+        guard let selectedAccountAliasID else { return nil }
+        return selectedAgentAliases.first { $0.id == selectedAccountAliasID }
     }
 
     /// The presets of the harnesses the selected Host has, offered in the
@@ -1114,9 +1180,11 @@ final class StartAgentStore {
 
     func discoverAgents() async {
         availableAgentKinds = []
+        availableAccountAliases = []
         withAutomaticPreset {
             selectedAgentKind = nil
             selectedPresetID = nil
+            selectedAccountAliasID = nil
         }
         availableTemplates = []
         selectedTemplate = nil
@@ -1131,9 +1199,19 @@ final class StartAgentStore {
         guard !Task.isCancelled, discoveryHostID == hostID else { return }
         availableTemplates = templates
         do {
-            let kinds = try await discoverAgentKinds(hostID)
+            let kinds: [SupportedAgentKind]
+            let aliases: [AgentAccountAlias]
+            if let discoverAgentDiscovery {
+                let installed = try await discoverAgentDiscovery(hostID)
+                kinds = installed.kinds
+                aliases = installed.aliases
+            } else {
+                kinds = try await discoverAgentKinds(hostID)
+                aliases = []
+            }
             guard !Task.isCancelled, discoveryHostID == hostID else { return }
             availableAgentKinds = kinds
+            availableAccountAliases = aliases
             if let pending = pendingRecentSelection, pending.hostID == hostID, kinds.contains(pending.agentKind) {
                 applyPendingRecentAgentSelection(for: hostID)
             } else if let remembered = recents.agentKind, kinds.contains(remembered) {
@@ -1168,6 +1246,7 @@ final class StartAgentStore {
             nameErrorMessage == nil
         else { return }
         let preset = selectedPreset
+        let accountAlias = selectedAccountAlias
         isStarting = true
         defer { isStarting = false }
         // Resolve an empty or `~`-prefixed directory against Default Directory
@@ -1239,20 +1318,31 @@ final class StartAgentStore {
         let target = SubmittedTarget(destination: formDestination, workspaceID: selectedWorkspaceID, tabLabel: tabLabel)
         let worktreeStart = pendingGitHubWorktreeStart
         state = .starting
-        var launchArguments: [String] = []
-        if case .kind(_, let arguments, _) = launch { launchArguments = arguments }
-        var environment: [String: String] = [:]
-        if let preset {
+        var launchSpec: AgentHarnessLaunchSpec?
+        var resolvedHome: String?
+        var resolvedAccountVariable: String?
+        if case .kind(let kind, let formArgs, let agentName) = launch {
+            let candidateSpec = AgentHarnessLaunchSpec(
+                kind: kind,
+                name: agentName,
+                accountAlias: accountAlias,
+                preset: preset,
+                extraArguments: formArgs)
             do {
-                let home = preset.needsHome ? try await remoteHome(hostID) : nil
-                let variable: String?
-                do {
-                    variable = preset.accountDirectory == nil ? nil : try await accountVariable(hostID, preset.kind)
-                } catch {
-                    state = .failed(HostAccountsStore.changeMessage(for: error))
-                    return
+                if candidateSpec.needsHome {
+                    resolvedHome = try await remoteHome(hostID)
                 }
-                guard selectedHostID == hostID, selectedPresetID == preset.id,
+                if candidateSpec.needsAccountVariable {
+                    do {
+                        resolvedAccountVariable = try await accountVariable(hostID, kind)
+                    } catch {
+                        state = .failed(HostAccountsStore.changeMessage(for: error))
+                        return
+                    }
+                }
+                guard selectedHostID == hostID,
+                    selectedPresetID == preset?.id,
+                    selectedAccountAliasID == accountAlias?.id,
                     launchDestination.map({
                         SubmittedTarget(destination: $0, workspaceID: selectedWorkspaceID, tabLabel: tabLabel)
                     }) == target
@@ -1260,10 +1350,13 @@ final class StartAgentStore {
                     state = .editing
                     return
                 }
-                let presetLaunch = try preset.launch(formArguments: launchArguments, home: home, accountVariable: variable)
-                launchArguments = presetLaunch.arguments
-                environment = presetLaunch.environment
-            } catch let problem as LaunchPreset.Problem {
+                // Validate early before any worktree creation side effects.
+                _ = try AgentLaunchBuilder.buildRequest(
+                    candidateSpec,
+                    home: resolvedHome,
+                    accountVariable: resolvedAccountVariable)
+                launchSpec = candidateSpec
+            } catch let problem as AgentLaunchBuilder.Problem {
                 state = .failed(problem.message)
                 return
             } catch {
@@ -1319,17 +1412,22 @@ final class StartAgentStore {
         do {
             let agent: Agent
             switch launch {
-            case .kind(let kind, _, let agentName):
-                agent = try await start(
-                    AgentLaunchRequest(
-                        kind: kind.rawValue,
-                        name: agentName,
-                        arguments: launchArguments,
-                        workspaceID: workspaceID,
-                        cwd: launchCWD,
-                        tabLabel: offersWorkspaceAndTabNames ? Self.nonEmptyTrimmed(target.tabLabel) : nil,
-                        environment: environment),
-                    destination, hostID)
+            case .kind:
+                guard var spec = launchSpec else { return }
+                spec.workspaceID = workspaceID
+                spec.cwd = launchCWD
+                spec.tabLabel = offersWorkspaceAndTabNames ? Self.nonEmptyTrimmed(target.tabLabel) : nil
+                let builtRequest: AgentLaunchRequest
+                do {
+                    builtRequest = try AgentLaunchBuilder.buildRequest(
+                        spec,
+                        home: resolvedHome,
+                        accountVariable: resolvedAccountVariable)
+                } catch {
+                    state = .failed(error.message)
+                    return
+                }
+                agent = try await start(builtRequest, destination, hostID)
             case .template(let template, let agentName):
                 var newWorkspace: NewWorkspaceSpec?
                 if case .newWorkspace(let spec) = destination { newWorkspace = spec }
@@ -1371,7 +1469,8 @@ final class StartAgentStore {
                                 workspaceID: targetKind == .existingWorkspace ? resolvedWorkspaceID : nil,
                                 workspaceLabel: targetKind == .existingWorkspace ? wsLabel : nil,
                                 targetKind: targetKind,
-                                presetID: preset?.id))
+                                presetID: preset?.id,
+                                accountAliasName: accountAlias?.name))
                     }
                 }
                 recentsRevision &+= 1
@@ -1383,6 +1482,11 @@ final class StartAgentStore {
                     recents.rememberPreset(preset.id, for: kind)
                 } else if availablePresets.contains(where: { $0.kind == kind }) {
                     recents.rememberPreset(nil, for: kind)
+                }
+                if let accountAlias {
+                    recents.rememberAccountAlias(accountAlias.name, for: kind)
+                } else if availableAccountAliases.contains(where: { $0.kind == kind }) {
+                    recents.rememberAccountAlias(nil, for: kind)
                 }
             }
             let startedID = ConsoleAgent.ID(hostID: hostID, paneID: agent.paneID)

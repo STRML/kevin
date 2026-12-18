@@ -31,11 +31,24 @@ enum HerdrCoreLaunch {
         }
     }
 
-    /// One discovery's answer: `kinds` in the picker's order.
+    /// One discovery's answer: `kinds` in the picker's order, plus any discovered
+    /// harness account aliases (wrapper executables or profile directories).
     struct InstalledAgents: Equatable, Sendable {
         let kinds: [SupportedAgentKind]
         /// OpenCode's own words for its version; nil when it gave none.
         let openCodeVersion: String?
+        /// Discovered account aliases (e.g. `claude-rush`, `claude-sigint`, `agy-sigint`).
+        let aliases: [AgentAccountAlias]
+
+        init(
+            kinds: [SupportedAgentKind],
+            openCodeVersion: String?,
+            aliases: [AgentAccountAlias] = []
+        ) {
+            self.kinds = kinds
+            self.openCodeVersion = openCodeVersion
+            self.aliases = aliases
+        }
     }
 
     /// The label holding the session id Heeler generated. The hint is apart from
@@ -63,11 +76,17 @@ enum HerdrCoreLaunch {
 
     static func agentStart(
         kind: SupportedAgentKind, arguments: [String], environment: [String: String] = [:],
-        openCodeVersion: String?
+        openCodeVersion: String?, executableOverride: String? = nil
     ) -> AgentStart {
         let session = sessionStart(kind: kind, arguments: arguments, openCodeVersion: openCodeVersion)
+        let executable: String
+        if let override = executableOverride, AgentAccountAlias.isSafeExecutableName(override) {
+            executable = override
+        } else {
+            executable = kind.executable
+        }
         return AgentStart(
-            program: [kind.executable] + session.flags + arguments,
+            program: [executable] + session.flags + arguments,
             environment: blankedVariables(kind).merging(environment) { _, launch in launch },
             sessionHint: session.hint)
     }
@@ -76,10 +95,11 @@ enum HerdrCoreLaunch {
     /// the variables blanked for `kind`.
     static func agentRequest(
         kind: SupportedAgentKind, name: String?, arguments: [String], environment: [String: String] = [:],
-        shell: String, openCodeVersion: String?, placement: Placement
+        shell: String, openCodeVersion: String?, placement: Placement, executableOverride: String? = nil
     ) -> JSONValue {
         let start = agentStart(
-            kind: kind, arguments: arguments, environment: environment, openCodeVersion: openCodeVersion)
+            kind: kind, arguments: arguments, environment: environment, openCodeVersion: openCodeVersion,
+            executableOverride: executableOverride)
         var labeled = placement
         if let hint = start.sessionHint { labeled.labels[sessionHintLabel] = hint }
         return request(
@@ -240,6 +260,7 @@ enum HerdrCoreLaunch {
         let found = try HerdrCoreShellLaunch.parseDiscovery(stdout: stdout, nonce: nonce)
         return InstalledAgents(
             kinds: SupportedAgentKind.allCases.filter { found.executables.contains($0.executable) },
-            openCodeVersion: found.version)
+            openCodeVersion: found.version,
+            aliases: found.aliases)
     }
 }

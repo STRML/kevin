@@ -68,6 +68,7 @@ final class CoordinatorStore {
     @ObservationIgnored private let memoryStore: CoordinatorMemoryStore?
     @ObservationIgnored private let gate: CoordinatorSafetyGate
     @ObservationIgnored private let backend: CoordinatorBackend
+    @ObservationIgnored private let harnessBackend: HarnessCoordinatorBackend?
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var activeTurnGeneration: UInt64?
     @ObservationIgnored private var activeAssistantMessageID: UUID?
@@ -112,14 +113,20 @@ final class CoordinatorStore {
         self.localTTS = localTTS
         self.memoryStore = memoryStore
         self.gate = resolvedGate
-        self.backend =
-            backend
-            ?? DirectModelCoordinatorBackend(
+        if let backend {
+            self.backend = backend
+            self.harnessBackend = backend as? HarnessCoordinatorBackend
+        } else {
+            let direct = DirectModelCoordinatorBackend(
                 transport: transport,
                 bridge: bridge,
                 settings: settings,
                 gate: resolvedGate,
                 memoryStore: memoryStore)
+            let harness = HarnessCoordinatorBackend(bridge: bridge, settings: settings)
+            self.harnessBackend = harness
+            self.backend = CoordinatorBackendRouter(direct: direct, harness: harness, settings: settings)
+        }
         if let persisted = memoryStore?.loadConversation(), !persisted.isEmpty {
             self.messages = persisted.compactMap { item in
                 guard let role = ConversationMessage.Role(rawValue: item.role) else { return nil }
@@ -1311,6 +1318,39 @@ final class CoordinatorStore {
         audioCancelSuppressionDepth += 1
         await audio.cancelAllAudio()
         audioCancelSuppressionDepth -= 1
+    }
+
+    /// Currently linked live Host Coordinator session, when running in `.hostSession` mode.
+    var linkedHostSession: ConsoleAgent? {
+        guard settings.snapshot.backendMode == .hostSession else { return nil }
+        return harnessBackend?.linkedLiveSession()
+    }
+
+    /// Pulls recent turns from the linked Host Coordinator session so messages typed on
+    /// desktop appear in Kev's mobile Chat view when returning to the screen.
+    func syncFromHostSessionIfNeeded() async {
+        guard settings.snapshot.backendMode == .hostSession,
+            activeTurnTask == nil,
+            let harnessBackend,
+            let synced = await harnessBackend.syncMessagesFromLinkedSession(),
+            !synced.isEmpty
+        else { return }
+        let existingPairs = messages.map { ($0.role, $0.text) }
+        let syncedPairs = synced.map { ($0.role, $0.text) }
+        guard !Self.pairsEqual(existingPairs, syncedPairs) else { return }
+        messages = synced.map { ConversationMessage(role: $0.role, text: $0.text) }
+        persistConversation()
+    }
+
+    private static func pairsEqual(
+        _ lhs: [(ConversationMessage.Role, String)],
+        _ rhs: [(ConversationMessage.Role, String)]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) where a.0 != b.0 || a.1 != b.1 {
+            return false
+        }
+        return true
     }
 
     private func settleAfterTurn() async {

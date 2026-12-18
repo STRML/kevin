@@ -589,6 +589,10 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
     /// Through the user's interactive shell, as a herdr-core Host does, so the
     /// picker lists what an Agent launched that way would find (ADR 0032).
     func availableAgentKinds() async throws -> [SupportedAgentKind] {
+        try await availableAgentDiscovery().kinds
+    }
+
+    func availableAgentDiscovery() async throws -> HerdrCoreLaunch.InstalledAgents {
         let facts = try await session.withTransport { await $0.hostFacts() }
         let shell = facts.shell.flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/sh"
         let nonce = HostProcessReader.makeNonce()
@@ -605,7 +609,7 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
                 String(localized: "The Host's shell did not finish looking for Agents."))
         }
         openCodeVersion = installed.openCodeVersion
-        return installed.kinds
+        return installed
     }
 
     func startAgent(_ request: AgentLaunchRequest) async throws -> Agent {
@@ -619,7 +623,8 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
             workspaceID: request.workspaceID,
             cwd: cwd,
             tabLabel: request.tabLabel,
-            environment: request.environment)
+            environment: request.environment,
+            executableOverride: request.executableOverride)
         let hooks = await hookSettings(for: resolved)
         let launch = try command { try TmuxLaunch.agentWindow(resolved, on: server, hookSettings: hooks) }
         let made = try await created(launch)

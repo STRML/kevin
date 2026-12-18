@@ -163,6 +163,15 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     .accessibilityIdentifier("coordinator.driveMode")
 
                     Menu {
+                        if let linked = controller.linkedHostSession {
+                            Button {
+                                if !isEmbeddedInTab { dismiss() }
+                                onOpenAgent(linked.id, .chat)
+                            } label: {
+                                Label("Open Host Session", systemImage: "terminal")
+                            }
+                        }
+
                         Button {
                             isShowingHandOffSheet = true
                         } label: {
@@ -201,6 +210,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
             controller.refreshProactiveAlerts()
             timelineAdapter.reloadToBottom(for: store)
             followRequest += 1
+            Task { await store.syncFromHostSessionIfNeeded() }
             if initialDriveMode, !hasAppliedInitialDriveMode {
                 hasAppliedInitialDriveMode = true
                 isShowingDriveMode = true
@@ -314,6 +324,9 @@ struct CoordinatorChatView<TabMenu: View>: View {
     private func statusSubtitle(for store: CoordinatorStore) -> String {
         if let activity = store.toolActivity, !activity.isEmpty {
             return activity
+        }
+        if store.voiceState == .idle, let badge = controller.hostSessionStatusBadge {
+            return badge
         }
         return stateLabel(for: store.voiceState)
     }

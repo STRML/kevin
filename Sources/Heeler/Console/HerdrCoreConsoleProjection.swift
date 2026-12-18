@@ -836,6 +836,10 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
     /// Through the user's interactive shell, so it finds what an Agent launched
     /// through that shell would find (ADR 0032).
     func availableAgentKinds() async throws -> [SupportedAgentKind] {
+        try await availableAgentDiscovery().kinds
+    }
+
+    func availableAgentDiscovery() async throws -> HerdrCoreLaunch.InstalledAgents {
         let transport = try await session.withTransport { $0 }
         let shell = try await transport.launchShell()
         let nonce = HostProcessReader.makeNonce()
@@ -847,7 +851,7 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
             throw TransportError.malformedResponse(String(localized: "The Host's shell did not finish looking for Agents."))
         }
         openCodeVersion = installed.openCodeVersion
-        return installed.kinds
+        return installed
     }
 
     /// OpenCode's own words for its version, from `program` as an Agent with this
@@ -996,7 +1000,8 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
                 params: HerdrCoreLaunch.agentRequest(
                     kind: kind, name: request.name, arguments: arguments,
                     environment: request.environment, shell: shell,
-                    openCodeVersion: openCodeVersion, placement: placement)))
+                    openCodeVersion: openCodeVersion, placement: placement,
+                    executableOverride: request.executableOverride)))
         return agent(at: record, kind: kind.rawValue)
     }
 

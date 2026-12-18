@@ -3,6 +3,17 @@ import Foundation
 
 // MARK: - Settings & Configuration Contracts
 
+/// Whether the Coordinator runs inside an in-app direct LLM loop or delegates to
+/// a real live Agent session on a connected Host (e.g. a cmux `omp`/`claude`/`codex`/`agy` pane).
+enum CoordinatorBackendMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Live Agent session running on a chosen Host (visible on desktop, indexed by search-sessions).
+    case hostSession
+    /// Built-in in-app tool-calling loop over Studio SSH tunnel or Direct HTTPS.
+    case directModel
+
+    var id: String { rawValue }
+}
+
 /// How the Coordinator reaches its inference / audio models.
 enum CoordinatorEndpointMode: String, CaseIterable, Codable, Identifiable, Sendable {
     /// Authenticated ephemeral `127.0.0.1:0` loopback relay over a dedicated
@@ -216,6 +227,15 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
     var avatarCustomSymbol: String
     var personality: String
     var baseInstructions: String
+    var backendMode: CoordinatorBackendMode
+    var hostSessionHostID: Host.ID?
+    var hostSessionWorkspaceID: String?
+    var hostSessionHarness: SupportedAgentKind
+    var hostSessionAccountAlias: String
+    var hostSessionModel: String
+    var hostSessionDisableAdvisor: Bool
+    var hostSessionExtraArgs: String
+    var hostSessionPinnedPaneID: String?
 
     init(
         isEnabled: Bool,
@@ -241,7 +261,16 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         avatarColor: CoordinatorAvatarColor = .emerald,
         avatarCustomSymbol: String = CoordinatorPersonaDefaults.customSymbol,
         personality: String = CoordinatorPersonaDefaults.personality,
-        baseInstructions: String = CoordinatorPersonaDefaults.baseInstructions
+        baseInstructions: String = CoordinatorPersonaDefaults.baseInstructions,
+        backendMode: CoordinatorBackendMode = .directModel,
+        hostSessionHostID: Host.ID? = nil,
+        hostSessionWorkspaceID: String? = nil,
+        hostSessionHarness: SupportedAgentKind = .omp,
+        hostSessionAccountAlias: String = "",
+        hostSessionModel: String = "",
+        hostSessionDisableAdvisor: Bool = true,
+        hostSessionExtraArgs: String = "",
+        hostSessionPinnedPaneID: String? = nil
     ) {
         self.isEnabled = isEnabled
         self.endpointMode = endpointMode
@@ -267,6 +296,15 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         self.avatarCustomSymbol = avatarCustomSymbol
         self.personality = personality
         self.baseInstructions = baseInstructions
+        self.backendMode = backendMode
+        self.hostSessionHostID = hostSessionHostID
+        self.hostSessionWorkspaceID = hostSessionWorkspaceID
+        self.hostSessionHarness = hostSessionHarness
+        self.hostSessionAccountAlias = hostSessionAccountAlias
+        self.hostSessionModel = hostSessionModel
+        self.hostSessionDisableAdvisor = hostSessionDisableAdvisor
+        self.hostSessionExtraArgs = hostSessionExtraArgs
+        self.hostSessionPinnedPaneID = hostSessionPinnedPaneID
     }
 
     static let `default` = CoordinatorSettingsSnapshot(
@@ -299,11 +337,13 @@ protocol CoordinatorSettingsReading: AnyObject {
     func hasConsent(for destinationID: String) -> Bool
     func applyPersona(_ patch: CoordinatorPersonaPatch) -> [String]
     func applyVoiceSettings(_ patch: CoordinatorVoiceSettingsPatch) -> [String]
+    func setHostSessionPinnedPaneID(_ paneID: String?)
 }
 
 extension CoordinatorSettingsReading {
     func applyPersona(_ _: CoordinatorPersonaPatch) -> [String] { [] }
     func applyVoiceSettings(_ _: CoordinatorVoiceSettingsPatch) -> [String] { [] }
+    func setHostSessionPinnedPaneID(_ _: String?) {}
 }
 
 // MARK: - Studio / OpenAI Inference Transport Contracts
@@ -672,6 +712,48 @@ enum CoordinatorSessionSearchScript {
     }
 }
 
+/// Configuration for launching a dedicated live Coordinator session on a Host.
+struct CoordinatorHostSessionLaunchConfig: Equatable, Sendable {
+    var hostID: Host.ID
+    var workspaceID: String?
+    var harness: SupportedAgentKind
+    var accountAlias: String
+    var model: String
+    var disableAdvisor: Bool
+    var extraArgs: String
+    var displayName: String
+
+    /// Unmistakable cmux/tab/workspace chrome so the Coordinator session stands out on desktop.
+    var sessionTitle: String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? CoordinatorPersonaDefaults.name : trimmed
+        return "⚡️ \(name) Coordinator"
+    }
+}
+
+/// One live transcript item observed from a Host Coordinator session.
+struct CoordinatorHostSessionEntry: Equatable, Sendable {
+    enum Kind: String, Equatable, Sendable {
+        case user
+        case assistant
+        case tool
+    }
+
+    let id: String
+    let kind: Kind
+    let text: String
+    let toolLabel: String?
+    let isRunning: Bool
+}
+
+/// Live state snapshot of a Host Coordinator session's transcript & agent status.
+struct CoordinatorHostSessionSnapshot: Equatable, Sendable {
+    let status: AgentStatus
+    let isFollowing: Bool
+    let entries: [CoordinatorHostSessionEntry]
+    let blockedPrompt: String?
+}
+
 /// Injectable bridge over `ConsoleStore` & `ActionQueueStore` so Track B is
 /// 100% unit-testable without live SSH transports.
 @MainActor
@@ -724,6 +806,11 @@ protocol CoordinatorConsoleBridge: AnyObject {
         _ request: CoordinatorSessionSearchRequest,
         on hostID: Host.ID
     ) async throws -> CoordinatorSessionSearchOutput
+    func discoverAgentLaunchOptions(on hostID: Host.ID) async throws -> HerdrCoreLaunch.InstalledAgents
+    func launchCoordinatorHostSession(_ config: CoordinatorHostSessionLaunchConfig) async throws -> ConsoleAgent.ID
+    func beginObservingHostSession(_ agentID: ConsoleAgent.ID) -> UUID?
+    func endObservingHostSession(_ agentID: ConsoleAgent.ID, viewerID: UUID)
+    func snapshotHostSession(_ agentID: ConsoleAgent.ID) -> CoordinatorHostSessionSnapshot?
 }
 
 extension CoordinatorConsoleBridge {
@@ -738,6 +825,15 @@ extension CoordinatorConsoleBridge {
     ) async throws -> CoordinatorSessionSearchOutput {
         .unavailable("session search is not configured")
     }
+    func discoverAgentLaunchOptions(on _: Host.ID) async throws -> HerdrCoreLaunch.InstalledAgents {
+        HerdrCoreLaunch.InstalledAgents(kinds: [], openCodeVersion: nil, aliases: [])
+    }
+    func launchCoordinatorHostSession(_ _: CoordinatorHostSessionLaunchConfig) async throws -> ConsoleAgent.ID {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Host Coordinator session"))
+    }
+    func beginObservingHostSession(_ _: ConsoleAgent.ID) -> UUID? { nil }
+    func endObservingHostSession(_ _: ConsoleAgent.ID, viewerID _: UUID) {}
+    func snapshotHostSession(_ _: ConsoleAgent.ID) -> CoordinatorHostSessionSnapshot? { nil }
 
     func loadSessionTranscript(
         for agentID: ConsoleAgent.ID,

@@ -51,6 +51,15 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         static let avatarCustomSymbol = "coordinator-avatar-custom-symbol"
         static let personality = "coordinator-personality"
         static let baseInstructions = "coordinator-base-instructions"
+        static let backendMode = "coordinator-backend-mode"
+        static let hostSessionHostID = "coordinator-host-session-host-id"
+        static let hostSessionWorkspaceID = "coordinator-host-session-workspace-id"
+        static let hostSessionHarness = "coordinator-host-session-harness"
+        static let hostSessionAccountAlias = "coordinator-host-session-account-alias"
+        static let hostSessionModel = "coordinator-host-session-model"
+        static let hostSessionDisableAdvisor = "coordinator-host-session-disable-advisor"
+        static let hostSessionExtraArgs = "coordinator-host-session-extra-args"
+        static let hostSessionPinnedPaneID = "coordinator-host-session-pinned-pane-id"
         static let consents = "coordinator-consents"
     }
 
@@ -260,6 +269,88 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         }
     }
 
+    var backendMode: CoordinatorBackendMode {
+        didSet {
+            guard backendMode != oldValue else { return }
+            defaults.set(backendMode.rawValue, forKey: Key.backendMode)
+        }
+    }
+
+    var hostSessionHostID: Host.ID? {
+        didSet {
+            guard hostSessionHostID != oldValue else { return }
+            if let hostSessionHostID {
+                defaults.set(hostSessionHostID.uuidString, forKey: Key.hostSessionHostID)
+            } else {
+                defaults.removeObject(forKey: Key.hostSessionHostID)
+            }
+            // Switching hosts clears the pinned pane and workspace from the previous host.
+            hostSessionWorkspaceID = nil
+            hostSessionPinnedPaneID = nil
+        }
+    }
+
+    var hostSessionWorkspaceID: String? {
+        didSet {
+            guard hostSessionWorkspaceID != oldValue else { return }
+            if let hostSessionWorkspaceID, !hostSessionWorkspaceID.isEmpty {
+                defaults.set(hostSessionWorkspaceID, forKey: Key.hostSessionWorkspaceID)
+            } else {
+                defaults.removeObject(forKey: Key.hostSessionWorkspaceID)
+            }
+        }
+    }
+
+    var hostSessionHarness: SupportedAgentKind {
+        didSet {
+            guard hostSessionHarness != oldValue else { return }
+            defaults.set(hostSessionHarness.rawValue, forKey: Key.hostSessionHarness)
+        }
+    }
+
+    var hostSessionAccountAlias: String {
+        didSet {
+            guard hostSessionAccountAlias != oldValue else { return }
+            defaults.set(hostSessionAccountAlias, forKey: Key.hostSessionAccountAlias)
+        }
+    }
+
+    var hostSessionModel: String {
+        didSet {
+            guard hostSessionModel != oldValue else { return }
+            defaults.set(hostSessionModel, forKey: Key.hostSessionModel)
+        }
+    }
+
+    var hostSessionDisableAdvisor: Bool {
+        didSet {
+            guard hostSessionDisableAdvisor != oldValue else { return }
+            defaults.set(hostSessionDisableAdvisor, forKey: Key.hostSessionDisableAdvisor)
+        }
+    }
+
+    var hostSessionExtraArgs: String {
+        didSet {
+            guard hostSessionExtraArgs != oldValue else { return }
+            defaults.set(hostSessionExtraArgs, forKey: Key.hostSessionExtraArgs)
+        }
+    }
+
+    var hostSessionPinnedPaneID: String? {
+        didSet {
+            guard hostSessionPinnedPaneID != oldValue else { return }
+            if let hostSessionPinnedPaneID, !hostSessionPinnedPaneID.isEmpty {
+                defaults.set(hostSessionPinnedPaneID, forKey: Key.hostSessionPinnedPaneID)
+            } else {
+                defaults.removeObject(forKey: Key.hostSessionPinnedPaneID)
+            }
+        }
+    }
+
+    func setHostSessionPinnedPaneID(_ paneID: String?) {
+        hostSessionPinnedPaneID = paneID
+    }
+
     /// Trimmed display name (falls back to "Kev" when blank; capped to 24 chars).
     var displayName: String {
         let trimmed = assistantName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -336,6 +427,21 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
         avatarCustomSymbol = defaults.string(forKey: Key.avatarCustomSymbol) ?? defaultsSnapshot.avatarCustomSymbol
         personality = defaults.string(forKey: Key.personality) ?? defaultsSnapshot.personality
         baseInstructions = defaults.string(forKey: Key.baseInstructions) ?? defaultsSnapshot.baseInstructions
+        backendMode = defaults.string(forKey: Key.backendMode)
+            .flatMap(CoordinatorBackendMode.init(rawValue:)) ?? defaultsSnapshot.backendMode
+        hostSessionHostID = defaults.string(forKey: Key.hostSessionHostID).flatMap(UUID.init(uuidString:))
+        hostSessionWorkspaceID = defaults.string(forKey: Key.hostSessionWorkspaceID)
+        hostSessionHarness = defaults.string(forKey: Key.hostSessionHarness)
+            .flatMap(SupportedAgentKind.init(rawValue:)) ?? defaultsSnapshot.hostSessionHarness
+        hostSessionAccountAlias = defaults.string(forKey: Key.hostSessionAccountAlias)
+            ?? defaultsSnapshot.hostSessionAccountAlias
+        hostSessionModel = defaults.string(forKey: Key.hostSessionModel) ?? defaultsSnapshot.hostSessionModel
+        hostSessionDisableAdvisor = defaults.object(forKey: Key.hostSessionDisableAdvisor) == nil
+            ? defaultsSnapshot.hostSessionDisableAdvisor
+            : defaults.bool(forKey: Key.hostSessionDisableAdvisor)
+        hostSessionExtraArgs = defaults.string(forKey: Key.hostSessionExtraArgs)
+            ?? defaultsSnapshot.hostSessionExtraArgs
+        hostSessionPinnedPaneID = defaults.string(forKey: Key.hostSessionPinnedPaneID)
         consents = Set(defaults.stringArray(forKey: Key.consents) ?? [])
     }
 
@@ -366,7 +472,16 @@ final class CoordinatorSettings: CoordinatorSettingsReading {
             avatarColor: avatarColor,
             avatarCustomSymbol: avatarCustomSymbol,
             personality: personality,
-            baseInstructions: baseInstructions)
+            baseInstructions: baseInstructions,
+            backendMode: backendMode,
+            hostSessionHostID: hostSessionHostID,
+            hostSessionWorkspaceID: hostSessionWorkspaceID,
+            hostSessionHarness: hostSessionHarness,
+            hostSessionAccountAlias: hostSessionAccountAlias,
+            hostSessionModel: hostSessionModel,
+            hostSessionDisableAdvisor: hostSessionDisableAdvisor,
+            hostSessionExtraArgs: hostSessionExtraArgs,
+            hostSessionPinnedPaneID: hostSessionPinnedPaneID)
     }
 
     func applyPersona(_ patch: CoordinatorPersonaPatch) -> [String] {

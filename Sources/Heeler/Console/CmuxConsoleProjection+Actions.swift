@@ -2,17 +2,23 @@ import Foundation
 
 extension CmuxConsoleProjection {
     func availableAgentKinds() async throws -> [SupportedAgentKind] {
+        try await availableAgentDiscovery().kinds
+    }
+
+    func availableAgentDiscovery() async throws -> HerdrCoreLaunch.InstalledAgents {
         guard let transport else { throw CmuxFailure.notConnected }
         guard let services = try await transport.resolveHostServices() as? any RexHostProjects else {
             throw CmuxFailure.notConnected
         }
-        return try await services.discoverRexAgents().kinds
+        return try await services.discoverRexAgents()
     }
 
     func startAgent(_ request: AgentLaunchRequest) async throws -> Agent {
         guard let kind = SupportedAgentKind(rawValue: request.kind) else { throw unavailable }
-        let program = HerdrCoreLaunch.agentStart(kind: kind, arguments: request.arguments,
-                                                environment: request.environment, openCodeVersion: nil)
+        let program = HerdrCoreLaunch.agentStart(
+            kind: kind, arguments: request.arguments,
+            environment: request.environment, openCodeVersion: nil,
+            executableOverride: request.executableOverride)
         let workspace = workspaces.first(where: { $0.id == request.workspaceID })
         let cwd = request.cwd
         let reply = try await create(workspace: request.workspaceID, cwd: cwd,
@@ -26,8 +32,10 @@ extension CmuxConsoleProjection {
 
     func startAgentInNewWorkspace(_ request: AgentLaunchRequest, workspace: NewWorkspaceSpec) async throws -> Agent {
         guard let kind = SupportedAgentKind(rawValue: request.kind) else { throw unavailable }
-        let program = HerdrCoreLaunch.agentStart(kind: kind, arguments: request.arguments,
-                                                environment: request.environment, openCodeVersion: nil)
+        let program = HerdrCoreLaunch.agentStart(
+            kind: kind, arguments: request.arguments,
+            environment: request.environment, openCodeVersion: nil,
+            executableOverride: request.executableOverride)
         let title = workspace.label ?? RemoteHostPath.lastComponent(of: workspace.directory)
         let reply = try await createWorkspace(title: title, cwd: workspace.directory,
                                               argv: program.program, environment: program.environment)

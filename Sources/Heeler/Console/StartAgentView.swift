@@ -52,6 +52,7 @@ struct StartAgentView: View {
                 workspaces: { console.workspaces(for: $0) },
                 existingAgentNames: { console.takenAgentNames(on: $0) },
                 discoverAgentKinds: { try await console.availableAgentKinds(on: $0) },
+                discoverAgentDiscovery: { try await console.availableAgentDiscovery(on: $0) },
                 discoverTemplates: { try await console.availableTemplates(on: $0) },
                 startTemplate: { try await console.startTemplate($0, on: $1) },
                 remoteHome: { try await console.remoteHomeDirectory(on: $0) },
@@ -360,6 +361,21 @@ struct StartAgentView: View {
                             }
                         case .loaded:
                             agentPicker
+                            if !store.selectedAgentAliases.isEmpty {
+                                Picker("Account", selection: $store.selectedAccountAliasID) {
+                                    Text("Default").tag(AgentAccountAlias.ID?.none)
+                                    ForEach(store.selectedAgentAliases) { @Sendable alias in
+                                        Text(alias.name)
+                                            .tag(AgentAccountAlias.ID?.some(alias.id))
+                                    }
+                                }
+                                .accessibilityIdentifier("startAgent.accountAlias")
+                                if let alias = store.selectedAccountAlias {
+                                    Text(alias.detailLabel)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             if !store.selectedAgentPresets.isEmpty {
                                 Picker("Preset", selection: $store.selectedPresetID) {
                                     Text("None").tag(LaunchPreset.ID?.none)
@@ -583,7 +599,7 @@ struct StartAgentView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text("· \(entry.agentKind.displayName)")
+                            Text("· \(entry.accountAliasName ?? entry.agentKind.displayName)")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

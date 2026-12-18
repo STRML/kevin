@@ -26,12 +26,20 @@ struct CoordinatorSettingsView: View {
             enableSection
             if settings.isEnabled {
                 personaSection
-                destinationSection
-                consentSection
-                modelsSection
+                backendModeSection
+                if settings.backendMode == .hostSession {
+                    hostSessionSection
+                }
+                if needsRemoteEndpointSection {
+                    destinationSection
+                    consentSection
+                    modelsSection
+                }
                 voiceAudioSection
-                memoryAndSkillsSection
-                safetySection
+                if settings.backendMode == .directModel {
+                    memoryAndSkillsSection
+                    safetySection
+                }
             }
         }
         .navigationTitle(settings.displayName)
@@ -51,6 +59,14 @@ struct CoordinatorSettingsView: View {
         .task {
             await controller.refreshKokoroStatus()
             await refreshOnDeviceSTTStatus()
+            if settings.backendMode == .hostSession, settings.hostSessionHostID != nil {
+                await controller.refreshHostSessionDiscovery()
+            }
+        }
+        .task(id: settings.hostSessionHostID) {
+            if settings.backendMode == .hostSession, settings.hostSessionHostID != nil {
+                await controller.refreshHostSessionDiscovery()
+            }
         }
         .sheet(isPresented: $isShowingConsentSheet) {
             CoordinatorConsentSheet(
@@ -154,6 +170,199 @@ struct CoordinatorSettingsView: View {
             .accessibilityIdentifier("settings.coordinator.personaEditor")
         } header: {
             Text("Persona & Avatar")
+        }
+    }
+
+    /// True when the remote Studio/HTTPS destination has been approved by the user.
+    private var hasRemoteDestinationConsent: Bool {
+        guard let destination = settings.destinationID else { return false }
+        return settings.hasConsent(for: destination)
+    }
+
+    /// True when the user needs the Studio SSH Tunnel / Direct HTTPS endpoint
+    /// (either for In-App Model or for remote Studio STT/TTS).
+    private var needsRemoteEndpointSection: Bool {
+        settings.backendMode == .directModel
+            || settings.sttMode == .studioASR
+            || settings.ttsMode == .studioTTSPreferred
+    }
+
+    private var backendModeSection: some View {
+        Section {
+            Picker("Runtime", selection: $settings.backendMode) {
+                Text("Host Session").tag(CoordinatorBackendMode.hostSession)
+                Text("In-App Model").tag(CoordinatorBackendMode.directModel)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("settings.coordinator.backendMode")
+        } header: {
+            Text("Coordinator Runtime")
+        } footer: {
+            if settings.backendMode == .hostSession {
+                Text(
+                    "Runs \(settings.displayName) inside a real live Agent session (e.g. a cmux omp, claude, codex, or agy pane) on your chosen Host. Visible on desktop and automatically indexed by search-sessions."
+                )
+            } else {
+                Text(
+                    "Runs \(settings.displayName) directly inside Kevin using a Studio SSH tunnel or HTTPS OpenAI-compatible model endpoint."
+                )
+            }
+        }
+    }
+
+    private var hostSessionSection: some View {
+        let candidates = controller.hostSessionCandidateHosts
+        let discoveredKinds = controller.hostSessionDiscovery?.kinds ?? []
+        let harnessOptions: [SupportedAgentKind] = discoveredKinds.isEmpty
+            ? [.omp, .claude, .codex, .antigravity, .pi, .gemini, .opencode, .droid]
+            : discoveredKinds
+        let aliases = controller.hostSessionAccountAliases
+        return Section {
+            if candidates.isEmpty {
+                Text("No Hosts that can start Agents are configured yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Host", selection: $settings.hostSessionHostID) {
+                    Text("Choose a Host").tag(Host.ID?.none)
+                    ForEach(candidates) { host in
+                        let isConnected = controller.connectedHostSessionHostIDs.contains(host.id)
+                        Text(isConnected ? host.displayName : String(localized: "\(host.displayName) (Offline)"))
+                            .tag(Host.ID?.some(host.id))
+                    }
+                }
+                .accessibilityIdentifier("settings.coordinator.hostSessionHost")
+            }
+
+            if settings.hostSessionHostID != nil {
+                Picker("Workspace", selection: $settings.hostSessionWorkspaceID) {
+                    Text("Dedicated \(CoordinatorHostSessionLaunchConfig(hostID: settings.hostSessionHostID ?? UUID(), workspaceID: nil, harness: settings.hostSessionHarness, accountAlias: "", model: "", disableAdvisor: true, extraArgs: "", displayName: settings.displayName).sessionTitle)")
+                        .tag(String?.none)
+                    ForEach(controller.hostSessionWorkspaces) { ws in
+                        Text(ws.label).tag(String?.some(ws.id))
+                    }
+                }
+                .accessibilityIdentifier("settings.coordinator.hostSessionWorkspace")
+
+                Picker("Harness", selection: $settings.hostSessionHarness) {
+                    ForEach(harnessOptions) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .accessibilityIdentifier("settings.coordinator.hostSessionHarness")
+                .onChange(of: settings.hostSessionHarness) { _, _ in
+                    settings.hostSessionAccountAlias = ""
+                }
+
+                if !aliases.isEmpty {
+                    Picker("Account", selection: $settings.hostSessionAccountAlias) {
+                        Text("Default").tag("")
+                        ForEach(aliases) { alias in
+                            Text(alias.name).tag(alias.name)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.coordinator.hostSessionAccountAlias")
+                }
+
+                LabeledContent("Account Alias") {
+                    TextField("Default (e.g. claude-rush)", text: $settings.hostSessionAccountAlias)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.footnote.monospaced())
+                }
+                .accessibilityIdentifier("settings.coordinator.hostSessionAccountAliasField")
+
+                LabeledContent("Model") {
+                    TextField("Harness default", text: $settings.hostSessionModel)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.footnote.monospaced())
+                }
+                .accessibilityIdentifier("settings.coordinator.hostSessionModel")
+
+                if settings.hostSessionHarness == .omp {
+                    Toggle("Disable OMP Advisor", isOn: $settings.hostSessionDisableAdvisor)
+                        .accessibilityIdentifier("settings.coordinator.hostSessionDisableAdvisor")
+                }
+
+                AgentArgumentsField(
+                    text: $settings.hostSessionExtraArgs,
+                    placeholder: String(localized: "Extra launch flags (optional)"))
+                    .accessibilityIdentifier("settings.coordinator.hostSessionExtraArgs")
+
+                Button {
+                    Task { await controller.refreshHostSessionDiscovery() }
+                } label: {
+                    HStack {
+                        Label("Detect Harnesses & Accounts", systemImage: "arrow.clockwise")
+                        Spacer()
+                        if controller.isRefreshingHostSessionDiscovery {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(controller.isRefreshingHostSessionDiscovery)
+
+                if let error = controller.hostSessionDiscoveryError {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+
+                if let linked = controller.linkedHostSession {
+                    HStack {
+                        Label(
+                            linked.agent.title.isEmpty
+                                ? (linked.workspaceLabel ?? String(localized: "Coordinator Session"))
+                                : linked.agent.title,
+                            systemImage: "bolt.circle.fill"
+                        )
+                        .foregroundStyle(.green)
+                        .lineLimit(1)
+                        Spacer()
+                        Button("Open") {
+                            if isSheet { dismiss() }
+                            controller.openHostSession()
+                        }
+                    }
+                }
+
+                Button {
+                    Task { await controller.startFreshHostSession() }
+                } label: {
+                    HStack {
+                        Label(
+                            controller.linkedHostSession == nil
+                                ? String(localized: "Launch Coordinator Session")
+                                : String(localized: "Start Fresh Coordinator Session"),
+                            systemImage: "play.circle")
+                        Spacer()
+                        if controller.isLaunchingHostSession {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(controller.isLaunchingHostSession)
+
+                if let launchError = controller.hostSessionLaunchError {
+                    Text(launchError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        } header: {
+            Text("Host Session")
+        } footer: {
+            if settings.hostSessionHarness == .omp {
+                Text(
+                    "Uses the same launcher and account aliases as New Agent. With Disable OMP Advisor on, Kevin writes ~/.cache/kevin/omp-coordinator-no-advisor.yml (advisor.enabled: false) and passes --config so OMP stays fast and concise."
+                )
+            } else {
+                Text(
+                    "Uses the same launcher and account aliases (such as claude-rush, claude-sigint, agy-sigint) as New Agent. Voice capture and Kokoro TTS still run on-device."
+                )
+            }
         }
     }
 
@@ -370,7 +579,7 @@ struct CoordinatorSettingsView: View {
                     }
                 }
             }
-            .disabled(controller.isRefreshingModels || !controller.hasActiveConsent)
+            .disabled(controller.isRefreshingModels || !hasRemoteDestinationConsent)
             .accessibilityIdentifier("settings.coordinator.refreshModels")
 
             if let message = controller.lastConnectionCheckMessage {

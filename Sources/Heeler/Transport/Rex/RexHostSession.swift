@@ -1473,7 +1473,8 @@ enum RexNewTerminal {
                 request.environment.keys.allSatisfy(UsageAccountFile.isVariable)
             else { throw TransportError.malformedResponse(String(localized: "Check the Agent and its environment variables.")) }
             let start = HerdrCoreLaunch.agentStart(
-                kind: kind, arguments: request.arguments, environment: request.environment, openCodeVersion: openCodeVersion)
+                kind: kind, arguments: request.arguments, environment: request.environment,
+                openCodeVersion: openCodeVersion, executableOverride: request.executableOverride)
             if onWindows || RemoteHostPath.isWindowsAbsolute(cwd) {
                 arguments = HerdrCoreShellLaunch.argv(
                     shell: HerdrCoreShellLaunch.windowsShell, program: start.program, cwd: cwd,

@@ -213,6 +213,26 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         try await console.searchHostSessions(request, on: hostID)
     }
 
+    func discoverAgentLaunchOptions(on hostID: Host.ID) async throws -> HerdrCoreLaunch.InstalledAgents {
+        try await console.availableAgentDiscovery(on: hostID)
+    }
+
+    func launchCoordinatorHostSession(_ config: CoordinatorHostSessionLaunchConfig) async throws -> ConsoleAgent.ID {
+        try await console.launchCoordinatorHostSession(config)
+    }
+
+    func beginObservingHostSession(_ agentID: ConsoleAgent.ID) -> UUID? {
+        console.beginObservingHostSession(agentID)
+    }
+
+    func endObservingHostSession(_ agentID: ConsoleAgent.ID, viewerID: UUID) {
+        console.endObservingHostSession(agentID, viewerID: viewerID)
+    }
+
+    func snapshotHostSession(_ agentID: ConsoleAgent.ID) -> CoordinatorHostSessionSnapshot? {
+        console.snapshotHostSession(agentID)
+    }
+
     func readAppSettings() -> CoordinatorAppSettingsSummary? {
         let appearanceValue = appearance?.selection.rawValue
             ?? defaults.string(forKey: "app-appearance")
@@ -624,6 +644,11 @@ final class CoordinatorController {
     private(set) var lastConnectionCheckMessage: String?
     private(set) var kokoroState: CoordinatorLocalTTSState = .notDownloaded
     private(set) var isPreviewingKokoro = false
+    private(set) var hostSessionDiscovery: HerdrCoreLaunch.InstalledAgents?
+    private(set) var isRefreshingHostSessionDiscovery = false
+    private(set) var hostSessionDiscoveryError: String?
+    private(set) var isLaunchingHostSession = false
+    private(set) var hostSessionLaunchError: String?
 
     var isCoordinatorPresented = false {
         didSet {
@@ -757,9 +782,101 @@ final class CoordinatorController {
         bridge.agents.filter { $0.agent.status == .working }.count
     }
 
+    /// Hosts eligible to run a live Host Coordinator session (any Host that can launch Agents).
+    var hostSessionCandidateHosts: [Host] {
+        bridge.hosts.filter { bridge.capabilities(for: $0.id).startsAgents }
+    }
+
+    /// Connected hosts eligible for Host Coordinator sessions.
+    var connectedHostSessionHostIDs: Set<Host.ID> {
+        Set(hostSessionCandidateHosts.map(\.id)).intersection(bridge.connectedHostIDs)
+    }
+
+    /// Workspaces currently known on the selected Host Session Host.
+    var hostSessionWorkspaces: [ConsoleWorkspace] {
+        guard let hostID = settings.hostSessionHostID else { return [] }
+        return bridge.workspacesByHost[hostID] ?? []
+    }
+
+    /// Account aliases discovered on the selected Host for the selected Coordinator harness.
+    var hostSessionAccountAliases: [AgentAccountAlias] {
+        guard let discovery = hostSessionDiscovery else { return [] }
+        return discovery.aliases.filter { $0.kind == settings.hostSessionHarness }
+    }
+
+    /// The currently linked live Host Coordinator session, if one is running on the selected Host.
+    var linkedHostSession: ConsoleAgent? {
+        store.linkedHostSession
+    }
+
+    /// Short subtitle describing the active Host Session target (e.g. `omp · Dunkin'`).
+    var hostSessionStatusBadge: String? {
+        guard settings.backendMode == .hostSession, let hostID = settings.hostSessionHostID else {
+            return nil
+        }
+        let alias = settings.hostSessionAccountAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = alias.isEmpty ? settings.hostSessionHarness.displayName : alias
+        return "\(label) · \(hostName(for: hostID))"
+    }
+
     var hasActiveConsent: Bool {
+        if settings.backendMode == .hostSession {
+            return settings.hostSessionHostID != nil
+        }
         guard let destination = settings.destinationID else { return false }
         return settings.hasConsent(for: destination)
+    }
+
+    func refreshHostSessionDiscovery() async {
+        guard let hostID = settings.hostSessionHostID else {
+            hostSessionDiscovery = nil
+            hostSessionDiscoveryError = nil
+            return
+        }
+        guard bridge.connectedHostIDs.contains(hostID) else {
+            hostSessionDiscoveryError = String(localized: "Host is offline.")
+            return
+        }
+        guard !isRefreshingHostSessionDiscovery else { return }
+        isRefreshingHostSessionDiscovery = true
+        hostSessionDiscoveryError = nil
+        defer { isRefreshingHostSessionDiscovery = false }
+        do {
+            let discovered = try await bridge.discoverAgentLaunchOptions(on: hostID)
+            hostSessionDiscovery = discovered
+            if !discovered.kinds.isEmpty, !discovered.kinds.contains(settings.hostSessionHarness) {
+                if discovered.kinds.contains(.omp) {
+                    settings.hostSessionHarness = .omp
+                } else if let first = discovered.kinds.first {
+                    settings.hostSessionHarness = first
+                }
+            }
+        } catch {
+            hostSessionDiscoveryError = (error as? TransportError)?.presentation.message
+                ?? String(localized: "Could not detect installed harnesses on this Host.")
+        }
+    }
+
+    func openHostSession() {
+        guard let session = linkedHostSession else { return }
+        focusAgent(session.id, surface: nil)
+    }
+
+    func startFreshHostSession() async {
+        guard let hostID = settings.hostSessionHostID, !isLaunchingHostSession else { return }
+        isLaunchingHostSession = true
+        hostSessionLaunchError = nil
+        defer { isLaunchingHostSession = false }
+        settings.hostSessionPinnedPaneID = nil
+        let config = HarnessCoordinatorBackend.launchConfig(from: settings.snapshot, hostID: hostID)
+        do {
+            let launchedID = try await bridge.launchCoordinatorHostSession(config)
+            settings.hostSessionPinnedPaneID = launchedID.paneID
+        } catch {
+            hostSessionLaunchError = (error as? TransportError)?.presentation.message
+                ?? (error as? LocalizedError)?.errorDescription
+                ?? String(describing: error)
+        }
     }
 
     func hostName(for hostID: Host.ID) -> String {

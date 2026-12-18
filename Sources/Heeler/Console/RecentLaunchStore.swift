@@ -32,6 +32,7 @@ struct RecentLaunchStore {
         var workspaceLabel: String?
         var targetKind: TargetKind
         var presetID: LaunchPreset.ID?
+        var accountAliasName: String?
         var launchedAt: Date
 
         init(
@@ -43,6 +44,7 @@ struct RecentLaunchStore {
             workspaceLabel: String? = nil,
             targetKind: TargetKind = .existingWorkspace,
             presetID: LaunchPreset.ID? = nil,
+            accountAliasName: String? = nil,
             launchedAt: Date = Date()
         ) {
             self.id = id
@@ -53,11 +55,13 @@ struct RecentLaunchStore {
             self.workspaceLabel = workspaceLabel
             self.targetKind = targetKind
             self.presetID = presetID
+            self.accountAliasName = accountAliasName
             self.launchedAt = launchedAt
         }
 
         var dedupKey: String {
-            "\(hostID.uuidString)|\(agentKind.rawValue)|\(RecentLaunchStore.normalizedPath(directory))"
+            let alias = accountAliasName ?? ""
+            return "\(hostID.uuidString)|\(agentKind.rawValue)|\(alias)|\(RecentLaunchStore.normalizedPath(directory))"
         }
     }
 
@@ -81,6 +85,7 @@ struct RecentLaunchStore {
     private static let launchesKey = "recent-agent-launches"
     private static let agentKindKey = "recent-agent-kind"
     private static let presetKey = "recent-preset-by-agent-kind"
+    private static let accountAliasKey = "recent-account-alias-by-agent-kind"
     private static let nonePresetValue = "none"
 
     private let defaults: UserDefaults
@@ -250,6 +255,20 @@ struct RecentLaunchStore {
         defaults.set(updated, forKey: Self.presetKey)
     }
 
+    func accountAliasName(for kind: SupportedAgentKind) -> String? {
+        guard let raw = accountAliasesByAgentKind[kind.rawValue],
+            raw != Self.nonePresetValue,
+            !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+
+    func rememberAccountAlias(_ aliasName: String?, for kind: SupportedAgentKind) {
+        var updated = accountAliasesByAgentKind
+        updated[kind.rawValue] = aliasName ?? Self.nonePresetValue
+        defaults.set(updated, forKey: Self.accountAliasKey)
+    }
+
     /// Remove Host forgets its workspace. Entries left by Hosts removed before it
     /// did stay, since nothing here knows which Hosts exist.
     func forgetWorkspace(for hostID: Host.ID) {
@@ -315,5 +334,9 @@ struct RecentLaunchStore {
 
     private var presetsByAgentKind: [String: String] {
         defaults.dictionary(forKey: Self.presetKey) as? [String: String] ?? [:]
+    }
+
+    private var accountAliasesByAgentKind: [String: String] {
+        defaults.dictionary(forKey: Self.accountAliasKey) as? [String: String] ?? [:]
     }
 }

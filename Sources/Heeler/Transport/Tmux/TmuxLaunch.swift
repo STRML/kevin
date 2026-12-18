@@ -422,7 +422,7 @@ enum TmuxLaunch {
         if kind == .claude || kind == .droid, let hookSettings { arguments = ["--settings", hookSettings] + arguments }
         let start = HerdrCoreLaunch.agentStart(
             kind: kind, arguments: arguments, environment: request.environment,
-            openCodeVersion: server.openCodeVersion)
+            openCodeVersion: server.openCodeVersion, executableOverride: request.executableOverride)
         var environment = start.environment
         if kind == .antigravity, environment["AGY_CLI_OSC7501"] == nil {
             environment["AGY_CLI_OSC7501"] = "on"

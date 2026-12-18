@@ -1,0 +1,477 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+@Suite("Unified Agent Launch & Account Aliases")
+struct UnifiedAgentLaunchTests {
+    @Test func discoveryParsesExecutableAndConfigDirAliasesWithExecPriority() throws {
+        let nonce = "testnonce"
+        let output = """
+            noise before marker
+            __HEELER_AGENTS_BEGIN_\(nonce)
+            agent claude
+            agent agy
+            agent codex
+            agent omp
+            alias claude claude-rush env /Users/dev/.claude-rush
+            alias claude claude-rush exec claude-rush
+            alias claude claude-sigint exec claude-sigint
+            alias claude claude-ccr env /Users/dev/.claude-ccr
+            alias agy agy-sigint exec agy-sigint
+            alias codex codex-v12 env /Users/dev/.codex-v12
+            alias claude bad/name exec bad/name
+            alias unknown foo exec foo
+            version 2.2.5
+            __HEELER_AGENTS_END_\(nonce)
+            """
+        let installed = try HerdrCoreLaunch.installedAgents(stdout: Data(output.utf8), nonce: nonce)
+        #expect(installed.kinds == [.claude, .codex, .antigravity, .omp])
+        #expect(installed.openCodeVersion == "2.2.5")
+
+        let rush = installed.aliases.first(where: { $0.name == "claude-rush" })
+        #expect(rush?.kind == .claude)
+        #expect(rush?.mechanism == .executable("claude-rush"))
+
+        let sigint = installed.aliases.first(where: { $0.name == "claude-sigint" })
+        #expect(sigint?.mechanism == .executable("claude-sigint"))
+
+        let agySigint = installed.aliases.first(where: { $0.name == "agy-sigint" })
+        #expect(agySigint?.kind == .antigravity)
+        #expect(agySigint?.mechanism == .executable("agy-sigint"))
+
+        let ccr = installed.aliases.first(where: { $0.name == "claude-ccr" })
+        #expect(ccr?.mechanism == .configDirectory(path: "/Users/dev/.claude-ccr", variable: "CLAUDE_CONFIG_DIR"))
+
+        let codexV12 = installed.aliases.first(where: { $0.name == "codex-v12" })
+        #expect(codexV12?.kind == .codex)
+        #expect(codexV12?.mechanism == .configDirectory(path: "/Users/dev/.codex-v12", variable: "CODEX_HOME"))
+
+        #expect(!installed.aliases.contains(where: { $0.name == "bad/name" }))
+        #expect(!installed.aliases.contains(where: { $0.name == "foo" }))
+    }
+
+    @Test func builderAppliesExecutableAliasModelAndOMPNoAdvisorOverlay() throws {
+        let rushAlias = AgentAccountAlias(kind: .claude, name: "claude-rush", mechanism: .executable("claude-rush"))
+        let claudeSpec = AgentHarnessLaunchSpec(
+            kind: .claude,
+            name: "claude-rush",
+            accountAlias: rushAlias,
+            model: "claude-opus-4-6",
+            extraArguments: ["--verbose"],
+            workspaceID: "ws-1",
+            cwd: "/Users/dev/repo",
+            tabLabel: "⚡️ Kev Coordinator")
+        let claudeReq = try AgentLaunchBuilder.buildRequest(claudeSpec, home: "/Users/dev", accountVariable: "CLAUDE_CONFIG_DIR")
+        #expect(claudeReq.executableOverride == "claude-rush")
+        #expect(claudeReq.arguments == ["--model", "claude-opus-4-6", "--verbose"])
+        #expect(claudeReq.tabLabel == "⚡️ Kev Coordinator")
+
+        let started = HerdrCoreLaunch.agentStart(
+            kind: .claude,
+            arguments: claudeReq.arguments,
+            environment: claudeReq.environment,
+            openCodeVersion: nil,
+            executableOverride: claudeReq.executableOverride)
+        #expect(started.program.first == "claude-rush")
+        #expect(started.program.contains("--model"))
+        #expect(started.program.contains("claude-opus-4-6"))
+
+        let ompSpec = AgentHarnessLaunchSpec(
+            kind: .omp,
+            name: "kev-coordinator",
+            model: "claude-sonnet-4-6",
+            ompConfigOverlayPath: "/Users/dev/.cache/kevin/omp-coordinator-no-advisor.yml",
+            extraArguments: ["--thinking", "low"])
+        let ompReq = try AgentLaunchBuilder.buildRequest(ompSpec, home: "/Users/dev", accountVariable: nil)
+        #expect(ompReq.executableOverride == nil)
+        #expect(
+            ompReq.arguments == [
+                "--model", "claude-sonnet-4-6",
+                "--config", "/Users/dev/.cache/kevin/omp-coordinator-no-advisor.yml",
+                "--thinking", "low",
+            ])
+
+        let codexAlias = AgentAccountAlias(
+            kind: .codex,
+            name: "codex-v12",
+            mechanism: .configDirectory(path: "~/.codex-v12", variable: nil))
+        let codexSpec = AgentHarnessLaunchSpec(
+            kind: .codex,
+            name: "codex-v12",
+            accountAlias: codexAlias,
+            model: "gpt-5.4")
+        let codexReq = try AgentLaunchBuilder.buildRequest(codexSpec, home: "/Users/dev", accountVariable: "CODEX_HOME")
+        #expect(codexReq.arguments == ["-m", "gpt-5.4"])
+        #expect(codexReq.environment["CODEX_HOME"] == "/Users/dev/.codex-v12")
+    }
+
+    @Test func builderSkipsDuplicateModelAndConfigFlagsAndRejectsUnsafeAliases() throws {
+        let ompWithManualFlags = AgentHarnessLaunchSpec(
+            kind: .omp,
+            name: "kev",
+            model: "ignored-model",
+            ompConfigOverlayPath: "/Users/dev/.cache/kevin/omp-coordinator-no-advisor.yml",
+            extraArguments: ["--model=custom", "--config=/tmp/custom.yml"])
+        let req = try AgentLaunchBuilder.buildRequest(ompWithManualFlags, home: "/Users/dev", accountVariable: nil)
+        #expect(req.arguments == ["--model=custom", "--config=/tmp/custom.yml"])
+
+        let unsafe = AgentHarnessLaunchSpec(
+            kind: .claude,
+            name: "bad",
+            customExecutableOverride: "../claude-rush;rm -rf /")
+        #expect(throws: AgentLaunchBuilder.Problem.invalidExecutableAlias("../claude-rush;rm -rf /")) {
+            try AgentLaunchBuilder.buildRequest(unsafe, home: "/Users/dev", accountVariable: nil)
+        }
+    }
+
+    @Test @MainActor func startAgentStoreDiscoversSelectsAndSubmitsAccountAlias() async {
+        let host = Host(name: "Dunkin", address: "dunkin.local", username: "dev", serverKind: .cmux)
+        let workspace = ConsoleWorkspace(
+            id: "ws-1",
+            label: "Kevin",
+            order: 0,
+            checkoutPath: "/Users/dev/git/kevin",
+            launchDirectory: "/Users/dev/git/kevin")
+        let rush = AgentAccountAlias(kind: .claude, name: "claude-rush", mechanism: .executable("claude-rush"))
+        let sigint = AgentAccountAlias(kind: .claude, name: "claude-sigint", mechanism: .executable("claude-sigint"))
+        var submittedRequest: AgentLaunchRequest?
+
+        let suiteName = "UnifiedLaunchStartAgent-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = StartAgentStore(
+            hosts: [host],
+            workspaces: { _ in [workspace] },
+            existingAgentNames: { _ in [] },
+            discoverAgentKinds: { _ in [.claude, .omp] },
+            discoverAgentDiscovery: { _ in
+                HerdrCoreLaunch.InstalledAgents(kinds: [.claude, .omp], openCodeVersion: nil, aliases: [rush, sigint])
+            },
+            remoteHome: { _ in "/Users/dev" },
+            start: { request, _, _ in
+                submittedRequest = request
+                return Agent(
+                    terminalID: "p1", kind: request.kind, title: request.name, status: .idle,
+                    workspaceID: "ws-1", tabID: "p1", paneID: "p1", cwd: "/Users/dev/git/kevin",
+                    revision: 1, name: request.name)
+            },
+            awaitAgentVisible: { _ in },
+            recents: RecentLaunchStore(defaults: defaults))
+
+        await store.discoverAgents()
+        #expect(store.selectedAgentKind == SupportedAgentKind.claude)
+        #expect(store.selectedAgentAliases.map { $0.name } == ["claude-rush", "claude-sigint"])
+
+        store.selectedAccountAliasID = rush.id
+        #expect(store.defaultAgentName == "claude-rush")
+
+        await store.submit()
+        #expect(submittedRequest?.executableOverride == "claude-rush")
+        #expect(submittedRequest?.kind == "claude")
+        #expect(RecentLaunchStore(defaults: defaults).accountAliasName(for: .claude) == "claude-rush")
+    }
+}
+
+@MainActor
+private final class FakeHarnessBridge: CoordinatorConsoleBridge {
+    var hosts: [Host] = []
+    var connectedHostIDs: Set<Host.ID> = []
+    var agents: [ConsoleAgent] = []
+    var savedAgentIDs: Set<ConsoleAgent.ID> = []
+    var workspacesByHost: [Host.ID: [ConsoleWorkspace]] = [:]
+    var actionQueueItems: [ActionQueueItem] = []
+
+    var launchedConfigs: [CoordinatorHostSessionLaunchConfig] = []
+    var deliveredPrompts: [(String, ConsoleAgent.ID)] = []
+    var stopCalls: [ConsoleAgent.ID] = []
+    var observingCount = 0
+    var snapshotsByAgent: [ConsoleAgent.ID: [CoordinatorHostSessionSnapshot]] = [:]
+    var snapshotCursor: [ConsoleAgent.ID: Int] = [:]
+    var transcriptPageByAgent: [ConsoleAgent.ID: CoordinatorTranscriptPage] = [:]
+    var launchHandler: ((CoordinatorHostSessionLaunchConfig) async throws -> ConsoleAgent.ID)?
+
+    func capabilities(for _: Host.ID) -> HostCapabilities { HostCapabilities(serverKind: .cmux) }
+    func offersPortPreview(for _: Host.ID) -> Bool { false }
+    func portPreviewLink(for _: Host.ID) -> PortPreviewLink? { nil }
+    func refreshActionQueue() {}
+    func enrichActionQueue(agentID _: ConsoleAgent.ID, force _: Bool) async {}
+    func isActionQueueHostReady(for _: Host.ID) -> Bool { true }
+    func canAnswerInline(agent _: ConsoleAgent) -> Bool { true }
+    func performActionQueueChoice(agentID _: ConsoleAgent.ID, choice _: ActionQueueChoice) async -> Bool { false }
+    func isLocallyDismissedInActionQueue(_ _: ConsoleAgent.ID) -> Bool { false }
+    func recentChatTail(for _: ConsoleAgent.ID, maxEntries _: Int, maxBytes _: Int) -> [CoordinatorTranscriptSnippet]? { nil }
+    func readAgentScreen(for _: ConsoleAgent) async throws -> ANSIScreen { ANSIScreen(rows: []) }
+
+    func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
+        deliveredPrompts.append((prompt, agentID))
+        return .sent(agentID)
+    }
+
+    func launchAgentSession(
+        on _: Host.ID, workspace _: ConsoleWorkspace, kind _: SupportedAgentKind, suppressAutoTrust _: Bool
+    ) async throws -> ConsoleAgent.ID {
+        throw TransportError.cancelled
+    }
+
+    func stopAgent(_ agentID: ConsoleAgent.ID) async -> AgentStopOutcome {
+        stopCalls.append(agentID)
+        return .stopped
+    }
+
+    func focusAgent(_ _: ConsoleAgent.ID, surface _: AgentDetailSurface?) {}
+
+    func launchCoordinatorHostSession(_ config: CoordinatorHostSessionLaunchConfig) async throws -> ConsoleAgent.ID {
+        launchedConfigs.append(config)
+        if let launchHandler {
+            return try await launchHandler(config)
+        }
+        let id = ConsoleAgent.ID(hostID: config.hostID, paneID: "pane-kev-1")
+        let agent = ConsoleAgent(
+            hostID: config.hostID,
+            hostName: "Dunkin",
+            agent: Agent(
+                terminalID: id.paneID, kind: config.harness.rawValue, title: config.sessionTitle,
+                status: .idle, workspaceID: "ws-kev", tabID: id.paneID, paneID: id.paneID,
+                cwd: "/Users/dev", revision: 1, name: "kev-coordinator"),
+            workspaceLabel: config.sessionTitle,
+            repositoryCheckout: nil)
+        agents.append(agent)
+        return id
+    }
+
+    func beginObservingHostSession(_ _: ConsoleAgent.ID) -> UUID? {
+        observingCount += 1
+        return UUID()
+    }
+
+    func endObservingHostSession(_ _: ConsoleAgent.ID, viewerID _: UUID) {
+        observingCount = max(0, observingCount - 1)
+    }
+
+    func snapshotHostSession(_ agentID: ConsoleAgent.ID) -> CoordinatorHostSessionSnapshot? {
+        guard let sequence = snapshotsByAgent[agentID], !sequence.isEmpty else { return nil }
+        let idx = snapshotCursor[agentID] ?? 0
+        let clamped = min(idx, sequence.count - 1)
+        snapshotCursor[agentID] = idx + 1
+        return sequence[clamped]
+    }
+
+    func loadSessionTranscript(
+        for agentID: ConsoleAgent.ID,
+        offset _: Int?,
+        limit _: Int,
+        maxBytes _: Int,
+        includeTools _: Bool,
+        includeReasoning _: Bool
+    ) async -> CoordinatorTranscriptPage? {
+        transcriptPageByAgent[agentID]
+    }
+}
+
+@MainActor
+private final class FakeHarnessSettings: CoordinatorSettingsReading {
+    var snapshot: CoordinatorSettingsSnapshot
+
+    init(snapshot: CoordinatorSettingsSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    func apiKey(for _: String) -> String? { nil }
+    func hasConsent(for _: String) -> Bool { true }
+    func setHostSessionPinnedPaneID(_ paneID: String?) {
+        snapshot.hostSessionPinnedPaneID = paneID
+    }
+}
+
+@Suite("Harness Coordinator Backend")
+struct HarnessCoordinatorBackendTests {
+    @Test @MainActor func launchesStreamsSentencesAndReusesPinnedSession() async {
+        let host = Host(name: "Dunkin", address: "dunkin.local", username: "dev", serverKind: .cmux)
+        let bridge = FakeHarnessBridge()
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [host.id]
+
+        var snap = CoordinatorSettingsSnapshot.default
+        snap.isEnabled = true
+        snap.backendMode = .hostSession
+        snap.hostSessionHostID = host.id
+        snap.hostSessionHarness = .omp
+        snap.hostSessionModel = "claude-sonnet-4-6"
+        snap.hostSessionDisableAdvisor = true
+        let settings = FakeHarnessSettings(snapshot: snap)
+
+        let sessionID = ConsoleAgent.ID(hostID: host.id, paneID: "pane-kev-1")
+        bridge.snapshotsByAgent[sessionID] = [
+            // Boot follow check + baseline snapshot (empty)
+            CoordinatorHostSessionSnapshot(status: .idle, isFollowing: true, entries: [], blockedPrompt: nil),
+            CoordinatorHostSessionSnapshot(status: .idle, isFollowing: true, entries: [], blockedPrompt: nil),
+            // Tool running
+            CoordinatorHostSessionSnapshot(
+                status: .working,
+                isFollowing: true,
+                entries: [
+                    CoordinatorHostSessionEntry(id: "u1", kind: .user, text: "status?", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "t1", kind: .tool, text: "cmux: list", toolLabel: "cmux: list", isRunning: true),
+                ],
+                blockedPrompt: nil),
+            // Streaming assistant delta 1
+            CoordinatorHostSessionSnapshot(
+                status: .working,
+                isFollowing: true,
+                entries: [
+                    CoordinatorHostSessionEntry(id: "u1", kind: .user, text: "status?", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "t1", kind: .tool, text: "cmux: list", toolLabel: "cmux: list", isRunning: false),
+                    CoordinatorHostSessionEntry(id: "a1", kind: .assistant, text: "All tests passed. ", toolLabel: nil, isRunning: false),
+                ],
+                blockedPrompt: nil),
+            // Streaming assistant delta 2 + idle
+            CoordinatorHostSessionSnapshot(
+                status: .idle,
+                isFollowing: true,
+                entries: [
+                    CoordinatorHostSessionEntry(id: "u1", kind: .user, text: "status?", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "t1", kind: .tool, text: "cmux: list", toolLabel: "cmux: list", isRunning: false),
+                    CoordinatorHostSessionEntry(
+                        id: "a1", kind: .assistant,
+                        text: "All tests passed. Ready to ship.", toolLabel: nil, isRunning: false),
+                ],
+                blockedPrompt: nil),
+        ]
+
+        let backend = HarnessCoordinatorBackend(
+            bridge: bridge,
+            settings: settings,
+            pollInterval: .milliseconds(5),
+            turnTimeout: .seconds(5),
+            initialActivityGrace: .milliseconds(50),
+            idleSettleWindow: .milliseconds(10))
+
+        var deltas: [String] = []
+        var sentences: [String] = []
+        var activities: [String] = []
+
+        let result = await backend.runTurn(
+            userText: "What's the status?",
+            onTextDelta: { deltas.append($0) },
+            onSentence: { sentences.append($0) },
+            onToolActivity: { activities.append($0) })
+
+        #expect(result == .completed(assistantText: "All tests passed. Ready to ship."))
+        #expect(bridge.launchedConfigs.count == 1)
+        #expect(bridge.launchedConfigs[0].harness == .omp)
+        #expect(bridge.launchedConfigs[0].model == "claude-sonnet-4-6")
+        #expect(bridge.launchedConfigs[0].disableAdvisor == true)
+        #expect(bridge.launchedConfigs[0].sessionTitle == "⚡️ Kev Coordinator")
+        #expect(settings.snapshot.hostSessionPinnedPaneID == "pane-kev-1")
+        #expect(bridge.deliveredPrompts.count == 1)
+        #expect(bridge.deliveredPrompts[0].0.contains(HarnessCoordinatorBackend.preambleStartTag))
+        #expect(deltas.joined() == "All tests passed. Ready to ship.")
+        #expect(sentences == ["All tests passed.", "Ready to ship."])
+        #expect(activities.contains("cmux: list"))
+        #expect(bridge.observingCount == 0)
+
+        // Second turn reuses the pinned session and omits the one-time preamble.
+        bridge.snapshotsByAgent[sessionID] = [
+            CoordinatorHostSessionSnapshot(
+                status: .idle,
+                isFollowing: true,
+                entries: [
+                    CoordinatorHostSessionEntry(id: "u1", kind: .user, text: "status?", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "a1", kind: .assistant, text: "All tests passed. Ready to ship.", toolLabel: nil, isRunning: false),
+                ],
+                blockedPrompt: nil),
+            CoordinatorHostSessionSnapshot(
+                status: .idle,
+                isFollowing: true,
+                entries: [
+                    CoordinatorHostSessionEntry(id: "u1", kind: .user, text: "status?", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "a1", kind: .assistant, text: "All tests passed. Ready to ship.", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "u2", kind: .user, text: "Ship it", toolLabel: nil, isRunning: false),
+                    CoordinatorHostSessionEntry(id: "a2", kind: .assistant, text: "Shipping now.", toolLabel: nil, isRunning: false),
+                ],
+                blockedPrompt: nil),
+        ]
+        bridge.snapshotCursor[sessionID] = 0
+
+        let second = await backend.runTurn(
+            userText: "Ship it",
+            onTextDelta: nil,
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+
+        #expect(second == .completed(assistantText: "Shipping now."))
+        #expect(bridge.launchedConfigs.count == 1)
+        #expect(bridge.deliveredPrompts.count == 2)
+        #expect(!bridge.deliveredPrompts[1].0.contains(HarnessCoordinatorBackend.preambleStartTag))
+    }
+
+    @Test @MainActor func syncStripsPreambleAndSettingsPersistHostSessionFields() async {
+        let suiteName = "HarnessSettings-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let hostID = UUID()
+        let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        settings.isEnabled = true
+        settings.backendMode = .hostSession
+        settings.hostSessionHostID = hostID
+        settings.hostSessionHarness = .claude
+        settings.hostSessionAccountAlias = "claude-rush"
+        settings.hostSessionModel = "claude-opus-4-6"
+        settings.hostSessionDisableAdvisor = false
+        settings.hostSessionExtraArgs = "--verbose"
+        settings.hostSessionPinnedPaneID = "pane-99"
+
+        let reloaded = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        #expect(reloaded.backendMode == .hostSession)
+        #expect(reloaded.hostSessionHostID == hostID)
+        #expect(reloaded.hostSessionHarness == .claude)
+        #expect(reloaded.hostSessionAccountAlias == "claude-rush")
+        #expect(reloaded.hostSessionModel == "claude-opus-4-6")
+        #expect(reloaded.hostSessionDisableAdvisor == false)
+        #expect(reloaded.hostSessionExtraArgs == "--verbose")
+        #expect(reloaded.hostSessionPinnedPaneID == "pane-99")
+
+        let bridge = FakeHarnessBridge()
+        let host = Host(id: hostID, name: "Dunkin", address: "dunkin.local", username: "dev", serverKind: .cmux)
+        let sessionID = ConsoleAgent.ID(hostID: hostID, paneID: "pane-99")
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [hostID]
+        bridge.agents = [
+            ConsoleAgent(
+                hostID: hostID,
+                hostName: "Dunkin",
+                agent: Agent(
+                    terminalID: "pane-99", kind: "claude", title: "⚡️ Kev Coordinator",
+                    status: .idle, workspaceID: "ws-1", tabID: "pane-99", paneID: "pane-99",
+                    cwd: "/Users/dev", revision: 1, name: "kev-coordinator"),
+                workspaceLabel: "⚡️ Kev Coordinator",
+                repositoryCheckout: nil)
+        ]
+        let wrappedPrompt = HarnessCoordinatorBackend.composePrompt(
+            userText: "Check build 135",
+            attachments: [],
+            settings: reloaded.snapshot,
+            includePreamble: true)
+        bridge.transcriptPageByAgent[sessionID] = CoordinatorTranscriptPage(
+            totalEntries: 2,
+            startIndex: 0,
+            endIndex: 2,
+            hasEarlierOnDisk: false,
+            sourceNote: nil,
+            entries: [
+                CoordinatorTranscriptSnippet(role: "user", text: wrappedPrompt),
+                CoordinatorTranscriptSnippet(role: "assistant", text: "Build 135 is uploaded."),
+            ])
+
+        let backend = HarnessCoordinatorBackend(bridge: bridge, settings: reloaded)
+        let synced = await backend.syncMessagesFromLinkedSession()
+        #expect(synced?.count == 2)
+        #expect(synced?[0].role == .user)
+        #expect(synced?[0].text == "Check build 135")
+        #expect(synced?[1].role == .assistant)
+        #expect(synced?[1].text == "Build 135 is uploaded.")
+    }
+}

@@ -82,6 +82,8 @@ protocol ConsoleHostProjection: AnyObject, Sendable {
     // MARK: Host-scoped actions
 
     func availableAgentKinds() async throws -> [SupportedAgentKind]
+    /// Full discovery answer including installed agent kinds and Host account aliases.
+    func availableAgentDiscovery() async throws -> HerdrCoreLaunch.InstalledAgents
     /// The Host's Templates, which only a herdr-core Host has.
     func availableTemplates() async throws -> [AgentTemplate]
     @discardableResult func startTemplate(_ request: TemplateLaunchRequest) async throws -> Agent
@@ -432,6 +434,10 @@ extension ConsoleHostProjection {
     }
 
     func droidDialogTarget(paneID _: String) async throws -> DroidDialogTarget? { nil }
+
+    func availableAgentDiscovery() async throws -> HerdrCoreLaunch.InstalledAgents {
+        HerdrCoreLaunch.InstalledAgents(kinds: try await availableAgentKinds(), openCodeVersion: nil)
+    }
 
     func chatInputTarget(paneID: String, program: ChatProgram) async throws -> DroidDialogTarget? {
         guard program == .droid else { return nil }
