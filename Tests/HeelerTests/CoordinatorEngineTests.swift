@@ -3775,6 +3775,79 @@ struct CoordinatorEngineTests {
         #expect(secondPartType == "image_url")
     }
 
+    @Test func getSessionDetailsUsesPreferredTitleFallsBackToDiskAndWarnsWhenEmpty() async throws {
+        // 1. When agent.title is empty (typical on omp/cmux), get_session_details uses
+        // preferredSessionTitle (tabLabel/terminalTitle) and falls back to disk transcript.
+        let harness = EngineHarness()
+        let realTitle = "AERON: Update migration site and fix CI"
+        let baseAgent = harness.addAgent(title: "", paneID: "pane-aeron", status: .idle, session: makeSession("s-aeron"))
+        let labeledAgent = ConsoleAgent(
+            hostID: baseAgent.hostID,
+            hostName: "BitMEX M1 HK",
+            agent: baseAgent.agent,
+            workspaceLabel: "Aeron / Mordor",
+            repositoryCheckout: baseAgent.repositoryCheckout,
+            tabLabel: realTitle)
+        harness.bridge.agents = [labeledAgent]
+        harness.bridge.recentTail = nil
+        harness.bridge.fullTranscriptEntries = [
+            CoordinatorTranscriptSnippet(role: "user", text: "Check CI"),
+            CoordinatorTranscriptSnippet(role: "assistant", text: "All Aeron checks passed."),
+        ]
+
+        harness.transport.enqueueToolCalls([
+            toolCall("call-det-disk", name: "get_session_details", arguments: ["handle": "a1"])
+        ])
+        harness.transport.enqueueText("Checked Aeron.")
+        let diskTurn = await harness.backend.runTurn(
+            userText: "Anything left on aeron?",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(diskTurn == .completed(assistantText: "Checked Aeron."))
+        let diskReq = try #require(harness.transport.recordedMessages.last)
+        let diskToolMsg = try #require(diskReq.first(where: { $0.role == .tool })?.content)
+        #expect(diskToolMsg.contains("Title: \(realTitle)"))
+        #expect(diskToolMsg.contains("Host: BitMEX M1 HK"))
+        #expect(diskToolMsg.contains("All Aeron checks passed."))
+        #expect(!diskToolMsg.contains("WARNING:"))
+
+        // 2. When loaded tail, disk transcript, and terminal screen are all empty/unavailable,
+        // get_session_details surfaces an explicit anti-hallucination WARNING while keeping
+        // the verified title.
+        let emptyHarness = EngineHarness()
+        let emptyBase = emptyHarness.addAgent(title: "", paneID: "pane-empty", status: .idle, session: makeSession("s-empty"))
+        let emptyLabeled = ConsoleAgent(
+            hostID: emptyBase.hostID,
+            hostName: "BitMEX M1 HK",
+            agent: emptyBase.agent,
+            workspaceLabel: "Aeron / Mordor",
+            repositoryCheckout: emptyBase.repositoryCheckout,
+            tabLabel: "CACHE: prompt-cache-investigation")
+        emptyHarness.bridge.agents = [emptyLabeled]
+        emptyHarness.bridge.recentTail = nil
+        emptyHarness.bridge.fullTranscriptEntries = nil
+        emptyHarness.bridge.screenRows = []
+
+        emptyHarness.transport.enqueueToolCalls([
+            toolCall("call-det-empty", name: "get_session_details", arguments: ["handle": "a1", "include_screen": true])
+        ])
+        emptyHarness.transport.enqueueText("Could not read history.")
+        let emptyTurn = await emptyHarness.backend.runTurn(
+            userText: "Check cache session",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(emptyTurn == .completed(assistantText: "Could not read history."))
+        let emptyReq = try #require(emptyHarness.transport.recordedMessages.last)
+        let emptyToolMsg = try #require(emptyReq.first(where: { $0.role == .tool })?.content)
+        #expect(emptyToolMsg.contains("Title: CACHE: prompt-cache-investigation"))
+        #expect(emptyToolMsg.contains("WARNING: No transcript or terminal screen content could be read"))
+
+        // 3. System prompt explicitly explains [redacted untrusted output] and forbids inventing titles.
+        let sysPrompt = try #require(emptyReq.first(where: { $0.role == .system })?.content)
+        #expect(sysPrompt.contains("[redacted untrusted output]"))
+        #expect(sysPrompt.contains("NEVER invent"))
+    }
+
     @Test func streamedMarkdownPreservesParagraphsAndBullets() async throws {
         let harness = EngineHarness()
         let markdown = "Here is what I found:\n\n- First bullet\n- Second bullet\n\nWant me to continue?"

@@ -51,9 +51,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         StudioToolDefinition(
             name: "get_session_details",
             description:
-                "Read one live session's title, workspace label, recent loaded chat tail, staged Composer draft if any, blocked prompt choices, and terminal screen excerpt. When include_screen is omitted and no loaded chat transcript is available (common for idle or unopened sessions), this tool automatically reads the visible terminal screen. To read a session's full on-disk history, use read_session_transcript.",
+                "Read one live session's verified title, host, status, workspace, recent chat transcript (falling back to on-disk transcript and terminal screen for idle/unopened sessions), staged Composer draft if any, and blocked prompt choices. If this tool returns a WARNING that no transcript or screen content could be read, do NOT guess or invent status; fall back to list_sessions or read_session_transcript, or tell the user history was unavailable.",
             parametersSchemaJSON: Data(
-                #"{"type":"object","properties":{"handle":{"type":"string","description":"Opaque agent handle from the world snapshot, for example a1."},"include_screen":{"type":"boolean","description":"Optional override. Omit to auto-read the terminal screen when no loaded chat transcript exists; pass true to always include up to 24 lines of the visible terminal screen, or false to skip screen reading."}},"required":["handle"]}"#
+                #"{"type":"object","properties":{"handle":{"type":"string","description":"Opaque agent handle from the world snapshot, for example a1."},"include_screen":{"type":"boolean","description":"Optional override. Omit to auto-read the terminal screen when no chat transcript exists; pass true to always include up to 24 lines of the visible terminal screen, or false to skip screen reading."}},"required":["handle"]}"#
                     .utf8)),
         StudioToolDefinition(
             name: "read_session_transcript",
@@ -186,6 +186,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
 
         Core rules:
         - The world snapshot lists Swift-generated handles (host1, ws1, a1) without session titles or workspace names. NEVER guess which handle corresponds to a project or session when multiple sessions exist: call list_sessions first to see real titles, workspaces, repos, and blocked prompts, or pass a descriptive target name to send_prompt.
+        - NEVER invent, guess, or extrapolate session names, titles, topics, or work status. Every session title you say or write MUST come verbatim from list_sessions, get_session_details, or read_session_transcript returned in the CURRENT turn.
+        - Previous turns' tool outputs are replaced with [redacted untrusted output] after each turn ends for security. Seeing [redacted untrusted output] in conversation history means that prior data was cleared, NOT that the session is empty or secret: call list_sessions, get_session_details, or read_session_transcript again in the CURRENT turn before answering questions about sessions.
+        - If get_session_details or read_session_transcript returns empty, unavailable, or a WARNING that no content could be loaded, NEVER synthesize titles or fill in plausible-sounding status. Fall back to list_sessions for verified titles and read_session_transcript for on-disk history; if history is still unavailable, say plainly that you could not read that session's history.
         - When talking to the user, refer to sessions by their real title, repo/workspace, and host name, never opaque internal handles like "a1" or "ws2".
         - When asked to read, summarize, or dig deep into what happened in a session (including idle or unopened sessions), call read_session_transcript (pass offset=0 and page with offset=endIndex to read the entire session from start to finish).
         - You have persistent local memory and skills across sessions via save_memory, delete_memory, save_skill, and delete_skill. Use them whenever the user asks you to remember a preference, nickname, project mapping, or recurring workflow/skill. Never store secrets.
@@ -797,33 +800,57 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         }
         gate.taintCurrentTurn()
         let agentID = agent.id
+        let entry = snapshot.registry.agentEntry(forHandle: handle)
         let kindLabel =
-            snapshot.registry.agentEntry(forHandle: handle)?.kindLabel
+            entry?.kindLabel
             ?? CoordinatorWorldSnapshot.mappedAgentKind(for: agent.agent.kind)
-        let title = agent.agent.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferredTitle = (entry?.displayName ?? CoordinatorWorldSnapshot.preferredSessionTitle(for: agent))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let workspaceLabel =
             bridge.workspacesByHost[agent.hostID]?.first(where: { $0.id == agent.agent.workspaceID })?.label
             ?? agent.workspaceLabel ?? ""
+        let repoLabel = entry?.repoName ?? agent.repoName ?? ""
+        let statusLabel = CoordinatorWorldSnapshot.mappedAgentStatus(agent.agent.status)
 
         var sections: [String] = []
         sections.append("Agent: \(kindLabel)")
-        sections.append("Title: \(title.isEmpty ? "untitled" : title)")
+        sections.append("Host: \(agent.hostName)")
+        sections.append("Status: \(statusLabel)")
+        sections.append("Title: \(preferredTitle.isEmpty ? "untitled" : preferredTitle)")
         sections.append("Workspace: \(workspaceLabel.isEmpty ? "unknown" : workspaceLabel)")
-
-        let tail = bridge.recentChatTail(for: agentID, maxEntries: 6, maxBytes: 2048)
-        let hasLoadedTranscript = !(tail?.isEmpty ?? true)
-        if let tail {
-            if tail.isEmpty {
-                sections.append("Transcript: empty")
-            } else {
-                let lines = tail.map { "\($0.role): \($0.text)" }.joined(separator: "\n")
-                sections.append("Transcript:\n\(lines)")
-            }
-        } else {
-            sections.append("Transcript: no loaded transcript")
+        if !repoLabel.isEmpty {
+            sections.append("Repo: \(repoLabel)")
         }
 
+        let tail = bridge.recentChatTail(for: agentID, maxEntries: 6, maxBytes: 2048)
+        var hasTranscriptContent = !(tail?.isEmpty ?? true)
+        if let tail, !tail.isEmpty {
+            let lines = tail.map { "\($0.role): \($0.text)" }.joined(separator: "\n")
+            sections.append("Transcript:\n\(lines)")
+        } else if let diskPage = await bridge.loadSessionTranscript(
+            for: agentID,
+            offset: nil,
+            limit: 6,
+            maxBytes: 2048,
+            includeTools: false,
+            includeReasoning: false),
+            !diskPage.entries.isEmpty
+        {
+            hasTranscriptContent = true
+            let lines = diskPage.entries.map { "\($0.role): \($0.text)" }.joined(separator: "\n")
+            let note = diskPage.totalEntries > diskPage.entries.count
+                ? " (latest \(diskPage.entries.count) of \(diskPage.totalEntries); use read_session_transcript for full history)"
+                : ""
+            sections.append("Transcript\(note):\n\(lines)")
+        } else if tail != nil {
+            sections.append("Transcript: empty")
+        } else {
+            sections.append("Transcript: no loaded or on-disk transcript available")
+        }
+
+        var hasOtherContent = false
         if let staged = bridge.stagedDraft(for: agentID) {
+            hasOtherContent = true
             let preview = CoordinatorSafetyGate.sanitizedSpokenLabel(staged, limit: 240)
             sections.append("Staged Composer draft: \"\(preview)\"")
         }
@@ -832,13 +859,15 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             bridge.refreshActionQueue()
             await bridge.enrichActionQueue(agentID: agentID, force: true)
             if let item = bridge.actionQueueItems.first(where: { $0.id == agentID }) {
+                hasOtherContent = true
                 sections.append(promptSection(for: item))
             } else {
                 sections.append("Blocked prompt: unavailable")
             }
         }
 
-        let shouldReadScreen = includeScreen ?? !hasLoadedTranscript
+        var hasScreenContent = false
+        let shouldReadScreen = includeScreen ?? !hasTranscriptContent
         if shouldReadScreen {
             do {
                 let screen = try await bridge.readAgentScreen(for: agent)
@@ -847,10 +876,20 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                     rows.removeLast()
                 }
                 let lines = rows.suffix(24).joined(separator: "\n")
-                sections.append(lines.isEmpty ? "Screen: empty" : "Screen:\n\(lines)")
+                if lines.isEmpty {
+                    sections.append("Screen: empty")
+                } else {
+                    hasScreenContent = true
+                    sections.append("Screen:\n\(lines)")
+                }
             } catch {
                 sections.append("Screen: unavailable")
             }
+        }
+
+        if !hasTranscriptContent && !hasScreenContent && !hasOtherContent {
+            sections.append(
+                "WARNING: No transcript or terminal screen content could be read for this session. Do NOT invent or guess titles, topics, or status. Use only the verified Title above (or call list_sessions) and try read_session_transcript, or tell the user directly that this session's history was unavailable.")
         }
 
         let redacted = CoordinatorSecretRedactor.redact(sections.joined(separator: "\n"))
@@ -917,6 +956,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             } else {
                 sections.append("Transcript: no on-disk transcript available")
             }
+            var hasScreenFallback = false
             if let live = snapshot.registry.revalidateAgent(
                 id: candidate.agentID,
                 expectedSession: candidate.agentSession,
@@ -929,8 +969,13 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 }
                 let lines = rows.suffix(40).joined(separator: "\n")
                 if !lines.isEmpty {
+                    hasScreenFallback = true
                     sections.append("Screen fallback:\n\(lines)")
                 }
+            }
+            if !hasScreenFallback {
+                sections.append(
+                    "WARNING: No on-disk transcript or terminal screen content could be read for this session. Do NOT invent or guess its work status or summary; tell the user directly that this session's history was unavailable.")
             }
         }
 
