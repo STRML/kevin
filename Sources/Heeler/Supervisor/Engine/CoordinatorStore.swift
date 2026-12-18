@@ -191,10 +191,19 @@ final class CoordinatorStore {
             gate.cancelPendingAction()
             refreshPendingAction()
         }
-        await audio.stopListening()
-        guard turnCounter == generation else { return }
-        await interruptSpeech()
-        guard turnCounter == generation else { return }
+        if isHandsFreeActive {
+            await interruptSpeech(keepListeningForHandsFree: true)
+            guard turnCounter == generation else { return }
+            if !audio.isListening {
+                try? await audio.startListening(settings: settings.snapshot)
+            }
+            acceptsSettledUtterance = true
+        } else {
+            await audio.stopListening()
+            guard turnCounter == generation else { return }
+            await interruptSpeech(keepListeningForHandsFree: false)
+            guard turnCounter == generation else { return }
+        }
         if let existing = activeTurnTask {
             let existingGeneration = activeTurnGeneration
             existing.cancel()
@@ -434,6 +443,8 @@ final class CoordinatorStore {
             refreshPendingAction()
             return
         }
+        voiceState = .awaitingConfirmation
+        scheduleExpiry(for: action)
         await audio.finishSpeechQueue()
         guard !Task.isCancelled,
             gate.pendingAction?.nonce == action.nonce,
@@ -447,8 +458,6 @@ final class CoordinatorStore {
             return
         }
         audio.playEarcon(.confirmPrompt)
-        voiceState = .awaitingConfirmation
-        scheduleExpiry(for: action)
     }
 
     // MARK: Voice input
@@ -585,6 +594,7 @@ final class CoordinatorStore {
         }
         let summary = Self.spokenSummary(for: writeOutcome)
         appendMessage(role: .assistant, text: summary)
+        backend.recordExternalOutcome("Staged draft sent: \(summary)")
         if isHandsFreeActive || isVoiceRepliesEnabled {
             voiceState = .speaking
             enqueueSpeech(summary)
@@ -621,6 +631,7 @@ final class CoordinatorStore {
             }
             let summary = Self.spokenSummary(for: writeOutcome)
             appendMessage(role: .assistant, text: summary)
+            backend.recordExternalOutcome("User confirmed pending action: \(summary)")
             gate.clearConfirmationPromptRecency()
             if currentTurnSpeaks || isHandsFreeActive || isVoiceRepliesEnabled {
                 voiceState = .speaking
@@ -648,17 +659,22 @@ final class CoordinatorStore {
             expiryTask = nil
             refreshPendingAction()
             appendMessage(role: .assistant, text: "Confirmation attempts exhausted.")
+            backend.recordExternalOutcome("Pending confirmation failed: attempts exhausted.")
             await settleAfterTurn()
         case .expired:
             refreshPendingAction()
+            backend.recordExternalOutcome("Pending confirmation expired without user confirmation.")
             await settleAfterTurn()
         case .cancelled:
             refreshPendingAction()
+            backend.recordExternalOutcome("User cancelled the pending action.")
             await settleAfterTurn()
         case .rejected(let reason):
             refreshPendingAction()
             gate.clearConfirmationPromptRecency()
-            appendMessage(role: .assistant, text: CoordinatorSecretRedactor.redact(reason))
+            let cleanReason = CoordinatorSecretRedactor.redact(reason)
+            appendMessage(role: .assistant, text: cleanReason)
+            backend.recordExternalOutcome("Pending action rejected: \(cleanReason)")
             if pendingAction != nil {
                 voiceState = .awaitingConfirmation
             } else {
@@ -819,7 +835,6 @@ final class CoordinatorStore {
             acceptsSettledUtterance = true
             return
         }
-        let hadConfirmationPresentation = confirmationToken != nil
         let confirmationWasComplete = confirmationPlaybackCompleted
         if let active = activeTurnTask {
             active.cancel()
@@ -1267,8 +1282,10 @@ final class CoordinatorStore {
         await speechChain?.value
     }
 
-    private func interruptSpeech() async {
-        stopAcceptingUtterances()
+    private func interruptSpeech(keepListeningForHandsFree: Bool = false) async {
+        if !keepListeningForHandsFree {
+            stopAcceptingUtterances()
+        }
         speechChain?.cancel()
         speechChain = nil
         transcriptionTask?.cancel()
@@ -1277,7 +1294,10 @@ final class CoordinatorStore {
         confirmationToken = nil
         confirmationPlaybackCompleted = false
         modelSpeechEnqueuedForTurn = false
-        if audio.isSpeaking || audio.isListening {
+        let shouldCancelAudio = keepListeningForHandsFree
+            ? audio.isSpeaking
+            : (audio.isSpeaking || audio.isListening)
+        if shouldCancelAudio {
             await cancelAllAudioFromStore()
         }
     }

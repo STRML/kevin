@@ -2728,7 +2728,7 @@ struct CoordinatorEngineTests {
         await waitUntil { audio.isListening }
         #expect(store.pendingAction != nil)
         #expect(audio.isListening)
-        #expect(audio.startListeningCalls >= 2)
+        #expect(audio.startListeningCalls == 1)
         harness.clock.advance(0.4)
         backend.runHandler = nil
         backend.result = .completed(assistantText: "done")
@@ -3066,7 +3066,8 @@ struct CoordinatorEngineTests {
         await store.startHandsFree()
         await store.sendUserText("hi")
         await waitUntil { audio.isListening }
-        #expect(audio.startListeningCalls == 2)
+        #expect(audio.startListeningCalls == 1)
+        #expect(audio.isListening)
         #expect(store.voiceState == .listening)
     }
 
@@ -4307,16 +4308,25 @@ struct CoordinatorEngineTests {
         await store.handleSettledUtterance("Tell Kevin to run checks")
         #expect(store.pendingAction != nil)
 
-        // User interrupts Kev mid-confirmation prompt via voice barge-in and says "yes".
+        // User interrupts Kev mid-confirmation prompt via voice barge-in and says "confirm ok".
+        #expect(audio.stopListeningCalls == 0)
+        #expect(audio.isListening)
         audio.emit(.voiceBargeInStarted)
         await waitUntil { store.voiceState == .listening }
         harness.clock.advance(0.4)
-        await store.handleSettledUtterance("yes")
+        await store.handleSettledUtterance("confirm ok")
 
         #expect(store.pendingAction == nil)
         #expect(harness.bridge.deliveredPrompts.count == 1)
         #expect(harness.bridge.deliveredPrompts[0].0 == "Run checks")
         #expect(harness.bridge.deliveredPrompts[0].1 == agent.id)
+        #expect(CoordinatorSettingsSnapshot.default.useCarHandsFreeHFP)
+
+        // Next turn's history records the confirmed outcome so Kev never claims it is still unsent.
+        harness.transport.enqueueText("Already sent.")
+        await store.sendUserText("Did that go out?")
+        let nextReq = try #require(harness.transport.recordedMessages.last)
+        #expect(nextReq.contains(where: { $0.role == .assistant && ($0.content?.contains("User confirmed pending action: Sent.") == true) }))
     }
 
     @Test func voiceConfirmationMatchesConfirmOKAndImmediateBargeInWithoutEchoDrop() async throws {

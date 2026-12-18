@@ -7064,7 +7064,7 @@ extension ConsoleStore {
         _ prompt: String,
         to agentID: ConsoleAgent.ID
     ) async -> BugReportAgentDeliveryOutcome {
-        switch await deliverAgentPrompt(prompt, to: agentID) {
+        switch await deliverAgentPrompt(prompt, to: agentID, allowTerminalRoute: true) {
         case .sent(let id):
             return .sent(id)
         case .sentUncertain(let id):

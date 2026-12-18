@@ -283,7 +283,7 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         ttsSpeed: 1.0,
         sttMode: .onDevicePreferred,
         ttsMode: .onDeviceKokoro,
-        useCarHandsFreeHFP: false,
+        useCarHandsFreeHFP: true,
         confirmationPolicy: .confirmApprovalsOnly,
         proactiveAlertsInDriveMode: true,
         vadSilenceSeconds: 1.0,
@@ -867,9 +867,11 @@ protocol CoordinatorBackend: AnyObject {
         onToolActivity: @escaping @MainActor (String) -> Void
     ) async -> CoordinatorTurnResult
     func cancelCurrentTurn() async
+    func recordExternalOutcome(_ summary: String)
 }
 
 extension CoordinatorBackend {
+    func recordExternalOutcome(_ _: String) {}
     func runTurn(
         userText: String,
         onTextDelta _: (@MainActor (String) -> Void)?,

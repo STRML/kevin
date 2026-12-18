@@ -26,9 +26,9 @@ struct CoordinatorVAD: Sendable {
             echoTailDuration: TimeInterval = 0.3,
             speechThreshold: Double = 0.02,
             allowsVoiceBargeIn: Bool = false,
-            bargeInSpeechThreshold: Double = 0.045,
-            bargeInMinDuration: TimeInterval = 0.16,
-            bargeInOnsetGuard: TimeInterval = 0.22
+            bargeInSpeechThreshold: Double = 0.028,
+            bargeInMinDuration: TimeInterval = 0.12,
+            bargeInOnsetGuard: TimeInterval = 0.15
         ) {
             self.sampleRate = sampleRate
             self.silenceDuration = silenceDuration
@@ -208,6 +208,7 @@ struct CoordinatorVAD: Sendable {
                     output.speechEnded = true
                     output.utterance = utterance
                     phase = .listening
+                    listenedDuration = 0
                     trailingSilence = 0
                     utterance.removeAll(keepingCapacity: true)
                 }

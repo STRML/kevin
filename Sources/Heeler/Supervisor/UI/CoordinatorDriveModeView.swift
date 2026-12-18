@@ -134,7 +134,8 @@ struct CoordinatorDriveModeView: View {
     // MARK: - Fluid Living Voice Orb
 
     private func orbStage(store: CoordinatorStore) -> some View {
-        VStack(spacing: 14) {
+        let isCompact = store.pendingAction != nil
+        return VStack(spacing: isCompact ? 8 : 14) {
             Button {
                 Task { await handleOrbTap(store: store) }
             } label: {
@@ -146,6 +147,8 @@ struct CoordinatorDriveModeView: View {
                     secondaryColor: orbSecondaryColor(for: store.voiceState),
                     reduceMotion: reduceMotion
                 )
+                .scaleEffect(isCompact ? 0.62 : 1.0)
+                .frame(width: isCompact ? 136 : 216, height: isCompact ? 136 : 216)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(orbCaption(for: store.voiceState, activity: store.toolActivity))

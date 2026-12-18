@@ -394,6 +394,15 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         await transport.cancelInFlightRequests()
     }
 
+    func recordExternalOutcome(_ summary: String) {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        history.append(
+            StudioChatMessage(
+                role: .assistant,
+                content: "[Outcome: \(CoordinatorSecretRedactor.redact(trimmed))]"))
+    }
+
     private func currentCancellationMessage() -> String {
         cancelReason
             ?? "cancelled_interrupted: the request was cancelled before completing. This does not mean any session is empty; retry the read."

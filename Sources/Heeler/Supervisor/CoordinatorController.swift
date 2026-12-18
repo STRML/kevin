@@ -169,7 +169,7 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     }
 
     func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
-        await console.deliverAgentPrompt(prompt, to: agentID)
+        await console.deliverAgentPrompt(prompt, to: agentID, allowTerminalRoute: true)
     }
 
     func stagedDraft(for agentID: ConsoleAgent.ID) -> String? {

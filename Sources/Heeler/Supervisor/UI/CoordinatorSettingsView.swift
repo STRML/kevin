@@ -539,7 +539,7 @@ struct CoordinatorSettingsView: View {
                 }
                 Slider(value: $settings.vadSilenceSeconds, in: 0.5...2.5, step: 0.1)
             }
-            Toggle("Car Bluetooth Hands-Free (HFP)", isOn: $settings.useCarHandsFreeHFP)
+            Toggle("Use Connected Bluetooth Device", isOn: $settings.useCarHandsFreeHFP)
         } header: {
             Text("Voice & Audio")
         } footer: {

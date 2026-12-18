@@ -273,7 +273,7 @@ final class CoordinatorSafetyGate {
         confirmationPromptFinished = true
         confirmationPromptIsImmediatelyPreceding = true
         lastConfirmationPromptFinishedAt = bypassEchoGate
-            ? nowProvider().addingTimeInterval(-Self.echoGateDelay)
+            ? nowProvider().addingTimeInterval(-(Self.echoGateDelay + 0.05))
             : nowProvider()
     }
 
