@@ -62,17 +62,40 @@ final class CoordinatorMemoryStore {
     static let maxMemoryLength = 500
     static let maxSkillDescriptionLength = 160
     static let maxSkillInstructionsLength = 1500
-    static let maxPromptContextChars = 6_000
+    static let maxPromptContextChars = 8_000
+
+    /// Built-in default skill teaching Kev how to query cross-harness session
+    /// history through `search-sessions` (SQLite + FTS5). Seeded once on disk
+    /// so users can inspect, customize, or remove it in Coordinator Settings.
+    static let builtInRecallSkill = CoordinatorSkillItem(
+        name: "recall",
+        description: "Search past Claude Code, OMP, Codex, and agy sessions via search-sessions SQLite/FTS5 memory",
+        instructions:
+            "Whenever the user asks 'did we do X', 'why did we decide Y', 'how did we fix Z', or asks about earlier sessions or decisions across projects: "
+            + "1) Start with search_sessions(mode='fts', query=..., project=..., since=...) or mode='list' to browse recent sessions chronologically. "
+            + "FTS5 supports quoted phrases, AND/OR/NOT, prefix*, and column filters prose:, tool:, thinking:. "
+            + "2) Drill into matching sessions with search_sessions(mode='read', session_id=..., from_seq=..., to_seq=...) to read verbatim turns around a hit's seq. "
+            + "3) Use search_sessions(mode='sql', query='SELECT ...') for chronology, counts, or joins over sessions(session_id, harness, project_path, git_branch, title, started_at, updated_at, turn_count, is_subagent, preview) and turns(id, session_id, seq, timestamp, role, tool_name, content). "
+            + "4) Index syncs lazily automatically when >5 min stale; omit host_handle to search across all connected Hosts. Present hits with date, harness, project, and real session title."
+    )
+
+    private struct SeedState: Codable {
+        var seededSkillNames: [String]
+    }
 
     private(set) var memories: [CoordinatorMemoryItem] = []
     private(set) var skills: [CoordinatorSkillItem] = []
 
     @ObservationIgnored private let directoryURL: URL?
 
-    init(directory: URL? = nil, loadExisting: Bool = true) {
+    init(directory: URL? = nil, loadExisting: Bool = true, seedBuiltInSkills: Bool? = nil) {
         self.directoryURL = directory ?? Self.defaultDirectoryURL()
         if loadExisting {
             loadFromDisk()
+        }
+        let shouldSeed = seedBuiltInSkills ?? (directory == nil && loadExisting)
+        if shouldSeed {
+            seedBuiltInSkillsIfNeeded()
         }
     }
 
@@ -287,6 +310,27 @@ final class CoordinatorMemoryStore {
         {
             skills = Array(decoded.prefix(Self.maxSkills))
         }
+    }
+
+    func seedBuiltInSkillsIfNeeded() {
+        var seedState = SeedState(seededSkillNames: [])
+        if let url = fileURL(named: "seed-state.json"),
+            let data = try? Data(contentsOf: url),
+            let decoded = try? JSONDecoder().decode(SeedState.self, from: data)
+        {
+            seedState = decoded
+        }
+        let recallName = Self.builtInRecallSkill.name
+        guard !seedState.seededSkillNames.contains(recallName) else { return }
+        seedState.seededSkillNames.append(recallName)
+        if !skills.contains(where: { $0.name == recallName }) {
+            skills.append(Self.builtInRecallSkill)
+            if skills.count > Self.maxSkills {
+                skills = Array(skills.prefix(Self.maxSkills))
+            }
+            saveSkills()
+        }
+        writeJSON(seedState, named: "seed-state.json")
     }
 
     private func saveMemories() {

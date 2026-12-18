@@ -23,6 +23,10 @@ enum CoordinatorWriteSpec: Equatable, Sendable {
         kind: SupportedAgentKind
     )
     case stopSession
+    case saveMemory(key: String, content: String)
+    case deleteMemory(key: String)
+    case saveSkill(name: String, description: String, instructions: String)
+    case deleteSkill(name: String)
 }
 
 struct CoordinatorDisambiguationCandidate: Equatable, Sendable {
@@ -111,6 +115,10 @@ enum CoordinatorWriteOutcome: Equatable, Sendable {
     case created(ConsoleAgent.ID)
     case stop(AgentStopOutcome)
     case answered(choiceID: String)
+    case savedMemory(key: String)
+    case deletedMemory(key: String)
+    case savedSkill(name: String)
+    case deletedSkill(name: String)
     case failed(String)
 }
 
@@ -141,6 +149,7 @@ final class CoordinatorSafetyGate {
     static let maximumBlockedApprovalAttempts = 2
 
     private let bridge: CoordinatorConsoleBridge
+    var memoryStore: CoordinatorMemoryStore?
     private let nonceProvider: () -> String
     private let codeProvider: () -> String
     private let nowProvider: () -> Date
@@ -158,11 +167,13 @@ final class CoordinatorSafetyGate {
 
     init(
         bridge: CoordinatorConsoleBridge,
+        memoryStore: CoordinatorMemoryStore? = nil,
         nonceProvider: @escaping () -> String = CoordinatorSafetyGate.randomNonce,
         codeProvider: @escaping () -> String = { String(Int.random(in: 10...99)) },
         now: @escaping () -> Date = Date.init
     ) {
         self.bridge = bridge
+        self.memoryStore = memoryStore
         self.nonceProvider = nonceProvider
         self.codeProvider = codeProvider
         self.nowProvider = now
@@ -691,6 +702,70 @@ final class CoordinatorSafetyGate {
             let outcome = await bridge.stopAgent(live.id)
             finishClaim(claimToken, nonce: action.nonce)
             return .executed(.stop(outcome))
+        case .saveMemory(let key, let content):
+            guard let memoryStore else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("Memory storage is unavailable.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .expired
+            }
+            guard let saved = memoryStore.upsertMemory(key: key, content: content) else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("Invalid memory key or content.")
+            }
+            finishClaim(claimToken, nonce: action.nonce)
+            return .executed(.savedMemory(key: saved.key))
+        case .deleteMemory(let key):
+            guard let memoryStore else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("Memory storage is unavailable.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .expired
+            }
+            let removed = memoryStore.deleteMemory(key: key)
+            finishClaim(claimToken, nonce: action.nonce)
+            return removed
+                ? .executed(.deletedMemory(key: key))
+                : .rejected("No saved memory matched that key.")
+        case .saveSkill(let name, let description, let instructions):
+            guard let memoryStore else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("Skill storage is unavailable.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .expired
+            }
+            guard let saved = memoryStore.upsertSkill(
+                name: name, description: description, instructions: instructions)
+            else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("Invalid skill name or instructions.")
+            }
+            finishClaim(claimToken, nonce: action.nonce)
+            return .executed(.savedSkill(name: saved.name))
+        case .deleteSkill(let name):
+            guard let memoryStore else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("Skill storage is unavailable.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .expired
+            }
+            let removed = memoryStore.deleteSkill(name: name)
+            finishClaim(claimToken, nonce: action.nonce)
+            return removed
+                ? .executed(.deletedSkill(name: name))
+                : .rejected("No saved skill matched that name.")
         }
     }
 
@@ -899,6 +974,18 @@ final class CoordinatorSafetyGate {
         case .stopSession:
             let target = agentLabel(for: agentID)
             return "Confirm stopping \(target)? Say confirm or yes send it."
+        case .saveMemory(let key, _):
+            let cleanKey = Self.sanitizedSpokenLabel(key, limit: 48)
+            return "Confirm saving memory \"\(cleanKey)\"? Say confirm or yes."
+        case .deleteMemory(let key):
+            let cleanKey = Self.sanitizedSpokenLabel(key, limit: 48)
+            return "Confirm deleting memory \"\(cleanKey)\"? Say confirm or yes."
+        case .saveSkill(let name, _, _):
+            let cleanName = Self.sanitizedSpokenLabel(name, limit: 48)
+            return "Confirm saving skill \"\(cleanName)\"? Say confirm or yes."
+        case .deleteSkill(let name):
+            let cleanName = Self.sanitizedSpokenLabel(name, limit: 48)
+            return "Confirm deleting skill \"\(cleanName)\"? Say confirm or yes."
         }
     }
 

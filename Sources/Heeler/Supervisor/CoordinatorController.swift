@@ -206,6 +206,13 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         onFocusAgent?(agentID, surface)
     }
 
+    func searchHostSessions(
+        _ request: CoordinatorSessionSearchRequest,
+        on hostID: Host.ID
+    ) async throws -> CoordinatorSessionSearchOutput {
+        try await console.searchHostSessions(request, on: hostID)
+    }
+
     func readAppSettings() -> CoordinatorAppSettingsSummary? {
         let appearanceValue = appearance?.selection.rawValue
             ?? defaults.string(forKey: "app-appearance")
@@ -994,7 +1001,6 @@ final class CoordinatorController {
         await store.cancelPendingAction()
         if !isCoordinatorPresented {
             await store.viewDidDisappear()
-            await transportRouter.teardown()
         } else {
             await store.stopHandsFree()
         }
@@ -1017,8 +1023,9 @@ final class CoordinatorController {
             proactiveSpeechTask?.cancel()
             proactiveSpeechTask = nil
             await store.viewDidDisappear()
-            await transportRouter.teardown()
-            await localTTS?.unloadFromMemory()
+            if !store.hasActiveTurn {
+                await localTTS?.unloadFromMemory()
+            }
         }
     }
 
@@ -1031,7 +1038,7 @@ final class CoordinatorController {
             proactiveSpeechTask = nil
             isDriveModeActive = false
             proactiveWatcher.setForeground(false)
-            await store.viewDidDisappear()
+            await store.didEnterBackground()
             await transportRouter.teardown()
             await localTTS?.unloadFromMemory()
         }

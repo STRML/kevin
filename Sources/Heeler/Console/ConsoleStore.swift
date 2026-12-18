@@ -7195,31 +7195,47 @@ extension ConsoleStore {
             let chat = chatStore(for: agent, program: program)
         else { return nil }
 
+        let baselineSteps = chat.completedVisibleSteps
         let viewerID = UUID()
         chat.show(viewerID)
         defer { chat.hide(viewerID) }
 
-        let initialDeadline = ContinuousClock.now + .seconds(6)
+        let initialDeadline = ContinuousClock.now + .seconds(8)
+        let freshGraceDeadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < initialDeadline {
             if Task.isCancelled { return nil }
             let phase = chat.conversation.phase
             let hasEntries = !chat.conversation.transcript.entries.isEmpty
-            switch phase {
-            case .following:
-                if hasEntries || !chat.isReadingSavedCopy {
-                    break
+            let completedFreshStep = chat.completedVisibleSteps > baselineSteps
+            let isStillLoadingInitial = chat.isReadingSavedCopy
+                || chat.isPerformingForegroundInitialLoad
+                || chat.isPerformingVisibleStep
+
+            if !chat.isHostConnected {
+                if !chat.isReadingSavedCopy { break }
+                try? await Task.sleep(for: .milliseconds(80))
+                continue
+            }
+
+            if completedFreshStep && !isStillLoadingInitial {
+                if case .locating = phase {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    continue
                 }
-            case .unavailable:
                 break
-            case .locating:
-                try? await Task.sleep(for: .milliseconds(80))
-                continue
             }
-            if case .following = phase, !hasEntries, chat.isReadingSavedCopy {
-                try? await Task.sleep(for: .milliseconds(80))
-                continue
+
+            // If this Chat already has live (non-cached) entries loaded and
+            // the refresh step is slow, don't stall beyond the grace window.
+            if case .following = phase,
+                hasEntries,
+                !chat.conversation.isFromCache,
+                ContinuousClock.now >= freshGraceDeadline
+            {
+                break
             }
-            break
+
+            try? await Task.sleep(for: .milliseconds(80))
         }
 
         let needsFullHistory = offset != nil
@@ -7281,6 +7297,39 @@ extension ConsoleStore {
             hasEarlierOnDisk: chat.conversation.older == .available,
             sourceNote: sourceNote,
             entries: snippets)
+    }
+
+    /// Runs a bounded, read-only `search-sessions` query on a connected Host
+    /// so the Coordinator can search historical Claude Code, OMP, Codex, and
+    /// Antigravity CLI sessions via SQLite + FTS5.
+    func searchHostSessions(
+        _ request: CoordinatorSessionSearchRequest,
+        on hostID: Host.ID
+    ) async throws -> CoordinatorSessionSearchOutput {
+        guard hostStatuses[hostID] == .connected else {
+            return .unavailable("Host is not connected")
+        }
+        let script: Data
+        switch CoordinatorSessionSearchScript.scriptData(for: request) {
+        case .failure(let error):
+            return .unavailable(error.message)
+        case .success(let data):
+            script = data
+        }
+        let hostProjection = try projection(for: hostID)
+        let execResult = try await hostProjection.runGitHubScript(script, isMutation: false)
+        let stdout = String(decoding: execResult.stdout, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stderr = String(decoding: execResult.stderr, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if execResult.exitStatus == 127 || stdout.contains("__KEVIN_SEARCH_SESSIONS_NOT_INSTALLED__") {
+            return .notInstalled
+        }
+        guard execResult.exitStatus == 0 else {
+            let detail = stderr.isEmpty ? stdout : stderr
+            return .unavailable(detail.isEmpty ? "exit status \(execResult.exitStatus)" : detail)
+        }
+        return .ok(stdout)
     }
 
     private static func filteredTranscriptEntries(

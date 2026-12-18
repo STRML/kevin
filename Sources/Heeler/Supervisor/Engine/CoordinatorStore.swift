@@ -101,7 +101,10 @@ final class CoordinatorStore {
         gate: CoordinatorSafetyGate? = nil,
         backend: CoordinatorBackend? = nil
     ) {
-        let resolvedGate = gate ?? CoordinatorSafetyGate(bridge: bridge)
+        let resolvedGate = gate ?? CoordinatorSafetyGate(bridge: bridge, memoryStore: memoryStore)
+        if resolvedGate.memoryStore == nil {
+            resolvedGate.memoryStore = memoryStore
+        }
         self.bridge = bridge
         self.settings = settings
         self.audio = audio
@@ -896,12 +899,43 @@ final class CoordinatorStore {
         voiceState = .idle
     }
 
+    var hasActiveTurn: Bool { activeTurnTask != nil }
+
     func didEnterBackground() async {
         await teardownForegroundSession()
     }
 
+    /// Called when the user switches away from the Kev tab or dismisses the
+    /// Kev sheet while the app remains in the foreground. Stops microphone
+    /// capture and off-screen audio playback, while keeping any in-flight
+    /// turn, tool reads (such as `read_session_transcript`), and pending
+    /// confirmation cards alive so work completes seamlessly in the background.
     func viewDidDisappear() async {
-        await teardownForegroundSession()
+        isHandsFreeActive = false
+        currentTurnSpeaks = false
+        stopAcceptingUtterances()
+        transcriptionTask?.cancel()
+        transcriptionTask = nil
+        awaitingSettledTranscript = false
+        liveCaption = ""
+        speechChain?.cancel()
+        speechChain = nil
+        await audio.stopListening()
+        if audio.isSpeaking {
+            await cancelAllAudioFromStore()
+        }
+        switch voiceState {
+        case .listening, .transcribing:
+            voiceState = activeTurnTask != nil
+                ? .thinking
+                : (pendingAction != nil ? .awaitingConfirmation : .idle)
+        case .speaking:
+            if activeTurnTask == nil {
+                voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
+            }
+        default:
+            break
+        }
     }
 
     private func teardownForegroundSession() async {
@@ -1271,6 +1305,14 @@ final class CoordinatorStore {
             return "Session created."
         case .answered:
             return "Answered the prompt."
+        case .savedMemory(let key):
+            return "Saved memory '\(key)'."
+        case .deletedMemory(let key):
+            return "Deleted memory '\(key)'."
+        case .savedSkill(let name):
+            return "Saved skill '\(name)'."
+        case .deletedSkill(let name):
+            return "Deleted skill '\(name)'."
         case .stop(let stop):
             switch stop {
             case .stopped:

@@ -14,6 +14,7 @@ struct BugReportSheet: View {
     @FocusState private var isNoteFocused: Bool
     @State private var isPreviewingScreenshot = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fitsAgentDetailToWindow) private var isDuoOuter
 
     private static let launchableKinds: [SupportedAgentKind] = [
         .claude, .antigravity, .codex, .omp, .pi, .opencode, .gemini,
@@ -65,6 +66,19 @@ struct BugReportSheet: View {
                         .accessibilityIdentifier("bugReport.send")
                     }
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    if case .completed = store.phase {
+                        EmptyView()
+                    } else {
+                        Button("Send") {
+                            isNoteFocused = false
+                            Task { await store.submit() }
+                        }
+                        .fontWeight(.semibold)
+                        .disabled(!store.canSubmit)
+                    }
+                }
             }
             .onAppear {
                 if case .composing = store.phase {
@@ -93,7 +107,7 @@ struct BugReportSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(isDuoOuter ? [.large] : [.medium, .large])
     }
 
     @ViewBuilder

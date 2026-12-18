@@ -663,6 +663,7 @@ struct ConsoleAgentListStyle: ViewModifier {
     let showsCards: Bool
     @Environment(\.isSidebarColumn) private var isSidebarColumn
     @Environment(\.defaultMinListRowHeight) private var minRowHeight
+    @Environment(\.fitsAgentDetailToWindow) private var isDuoOuter
 
     func body(content: Content) -> some View {
         if showsCards {
@@ -674,7 +675,10 @@ struct ConsoleAgentListStyle: ViewModifier {
                 .scrollContentBackground(.hidden)
                 .background(isSidebarColumn ? Color.clear : Color(uiColor: .systemBackground))
         } else {
-            content.listStyle(.plain)
+            content
+                .listStyle(.plain)
+                .listSectionSpacing(isDuoOuter ? .custom(4) : .compact)
+                .contentMargins(.top, isDuoOuter ? 0 : nil, for: .scrollContent)
         }
     }
 }

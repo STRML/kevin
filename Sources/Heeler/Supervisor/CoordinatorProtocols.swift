@@ -131,8 +131,10 @@ enum CoordinatorPersonaDefaults {
 
     static let baseInstructions =
         "Lead with what is blocked, failing, or needs a decision, then active work, then idle sessions. "
-        + "When asked to investigate or catch up on a session, use read_session_transcript to pull its real history "
-        + "instead of guessing from a title. End status checks with concrete, actionable next moves. "
+        + "When asked to investigate or catch up on a live session, use read_session_transcript to pull its real history "
+        + "instead of guessing from a title. When asked about past work, prior decisions, bugs, or anything across historical "
+        + "Claude Code, OMP, Codex, or agy sessions, use search_sessions to query the Host's search-sessions SQLite/FTS5 index. "
+        + "End status checks with concrete, actionable next moves. "
         + "Use clean short paragraphs or bullet lists so replies are effortless to skim on mobile or hear aloud."
 }
 
@@ -467,6 +469,204 @@ struct CoordinatorTranscriptPage: Equatable, Sendable {
     let entries: [CoordinatorTranscriptSnippet]
 }
 
+/// Read-only query against a Host's `search-sessions` SQLite + FTS5 archive
+/// covering Claude Code, OMP, Codex, and Antigravity CLI sessions.
+enum CoordinatorSessionSearchMode: String, Equatable, Sendable {
+    case fts
+    case list
+    case read
+    case sql
+    case stats
+}
+
+struct CoordinatorSessionSearchRequest: Equatable, Sendable {
+    let mode: CoordinatorSessionSearchMode
+    let query: String?
+    let sessionID: String?
+    let harness: String?
+    let project: String?
+    let since: String?
+    let role: String?
+    let fromSeq: Int?
+    let toSeq: Int?
+    let limit: Int
+    let includeSubagents: Bool
+    let noSync: Bool
+}
+
+enum CoordinatorSessionSearchOutput: Equatable, Sendable {
+    case ok(String)
+    case notInstalled
+    case unavailable(String)
+}
+
+/// Safe POSIX script builder for read-only `search-sessions` queries over SSH.
+enum CoordinatorSessionSearchScript {
+    struct ValidationError: Error, Equatable, Sendable {
+        let message: String
+    }
+
+    static let allowedHarnesses: Set<String> = ["claude", "omp", "codex", "agy"]
+    static let allowedRoles: Set<String> = ["user", "assistant", "tool_use", "tool_result", "thinking", "system"]
+
+    static func isReadOnlySQL(_ raw: String) -> Bool {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix("--") || s.hasPrefix("/*") {
+            if s.hasPrefix("--") {
+                if let nl = s.firstIndex(of: "\n") {
+                    s = String(s[s.index(after: nl)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    return false
+                }
+            } else if s.hasPrefix("/*") {
+                guard let end = s.range(of: "*/") else { return false }
+                s = String(s[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let upper = s.uppercased()
+        guard upper.hasPrefix("SELECT ") || upper.hasPrefix("SELECT\n") || upper.hasPrefix("SELECT\t")
+            || upper.hasPrefix("WITH ") || upper.hasPrefix("WITH\n") || upper.hasPrefix("WITH\t")
+        else { return false }
+        let forbidden = ["INSERT ", "UPDATE ", "DELETE ", "DROP ", "ALTER ", "CREATE ", "ATTACH ", "DETACH ", "PRAGMA ", "VACUUM", "REINDEX", "REPLACE "]
+        return !forbidden.contains(where: { upper.contains($0) })
+    }
+
+    static func shellQuote(_ value: String) -> String {
+        let clean = value.replacingOccurrences(of: "\0", with: "")
+        return "'" + clean.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    static func buildArguments(for request: CoordinatorSessionSearchRequest) -> Result<[String], ValidationError> {
+        let clampedLimit = max(1, min(request.limit, 50))
+        var args: [String] = []
+        switch request.mode {
+        case .fts:
+            let query = (request.query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { return .failure(ValidationError(message: "fts mode requires a non-empty query")) }
+            args = ["fts", query, "--limit", "\(clampedLimit)"]
+            if let harness = normalizedAllowed(request.harness, allowed: allowedHarnesses) {
+                args.append(contentsOf: ["--harness", harness])
+            } else if let raw = request.harness, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .failure(ValidationError(message: "unknown harness; use claude, omp, codex, or agy"))
+            }
+            if let project = trimmedNonEmpty(request.project) {
+                args.append(contentsOf: ["--project", project])
+            }
+            if let since = trimmedNonEmpty(request.since) {
+                args.append(contentsOf: ["--since", since])
+            }
+            if let role = normalizedAllowed(request.role, allowed: allowedRoles) {
+                args.append(contentsOf: ["--role", role])
+            } else if let raw = request.role, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .failure(ValidationError(message: "unknown role; use user, assistant, tool_use, tool_result, or thinking"))
+            }
+            if request.includeSubagents {
+                args.append("--include-subagents")
+            }
+            if request.noSync {
+                args.append("--no-sync")
+            }
+        case .list:
+            args = ["list", "--limit", "\(clampedLimit)"]
+            if let harness = normalizedAllowed(request.harness, allowed: allowedHarnesses) {
+                args.append(contentsOf: ["--harness", harness])
+            } else if let raw = request.harness, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .failure(ValidationError(message: "unknown harness; use claude, omp, codex, or agy"))
+            }
+            if let project = trimmedNonEmpty(request.project) {
+                args.append(contentsOf: ["--project", project])
+            }
+            if let since = trimmedNonEmpty(request.since) {
+                args.append(contentsOf: ["--since", since])
+            }
+            if request.includeSubagents {
+                args.append("--include-subagents")
+            }
+            if request.noSync {
+                args.append("--no-sync")
+            }
+        case .read:
+            let sessionID = (request.sessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sessionID.isEmpty else { return .failure(ValidationError(message: "read mode requires session_id")) }
+            args = ["read", sessionID, "--limit", "\(clampedLimit)"]
+            if let fromSeq = request.fromSeq, fromSeq >= 0 {
+                args.append(contentsOf: ["--from-seq", "\(fromSeq)"])
+            }
+            if let toSeq = request.toSeq, toSeq >= 0 {
+                args.append(contentsOf: ["--to-seq", "\(toSeq)"])
+            }
+            if let role = normalizedAllowed(request.role, allowed: allowedRoles) {
+                args.append(contentsOf: ["--role", role])
+            } else if let raw = request.role, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .failure(ValidationError(message: "unknown role; use user, assistant, tool_use, tool_result, or thinking"))
+            }
+            if request.noSync {
+                args.append("--no-sync")
+            }
+        case .sql:
+            let sql = (request.query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sql.isEmpty else {
+                return .failure(ValidationError(message: "sql mode requires a read-only SELECT or WITH query"))
+            }
+            guard isReadOnlySQL(sql) else {
+                return .failure(ValidationError(message: "sql mode only allows read-only SELECT or WITH queries"))
+            }
+            args = ["sql", sql]
+            if request.noSync {
+                args.append("--no-sync")
+            }
+        case .stats:
+            args = ["stats"]
+            if request.noSync {
+                args.append("--no-sync")
+            }
+        }
+        return .success(args)
+    }
+
+    static func scriptData(for request: CoordinatorSessionSearchRequest) -> Result<Data, ValidationError> {
+        switch buildArguments(for: request) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let args):
+            let quotedArgs = args.map(shellQuote).joined(separator: " ")
+            let script = """
+            BIN=""
+            if command -v search-sessions >/dev/null 2>&1; then
+                BIN=$(command -v search-sessions)
+            else
+                for candidate in "$HOME/.cargo/bin/search-sessions" "$HOME/.local/bin/search-sessions" /opt/homebrew/bin/search-sessions /usr/local/bin/search-sessions; do
+                    if [ -x "$candidate" ]; then
+                        BIN="$candidate"
+                        break
+                    fi
+                done
+            fi
+            if [ -z "$BIN" ]; then
+                printf '__KEVIN_SEARCH_SESSIONS_NOT_INSTALLED__\\n'
+                exit 127
+            fi
+            "$BIN" \(quotedArgs)
+            """
+            return .success(Data(script.utf8))
+        }
+    }
+
+    private static func trimmedNonEmpty(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    private static func normalizedAllowed(_ raw: String?, allowed: Set<String>) -> String? {
+        guard let value = trimmedNonEmpty(raw)?.lowercased(), allowed.contains(value) else {
+            return nil
+        }
+        return value
+    }
+}
+
 /// Injectable bridge over `ConsoleStore` & `ActionQueueStore` so Track B is
 /// 100% unit-testable without live SSH transports.
 @MainActor
@@ -515,6 +715,10 @@ protocol CoordinatorConsoleBridge: AnyObject {
     func focusAgent(_ agentID: ConsoleAgent.ID, surface: AgentDetailSurface?)
     func readAppSettings() -> CoordinatorAppSettingsSummary?
     func applyAppSettings(_ patch: CoordinatorAppSettingsPatch) -> [String]
+    func searchHostSessions(
+        _ request: CoordinatorSessionSearchRequest,
+        on hostID: Host.ID
+    ) async throws -> CoordinatorSessionSearchOutput
 }
 
 extension CoordinatorConsoleBridge {
@@ -523,6 +727,12 @@ extension CoordinatorConsoleBridge {
     func clearStagedDraft(for _: ConsoleAgent.ID) -> Bool { false }
     func readAppSettings() -> CoordinatorAppSettingsSummary? { nil }
     func applyAppSettings(_ _: CoordinatorAppSettingsPatch) -> [String] { [] }
+    func searchHostSessions(
+        _ _: CoordinatorSessionSearchRequest,
+        on _: Host.ID
+    ) async throws -> CoordinatorSessionSearchOutput {
+        .unavailable("session search is not configured")
+    }
 
     func loadSessionTranscript(
         for agentID: ConsoleAgent.ID,

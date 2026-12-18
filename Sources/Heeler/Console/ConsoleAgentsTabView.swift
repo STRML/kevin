@@ -107,8 +107,8 @@ extension ConsoleView {
                             )
                             .listRowInsets(
                                 mode == .byWorkspace
-                                    ? EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
-                                    : EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                                    ? EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
+                                    : EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                             .selectionDisabled()

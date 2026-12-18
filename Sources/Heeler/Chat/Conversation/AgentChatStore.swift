@@ -316,6 +316,10 @@ final class AgentChatStore {
     }
 
     @ObservationIgnored private(set) var isPerformingVisibleStep = false
+    /// Counts completed visible `step()` passes so on-demand transcript readers
+    /// wait for a fresh live Host read rather than settling on a stale cached
+    /// or pre-open `.unavailable` snapshot.
+    @ObservationIgnored private(set) var completedVisibleSteps = 0
     @ObservationIgnored private var isRunningUnviewedPrefetch = false
     @ObservationIgnored private var warmedPrefetchKey: (generation: Int, revision: Int)?
     @ObservationIgnored private var prefetchEntriesRevision = 0
@@ -778,7 +782,7 @@ final class AgentChatStore {
     @ObservationIgnored private var waitingOutputs: Set<ChatEntryID> = []
     /// What the Console last said of the Host's connection. A saved
     /// conversation keeps following offline, but its outputs cannot be read.
-    @ObservationIgnored private var isHostConnected = true
+    @ObservationIgnored private(set) var isHostConnected = true
     @ObservationIgnored private var hostReconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The latest read for each row, kept so tests can wait for them.
     @ObservationIgnored private var outputReads: [ChatEntryID: Task<Void, Never>] = [:]
@@ -1736,7 +1740,10 @@ final class AgentChatStore {
         }
         stepReadTheHost = false
         defer {
-            if runningVisible { isPerformingVisibleStep = false }
+            if runningVisible {
+                isPerformingVisibleStep = false
+                if !Task.isCancelled { completedVisibleSteps &+= 1 }
+            }
             if isRetrying, retries == retryRequests, !Task.isCancelled { isRetrying = false }
             if stepReadTheHost, !Task.isCancelled { noteReadOutcome() }
         }

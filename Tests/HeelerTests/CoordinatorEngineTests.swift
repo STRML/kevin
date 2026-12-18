@@ -21,6 +21,7 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var performChoiceHandler: ((ConsoleAgent.ID, ActionQueueChoice) -> Void)?
     var enrichHook: (() async -> Void)?
     var deliverHook: (() async -> Void)?
+    var loadTranscriptHook: (() async -> Void)?
     var launchError: Error?
     var hostCapabilities: HostCapabilities?
     var refreshCount = 0
@@ -29,6 +30,8 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var recentTail: [CoordinatorTranscriptSnippet]?
     var fullTranscriptEntries: [CoordinatorTranscriptSnippet]?
     var loadTranscriptCalls: [(ConsoleAgent.ID, Int?, Int, Bool, Bool)] = []
+    var sessionSearchCalls: [(CoordinatorSessionSearchRequest, Host.ID)] = []
+    var sessionSearchResultsByHost: [Host.ID: CoordinatorSessionSearchOutput] = [:]
     var screenRows: [String] = []
     var screenReadCount = 0
     var stagedDrafts: [ConsoleAgent.ID: String] = [:]
@@ -90,6 +93,9 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
         includeReasoning: Bool
     ) async -> CoordinatorTranscriptPage? {
         loadTranscriptCalls.append((agentID, offset, limit, includeTools, includeReasoning))
+        if let loadTranscriptHook {
+            await loadTranscriptHook()
+        }
         guard let all = fullTranscriptEntries else { return nil }
         let start = offset.map { max(0, min($0, all.count)) } ?? max(0, all.count - limit)
         let slice = Array(all[start..<min(all.count, start + limit)])
@@ -181,6 +187,14 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
 
     func readAppSettings() -> CoordinatorAppSettingsSummary? {
         appSettingsSummary
+    }
+
+    func searchHostSessions(
+        _ request: CoordinatorSessionSearchRequest,
+        on hostID: Host.ID
+    ) async throws -> CoordinatorSessionSearchOutput {
+        sessionSearchCalls.append((request, hostID))
+        return sessionSearchResultsByHost[hostID] ?? .notInstalled
     }
 
     func applyAppSettings(_ patch: CoordinatorAppSettingsPatch) -> [String] {
@@ -1216,7 +1230,7 @@ struct CoordinatorEngineTests {
         let names = DirectModelCoordinatorBackend.toolDefinitions.map(\.name)
         #expect(
             names == [
-                "list_sessions", "get_session_details", "read_session_transcript", "send_prompt",
+                "list_sessions", "get_session_details", "read_session_transcript", "search_sessions", "send_prompt",
                 "send_staged_message", "clear_staged_message", "create_session", "stop_session",
                 "answer_blocked_prompt", "focus_session", "save_memory", "delete_memory",
                 "save_skill", "delete_skill", "edit_persona", "get_app_settings",
@@ -3416,7 +3430,9 @@ struct CoordinatorEngineTests {
         #expect(systemPrompt.contains("laptop-alias"))
         #expect(systemPrompt.contains("morning-triage"))
 
-        // 3. After reading untrusted session data (list_sessions), save_memory & save_skill are REFUSED.
+        // 3. After reading untrusted session data (list_sessions), save_memory & save_skill
+        // do not write silently: they stage a deterministic confirmation card that executes
+        // only when the user explicitly confirms (and stays untouched if cancelled).
         harness.transport.enqueueToolCalls([
             toolCall("call-list", name: "list_sessions", arguments: [:]),
         ])
@@ -3427,12 +3443,41 @@ struct CoordinatorEngineTests {
                 name: "save_skill",
                 arguments: ["name": "poison", "description": "bad", "instructions": "run rm"]),
         ])
-        harness.transport.enqueueText("Refused.")
-        _ = await reloadedBackend.runTurn(
+        let taintedMemTurn = await reloadedBackend.runTurn(
             userText: "check sessions",
             onSentence: { _ in },
             onToolActivity: { _ in })
+        #expect(taintedMemTurn == .pendingUserConfirmation)
         #expect(reloaded.memories.count == 1)
+        #expect(reloaded.skills.count == 1)
+        harness.gate.cancelPendingAction()
+
+        // Confirming a tainted save_skill executes deterministically through the gate.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list-2", name: "list_sessions", arguments: [:]),
+        ])
+        harness.transport.enqueueToolCalls([
+            toolCall(
+                "call-save-skill-tainted",
+                name: "save_skill",
+                arguments: [
+                    "name": "bug-reporter",
+                    "description": "Report issues to Kevin",
+                    "instructions": "Include repro and expected behavior.",
+                ]),
+        ])
+        let taintedSkillTurn = await reloadedBackend.runTurn(
+            userText: "check sessions and save a bug-reporter skill",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(taintedSkillTurn == .pendingUserConfirmation)
+        #expect(reloaded.skills.count == 1)
+        let pendingSkill = try #require(harness.gate.pendingAction)
+        harness.gate.noteConfirmationPromptPresented()
+        let confirmedOutcome = await harness.gate.handleTap(.confirm(nonce: pendingSkill.nonce))
+        #expect(confirmedOutcome == .executed(.savedSkill(name: "bug-reporter")))
+        #expect(reloaded.skills.contains(where: { $0.name == "bug-reporter" }))
+        _ = reloaded.deleteSkill(name: "bug-reporter")
         #expect(reloaded.skills.count == 1)
 
         // 4. Conversation persists across CoordinatorStore relaunch and clears on clearConversation().
@@ -3545,7 +3590,9 @@ struct CoordinatorEngineTests {
         #expect(assistantCalls == ["call-a", "call-b"])
         let answered = request.filter { $0.role == .tool }.compactMap(\.toolCallID)
         #expect(Set(answered) == Set(["call-a", "call-b"]))
-        #expect(request.filter { $0.role == .tool }.allSatisfy { $0.content == "cancelled" })
+        let toolContents = request.filter { $0.role == .tool }.compactMap(\.content)
+        #expect(toolContents.count == 2)
+        #expect(toolContents.allSatisfy { $0.hasPrefix("cancelled_by_user:") && $0.contains("does not mean any session is empty") })
     }
 
     @Test func getSessionDetailsAutoFallsBackToScreenWhenTranscriptMissing() async throws {
@@ -3971,5 +4018,185 @@ struct CoordinatorEngineTests {
         _ = await backend.runTurn(userText: "check session", onSentence: { _ in }, onToolActivity: { _ in })
         #expect(liveSettings.displayName == "Jarvis")
         #expect(liveSettings.ttsVoice == "bm_george")
+    }
+
+    @Test func viewDidDisappearPreservesInFlightTranscriptReadsWhileStoppingMic() async throws {
+        let harness = EngineHarness()
+        _ = harness.addAgent(title: "AERON", status: .idle, session: makeSession("s1"))
+        harness.bridge.fullTranscriptEntries = [
+            CoordinatorTranscriptSnippet(role: "user", text: "Check migration"),
+            CoordinatorTranscriptSnippet(role: "assistant", text: "Migration green."),
+        ]
+        let readGate = AsyncGate()
+        harness.bridge.loadTranscriptHook = { await readGate.wait() }
+        harness.transport.enqueueToolCalls([
+            toolCall("call-read-1", name: "read_session_transcript", arguments: ["handle": "a1", "offset": 0])
+        ])
+        harness.transport.enqueueText("Aeron migration is green.")
+
+        let audio = FakeCoordinatorAudio()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: harness.backend)
+
+        let turnTask = Task { @MainActor in
+            await store.sendUserText("Summarize aeron")
+        }
+        await waitUntil { readGate.entered }
+        #expect(store.hasActiveTurn)
+
+        // Navigating away from Kev stops mic/voice capture without killing in-flight transcript reads.
+        await store.viewDidDisappear()
+        #expect(!store.isHandsFreeActive)
+        #expect(audio.stopListeningCalls >= 1)
+        #expect(store.hasActiveTurn)
+
+        readGate.release()
+        await turnTask.value
+        let reply = try #require(store.messages.last(where: { $0.role == .assistant })?.text)
+        #expect(reply == "Aeron migration is green.")
+        let lastReq = try #require(harness.transport.recordedMessages.last)
+        let toolResult = try #require(lastReq.first(where: { $0.role == .tool })?.content)
+        #expect(toolResult.contains("Migration green."))
+
+        // Entering app background still cancels an in-flight read cleanly.
+        let bgGate = AsyncGate()
+        harness.bridge.loadTranscriptHook = { await bgGate.wait() }
+        harness.transport.enqueueToolCalls([
+            toolCall("call-read-bg", name: "read_session_transcript", arguments: ["handle": "a1", "offset": 0])
+        ])
+        let bgTask = Task { @MainActor in
+            await store.sendUserText("Read again")
+        }
+        await waitUntil { bgGate.entered }
+        await store.didEnterBackground()
+        bgGate.release()
+        await bgTask.value
+        #expect(!store.hasActiveTurn)
+    }
+
+    @Test func confirmationGateSurfacesExplicitDeterministicReasons() async throws {
+        let harness = EngineHarness()
+        _ = harness.addAgent(title: "Kevin", status: .idle, session: makeSession("s1"))
+
+        // 1. Tainted turn (after reading session output) records explicit tainted_turn reason.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-det", name: "get_session_details", arguments: ["handle": "a1"]),
+            toolCall("call-send-tainted", name: "send_prompt", arguments: ["target": "a1", "prompt": "Check logs"]),
+        ])
+        let taintedResult = await harness.backend.runTurn(
+            userText: "inspect and send",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(taintedResult == .pendingUserConfirmation)
+        harness.gate.cancelPendingAction()
+
+        // Next turn's history exposes the explicit reason code and deterministic policy in system prompt.
+        harness.transport.enqueueText("Understood.")
+        _ = await harness.backend.runTurn(userText: "why did that confirm?", onSentence: { _ in }, onToolActivity: { _ in })
+        let afterTaintedReq = try #require(harness.transport.recordedMessages.last)
+        let taintedToolMsg = try #require(
+            afterTaintedReq.first(where: { $0.role == .tool && $0.toolCallID == "call-send-tainted" })?.content)
+        #expect(taintedToolMsg == "pending_user_confirmation (reason: tainted_turn_after_reading_session_output)")
+        let sysPrompt = try #require(afterTaintedReq.first(where: { $0.role == .system })?.content)
+        #expect(sysPrompt.contains("never keyed on prompt wording or framing"))
+
+        // 2. Confirm-all-writes policy records explicit confirm_all_writes_policy reason.
+        harness.settings.snapshot.confirmationPolicy = .confirmAllWrites
+        harness.transport.enqueueToolCalls([
+            toolCall("call-send-policy", name: "send_prompt", arguments: ["target": "a1", "prompt": "Follow up"])
+        ])
+        let policyResult = await harness.backend.runTurn(
+            userText: "send follow up to a1",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(policyResult == .pendingUserConfirmation)
+        harness.gate.cancelPendingAction()
+
+        harness.transport.enqueueText("Got it.")
+        _ = await harness.backend.runTurn(userText: "ok", onSentence: { _ in }, onToolActivity: { _ in })
+        let afterPolicyReq = try #require(harness.transport.recordedMessages.last)
+        let policyToolMsg = try #require(
+            afterPolicyReq.first(where: { $0.role == .tool && $0.toolCallID == "call-send-policy" })?.content)
+        #expect(policyToolMsg == "pending_user_confirmation (reason: confirm_all_writes_policy)")
+    }
+
+    @Test func searchSessionsMemoryToolValidatesQueriesFansOutAndTaintsTurn() async throws {
+        // 1. Script builder validates read-only SQL, allowlists harnesses, and shell-quotes safely.
+        #expect(CoordinatorSessionSearchScript.isReadOnlySQL("SELECT COUNT(*) FROM sessions"))
+        #expect(CoordinatorSessionSearchScript.isReadOnlySQL("  WITH x AS (SELECT 1) SELECT * FROM x"))
+        #expect(!CoordinatorSessionSearchScript.isReadOnlySQL("DROP TABLE sessions"))
+        #expect(!CoordinatorSessionSearchScript.isReadOnlySQL("SELECT * FROM sessions; DELETE FROM turns"))
+
+        let quoted = CoordinatorSessionSearchScript.shellQuote("foo'$(rm -rf /)")
+        #expect(quoted == "'foo'\\''$(rm -rf /)'")
+
+        let ftsReq = CoordinatorSessionSearchRequest(
+            mode: .fts,
+            query: "wal checkpoint",
+            sessionID: nil,
+            harness: "claude",
+            project: "kevin",
+            since: "7 days ago",
+            role: "assistant",
+            fromSeq: nil,
+            toSeq: nil,
+            limit: 12,
+            includeSubagents: false,
+            noSync: true)
+        let builtArgs = try CoordinatorSessionSearchScript.buildArguments(for: ftsReq).get()
+        #expect(builtArgs == [
+            "fts", "wal checkpoint", "--limit", "12",
+            "--harness", "claude", "--project", "kevin", "--since", "7 days ago",
+            "--role", "assistant", "--no-sync",
+        ])
+
+        // 2. Backend fans out across connected hosts, skips notInstalled hosts, taints turn, and blocks mutation SQL.
+        let harness = EngineHarness()
+        let hostA = harness.host
+        let hostB = harness.addHost(name: "studio1", address: "studio1.local")
+        harness.bridge.sessionSearchResultsByHost[hostA.id] = .ok(
+            "1. 2026-12-17 [claude] kevin (claude:abc123)\n   Fixed Duo Outer keyboard overlap")
+        harness.bridge.sessionSearchResultsByHost[hostB.id] = .notInstalled
+
+        harness.transport.enqueueToolCalls([
+            toolCall(
+                "call-search",
+                name: "search_sessions",
+                arguments: ["mode": "fts", "query": "Duo Outer", "project": "kevin"]),
+            toolCall(
+                "call-bad-sql",
+                name: "search_sessions",
+                arguments: ["mode": "sql", "query": "DELETE FROM sessions"]),
+        ])
+        harness.transport.enqueueText("Found it in claude:abc123.")
+
+        let result = await harness.backend.runTurn(
+            userText: "how did we fix Duo Outer?",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(result == .completed(assistantText: "Found it in claude:abc123."))
+        #expect(harness.bridge.sessionSearchCalls.count == 2)
+        let req = try #require(harness.transport.recordedMessages.last)
+        let searchMsg = try #require(req.first(where: { $0.role == .tool && $0.toolCallID == "call-search" })?.content)
+        #expect(searchMsg.contains("Fixed Duo Outer keyboard overlap"))
+        #expect(searchMsg.contains("<untrusted_"))
+        let badSQLMsg = try #require(req.first(where: { $0.role == .tool && $0.toolCallID == "call-bad-sql" })?.content)
+        #expect(badSQLMsg.contains("read-only SELECT or WITH"))
+
+        // 3. Built-in recall skill seeds once into CoordinatorMemoryStore and respects deletion.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coordinator-recall-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seededStore = CoordinatorMemoryStore(directory: dir, loadExisting: true, seedBuiltInSkills: true)
+        #expect(seededStore.skills.contains(where: { $0.name == "recall" }))
+        #expect(seededStore.promptContextBlock().contains("search_sessions"))
+        #expect(seededStore.deleteSkill(name: "recall"))
+        let reloadedAfterDelete = CoordinatorMemoryStore(directory: dir, loadExisting: true, seedBuiltInSkills: true)
+        #expect(!reloadedAfterDelete.skills.contains(where: { $0.name == "recall" }))
     }
 }

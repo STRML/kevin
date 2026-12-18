@@ -43,6 +43,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @State private var followRequest = 0
     @State private var jumpToLatestRequest = 0
     @State private var isFollowingTimeline = true
+    @State private var availableHeight: CGFloat = 0
 
     init(
         controller: CoordinatorController,
@@ -93,11 +94,6 @@ struct CoordinatorChatView<TabMenu: View>: View {
         let store = controller.store
         NavigationStack {
             VStack(spacing: 0) {
-                statusHeader(store: store)
-                Rectangle()
-                    .fill(ChatVisualStyle.dividerLine)
-                    .frame(height: 1)
-
                 if !controller.proactiveCards.isEmpty {
                     proactiveStrip
                 }
@@ -108,6 +104,11 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 bottomChrome(store: store)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                if abs(height - availableHeight) > 0.5 {
+                    availableHeight = height
+                }
+            }
             .overlay(alignment: .leading) {
                 if let onOpenAgentsList {
                     CoordinatorEdgeSwipeToAgents(onOpenAgentsList: onOpenAgentsList)
@@ -130,6 +131,9 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") { dismiss() }
                     }
+                }
+                ToolbarItem(placement: .principal) {
+                    navigationStatusHeader(store: store)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
@@ -220,6 +224,11 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .onChange(of: store.toolActivity) { _, _ in
             timelineAdapter.sync(with: store)
         }
+        .onChange(of: store.pendingAction?.nonce) { _, nonce in
+            if nonce != nil {
+                dismissKeyboard()
+            }
+        }
         .sheet(isPresented: $isShowingSettings) {
             NavigationStack {
                 CoordinatorSettingsView(settings: controller.settings, controller: controller, isSheet: true)
@@ -260,42 +269,63 @@ struct CoordinatorChatView<TabMenu: View>: View {
         }
     }
 
-    private func statusHeader(store: CoordinatorStore) -> some View {
-        HStack(spacing: 10) {
+    private func navigationStatusHeader(store: CoordinatorStore) -> some View {
+        let subtitle = statusSubtitle(for: store)
+        return HStack(spacing: 8) {
             KevAvatarView(
                 style: controller.settings.avatarStyle,
                 color: controller.settings.avatarColor,
                 customSymbol: controller.settings.avatarCustomSymbol,
                 voiceState: store.voiceState,
-                size: 26)
-            Text(stateLabel(for: store.voiceState))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
+                size: 24)
 
-            if let activity = store.toolActivity, !activity.isEmpty {
-                Text(activity)
-                    .font(.caption)
-                    .foregroundStyle(ChatVisualStyle.mutedInk)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Text(controller.settings.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    if controller.attentionCount > 0 {
+                        Label("\(controller.attentionCount)", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(ChatVisualStyle.amberInk)
+                    }
+                    if controller.workingCount > 0 {
+                        Label("\(controller.workingCount)", systemImage: "bolt.fill")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(ChatVisualStyle.mutedInk)
+                    }
+                }
+
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(statusSubtitleColor(for: store.voiceState))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-
-            Spacer(minLength: 4)
-
-            if controller.attentionCount > 0 {
-                Label("\(controller.attentionCount)", systemImage: "exclamationmark.circle.fill")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(ChatVisualStyle.amberInk)
-            }
-            if controller.workingCount > 0 {
-                Label("\(controller.workingCount)", systemImage: "bolt.fill")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(ChatVisualStyle.mutedInk)
-            }
+            .layoutPriority(1)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
-        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(controller.settings.displayName), \(subtitle)")
+        .accessibilityIdentifier("coordinator.statusHeader")
+    }
+
+    private func statusSubtitle(for store: CoordinatorStore) -> String {
+        if let activity = store.toolActivity, !activity.isEmpty {
+            return activity
+        }
+        return stateLabel(for: store.voiceState)
+    }
+
+    private func statusSubtitleColor(for state: CoordinatorStore.VoiceState) -> Color {
+        switch state {
+        case .idle: ChatVisualStyle.mutedInk
+        case .listening, .error: ChatVisualStyle.diffRemovedInk
+        case .awaitingConfirmation: ChatVisualStyle.amberInk
+        case .transcribing, .thinking, .executingTools, .speaking:
+            controller.settings.avatarColor.swatchColor
+        }
     }
 
     private var proactiveStrip: some View {
@@ -324,7 +354,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     state: timelineAdapter.state,
                     followRequest: followRequest,
                     jumpToLatestRequest: jumpToLatestRequest,
-                    topObstruction: 12,
+                    topObstruction: 8,
                     textSize: dynamicTypeSize,
                     textPercent: ChatTextSettings.percent(stored: storedChatSize),
                     density: density,
@@ -494,36 +524,40 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 Text("Choose which session should receive this prompt:")
                     .font(.subheadline)
                     .foregroundStyle(ChatVisualStyle.mutedInk)
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(candidates.enumerated()), id: \.element.agentID) { index, candidate in
-                        Button {
-                            Task { await controller.selectDisambiguationCandidate(candidate) }
-                        } label: {
-                            HStack {
-                                Text("\(index + 1). \(candidate.spokenLabel)")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Spacer()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(candidates.enumerated()), id: \.element.agentID) { index, candidate in
+                            Button {
+                                Task { await controller.selectDisambiguationCandidate(candidate) }
+                            } label: {
+                                HStack {
+                                    Text("\(index + 1). \(candidate.spokenLabel)")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(
+                                    ChatVisualStyle.approvalOptionSurface,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(
-                                ChatVisualStyle.approvalOptionSurface,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
-                    Button("Cancel", role: .cancel) {
-                        Task { await store.cancelPendingAction() }
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(ChatVisualStyle.mutedInk)
-                    .padding(.top, 2)
-                    .accessibilityIdentifier("coordinator.pending.cancel")
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: pendingPreviewMaxHeight)
+                Button("Cancel", role: .cancel) {
+                    Task { await store.cancelPendingAction() }
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(ChatVisualStyle.mutedInk)
+                .padding(.top, 2)
+                .accessibilityIdentifier("coordinator.pending.cancel")
             }
         }
         .padding(14)
@@ -531,7 +565,22 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(ChatVisualStyle.approvalCardBorder, lineWidth: 1))
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Maximum height for the scrollable message preview inside a confirmation
+    /// card. Adapts to short screens (such as Duo Outer with the keyboard open)
+    /// so the Send and Cancel buttons always stay unobstructed above the
+    /// composer and keyboard.
+    private var pendingPreviewMaxHeight: CGFloat {
+        guard availableHeight > 0 else { return 200 }
+        // Reserve room for the composer bar (~56pt), card header/target/buttons
+        // (~112pt), and a strip of conversation context above.
+        return min(220, max(44, availableHeight - 196))
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     @ViewBuilder
@@ -549,43 +598,63 @@ struct CoordinatorChatView<TabMenu: View>: View {
             }
             let preview = CoordinatorSecretRedactor.redact(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
             if !preview.isEmpty {
-                ViewThatFits(in: .vertical) {
+                confirmPreviewBox(prompt)
+            } else {
+                Text(fallbackSummary)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+            }
+        case .createSession, .stopSession, .deleteMemory, .deleteSkill:
+            Text(fallbackSummary)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+        case .saveMemory(let key, let content):
+            Text(key)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ChatVisualStyle.mutedInk)
+            confirmPreviewBox(content)
+        case .saveSkill(let name, let description, let instructions):
+            Text(description.isEmpty ? name : "\(name) · \(description)")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ChatVisualStyle.mutedInk)
+            confirmPreviewBox(instructions)
+        }
+    }
+
+    @ViewBuilder
+    private func confirmPreviewBox(_ rawText: String) -> some View {
+        let preview = CoordinatorSecretRedactor.redact(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preview.isEmpty {
+            let maxHeight = pendingPreviewMaxHeight
+            let minScrollHeight = min(maxHeight, 120)
+            ViewThatFits(in: .vertical) {
+                Text(preview)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+
+                ScrollView {
                     Text(preview)
                         .font(.subheadline)
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-
-                    ScrollView {
-                        Text(preview)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(minHeight: 140, maxHeight: 220)
                 }
-                .frame(maxHeight: 220)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    ChatVisualStyle.approvalOptionSurface,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
-            } else {
-                Text(fallbackSummary)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(minHeight: minScrollHeight, maxHeight: maxHeight)
             }
-        case .createSession, .stopSession:
-            Text(fallbackSummary)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
+            .frame(maxHeight: maxHeight)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                ChatVisualStyle.approvalOptionSurface,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(ChatVisualStyle.approvalSecondaryBorder, lineWidth: 1))
         }
     }
 
@@ -696,6 +765,10 @@ struct CoordinatorChatView<TabMenu: View>: View {
             case .clearStagedMessage: String(localized: "Confirm Discard Staged Draft")
             case .createSession: String(localized: "Confirm New Session")
             case .stopSession: String(localized: "Confirm Stop Session")
+            case .saveMemory: String(localized: "Confirm Save Memory")
+            case .deleteMemory: String(localized: "Confirm Delete Memory")
+            case .saveSkill: String(localized: "Confirm Save Skill")
+            case .deleteSkill: String(localized: "Confirm Delete Skill")
             }
         case .blockedApproval:
             String(localized: "Approval Required")
@@ -710,6 +783,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
         case .clearStagedMessage: String(localized: "Discard")
         case .createSession: String(localized: "Create")
         case .stopSession: String(localized: "Stop")
+        case .saveMemory, .saveSkill: String(localized: "Save")
+        case .deleteMemory, .deleteSkill: String(localized: "Delete")
         }
     }
 
@@ -1388,36 +1463,63 @@ struct CoordinatorPinnedRow: View {
     let onOpenChat: @MainActor () -> Void
     let onOpenDriveMode: @MainActor () -> Void
 
+    @Environment(\.fitsAgentDetailToWindow) private var isDuoOuter
+
     var body: some View {
         let store = controller.store
-        HStack(spacing: 12) {
+        let avatarSize: CGFloat = isDuoOuter ? 26 : 32
+        HStack(spacing: isDuoOuter ? 9 : 10) {
             Button(action: onOpenChat) {
-                HStack(spacing: 12) {
+                HStack(spacing: isDuoOuter ? 9 : 10) {
                     KevAvatarView(
                         style: controller.settings.avatarStyle,
                         color: controller.settings.avatarColor,
                         customSymbol: controller.settings.avatarCustomSymbol,
                         voiceState: store.voiceState,
-                        size: 38)
+                        size: avatarSize)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    if isDuoOuter {
                         HStack(spacing: 6) {
                             Text(controller.settings.displayName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .layoutPriority(2)
                             if let badge = statusBadge(for: store) {
                                 Text(badge.text)
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(badge.color)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
                                     .background(badge.color.opacity(0.16), in: Capsule())
+                                    .layoutPriority(1)
                             }
+                            Text(subtitle(for: store))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        Text(subtitle(for: store))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    } else {
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(controller.settings.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                if let badge = statusBadge(for: store) {
+                                    Text(badge.text)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(badge.color)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(badge.color.opacity(0.16), in: Capsule())
+                                }
+                            }
+                            Text(subtitle(for: store))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
 
                     Spacer(minLength: 4)
@@ -1429,20 +1531,22 @@ struct CoordinatorPinnedRow: View {
 
             Button(action: onOpenDriveMode) {
                 Image(systemName: "car.fill")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: isDuoOuter ? 12 : 13, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 34, height: 30)
+                    .frame(width: isDuoOuter ? 30 : 34, height: isDuoOuter ? 26 : 28)
                     .background(.secondary.opacity(0.18), in: Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Coordinator Drive Mode")
             .accessibilityIdentifier("console.agents.coordinator.driveMode")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, isDuoOuter ? 10 : 12)
+        .padding(.vertical, isDuoOuter ? 6 : 7)
+        .background(
+            .secondary.opacity(0.10),
+            in: RoundedRectangle(cornerRadius: isDuoOuter ? 11 : 13, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: isDuoOuter ? 11 : 13, style: .continuous)
                 .strokeBorder(.primary.opacity(0.08), lineWidth: 1))
     }
 
