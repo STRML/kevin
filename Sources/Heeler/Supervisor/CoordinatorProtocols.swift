@@ -753,6 +753,78 @@ struct CoordinatorHostSessionSnapshot: Equatable, Sendable {
     let blockedPrompt: String?
 }
 
+/// One compact metric chip or mini-bar displayed on a Car Mode session card.
+struct CoordinatorSessionCardMetric: Identifiable, Equatable, Codable, Sendable {
+    let id: String
+    let label: String
+    let value: String
+    /// Optional 0.0...1.0 progress ratio to render a thin infographic bar.
+    let progress: Double?
+    /// Optional accent hint: "red", "orange", "green", "blue", or nil.
+    let tone: String?
+
+    init(
+        id: String? = nil,
+        label: String,
+        value: String,
+        progress: Double? = nil,
+        tone: String? = nil
+    ) {
+        self.id = id ?? "\(label):\(value)"
+        self.label = label
+        self.value = value
+        self.progress = progress.map { min(max($0, 0.0), 1.0) }
+        self.tone = tone
+    }
+}
+
+/// Visual highlight attached by Kev to one session card in the Car Mode carousel
+/// (key result summary, Markdown table/details, KPI metrics, mini-infographic bars).
+struct CoordinatorSessionCardHighlight: Identifiable, Equatable, Sendable {
+    enum Tone: String, Equatable, Codable, Sendable {
+        case urgent
+        case warning
+        case info
+        case success
+    }
+
+    let id: ConsoleAgent.ID
+    let headline: String
+    let markdownBody: String?
+    let metrics: [CoordinatorSessionCardMetric]
+    let tone: Tone
+    let updatedAt: Date
+
+    init(
+        agentID: ConsoleAgent.ID,
+        headline: String,
+        markdownBody: String? = nil,
+        metrics: [CoordinatorSessionCardMetric] = [],
+        tone: Tone = .info,
+        updatedAt: Date = Date()
+    ) {
+        self.id = agentID
+        self.headline = headline
+        self.markdownBody = markdownBody
+        self.metrics = metrics
+        self.tone = tone
+        self.updatedAt = updatedAt
+    }
+}
+
+/// One-shot navigation request issued by voice or tool calls for the Car Mode carousel.
+struct CoordinatorCarouselCommand: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case next
+        case previous
+        case focusAgent(ConsoleAgent.ID)
+        case showUrgent
+    }
+
+    let nonce: UInt64
+    let action: Action
+}
+
 /// Injectable bridge over `ConsoleStore` & `ActionQueueStore` so Track B is
 /// 100% unit-testable without live SSH transports.
 @MainActor
@@ -810,6 +882,7 @@ protocol CoordinatorConsoleBridge: AnyObject {
     func beginObservingHostSession(_ agentID: ConsoleAgent.ID) -> UUID?
     func endObservingHostSession(_ agentID: ConsoleAgent.ID, viewerID: UUID)
     func snapshotHostSession(_ agentID: ConsoleAgent.ID) -> CoordinatorHostSessionSnapshot?
+    func deliverBugReportPrompt(_ note: String) async -> Bool
 }
 
 extension CoordinatorConsoleBridge {
@@ -818,6 +891,7 @@ extension CoordinatorConsoleBridge {
     func clearStagedDraft(for _: ConsoleAgent.ID) -> Bool { false }
     func readAppSettings() -> CoordinatorAppSettingsSummary? { nil }
     func applyAppSettings(_ _: CoordinatorAppSettingsPatch) -> [String] { [] }
+    func deliverBugReportPrompt(_ _: String) async -> Bool { false }
     func searchHostSessions(
         _ _: CoordinatorSessionSearchRequest,
         on _: Host.ID

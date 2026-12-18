@@ -39,6 +39,7 @@
 		05559C509872D549E8D56DFA /* RexChatTyping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AEC482DB244ED1D6358A3C5 /* RexChatTyping.swift */; };
 		058F611CE402B80590DDAE63 /* AgentLayoutTokensEditingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 884AFF5E583F527547B61F95 /* AgentLayoutTokensEditingTests.swift */; };
 		05A3B1DA297E638BEE665BE5 /* ChangesUntrackedDirectoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7DCACA2FB4440071032D467 /* ChangesUntrackedDirectoryTests.swift */; };
+		05BF31FD9C6E4477492C16D6 /* CoordinatorAutoDreamEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3521C192B5068637ABC0710 /* CoordinatorAutoDreamEngine.swift */; };
 		05D055959ECD98B80AC364A0 /* HostTerminalOwnership.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEB7627C47322439338006A7 /* HostTerminalOwnership.swift */; };
 		0607BB0BD2F531F7693240A1 /* DroidBackgroundEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FCBD71C9FC71C4812C92DA5 /* DroidBackgroundEvent.swift */; };
 		06174C255CA83BED00BA6826 /* HerdrCoreHostSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84B25AFAD3E646ABF634F732 /* HerdrCoreHostSessionTests.swift */; };
@@ -2722,6 +2723,7 @@
 		A2FDB99BA76C2379B0590B3B /* HostTelemetryPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostTelemetryPresentationTests.swift; sourceTree = "<group>"; };
 		A30B86853F5D9FAB70F27005 /* GitHubStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubStore.swift; sourceTree = "<group>"; };
 		A30FA0CFA49274EB428AD3E0 /* HerdrWireTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrWireTests.swift; sourceTree = "<group>"; };
+		A3521C192B5068637ABC0710 /* CoordinatorAutoDreamEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatorAutoDreamEngine.swift; sourceTree = "<group>"; };
 		A3C0AA7CE6C8A59AC8FD105F /* herdr-core-turn-end-v1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "herdr-core-turn-end-v1.json"; sourceTree = "<group>"; };
 		A3DE9F5E7A6C49C1A3275EFB /* TmuxInputVectorFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxInputVectorFile.swift; sourceTree = "<group>"; };
 		A40B45C0CE208ECA70AE0015 /* HerdrCoreEnvironmentCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreEnvironmentCheck.swift; sourceTree = "<group>"; };
@@ -4309,6 +4311,7 @@
 		4955AE53BD7210AA5280D5EE /* Engine */ = {
 			isa = PBXGroup;
 			children = (
+				A3521C192B5068637ABC0710 /* CoordinatorAutoDreamEngine.swift */,
 				6D05C0A53D45D83B0DD97411 /* CoordinatorMemoryStore.swift */,
 				21507613581E182F5A29F5BD /* CoordinatorProactiveWatcher.swift */,
 				C234D2453CCEB97DADE04395 /* CoordinatorSafetyGate.swift */,
@@ -6252,6 +6255,7 @@
 				F71F183E690597E106438E55 /* ContentView.swift in Sources */,
 				E19270A695B322233CEEBB35 /* ConversationReference.swift in Sources */,
 				DD457B6DC921ED2C17684931 /* CoordinatorAudioPipeline.swift in Sources */,
+				05BF31FD9C6E4477492C16D6 /* CoordinatorAutoDreamEngine.swift in Sources */,
 				873A23EB8A4B5274ED3AE5FB /* CoordinatorChatView.swift in Sources */,
 				3DDC9707B984513601514B29 /* CoordinatorController.swift in Sources */,
 				C6A9494AEC738D47D5D96993 /* CoordinatorDriveModeView.swift in Sources */,

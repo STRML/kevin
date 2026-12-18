@@ -48,6 +48,13 @@ final class CoordinatorStore {
     struct SpokenSegment: Identifiable, Equatable, Sendable {
         let id: Int
         let text: String
+        let paragraphIndex: Int
+
+        init(id: Int, text: String, paragraphIndex: Int = 0) {
+            self.id = id
+            self.text = text
+            self.paragraphIndex = paragraphIndex
+        }
     }
 
     private(set) var messages: [ConversationMessage] = []
@@ -67,6 +74,11 @@ final class CoordinatorStore {
     private(set) var activeSpokenSegmentDuration: TimeInterval = 0
     private(set) var lastTurnTimings: CoordinatorTurnTimings?
     private(set) var isPreparingVoice = false
+    private(set) var sessionCardHighlights: [ConsoleAgent.ID: CoordinatorSessionCardHighlight] = [:]
+    private(set) var carouselCommand: CoordinatorCarouselCommand?
+    private(set) var voiceTurnsInSession = 0
+    private(set) var cancelledTurnsInSession = 0
+    private(set) var bargeInCountInSession = 0
     /// Spoken replies for typed text chat are opt-in (off by default); voice
     /// turns, Hands-Free, and Drive Mode always speak automatically.
     var isVoiceRepliesEnabled = false
@@ -84,6 +96,9 @@ final class CoordinatorStore {
     @ObservationIgnored private var activeTurnGeneration: UInt64?
     @ObservationIgnored private var activeAssistantMessageID: UUID?
     @ObservationIgnored private var spokenSegmentCounter = 0
+    @ObservationIgnored private var speechSegmentOffset = 0
+    @ObservationIgnored private var lastSpokenParagraphIndex = 0
+    @ObservationIgnored private var carouselCommandNonce: UInt64 = 0
     @ObservationIgnored private var receivedTextDeltaInTurn = false
     @ObservationIgnored private var lastSpeechEndpointAt: Date?
     @ObservationIgnored private var turnDispatchedAt: Date?
@@ -145,6 +160,9 @@ final class CoordinatorStore {
             let harness = HarnessCoordinatorBackend(bridge: bridge, settings: settings)
             self.harnessBackend = harness
             self.backend = CoordinatorBackendRouter(direct: direct, harness: harness, settings: settings)
+            direct.onSessionCardHighlight = { [weak self] highlight in
+                self?.updateSessionCardHighlight(highlight)
+            }
         }
         if let persisted = memoryStore?.loadConversation(), !persisted.isEmpty {
             self.messages = persisted.compactMap { item in
@@ -255,7 +273,7 @@ final class CoordinatorStore {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.executeTurn(userText: trimmed, attachments: attachments)
+            await self.executeTurn(userText: trimmed, attachments: attachments, fromVoice: fromVoice)
         }
         activeTurnTask = task
         activeTurnGeneration = generation
@@ -285,10 +303,19 @@ final class CoordinatorStore {
         }
     }
 
-    private func executeTurn(userText: String, attachments: [CoordinatorAttachment] = []) async {
+    private func executeTurn(
+        userText: String,
+        attachments: [CoordinatorAttachment] = [],
+        fromVoice: Bool = false
+    ) async {
+        if fromVoice {
+            voiceTurnsInSession += 1
+        }
         activeAssistantMessageID = nil
         spokenSegments = []
         spokenSegmentCounter = 0
+        speechSegmentOffset = 0
+        lastSpokenParagraphIndex = 0
         clearActiveSpokenSegment()
         receivedTextDeltaInTurn = false
         turnDispatchedAt = Date()
@@ -330,6 +357,7 @@ final class CoordinatorStore {
             await handlePendingConfirmation()
         case .cancelled:
             toolActivity = nil
+            cancelledTurnsInSession += 1
             if voiceState != .listening {
                 await settleAfterTurn()
             }
@@ -382,7 +410,14 @@ final class CoordinatorStore {
         gate.clearConfirmationPromptRecency()
         let segmentID = spokenSegmentCounter
         spokenSegmentCounter += 1
-        spokenSegments.append(SpokenSegment(id: segmentID, text: trimmed))
+        let paragraphIndex = Self.inferParagraphIndex(
+            sentence: trimmed,
+            assistantText: activeAssistantMessageID.flatMap { id in
+                messages.last(where: { $0.id == id && $0.role == .assistant })?.text
+            },
+            fallback: lastSpokenParagraphIndex)
+        lastSpokenParagraphIndex = max(lastSpokenParagraphIndex, paragraphIndex)
+        spokenSegments.append(SpokenSegment(id: segmentID, text: trimmed, paragraphIndex: paragraphIndex))
         guard currentTurnSpeaks else { return }
         if turnFirstSentenceAt == nil {
             turnFirstSentenceAt = Date()
@@ -629,6 +664,25 @@ final class CoordinatorStore {
     func handleSettledUtterance(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if gate.pendingAction == nil, let quickCommand = Self.matchLocalVoiceCommand(trimmed) {
+            switch quickCommand {
+            case .skipParagraph:
+                await skipCurrentParagraph()
+                return
+            case .nextCard:
+                issueCarouselCommand(.next)
+                await settleAfterTurn()
+                return
+            case .previousCard:
+                issueCarouselCommand(.previous)
+                await settleAfterTurn()
+                return
+            case .showUrgentCards:
+                issueCarouselCommand(.showUrgent)
+                await settleAfterTurn()
+                return
+            }
+        }
         if gate.pendingAction != nil {
             refreshPendingAction()
             let outcome = await gate.handleSettledHeard(trimmed)
@@ -846,7 +900,8 @@ final class CoordinatorStore {
                 voiceState = .speaking
             }
         case .speechSentenceStarted(let index, let duration):
-            activeSpokenSegmentIndex = index
+            let resolvedIndex = speechSegmentOffset + index
+            activeSpokenSegmentIndex = resolvedIndex
             activeSpokenSegmentStartedAt = Date()
             activeSpokenSegmentDuration = max(0.25, duration)
         case .speechPlaybackFinished:
@@ -919,6 +974,7 @@ final class CoordinatorStore {
     /// Cancels any active LLM turn or queued speech while keeping the live
     /// microphone utterance intact so the user never has to repeat themselves.
     private func handleVoiceBargeInStarted() async {
+        bargeInCountInSession += 1
         // `CoordinatorAudioPipeline` only emits `.voiceBargeInStarted` after
         // speech confirmation (never on raw road noise), so cancelling any
         // active turn or playback here is always a deliberate user interrupt.
@@ -1225,6 +1281,112 @@ final class CoordinatorStore {
             if malformedClose { return Self.placeholder }
             return output
         }
+    }
+
+    // MARK: Transcript Seek, Paragraph Skip, Carousel & Diagnostics
+
+    func updateSessionCardHighlight(_ highlight: CoordinatorSessionCardHighlight) {
+        sessionCardHighlights[highlight.id] = highlight
+    }
+
+    func issueCarouselCommand(_ action: CoordinatorCarouselCommand.Action) {
+        carouselCommandNonce &+= 1
+        carouselCommand = CoordinatorCarouselCommand(nonce: carouselCommandNonce, action: action)
+    }
+
+    /// Jumps live speech playback and highlight directly to the tapped segment
+    /// without re-querying the LLM.
+    func seekToSpokenSegment(id targetID: Int) async {
+        guard let targetPos = spokenSegments.firstIndex(where: { $0.id == targetID }) else { return }
+        let remaining = Array(spokenSegments[targetPos...])
+        guard !remaining.isEmpty else { return }
+
+        speechChain?.cancel()
+        speechChain = nil
+        await stopSpeakingOnlyFromStore()
+
+        speechSegmentOffset = targetID
+        activeSpokenSegmentIndex = targetID
+        activeSpokenSegmentStartedAt = Date()
+        activeSpokenSegmentDuration = max(0.8, Double(remaining[0].text.count) * 0.055)
+        currentTurnSpeaks = true
+        voiceState = .speaking
+        for segment in remaining {
+            enqueueSpeech(segment.text)
+        }
+    }
+
+    /// Skips ahead to the first sentence of the next paragraph (or stops
+    /// speaking if already in the final paragraph).
+    func skipCurrentParagraph() async {
+        guard !spokenSegments.isEmpty else { return }
+        let currentID = activeSpokenSegmentIndex ?? spokenSegments.first?.id ?? 0
+        let currentParagraph = spokenSegments.first(where: { $0.id == currentID })?.paragraphIndex ?? 0
+        if let next = spokenSegments.first(where: { $0.id > currentID && $0.paragraphIndex > currentParagraph }) {
+            await seekToSpokenSegment(id: next.id)
+        } else {
+            speechChain?.cancel()
+            speechChain = nil
+            await stopSpeakingOnlyFromStore()
+            clearActiveSpokenSegment()
+            await settleAfterTurn()
+        }
+    }
+
+    func autoDreamDiagnostics(memoryStore: CoordinatorMemoryStore) -> CoordinatorDreamDiagnostics {
+        let s = settings.snapshot
+        let settingsSummary =
+            "tts=\(s.ttsMode.rawValue), voice=\(s.ttsVoice), speed=\(String(format: "%.2f", s.ttsSpeed)), "
+            + "stt=\(s.sttMode.rawValue), vad_silence=\(String(format: "%.2f", s.vadSilenceSeconds))s, "
+            + "hfp=\(s.useCarHandsFreeHFP)"
+        return CoordinatorDreamDiagnostics(
+            voiceTurns: voiceTurnsInSession,
+            cancelledTurns: cancelledTurnsInSession,
+            bargeInCount: bargeInCountInSession,
+            lastTurnTimings: lastTurnTimings,
+            settingsSummary: settingsSummary,
+            existingMemoryKeys: memoryStore.memories.map(\.key),
+            existingSkillNames: memoryStore.skills.map(\.name),
+            recentBugFingerprints: memoryStore.reportedBugFingerprints.map(\.fingerprint))
+    }
+
+    func resetDreamSessionCounters() {
+        voiceTurnsInSession = 0
+        cancelledTurnsInSession = 0
+        bargeInCountInSession = 0
+    }
+
+    enum LocalVoiceCommand: Equatable, Sendable {
+        case skipParagraph
+        case nextCard
+        case previousCard
+        case showUrgentCards
+    }
+
+    static func matchLocalVoiceCommand(_ text: String) -> LocalVoiceCommand? {
+        let normalized = text
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        switch normalized {
+        case "skip", "skip paragraph", "skip this paragraph", "next paragraph", "skip ahead", "fast forward":
+            return .skipParagraph
+        case "next card", "swipe next":
+            return .nextCard
+        case "previous card", "last card", "swipe back":
+            return .previousCard
+        case "show blocked", "blocked cards", "show urgent":
+            return .showUrgentCards
+        default:
+            return nil
+        }
+    }
+
+    static func inferParagraphIndex(sentence: String, assistantText: String?, fallback: Int) -> Int {
+        guard let assistantText, !assistantText.isEmpty,
+            let range = assistantText.range(of: sentence)
+        else { return fallback }
+        let prefix = assistantText[..<range.lowerBound]
+        return prefix.components(separatedBy: "\n\n").count - 1
     }
 
     // MARK: Helpers

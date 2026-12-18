@@ -233,6 +233,37 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         console.snapshotHostSession(agentID)
     }
 
+    func deliverBugReportPrompt(_ note: String) async -> Bool {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let bugSettings = BugReportSettings.shared
+        guard let hostID = BugReportTargetResolver.resolveDefaultHost(
+            hosts: hostStore.consoleHosts,
+            connectedHostIDs: connectedHostIDs,
+            agents: console.agents,
+            workspacesByHost: workspacesByHost,
+            preferredHostID: bugSettings.preferredHostID,
+            remoteLogHostID: nil,
+            query: bugSettings.sessionMatchQuery
+        ) else {
+            return false
+        }
+        let matches = BugReportTargetResolver.matchingAgents(
+            on: hostID,
+            agents: console.agents,
+            query: bugSettings.sessionMatchQuery,
+            savedAgentIDs: savedAgentIDs)
+        guard let target = matches.first else {
+            return false
+        }
+        let prompt = "Kevin Coordinator Bug Report:\n\n\(CoordinatorSecretRedactor.redact(trimmed))"
+        let outcome = await console.deliverAgentPrompt(prompt, to: target.id, allowTerminalRoute: true)
+        switch outcome {
+        case .sent, .sentUncertain, .stagedInComposer:
+            return true
+        }
+    }
+
     func readAppSettings() -> CoordinatorAppSettingsSummary? {
         let appearanceValue = appearance?.selection.rawValue
             ?? defaults.string(forKey: "app-appearance")
@@ -661,6 +692,9 @@ final class CoordinatorController {
     private(set) var hostSessionDiscoveryError: String?
     private(set) var isLaunchingHostSession = false
     private(set) var hostSessionLaunchError: String?
+    private(set) var isAutoDreamRunning = false
+    private(set) var lastAutoDreamSummary: CoordinatorDreamRunSummary?
+    var isAutoDreamEnabled: Bool = true
 
     var isCoordinatorPresented = false {
         didSet {
@@ -689,6 +723,7 @@ final class CoordinatorController {
     @ObservationIgnored private var isAppForeground = true
     @ObservationIgnored private var proactiveSpeechTask: Task<Void, Never>?
     @ObservationIgnored private var kokoroDownloadTask: Task<Void, Never>?
+    @ObservationIgnored private let autoDreamEngine: CoordinatorAutoDreamEngine
 
     convenience init(
         console: ConsoleStore,
@@ -746,6 +781,11 @@ final class CoordinatorController {
         self.deliverHandOffHandler = deliverHandOff
         self.handOffDirectory = handOffDirectory
         self.proactiveWatcher = CoordinatorProactiveWatcher(bridge: bridge, isForeground: false)
+        self.autoDreamEngine = CoordinatorAutoDreamEngine(
+            transport: transportRouter,
+            memoryStore: resolvedMemoryStore,
+            bridge: bridge,
+            settings: settings)
         self.store = CoordinatorStore(
             bridge: bridge,
             settings: settings,
@@ -897,6 +937,65 @@ final class CoordinatorController {
 
     func focusAgent(_ id: ConsoleAgent.ID, surface: AgentDetailSurface? = nil) {
         bridge.focusAgent(id, surface: surface)
+    }
+
+    /// Priority-sorted sessions for the Car Mode Visual Queue Carousel:
+    /// blocked (red) -> error (red) -> working -> idle/done.
+    var carouselAgents: [ConsoleAgent] {
+        let saved = bridge.savedAgentIDs
+        return bridge.agents
+            .filter { !saved.contains($0.id) }
+            .sorted { lhs, rhs in
+                let lp = Self.carouselPriority(for: lhs.agent.status)
+                let rp = Self.carouselPriority(for: rhs.agent.status)
+                if lp != rp { return lp < rp }
+                return (lhs.snapshotOrder ?? Int.max) < (rhs.snapshotOrder ?? Int.max)
+            }
+    }
+
+    func actionQueueItem(for agentID: ConsoleAgent.ID) -> ActionQueueItem? {
+        bridge.actionQueueItems.first(where: { $0.id == agentID })
+    }
+
+    func performActionQueueChoice(agentID: ConsoleAgent.ID, choice: ActionQueueChoice) async -> Bool {
+        await bridge.performActionQueueChoice(agentID: agentID, choice: choice)
+    }
+
+    func enrichActionQueueItem(agentID: ConsoleAgent.ID) async {
+        await bridge.enrichActionQueue(agentID: agentID, force: false)
+    }
+
+    private static func carouselPriority(for status: AgentStatus) -> Int {
+        switch status {
+        case .blocked: 0
+        case .error: 1
+        case .working: 2
+        case .done: 3
+        case .idle: 4
+        default: 5
+        }
+    }
+
+    /// Runs an independent Auto-Dream pass over the current redacted session
+    /// transcript and diagnostics. Safe to call automatically when Drive Mode
+    /// exits or manually from Coordinator Settings.
+    @discardableResult
+    func runAutoDream(force: Bool = false) async -> CoordinatorDreamRunSummary? {
+        guard settings.isEnabled, (force || isAutoDreamEnabled), !isAutoDreamRunning else { return nil }
+        let transcript = store.renderRedactedMarkdown()
+        guard !transcript.isEmpty else { return nil }
+        let diagnostics = store.autoDreamDiagnostics(memoryStore: memoryStore)
+        isAutoDreamRunning = true
+        defer { isAutoDreamRunning = false }
+        let summary = await autoDreamEngine.run(
+            redactedTranscript: transcript,
+            diagnostics: diagnostics,
+            force: force)
+        if let summary {
+            lastAutoDreamSummary = summary
+            store.resetDreamSessionCounters()
+        }
+        return summary
     }
 
     func dismissProactiveCard(_ id: ProactiveCard.ID) {
@@ -1132,6 +1231,11 @@ final class CoordinatorController {
             await store.viewDidDisappear()
         } else {
             await store.stopHandsFreeAndSilence()
+        }
+        if isAutoDreamEnabled, store.voiceTurnsInSession >= CoordinatorAutoDreamEngine.minimumUserTurns {
+            Task { @MainActor [weak self] in
+                _ = await self?.runAutoDream(force: false)
+            }
         }
     }
 

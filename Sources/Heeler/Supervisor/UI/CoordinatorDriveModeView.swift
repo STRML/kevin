@@ -13,6 +13,7 @@ struct CoordinatorDriveModeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingSpeechSettings = false
+    @State private var isShowingCarousel = true
 
     var body: some View {
         let store = controller.store
@@ -26,9 +27,19 @@ struct CoordinatorDriveModeView: View {
                 CoordinatorDriveModeOrbSection(
                     store: store,
                     reduceMotion: reduceMotion,
+                    hasCompactCarousel: isShowingCarousel && !controller.carouselAgents.isEmpty,
                     onTapOrb: { Task { await handleOrbTap(store: store) } }
                 )
-                .padding(.top, 4)
+                .padding(.top, 2)
+
+                if isShowingCarousel && !controller.carouselAgents.isEmpty {
+                    CoordinatorDriveModeSessionCarousel(
+                        controller: controller,
+                        store: store,
+                        reduceMotion: reduceMotion
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
 
                 CoordinatorDriveModeTranscriptView(
                     store: store,
@@ -134,6 +145,24 @@ struct CoordinatorDriveModeView: View {
                 }
             }
             Spacer()
+
+            if !controller.carouselAgents.isEmpty {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        isShowingCarousel.toggle()
+                    }
+                } label: {
+                    Image(systemName: isShowingCarousel ? "rectangle.stack.fill" : "rectangle.stack")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                        .background(
+                            isShowingCarousel ? Color.white.opacity(0.24) : Color.white.opacity(0.14),
+                            in: Circle())
+                        .foregroundStyle(.white)
+                }
+                .accessibilityLabel("Session Cards")
+                .accessibilityIdentifier("coordinator.driveMode.carouselToggle")
+            }
 
             Button {
                 isShowingSpeechSettings = true
@@ -350,11 +379,12 @@ struct CoordinatorDriveModeView: View {
 private struct CoordinatorDriveModeOrbSection: View {
     let store: CoordinatorStore
     let reduceMotion: Bool
+    let hasCompactCarousel: Bool
     let onTapOrb: () -> Void
 
     var body: some View {
-        let isCompact = store.pendingAction != nil
-        let size: CGFloat = isCompact ? 132 : 196
+        let isCompact = store.pendingAction != nil || hasCompactCarousel
+        let size: CGFloat = isCompact ? 116 : 196
         let state = store.voiceState
         let primary = CoordinatorDriveModeView.orbAccentColor(for: state)
         let secondary = CoordinatorDriveModeView.orbSecondaryColor(for: state)
@@ -566,6 +596,8 @@ private struct CoordinatorDriveModeTranscriptView: View {
 
     @State private var cachedMarkdownText = ""
     @State private var cachedMarkdownBlocks: [ChatMarkdownBlock] = []
+    @State private var showSpeechMode = false
+    @State private var collapseTask: Task<Void, Never>?
 
     private var latestAssistant: String? {
         store.messages.last(where: { $0.role == .assistant })?.text
@@ -623,35 +655,44 @@ private struct CoordinatorDriveModeTranscriptView: View {
                                 .multilineTextAlignment(.center)
                         }
 
-                        if isFollowingSpeech {
-                            let activeIndex = store.activeSpokenSegmentIndex ?? 0
+                        if showSpeechMode && !store.spokenSegments.isEmpty {
+                            let activeIndex = store.activeSpokenSegmentIndex ?? store.spokenSegments.first?.id ?? 0
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(store.spokenSegments) { segment in
-                                    if segment.id == activeIndex {
-                                        CoordinatorHighlightedSpeechSegment(
-                                            text: segment.text,
-                                            startedAt: store.activeSpokenSegmentStartedAt ?? Date(),
-                                            duration: store.activeSpokenSegmentDuration,
-                                            accentColor: accentColor,
-                                            reduceMotion: reduceMotion
-                                        )
-                                        .id("driveMode.seg.\(segment.id)")
-                                    } else {
-                                        let alreadySpoken = segment.id < activeIndex
-                                        Text(segment.text)
-                                            .font(.title3.weight(.regular))
-                                            .foregroundStyle(.white.opacity(alreadySpoken ? 0.92 : 0.30))
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .id("driveMode.seg.\(segment.id)")
+                                    Group {
+                                        if segment.id == activeIndex {
+                                            CoordinatorHighlightedSpeechSegment(
+                                                text: segment.text,
+                                                startedAt: store.activeSpokenSegmentStartedAt ?? Date(),
+                                                duration: store.activeSpokenSegmentDuration,
+                                                accentColor: accentColor,
+                                                reduceMotion: reduceMotion
+                                            )
+                                        } else {
+                                            let alreadySpoken = segment.id < activeIndex
+                                            Text(segment.text)
+                                                .font(.title3.weight(.regular))
+                                                .foregroundStyle(.white.opacity(alreadySpoken ? 0.92 : 0.30))
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
                                     }
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        Task { await store.seekToSpokenSegment(id: segment.id) }
+                                    }
+                                    .id("driveMode.seg.\(segment.id)")
+                                    .accessibilityAddTraits(.isButton)
+                                    .accessibilityHint("Tap to jump speech here")
                                 }
                             }
                             .padding(.vertical, 6)
+                            .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
                         } else if let latestAssistant, !latestAssistant.isEmpty {
                             ChatMarkdownView(blocks: cachedMarkdownBlocks)
                                 .environment(\.chatTextPercent, 106)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
+                                .transition(.opacity)
                         } else if liveSpeech.isEmpty && store.errorMessage == nil {
                             Text(store.isHandsFreeActive ? "Start talking anytime." : "Tap the orb or turn Hands-Free on.")
                                 .font(.body)
@@ -672,6 +713,25 @@ private struct CoordinatorDriveModeTranscriptView: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .onAppear {
                     refreshMarkdownCache(for: latestAssistant)
+                    showSpeechMode = isFollowingSpeech
+                }
+                .onChange(of: isFollowingSpeech) { _, active in
+                    collapseTask?.cancel()
+                    if active {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                            showSpeechMode = true
+                        }
+                    } else {
+                        // Brief hold so the final spoken sentence settles before smoothly
+                        // collapsing into the compact Markdown summary view.
+                        collapseTask = Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
+                            guard !Task.isCancelled else { return }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32)) {
+                                showSpeechMode = false
+                            }
+                        }
+                    }
                 }
                 .onChange(of: latestAssistant) { _, updated in
                     refreshMarkdownCache(for: updated)
@@ -902,6 +962,297 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Car Mode Visual Session Queue Carousel
+
+private struct CoordinatorDriveModeSessionCarousel: View {
+    let controller: CoordinatorController
+    let store: CoordinatorStore
+    let reduceMotion: Bool
+
+    @State private var scrolledID: ConsoleAgent.ID?
+
+    private var agents: [ConsoleAgent] {
+        controller.carouselAgents
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(agents, id: \.id) { agent in
+                        let queueItem = controller.actionQueueItem(for: agent.id)
+                        let highlight = store.sessionCardHighlights[agent.id]
+                        CoordinatorDriveModeSessionCard(
+                            agent: agent,
+                            hostName: controller.hostName(for: agent.hostID),
+                            queueItem: queueItem,
+                            highlight: highlight,
+                            onPerformChoice: { choice in
+                                Task { _ = await controller.performActionQueueChoice(agentID: agent.id, choice: choice) }
+                            },
+                            onAskKev: {
+                                let title = agent.agent.displayName
+                                Task { await store.sendUserText("Brief me on \(title)", fromVoice: false) }
+                            },
+                            onOpen: {
+                                controller.focusAgent(agent.id, surface: nil)
+                            }
+                        )
+                        .containerRelativeFrame(.horizontal, count: 1, spacing: 12)
+                        .id(agent.id)
+                        .task(id: agent.agent.status == .blocked ? agent.id : nil) {
+                            guard agent.agent.status == .blocked else { return }
+                            await controller.enrichActionQueueItem(agentID: agent.id)
+                        }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, 2)
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $scrolledID)
+
+            if agents.count > 1 {
+                HStack(spacing: 6) {
+                    ForEach(agents, id: \.id) { agent in
+                        let isSelected = (scrolledID ?? agents.first?.id) == agent.id
+                        let isUrgent = agent.agent.status == .blocked || agent.agent.status == .error
+                        Circle()
+                            .fill(
+                                isSelected
+                                    ? (isUrgent ? Color.red : Color.white)
+                                    : (isUrgent ? Color.red.opacity(0.45) : Color.white.opacity(0.24))
+                            )
+                            .frame(width: isSelected ? 7 : 5, height: isSelected ? 7 : 5)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: 560)
+        .onAppear {
+            if scrolledID == nil {
+                scrolledID = agents.first?.id
+            }
+        }
+        .onChange(of: store.carouselCommand?.nonce) { _, _ in
+            guard let command = store.carouselCommand, !agents.isEmpty else { return }
+            let currentIdx = agents.firstIndex(where: { $0.id == scrolledID }) ?? 0
+            let targetID: ConsoleAgent.ID?
+            switch command.action {
+            case .next:
+                targetID = agents[(currentIdx + 1) % agents.count].id
+            case .previous:
+                targetID = agents[(currentIdx - 1 + agents.count) % agents.count].id
+            case .focusAgent(let id):
+                targetID = agents.contains(where: { $0.id == id }) ? id : nil
+            case .showUrgent:
+                targetID = agents.first(where: { $0.agent.status == .blocked || $0.agent.status == .error })?.id
+                    ?? agents.first?.id
+            }
+            if let targetID {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                    scrolledID = targetID
+                }
+            }
+        }
+    }
+}
+
+private struct CoordinatorDriveModeSessionCard: View {
+    let agent: ConsoleAgent
+    let hostName: String
+    let queueItem: ActionQueueItem?
+    let highlight: CoordinatorSessionCardHighlight?
+    let onPerformChoice: (ActionQueueChoice) -> Void
+    let onAskKev: () -> Void
+    let onOpen: () -> Void
+
+    private var isUrgent: Bool {
+        agent.agent.status == .blocked
+            || agent.agent.status == .error
+            || highlight?.tone == .urgent
+    }
+
+    private var cardAccent: Color {
+        if isUrgent { return .red }
+        switch highlight?.tone {
+        case .urgent: return .red
+        case .warning: return .orange
+        case .success: return .green
+        case .info, .none:
+            switch agent.agent.status {
+            case .working: return Color(red: 0.28, green: 0.68, blue: 1.0)
+            case .done: return .green
+            default: return .white.opacity(0.6)
+            }
+        }
+    }
+
+    private var statusLabel: String {
+        switch agent.agent.status {
+        case .blocked: String(localized: "Needs You")
+        case .error: String(localized: "Error")
+        case .working: String(localized: "Working")
+        case .done: String(localized: "Done")
+        case .idle: String(localized: "Idle")
+        default: String(localized: "Live")
+        }
+    }
+
+    private var headlineText: String {
+        if let highlight, !highlight.headline.isEmpty {
+            return highlight.headline
+        }
+        if let queueItem, !queueItem.summaryText.isEmpty {
+            return queueItem.summaryText
+        }
+        if let workspace = agent.workspaceLabel, !workspace.isEmpty {
+            return workspace
+        }
+        return hostName
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(cardAccent)
+                    .frame(width: 8, height: 8)
+                Text(agent.agent.displayName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(statusLabel)
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(cardAccent.opacity(isUrgent ? 0.92 : 0.24), in: Capsule())
+                    .foregroundStyle(isUrgent ? .white : cardAccent)
+            }
+
+            Text(headlineText)
+                .font(.footnote.weight(isUrgent ? .semibold : .regular))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let metrics = highlight?.metrics, !metrics.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(metrics) { metric in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(metric.label.uppercased())
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.55))
+                                Text(metric.value)
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                if let progress = metric.progress {
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(.white.opacity(0.14))
+                                            Capsule()
+                                                .fill(Self.metricColor(metric.tone, fallback: cardAccent))
+                                                .frame(width: max(4, geo.size.width * progress))
+                                        }
+                                    }
+                                    .frame(width: 64, height: 4)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+            }
+
+            if let markdownBody = highlight?.markdownBody, !markdownBody.isEmpty {
+                ChatMarkdownView(blocks: ChatMarkdown.blocks(from: markdownBody))
+                    .environment(\.chatTextPercent, 90)
+                    .frame(maxHeight: 110, alignment: .topLeading)
+                    .clipped()
+            }
+
+            if let queueItem, !queueItem.primaryInlineChoices.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(queueItem.primaryInlineChoices) { choice in
+                        Button {
+                            onPerformChoice(choice)
+                        } label: {
+                            Text(choice.label)
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                                .background(
+                                    choice.isDestructive
+                                        ? Color.white.opacity(0.14)
+                                        : (choice.isPrimary ? Color.red : Color.white.opacity(0.18)),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button(action: onAskKev) {
+                        Label("Brief me", systemImage: "waveform")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.white.opacity(0.12), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    Button(action: onOpen) {
+                        Text("Open")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.white.opacity(0.08), in: Capsule())
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    Spacer()
+                    Text(hostName)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    isUrgent
+                        ? Color(red: 0.36, green: 0.06, blue: 0.09).opacity(0.92)
+                        : Color.white.opacity(0.08)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    isUrgent ? Color.red.opacity(0.9) : cardAccent.opacity(0.32),
+                    lineWidth: isUrgent ? 2 : 1
+                )
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("coordinator.driveMode.card.\(agent.id.paneID)")
+    }
+
+    private static func metricColor(_ tone: String?, fallback: Color) -> Color {
+        switch tone?.lowercased() {
+        case "red": .red
+        case "orange", "amber", "yellow": .orange
+        case "green": .green
+        case "blue", "cyan": .cyan
+        default: fallback
         }
     }
 }

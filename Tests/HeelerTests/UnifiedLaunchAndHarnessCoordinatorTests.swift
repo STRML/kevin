@@ -241,6 +241,13 @@ private final class FakeHarnessBridge: CoordinatorConsoleBridge {
         return id
     }
 
+    var deliveredBugs: [String] = []
+
+    func deliverBugReportPrompt(_ note: String) async -> Bool {
+        deliveredBugs.append(note)
+        return true
+    }
+
     func beginObservingHostSession(_ _: ConsoleAgent.ID) -> UUID? {
         observingCount += 1
         return UUID()
@@ -670,6 +677,115 @@ struct HarnessCoordinatorBackendTests {
         #expect(prompt.contains("Output brevity"))
         #expect(prompt.contains("idle"))
         #expect(CoordinatorPersonaDefaults.baseInstructions.contains("concise"))
+    }
+
+    @Test @MainActor func stickyHandleTableNeverReassignsRetiredHandles() {
+        func makeTestAgent(hostID: Host.ID, paneID: String, displayName: String) -> ConsoleAgent {
+            ConsoleAgent(
+                hostID: hostID,
+                hostName: "Dunkin",
+                agent: Agent(
+                    terminalID: paneID, kind: "omp", title: displayName,
+                    status: .idle, workspaceID: "ws-1", tabID: paneID, paneID: paneID,
+                    cwd: "/Users/dev", revision: 1, name: displayName),
+                workspaceLabel: displayName,
+                repositoryCheckout: nil)
+        }
+        let host = Host(name: "Dunkin", address: "dunkin.local", username: "dev", serverKind: .cmux)
+        let first = makeTestAgent(hostID: host.id, paneID: "pane-1", displayName: "kevin")
+        let second = makeTestAgent(hostID: host.id, paneID: "pane-2", displayName: "omp-vault")
+        let table = CoordinatorHandleTable()
+
+        let h1 = table.handle(for: first)
+        let h2 = table.handle(for: second)
+        #expect(h1 == "a1")
+        #expect(h2 == "a2")
+
+        // Even when first disappears and a third opens, second stays a2 and third gets a3 (never a1!).
+        let third = makeTestAgent(hostID: host.id, paneID: "pane-3", displayName: "aeron")
+        #expect(table.handle(for: second) == "a2")
+        #expect(table.handle(for: third) == "a3")
+
+        table.reset()
+        #expect(table.handle(for: second) == "a1")
+    }
+
+    @Test @MainActor func localVoiceCommandsRecognizeSkipAndCarouselNavigation() {
+        #expect(CoordinatorStore.matchLocalVoiceCommand("Skip paragraph.") == .skipParagraph)
+        #expect(CoordinatorStore.matchLocalVoiceCommand("next paragraph") == .skipParagraph)
+        #expect(CoordinatorStore.matchLocalVoiceCommand("skip") == .skipParagraph)
+        #expect(CoordinatorStore.matchLocalVoiceCommand("Next card") == .nextCard)
+        #expect(CoordinatorStore.matchLocalVoiceCommand("previous card!") == .previousCard)
+        #expect(CoordinatorStore.matchLocalVoiceCommand("Show blocked") == .showUrgentCards)
+        #expect(CoordinatorStore.matchLocalVoiceCommand("skip the tests in CI") == nil)
+
+        let text = "First paragraph sentence.\n\nSecond paragraph starts here."
+        #expect(CoordinatorStore.inferParagraphIndex(sentence: "First paragraph sentence.", assistantText: text, fallback: 0) == 0)
+        #expect(CoordinatorStore.inferParagraphIndex(sentence: "Second paragraph starts here.", assistantText: text, fallback: 0) == 1)
+    }
+
+    @Test @MainActor func autoDreamAutoAppliesClearItemsParksAmbiguousAndDedupesBugs() async {
+        final class NoopTransport: StudioTransport, @unchecked Sendable {
+            func listModels() async throws -> [StudioModelInfo] { [] }
+            func streamChat(
+                messages _: [StudioChatMessage],
+                tools _: [StudioToolDefinition],
+                model _: String,
+                disableReasoning _: Bool,
+                onEvent _: @escaping @Sendable (StudioChatStreamEvent) async -> Void
+            ) async throws {}
+            func transcribeAudio(wavData _: Data, model _: String, prompt _: String?) async throws -> String { "" }
+            func synthesizeSpeech(text _: String, model _: String, voice _: String, speed _: Double) async throws -> Data { Data() }
+            func cancelInFlightRequests() async {}
+        }
+
+        let memoryStore = CoordinatorMemoryStore(directory: nil, loadExisting: false)
+        let bridge = FakeHarnessBridge()
+        let settings = FakeHarnessSettings(snapshot: .default)
+        let engine = CoordinatorAutoDreamEngine(
+            transport: NoopTransport(),
+            memoryStore: memoryStore,
+            bridge: bridge,
+            settings: settings)
+
+        let json = """
+        {
+          "summary": "Captured speech speed preference and voice preload bug.",
+          "memories": [
+            {"key": "speech-speed", "content": "Prefers 1.5x TTS in the car.", "confidence": "high", "needs_approval": false},
+            {"key": "maybe-alias", "content": "Might call dunkin main.", "confidence": "low", "needs_approval": true}
+          ],
+          "skills": [
+            {"name": "car-brief", "description": "Quick car check", "instructions": "Lead with blocked cards.", "confidence": "high", "needs_approval": false}
+          ],
+          "bug_reports": [
+            {"fingerprint": "kokoro-voice-switch-stall", "title": "Voice switch stalls 20s", "report": "Switching voice stalls without spinner.", "severity": "high", "confidence": "high", "needs_approval": false}
+          ]
+        }
+        """
+        let payload = try! JSONDecoder().decode(CoordinatorAutoDreamEngine.Payload.self, from: Data(json.utf8))
+        let firstRun = await engine.apply(payload: payload)
+
+        #expect(firstRun.appliedMemories == 1)
+        #expect(firstRun.appliedSkills == 1)
+        #expect(firstRun.reportedBugs == 1)
+        #expect(firstRun.parkedProposals == 1)
+        #expect(memoryStore.memories.contains(where: { $0.key == "speech-speed" }))
+        #expect(memoryStore.skills.contains(where: { $0.name == "car-brief" }))
+        #expect(bridge.deliveredBugs.count == 1)
+        #expect(memoryStore.dreamProposals.count == 1)
+
+        // Second run with same bug fingerprint must dedupe instead of re-filing.
+        let secondRun = await engine.apply(payload: payload)
+        #expect(secondRun.reportedBugs == 0)
+        #expect(secondRun.skippedDuplicateBugs == 1)
+        #expect(bridge.deliveredBugs.count == 1)
+
+        // Undo applied memory entry restores previous absent state.
+        if let entry = memoryStore.dreamLog.first(where: { $0.key == "speech-speed" }) {
+            #expect(memoryStore.revertDreamLogEntry(id: entry.id))
+            #expect(!memoryStore.memories.contains(where: { $0.key == "speech-speed" }))
+        }
     }
 
     private static func pcmChunk(amplitude: Int16, duration: TimeInterval) -> Data {

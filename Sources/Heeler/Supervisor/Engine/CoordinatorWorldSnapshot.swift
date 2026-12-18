@@ -329,6 +329,54 @@ enum CoordinatorTargetResolution: Equatable, Sendable {
     case notFound
 }
 
+/// Sticky per-conversation handle table so `a1`, `host1`, and `ws1` never
+/// silently shift to a different session when another session opens, closes,
+/// or reorders between turns. Retired handles are never reassigned.
+final class CoordinatorHandleTable {
+    private var nextHostIndex = 0
+    private var nextWorkspaceIndex = 0
+    private var nextAgentIndex = 0
+    private var hostHandles: [Host.ID: String] = [:]
+    private var workspaceHandles: [String: String] = [:]
+    private var agentHandles: [String: String] = [:]
+
+    func reset() {
+        nextHostIndex = 0
+        nextWorkspaceIndex = 0
+        nextAgentIndex = 0
+        hostHandles.removeAll()
+        workspaceHandles.removeAll()
+        agentHandles.removeAll()
+    }
+
+    func handle(for hostID: Host.ID) -> String {
+        if let existing = hostHandles[hostID] { return existing }
+        nextHostIndex += 1
+        let allocated = "host\(nextHostIndex)"
+        hostHandles[hostID] = allocated
+        return allocated
+    }
+
+    func handle(forWorkspaceID workspaceID: String, hostID: Host.ID) -> String {
+        let key = "\(hostID.uuidString)::\(workspaceID)"
+        if let existing = workspaceHandles[key] { return existing }
+        nextWorkspaceIndex += 1
+        let allocated = "ws\(nextWorkspaceIndex)"
+        workspaceHandles[key] = allocated
+        return allocated
+    }
+
+    func handle(for agent: ConsoleAgent) -> String {
+        let sessionTag = agent.agent.agentSession.map { "\($0.agent):\($0.kind.rawValue):\($0.value)" } ?? ""
+        let key = "\(agent.id.hostID.uuidString)::\(agent.id.paneID)::\(sessionTag)"
+        if let existing = agentHandles[key] { return existing }
+        nextAgentIndex += 1
+        let allocated = "a\(nextAgentIndex)"
+        agentHandles[key] = allocated
+        return allocated
+    }
+}
+
 /// Zero-injection structural snapshot. Every line is derived from Swift
 /// ordinals, mapped harness kinds, status enums, and the user-entered Host
 /// name. Remote workspace ids, agent titles, kinds, and summaries never enter
@@ -338,7 +386,10 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
     let registry: CoordinatorHandleRegistry
 
     @MainActor
-    static func build(from bridge: CoordinatorConsoleBridge) -> CoordinatorWorldSnapshot {
+    static func build(
+        from bridge: CoordinatorConsoleBridge,
+        handleTable: CoordinatorHandleTable? = nil
+    ) -> CoordinatorWorldSnapshot {
         var registry = CoordinatorHandleRegistry()
         var hostLines: [(handle: String, lines: [String])] = []
         var agentsByHostHandle: [String: [String]] = [:]
@@ -349,7 +400,7 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
         var hostCounter = 0
         for host in bridge.hosts {
             hostCounter += 1
-            let handle = "host\(hostCounter)"
+            let handle = handleTable?.handle(for: host.id) ?? "host\(hostCounter)"
             let connected = bridge.connectedHostIDs.contains(host.id)
             let hostName = sanitizedLine(host.hostName)
             let entry = CoordinatorHandleRegistry.HostEntry(
@@ -374,7 +425,7 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
             guard let hostHandle = hostHandlesByID[host.id] else { continue }
             for workspace in bridge.workspacesByHost[host.id] ?? [] {
                 workspaceCounter += 1
-                let handle = "ws\(workspaceCounter)"
+                let handle = handleTable?.handle(forWorkspaceID: workspace.id, hostID: host.id) ?? "ws\(workspaceCounter)"
                 let entry = CoordinatorHandleRegistry.WorkspaceEntry(
                     handle: handle,
                     hostID: host.id,
@@ -390,7 +441,7 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
                 let hostEntry = registry.hosts[hostHandle]
             else { continue }
             agentCounter += 1
-            let handle = "a\(agentCounter)"
+            let handle = handleTable?.handle(for: agent) ?? "a\(agentCounter)"
             let mappedKind = mappedAgentKind(for: agent.agent.kind)
             let ordinal = (kindCounts[mappedKind] ?? 0) + 1
             kindCounts[mappedKind] = ordinal

@@ -1241,7 +1241,7 @@ struct CoordinatorEngineTests {
                 "send_staged_message", "clear_staged_message", "create_session", "stop_session",
                 "answer_blocked_prompt", "focus_session", "save_memory", "delete_memory",
                 "save_skill", "delete_skill", "edit_persona", "get_app_settings",
-                "update_app_settings",
+                "update_app_settings", "report_kevin_bug", "present_session_card",
             ])
         let createDefinition = try #require(
             DirectModelCoordinatorBackend.toolDefinitions.first(where: { $0.name == "create_session" }))

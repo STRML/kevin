@@ -872,11 +872,53 @@ struct CoordinatorSettingsView: View {
                 }
             }
             .accessibilityIdentifier("settings.coordinator.memorySkills")
+
+            Toggle("Auto-Dream After Voice Sessions", isOn: Bindable(controller).isAutoDreamEnabled)
+                .accessibilityIdentifier("settings.coordinator.autoDreamEnabled")
+
+            NavigationLink {
+                CoordinatorDreamLogView(controller: controller)
+            } label: {
+                HStack {
+                    Label("Dream Log & Inbox", systemImage: "sparkles")
+                    Spacer()
+                    let inboxCount = controller.memoryStore.dreamProposals.count
+                    let logCount = controller.memoryStore.dreamLog.count
+                    if inboxCount > 0 {
+                        Text("\(inboxCount) to review")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(.orange.opacity(0.2), in: Capsule())
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("\(logCount)")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .accessibilityIdentifier("settings.coordinator.dreamLog")
+
+            Button {
+                Task { _ = await controller.runAutoDream(force: true) }
+            } label: {
+                HStack {
+                    Label("Dream Now", systemImage: "moon.stars")
+                    Spacer()
+                    if controller.isAutoDreamRunning {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(controller.isAutoDreamRunning || !settings.isEnabled)
+            .accessibilityIdentifier("settings.coordinator.dreamNow")
         } header: {
             Text("Memory & Skills")
         } footer: {
             Text(
-                "Ask Coordinator to remember preferences, host/project nicknames, or reusable skills. Memories and skills stay local on this device."
+                "After voice sessions, Auto-Dream quietly reflects on the redacted transcript to save clear memories, skills, and deduped bug reports automatically. Only genuinely ambiguous suggestions land in the Dream Inbox."
             )
         }
     }
@@ -1079,6 +1121,96 @@ private struct CoordinatorPersonaEditorView: View {
             }
         }
         .navigationTitle("Personality & Instructions")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct CoordinatorDreamLogView: View {
+    let controller: CoordinatorController
+
+    private var memoryStore: CoordinatorMemoryStore {
+        controller.memoryStore
+    }
+
+    var body: some View {
+        List {
+            if !memoryStore.dreamProposals.isEmpty {
+                Section("Needs Review") {
+                    ForEach(memoryStore.dreamProposals, id: \.id) { proposal in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(proposal.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(proposal.kind.rawValue)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(proposal.summary)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                if proposal.kind == .memory || proposal.kind == .skill {
+                                    Button("Apply") {
+                                        _ = memoryStore.approveDreamProposal(id: proposal.id)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                                Button("Dismiss", role: .destructive) {
+                                    _ = memoryStore.dismissDreamProposal(id: proposal.id)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(.top, 2)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
+            Section("Activity Log") {
+                if memoryStore.dreamLog.isEmpty {
+                    Text("No Auto-Dream entries yet. End a voice session or tap Dream Now in Coordinator Settings.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(memoryStore.dreamLog, id: \.id) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(entry.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(entry.status.rawValue.capitalized)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(
+                                        entry.status == .reverted || entry.status == .dismissed
+                                            ? Color.secondary
+                                            : Color.green
+                                    )
+                            }
+                            Text(entry.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                            if entry.status == .applied && (entry.kind == .memory || entry.kind == .skill) {
+                                Button("Undo") {
+                                    _ = memoryStore.revertDreamLogEntry(id: entry.id)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.top, 2)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    Button("Clear Dream History", role: .destructive) {
+                        memoryStore.clearDreamHistory()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Dream Log")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

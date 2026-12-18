@@ -747,6 +747,19 @@ final class ConsoleStore {
                     summaries[row.id] = text
                 }
             }
+            if summaries[row.id] == nil, row.agent.status == .done || row.agent.status == .error {
+                if let tail = recentChatTail(for: row.id, maxEntries: 6, maxBytes: 2048),
+                    let lastAssistant = tail.last(where: { $0.role == "assistant" })?.text
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                    !lastAssistant.isEmpty
+                {
+                    let firstLine = lastAssistant
+                        .split(whereSeparator: \.isNewline)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .first(where: { !$0.isEmpty }) ?? lastAssistant
+                    summaries[row.id] = String(firstLine.prefix(180))
+                }
+            }
         }
         actionQueue.sync(
             agents: displayedLive,
