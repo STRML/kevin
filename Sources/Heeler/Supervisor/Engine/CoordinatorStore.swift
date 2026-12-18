@@ -1292,12 +1292,15 @@ final class CoordinatorStore {
     }
 
     /// Stops spoken audio immediately (keeping hands-free active) and jumps
-    /// straight to the full rendered text at the end of the reply.
+    /// straight to the full rendered text at the end of the reply on frame 0.
     func skipToEndOfSpeech() async {
         speechChain?.cancel()
         speechChain = nil
-        await stopSpeakingOnlyFromStore()
         clearActiveSpokenSegment()
+        if voiceState == .speaking {
+            voiceState = pendingAction != nil ? .awaitingConfirmation : (isHandsFreeActive ? .listening : .idle)
+        }
+        await stopSpeakingOnlyFromStore()
         await settleAfterTurn()
     }
 
@@ -1339,22 +1342,25 @@ final class CoordinatorStore {
     }
 
     /// Jumps live speech playback and highlight directly to the tapped segment
-    /// without re-querying the LLM.
+    /// with 0ms optimistic visual feedback without re-querying the LLM.
     func seekToSpokenSegment(id targetID: Int) async {
         guard let targetPos = spokenSegments.firstIndex(where: { $0.id == targetID }) else { return }
         let remaining = Array(spokenSegments[targetPos...])
         guard !remaining.isEmpty else { return }
 
+        // Frame-0 optimistic state flip so tap-to-seek feels instantaneous.
         speechChain?.cancel()
         speechChain = nil
-        await stopSpeakingOnlyFromStore()
-
         speechSegmentOffset = targetID
         activeSpokenSegmentIndex = targetID
         activeSpokenSegmentStartedAt = Date()
         activeSpokenSegmentDuration = max(0.8, Double(remaining[0].text.count) * 0.055)
         currentTurnSpeaks = true
         voiceState = .speaking
+
+        await stopSpeakingOnlyFromStore()
+        // Bail cleanly if another seek or cancel happened during audio stop.
+        guard activeSpokenSegmentIndex == targetID, speechSegmentOffset == targetID else { return }
         for segment in remaining {
             enqueueSpeech(segment.text)
         }

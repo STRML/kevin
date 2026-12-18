@@ -14,18 +14,26 @@ struct CoordinatorDriveModeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingSpeechSettings = false
     @State private var isShowingCarousel = true
+    @State private var activeCardAccent: Color? = nil
 
     var body: some View {
         let store = controller.store
         ZStack {
-            ambientBackdrop(for: store.voiceState)
-                .ignoresSafeArea()
+            CoordinatorDriveModeAmbientCanvas(
+                voiceState: store.voiceState,
+                activeCardAccent: activeCardAccent,
+                inputLevel: store.inputAudioLevel,
+                outputLevel: store.outputAudioLevel,
+                reduceMotion: reduceMotion
+            )
+            .ignoresSafeArea()
 
-            VStack(spacing: 14) {
+            VStack(spacing: 12) {
                 topStrip(store: store)
 
                 CoordinatorDriveModeOrbSection(
                     store: store,
+                    activeCardAccent: activeCardAccent,
                     reduceMotion: reduceMotion,
                     hasCompactCarousel: isShowingCarousel && !controller.carouselAgents.isEmpty,
                     onTapOrb: { Task { await handleOrbTap(store: store) } }
@@ -36,7 +44,14 @@ struct CoordinatorDriveModeView: View {
                     CoordinatorDriveModeSessionCarousel(
                         controller: controller,
                         store: store,
-                        reduceMotion: reduceMotion
+                        reduceMotion: reduceMotion,
+                        onActiveAccentChanged: { accent in
+                            if activeCardAccent != accent {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+                                    activeCardAccent = accent
+                                }
+                            }
+                        }
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -103,20 +118,13 @@ struct CoordinatorDriveModeView: View {
     // MARK: - Ambient Backdrop
 
     private func ambientBackdrop(for state: CoordinatorStore.VoiceState) -> some View {
-        ZStack {
-            Color.black
-            RadialGradient(
-                colors: [
-                    Self.orbAccentColor(for: state).opacity(0.18),
-                    Self.orbSecondaryColor(for: state).opacity(0.06),
-                    Color.clear,
-                ],
-                center: UnitPoint(x: 0.5, y: 0.25),
-                startRadius: 20,
-                endRadius: 340
-            )
-            .animation(.easeInOut(duration: 0.5), value: state)
-        }
+        CoordinatorDriveModeAmbientCanvas(
+            voiceState: state,
+            activeCardAccent: activeCardAccent,
+            inputLevel: 0,
+            outputLevel: 0,
+            reduceMotion: reduceMotion
+        )
     }
 
     // MARK: - Top Bar
@@ -395,15 +403,92 @@ struct CoordinatorDriveModeView: View {
 
 // MARK: - Isolated Orb Section (reads audio levels without invalidating transcript)
 
+private struct CoordinatorDriveModeAmbientCanvas: View {
+    let voiceState: CoordinatorStore.VoiceState
+    let activeCardAccent: Color?
+    let inputLevel: Double
+    let outputLevel: Double
+    let reduceMotion: Bool
+
+    private var energy: Double {
+        switch voiceState {
+        case .listening: min(1.0, max(0.0, inputLevel))
+        case .speaking: min(1.0, max(0.0, outputLevel))
+        default: 0
+        }
+    }
+
+    var body: some View {
+        let primary = CoordinatorDriveModeView.orbAccentColor(for: voiceState)
+        let secondary = CoordinatorDriveModeView.orbSecondaryColor(for: voiceState)
+        let cardGlow = activeCardAccent ?? primary
+        let shouldAnimate = !reduceMotion && (voiceState != .idle || activeCardAccent != nil)
+
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !shouldAnimate)) { context in
+            let t = shouldAnimate ? context.date.timeIntervalSinceReferenceDate : 0.0
+            Canvas { ctx, size in
+                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
+
+                let topCenter = CGPoint(
+                    x: size.width * (0.5 + 0.08 * sin(t * 0.55)),
+                    y: size.height * (0.18 + 0.03 * cos(t * 0.45)))
+                let topR = max(size.width, size.height) * (0.48 + 0.06 * energy)
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: topCenter.x - topR, y: topCenter.y - topR, width: topR * 2, height: topR * 2)),
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            primary.opacity(0.24 + 0.14 * energy),
+                            secondary.opacity(0.08),
+                            .clear,
+                        ]),
+                        center: topCenter,
+                        startRadius: 10,
+                        endRadius: topR))
+
+                let midCenter = CGPoint(
+                    x: size.width * (0.5 - 0.14 * cos(t * 0.38)),
+                    y: size.height * (0.39 + 0.03 * sin(t * 0.5)))
+                let midR = size.width * (0.72 + 0.08 * energy)
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: midCenter.x - midR, y: midCenter.y - midR, width: midR * 2, height: midR * 2)),
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            cardGlow.opacity(0.18 + 0.08 * sin(t * 1.1)),
+                            .clear,
+                        ]),
+                        center: midCenter,
+                        startRadius: 12,
+                        endRadius: midR))
+
+                let lowCenter = CGPoint(
+                    x: size.width * (0.72 + 0.10 * sin(t * 0.31)),
+                    y: size.height * 0.86)
+                let lowR = size.width * 0.65
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: lowCenter.x - lowR, y: lowCenter.y - lowR, width: lowR * 2, height: lowR * 2)),
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            secondary.opacity(0.09),
+                            .clear,
+                        ]),
+                        center: lowCenter,
+                        startRadius: 8,
+                        endRadius: lowR))
+            }
+        }
+    }
+}
+
 private struct CoordinatorDriveModeOrbSection: View {
     let store: CoordinatorStore
+    let activeCardAccent: Color?
     let reduceMotion: Bool
     let hasCompactCarousel: Bool
     let onTapOrb: () -> Void
 
     var body: some View {
         let isCompact = store.pendingAction != nil || hasCompactCarousel
-        let size: CGFloat = isCompact ? 116 : 196
+        let size: CGFloat = isCompact ? 112 : 196
         let state = store.voiceState
         let primary = CoordinatorDriveModeView.orbAccentColor(for: state)
         let secondary = CoordinatorDriveModeView.orbSecondaryColor(for: state)
@@ -417,6 +502,7 @@ private struct CoordinatorDriveModeOrbSection: View {
                     outputLevel: store.outputAudioLevel,
                     primaryColor: primary,
                     secondaryColor: secondary,
+                    resonanceColor: activeCardAccent,
                     reduceMotion: reduceMotion,
                     isHandsFreeActive: store.isHandsFreeActive
                 )
@@ -449,6 +535,7 @@ private struct CoordinatorLiveVoiceOrbCanvas: View {
     let outputLevel: Double
     let primaryColor: Color
     let secondaryColor: Color
+    let resonanceColor: Color?
     let reduceMotion: Bool
     let isHandsFreeActive: Bool
 
@@ -508,6 +595,17 @@ private struct CoordinatorLiveVoiceOrbCanvas: View {
                             Path(ellipseIn: rippleRect),
                             with: .color(primaryColor.opacity((1.0 - phase) * (0.38 + energy * 0.4))),
                             lineWidth: 2)
+                    }
+
+                    // Harmonic card-resonance ring tinted to the focused session card while speaking.
+                    if isSpeaking, let resonanceColor, shouldAnimate {
+                        let resPhase = (t * 0.72 + 0.45).truncatingRemainder(dividingBy: 1.0)
+                        let resR = coreRadius * (1.06 + resPhase * 0.44)
+                        let resRect = CGRect(x: center.x - resR, y: center.y - resR, width: resR * 2, height: resR * 2)
+                        ctx.stroke(
+                            Path(ellipseIn: resRect),
+                            with: .color(resonanceColor.opacity((1.0 - resPhase) * 0.45)),
+                            lineWidth: 2.2)
                     }
 
                     // Swirling orbital arcs while thinking.
@@ -993,6 +1091,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
     let controller: CoordinatorController
     let store: CoordinatorStore
     let reduceMotion: Bool
+    let onActiveAccentChanged: (Color) -> Void
 
     @State private var scrolledID: ConsoleAgent.ID?
 
@@ -1000,8 +1099,25 @@ private struct CoordinatorDriveModeSessionCarousel: View {
         controller.carouselAgents
     }
 
+    private func cardAccent(for agent: ConsoleAgent) -> Color {
+        if agent.agent.status == .blocked || agent.agent.status == .error || store.sessionCardHighlights[agent.id]?.tone == .urgent {
+            return .red
+        }
+        switch store.sessionCardHighlights[agent.id]?.tone {
+        case .warning: return .orange
+        case .success: return .green
+        case .urgent: return .red
+        case .info, .none:
+            switch agent.agent.status {
+            case .working: return Color(red: 0.28, green: 0.68, blue: 1.0)
+            case .done: return .green
+            default: return Color(red: 0.52, green: 0.62, blue: 0.80)
+            }
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(agents, id: \.id) { agent in
@@ -1017,6 +1133,8 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                             hasStagedDraft: hasStagedDraft,
                             queueItem: queueItem,
                             highlight: highlight,
+                            isActive: isActive,
+                            reduceMotion: reduceMotion,
                             onPerformChoice: { choice in
                                 Task { _ = await controller.performActionQueueChoice(agentID: agent.id, choice: choice) }
                             },
@@ -1028,10 +1146,22 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                                 controller.focusAgent(agent.id, surface: nil)
                             }
                         )
-                        .scaleEffect(isActive || reduceMotion ? 1.0 : 0.95)
-                        .opacity(isActive || reduceMotion ? 1.0 : 0.78)
-                        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.80), value: isActive)
-                        .containerRelativeFrame(.horizontal, count: 1, spacing: 12)
+                        .containerRelativeFrame(.horizontal, count: 1, spacing: 14)
+                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                            let isCenter = phase.isIdentity
+                            let scale = isCenter ? 1.0 : (reduceMotion ? 1.0 : 0.90)
+                            let alpha = isCenter ? 1.0 : (reduceMotion ? 0.82 : 0.62)
+                            let lift = (isCenter || reduceMotion) ? 0.0 : 7.0
+                            let tilt = reduceMotion ? 0.0 : (phase.value * -9.0)
+                            return content
+                                .scaleEffect(scale)
+                                .opacity(alpha)
+                                .offset(y: lift)
+                                .rotation3DEffect(
+                                    .degrees(tilt),
+                                    axis: (x: 0, y: 1, z: 0),
+                                    perspective: 0.45)
+                        }
                         .id(agent.id)
                         .task(id: agent.agent.status == .blocked ? agent.id : nil) {
                             guard agent.agent.status == .blocked else { return }
@@ -1040,8 +1170,8 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.horizontal, 2)
             }
+            .contentMargins(.horizontal, agents.count > 1 ? 14 : 2, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $scrolledID)
 
@@ -1050,43 +1180,62 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                     ForEach(agents, id: \.id) { agent in
                         let isSelected = (scrolledID ?? agents.first?.id) == agent.id
                         let isUrgent = agent.agent.status == .blocked || agent.agent.status == .error
-                        Circle()
+                        let dotColor = cardAccent(for: agent)
+                        Capsule()
                             .fill(
                                 isSelected
-                                    ? (isUrgent ? Color.red : Color.white)
-                                    : (isUrgent ? Color.red.opacity(0.45) : Color.white.opacity(0.24))
+                                    ? dotColor
+                                    : (isUrgent ? Color.red.opacity(0.55) : Color.white.opacity(0.24))
                             )
-                            .frame(width: isSelected ? 7 : 5, height: isSelected ? 7 : 5)
+                            .frame(width: isSelected ? 22 : 6, height: 6)
+                            .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.72), value: isSelected)
                     }
                 }
             }
         }
-        .frame(maxWidth: 560)
+        .frame(maxWidth: 580)
         .onAppear {
             if scrolledID == nil {
                 scrolledID = agents.first?.id
             }
+            if let active = agents.first(where: { $0.id == (scrolledID ?? agents.first?.id) }) {
+                onActiveAccentChanged(cardAccent(for: active))
+            }
+        }
+        .onChange(of: scrolledID) { oldID, newID in
+            guard let newID, newID != oldID,
+                let active = agents.first(where: { $0.id == newID })
+            else { return }
+            let isUrgent = active.agent.status == .blocked || active.agent.status == .error
+            UIImpactFeedbackGenerator(style: isUrgent ? .medium : .soft).impactOccurred()
+            onActiveAccentChanged(cardAccent(for: active))
         }
         .onChange(of: store.carouselCommand?.nonce) { _, _ in
-            guard let command = store.carouselCommand, !agents.isEmpty else { return }
-            let currentIdx = agents.firstIndex(where: { $0.id == scrolledID }) ?? 0
-            let targetID: ConsoleAgent.ID?
-            switch command.action {
-            case .next:
-                targetID = agents[(currentIdx + 1) % agents.count].id
-            case .previous:
-                targetID = agents[(currentIdx - 1 + agents.count) % agents.count].id
-            case .focusAgent(let id):
-                targetID = agents.contains(where: { $0.id == id }) ? id : nil
-            case .showUrgent:
-                targetID = agents.first(where: { $0.agent.status == .blocked || $0.agent.status == .error })?.id
-                    ?? agents.first?.id
+            guard let command = store.carouselCommand,
+                let targetID = resolveCarouselTarget(for: command),
+                targetID != scrolledID
+            else { return }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78)) {
+                scrolledID = targetID
             }
-            if let targetID, targetID != scrolledID {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.80)) {
-                    scrolledID = targetID
-                }
+        }
+    }
+
+    private func resolveCarouselTarget(for command: CoordinatorCarouselCommand) -> ConsoleAgent.ID? {
+        guard !agents.isEmpty else { return nil }
+        let currentIdx = agents.firstIndex(where: { $0.id == scrolledID }) ?? 0
+        switch command.action {
+        case .next:
+            return agents[(currentIdx + 1) % agents.count].id
+        case .previous:
+            return agents[(currentIdx - 1 + agents.count) % agents.count].id
+        case .focusAgent(let id):
+            return agents.contains(where: { $0.id == id }) ? id : nil
+        case .showUrgent:
+            if let urgent = agents.first(where: { $0.agent.status == .blocked || $0.agent.status == .error }) {
+                return urgent.id
             }
+            return agents.first?.id
         }
     }
 }
@@ -1120,12 +1269,18 @@ private struct CoordinatorDriveModeSessionCard: View {
     let hasStagedDraft: Bool
     let queueItem: ActionQueueItem?
     let highlight: CoordinatorSessionCardHighlight?
+    let isActive: Bool
+    let reduceMotion: Bool
     let onPerformChoice: (ActionQueueChoice) -> Void
     let onAskKev: () -> Void
     let onOpen: () -> Void
 
     @AppStorage(AgentListMessagePreference.key) private var showLastMessage = AgentListMessagePreference.defaultValue
     @AppStorage(AgentDisplayDensity.key) private var densityRaw = AgentDisplayDensity.defaultValue.rawValue
+    @State private var cachedMarkdownText = ""
+    @State private var cachedMarkdownBlocks: [ChatMarkdownBlock] = []
+    @State private var optimisticChoiceID: String?
+    @State private var animateBars = false
 
     private var isCompactDensity: Bool {
         AgentDisplayDensity(rawValue: densityRaw) == .compact
@@ -1199,9 +1354,19 @@ private struct CoordinatorDriveModeSessionCard: View {
         VStack(alignment: .leading, spacing: isCompactDensity ? 7 : 10) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(cardAccent)
-                        .frame(width: 8, height: 8)
+                    ZStack {
+                        if (isUrgent || agent.agent.status == .working) && !reduceMotion {
+                            Circle()
+                                .fill(cardAccent.opacity(0.45))
+                                .frame(width: 14, height: 14)
+                                .scaleEffect(animateBars ? 1.15 : 0.75)
+                                .opacity(animateBars ? 0.15 : 0.75)
+                                .animation(.easeInOut(duration: isUrgent ? 0.9 : 1.4).repeatForever(autoreverses: true), value: animateBars)
+                        }
+                        Circle()
+                            .fill(cardAccent)
+                            .frame(width: 8, height: 8)
+                    }
                     Text(agent.agent.displayName)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
@@ -1272,7 +1437,8 @@ private struct CoordinatorDriveModeSessionCard: View {
                                             Capsule().fill(.white.opacity(0.14))
                                             Capsule()
                                                 .fill(Self.metricColor(metric.tone, fallback: cardAccent))
-                                                .frame(width: max(4, geo.size.width * progress))
+                                                .frame(width: max(4, geo.size.width * (animateBars || reduceMotion ? progress : 0.04)))
+                                                .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.78), value: animateBars)
                                         }
                                     }
                                     .frame(width: 64, height: 4)
@@ -1286,8 +1452,8 @@ private struct CoordinatorDriveModeSessionCard: View {
                 }
             }
 
-            if let markdownBody = highlight?.markdownBody, !markdownBody.isEmpty {
-                ChatMarkdownView(blocks: ChatMarkdown.blocks(from: markdownBody))
+            if !cachedMarkdownBlocks.isEmpty {
+                ChatMarkdownView(blocks: cachedMarkdownBlocks)
                     .environment(\.chatTextPercent, 90)
                     .frame(maxHeight: 110, alignment: .topLeading)
                     .clipped()
@@ -1296,22 +1462,38 @@ private struct CoordinatorDriveModeSessionCard: View {
             if let queueItem, !queueItem.primaryInlineChoices.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(queueItem.primaryInlineChoices) { choice in
+                        let isOptimistic = optimisticChoiceID == choice.id
                         Button {
+                            // 0ms optimistic visual confirmation while SSH key delivery runs async.
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72)) {
+                                optimisticChoiceID = choice.id
+                            }
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             onPerformChoice(choice)
                         } label: {
-                            Text(choice.label)
-                                .font(.caption.weight(.bold))
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .frame(maxWidth: .infinity)
-                                .background(
-                                    choice.isDestructive
+                            HStack(spacing: 5) {
+                                if isOptimistic {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.weight(.bold))
+                                }
+                                Text(choice.label)
+                                    .font(.caption.weight(.bold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                isOptimistic
+                                    ? Color.green.opacity(0.85)
+                                    : (choice.isDestructive
                                         ? Color.white.opacity(0.14)
-                                        : (choice.isPrimary ? Color.red : Color.white.opacity(0.18)),
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .foregroundStyle(.white)
+                                        : (choice.isPrimary ? Color.red : Color.white.opacity(0.18))),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .foregroundStyle(.white)
+                            .scaleEffect(isOptimistic ? 0.96 : 1.0)
                         }
+                        .disabled(optimisticChoiceID != nil)
                     }
                 }
             } else {
@@ -1350,14 +1532,38 @@ private struct CoordinatorDriveModeSessionCard: View {
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(
-                    isUrgent ? Color.red.opacity(0.9) : cardAccent.opacity(0.32),
-                    lineWidth: isUrgent ? 2 : 1
-                )
+            CoordinatorCardBorderSheen(
+                accent: isUrgent ? .red : cardAccent,
+                isUrgent: isUrgent,
+                isWorking: agent.agent.status == .working,
+                isActive: isActive,
+                reduceMotion: reduceMotion
+            )
         )
+        .onAppear {
+            refreshMarkdownCache(for: highlight?.markdownBody)
+            if isActive { animateBars = true }
+        }
+        .onChange(of: highlight?.markdownBody) { _, updated in
+            refreshMarkdownCache(for: updated)
+        }
+        .onChange(of: isActive) { _, active in
+            if active {
+                animateBars = true
+            }
+        }
+        .onChange(of: queueItem?.id) { _, _ in
+            optimisticChoiceID = nil
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("coordinator.driveMode.card.\(agent.id.paneID)")
+    }
+
+    private func refreshMarkdownCache(for text: String?) {
+        let next = text ?? ""
+        guard next != cachedMarkdownText else { return }
+        cachedMarkdownText = next
+        cachedMarkdownBlocks = next.isEmpty ? [] : ChatMarkdown.blocks(from: next)
     }
 
     private static func metricColor(_ tone: String?, fallback: Color) -> Color {
@@ -1367,6 +1573,49 @@ private struct CoordinatorDriveModeSessionCard: View {
         case "green": .green
         case "blue", "cyan": .cyan
         default: fallback
+        }
+    }
+}
+
+/// GPU-native rotating conic border sheen: liquid-ruby pulse on blocked/error
+/// red cards, luminous sapphire comet on working cards, and crisp static edge
+/// on idle/done cards. Zero offscreen blur passes.
+private struct CoordinatorCardBorderSheen: View {
+    let accent: Color
+    let isUrgent: Bool
+    let isWorking: Bool
+    let isActive: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        let shouldSweep = !reduceMotion && isActive && (isUrgent || isWorking)
+        if shouldSweep {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let degrees = (t * (isUrgent ? 72.0 : 54.0)).truncatingRemainder(dividingBy: 360.0)
+                let pulse = isUrgent ? (0.72 + 0.28 * sin(t * 2.8)) : 0.78
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(
+                        AngularGradient(
+                            gradient: Gradient(colors: [
+                                accent.opacity(0.22),
+                                accent.opacity(pulse),
+                                Color.white.opacity(isUrgent ? 0.55 : 0.42),
+                                accent.opacity(pulse),
+                                accent.opacity(0.22),
+                            ]),
+                            center: .center,
+                            angle: .degrees(degrees)
+                        ),
+                        lineWidth: isUrgent ? 2.2 : 1.6
+                    )
+            }
+        } else {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    accent.opacity(isUrgent ? 0.9 : (isActive ? 0.45 : 0.22)),
+                    lineWidth: isUrgent ? 2.0 : 1.0
+                )
         }
     }
 }
