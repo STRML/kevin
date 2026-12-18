@@ -379,6 +379,39 @@ struct CoordinatorDriveModeView: View {
         }
     }
 
+    static func activeAudioLevel(
+        for state: CoordinatorStore.VoiceState,
+        input: Double,
+        output: Double
+    ) -> Double {
+        switch state {
+        case .listening: min(1.0, max(0.0, input))
+        case .speaking: min(1.0, max(0.0, output))
+        default: 0
+        }
+    }
+
+    static func cardAccentColor(
+        for agent: ConsoleAgent,
+        highlight: CoordinatorSessionCardHighlight?,
+        idleFallback: Color
+    ) -> Color {
+        if agent.agent.status == .blocked || agent.agent.status == .error || highlight?.tone == .urgent {
+            return .red
+        }
+        switch highlight?.tone {
+        case .warning: return .orange
+        case .success: return .green
+        case .urgent: return .red
+        case .info, .none:
+            switch agent.agent.status {
+            case .working: return Color(red: 0.28, green: 0.68, blue: 1.0)
+            case .done: return .green
+            default: return idleFallback
+            }
+        }
+    }
+
     static func orbCaption(for state: CoordinatorStore.VoiceState, activity: String?) -> String {
         switch state {
         case .idle: String(localized: "Tap to Speak")
@@ -404,11 +437,7 @@ private struct CoordinatorDriveModeAmbientCanvas: View {
     let reduceMotion: Bool
 
     private var energy: Double {
-        switch voiceState {
-        case .listening: min(1.0, max(0.0, inputLevel))
-        case .speaking: min(1.0, max(0.0, outputLevel))
-        default: 0
-        }
+        CoordinatorDriveModeView.activeAudioLevel(for: voiceState, input: inputLevel, output: outputLevel)
     }
 
     var body: some View {
@@ -533,11 +562,7 @@ private struct CoordinatorLiveVoiceOrbCanvas: View {
     let isHandsFreeActive: Bool
 
     private var activeLevel: Double {
-        switch voiceState {
-        case .listening: min(1.0, max(0.0, inputLevel))
-        case .speaking: min(1.0, max(0.0, outputLevel))
-        default: 0
-        }
+        CoordinatorDriveModeView.activeAudioLevel(for: voiceState, input: inputLevel, output: outputLevel)
     }
 
     private var shouldAnimate: Bool {
@@ -1094,20 +1119,10 @@ private struct CoordinatorDriveModeSessionCarousel: View {
     }
 
     private func cardAccent(for agent: ConsoleAgent) -> Color {
-        if agent.agent.status == .blocked || agent.agent.status == .error || store.sessionCardHighlights[agent.id]?.tone == .urgent {
-            return .red
-        }
-        switch store.sessionCardHighlights[agent.id]?.tone {
-        case .warning: return .orange
-        case .success: return .green
-        case .urgent: return .red
-        case .info, .none:
-            switch agent.agent.status {
-            case .working: return Color(red: 0.28, green: 0.68, blue: 1.0)
-            case .done: return .green
-            default: return Color(red: 0.52, green: 0.62, blue: 0.80)
-            }
-        }
+        CoordinatorDriveModeView.cardAccentColor(
+            for: agent,
+            highlight: store.sessionCardHighlights[agent.id],
+            idleFallback: Color(red: 0.52, green: 0.62, blue: 0.80))
     }
 
     var body: some View {
@@ -1306,18 +1321,10 @@ private struct CoordinatorDriveModeSessionCard: View {
     }
 
     private var cardAccent: Color {
-        if isUrgent { return .red }
-        switch highlight?.tone {
-        case .urgent: return .red
-        case .warning: return .orange
-        case .success: return .green
-        case .info, .none:
-            switch agent.agent.status {
-            case .working: return Color(red: 0.28, green: 0.68, blue: 1.0)
-            case .done: return .green
-            default: return .white.opacity(0.6)
-            }
-        }
+        CoordinatorDriveModeView.cardAccentColor(
+            for: agent,
+            highlight: highlight,
+            idleFallback: .white.opacity(0.6))
     }
 
     private var statusLabel: String {

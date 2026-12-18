@@ -1262,18 +1262,33 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         }
     }
 
+    private func isBlindHandleGuess(trimmedTarget: String, snapshot: CoordinatorWorldSnapshot) -> Bool {
+        snapshot.registry.agents[trimmedTarget] != nil
+            && snapshot.registry.agents.count > 1
+            && !verifiedHandlesInTurn.contains(trimmedTarget)
+            && !userTextMentionsHandle(currentUserText, handle: trimmedTarget)
+    }
+
+    private func stagePendingWrite(
+        agentID: ConsoleAgent.ID?,
+        agentSession: AgentSessionInfo?,
+        writeSpec: CoordinatorWriteSpec,
+        reason: String
+    ) -> ToolResult {
+        gate.stageTaintedWrite(agentID: agentID, agentSession: agentSession, writeSpec: writeSpec)
+        return ToolResult(
+            content: "pending_user_confirmation (reason: \(reason))",
+            untrusted: false,
+            halt: true)
+    }
+
     private func sendPrompt(
         target: String,
         prompt: String,
         snapshot: CoordinatorWorldSnapshot
     ) async -> ToolResult {
         let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isRawHandle = snapshot.registry.agents[trimmedTarget] != nil
-        let isBlindHandleGuess =
-            isRawHandle
-            && snapshot.registry.agents.count > 1
-            && !verifiedHandlesInTurn.contains(trimmedTarget)
-            && !userTextMentionsHandle(currentUserText, handle: trimmedTarget)
+        let blindGuess = isBlindHandleGuess(trimmedTarget: trimmedTarget, snapshot: snapshot)
 
         let resolution = snapshot.registry.resolveTarget(
             target,
@@ -1289,16 +1304,13 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             else { return errorResult("That session is no longer live.") }
             if let reason = writeConfirmationReason(
                 matchedOnlyRemoteTitle: candidate.matchedOnlyRemoteTitle,
-                isBlindHandleGuess: isBlindHandleGuess)
+                isBlindHandleGuess: blindGuess)
             {
-                gate.stageTaintedWrite(
+                return stagePendingWrite(
                     agentID: live.id,
                     agentSession: live.agent.agentSession,
-                    writeSpec: .sendPrompt(prompt: prompt))
-                return ToolResult(
-                    content: "pending_user_confirmation (reason: \(reason))",
-                    untrusted: false,
-                    halt: true)
+                    writeSpec: .sendPrompt(prompt: prompt),
+                    reason: reason)
             }
             let outcome = await bridge.deliverAgentPrompt(prompt, to: live.id)
             return ToolResult(
@@ -1474,12 +1486,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             matchedOnlyRemoteTitle = false
             isBlindHandleGuess = false
         } else {
-            let isRawHandle = snapshot.registry.agents[trimmedTarget] != nil
-            isBlindHandleGuess =
-                isRawHandle
-                && snapshot.registry.agents.count > 1
-                && !verifiedHandlesInTurn.contains(trimmedTarget)
-                && !userTextMentionsHandle(currentUserText, handle: trimmedTarget)
+            isBlindHandleGuess = self.isBlindHandleGuess(trimmedTarget: trimmedTarget, snapshot: snapshot)
             switch snapshot.registry.resolveTarget(
                 trimmedTarget,
                 includeSaved: false,
@@ -1537,14 +1544,11 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             matchedOnlyRemoteTitle: resolved.matchedOnlyRemoteTitle,
             isBlindHandleGuess: resolved.isBlindHandleGuess)
         {
-            gate.stageTaintedWrite(
+            return stagePendingWrite(
                 agentID: resolved.live.id,
                 agentSession: resolved.live.agent.agentSession,
-                writeSpec: .sendStagedMessage(preview: resolved.draft))
-            return ToolResult(
-                content: "pending_user_confirmation (reason: \(reason))",
-                untrusted: false,
-                halt: true)
+                writeSpec: .sendStagedMessage(preview: resolved.draft),
+                reason: reason)
         }
         let outcome = await bridge.sendStagedDraft(for: resolved.live.id)
         return ToolResult(
@@ -1572,14 +1576,11 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             matchedOnlyRemoteTitle: resolved.matchedOnlyRemoteTitle,
             isBlindHandleGuess: resolved.isBlindHandleGuess)
         {
-            gate.stageTaintedWrite(
+            return stagePendingWrite(
                 agentID: resolved.live.id,
                 agentSession: resolved.live.agent.agentSession,
-                writeSpec: .clearStagedMessage(preview: resolved.draft))
-            return ToolResult(
-                content: "pending_user_confirmation (reason: \(reason))",
-                untrusted: false,
-                halt: true)
+                writeSpec: .clearStagedMessage(preview: resolved.draft),
+                reason: reason)
         }
         guard bridge.clearStagedDraft(for: resolved.live.id) else {
             return errorResult("no staged Composer draft for that session")
@@ -1635,7 +1636,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             return errorResult("unknown agent kind")
         }
         if let reason = writeConfirmationReason() {
-            gate.stageTaintedWrite(
+            return stagePendingWrite(
                 agentID: nil,
                 agentSession: nil,
                 writeSpec: .createSession(
@@ -1643,11 +1644,8 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                     workspaceID: resolved.workspace.id,
                     checkoutPath: resolved.workspace.checkoutPath,
                     launchDirectory: resolved.workspace.launchDirectory,
-                    kind: kind))
-            return ToolResult(
-                content: "pending_user_confirmation (reason: \(reason))",
-                untrusted: false,
-                halt: true)
+                    kind: kind),
+                reason: reason)
         }
         do {
             _ = try await bridge.launchAgentSession(
@@ -1679,14 +1677,11 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 halt: false)
         }
         if let reason = writeConfirmationReason() {
-            gate.stageTaintedWrite(
+            return stagePendingWrite(
                 agentID: agent.id,
                 agentSession: agent.agent.agentSession,
-                writeSpec: .stopSession)
-            return ToolResult(
-                content: "pending_user_confirmation (reason: \(reason))",
-                untrusted: false,
-                halt: true)
+                writeSpec: .stopSession,
+                reason: reason)
         }
         let outcome = await bridge.stopAgent(agent.id)
         return ToolResult(content: stopDescription(outcome), untrusted: false, halt: false)
