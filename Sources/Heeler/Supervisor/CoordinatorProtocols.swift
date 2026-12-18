@@ -64,8 +64,12 @@ extension CoordinatorLocalTTSProvider {
 }
 
 /// Confirmation policy for medium-risk write actions (`send_prompt`, `create_session`, `stop_session`).
-/// High-risk `answer_blocked_prompt` ALWAYS requires two-turn deterministic confirmation regardless.
+/// High-risk `answer_blocked_prompt`, ambiguous targets, blind unverified handles,
+/// remote-title-only matches, and discarding staged drafts ALWAYS require deterministic confirmation.
 enum CoordinatorConfirmationPolicy: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Read-then-send and verified-handle writes run immediately; blocked dialogs,
+    /// ambiguous/unverified targets, and draft discards still require confirmation.
+    case confirmApprovalsOnly
     /// Untainted, unambiguous medium writes run immediately; tainted writes and
     /// all blocked-prompt approvals require deterministic confirmation.
     case confirmApprovalsAndTaintedWrites
@@ -279,7 +283,7 @@ struct CoordinatorSettingsSnapshot: Equatable, Sendable {
         sttMode: .onDevicePreferred,
         ttsMode: .onDeviceKokoro,
         useCarHandsFreeHFP: false,
-        confirmationPolicy: .confirmApprovalsAndTaintedWrites,
+        confirmationPolicy: .confirmApprovalsOnly,
         proactiveAlertsInDriveMode: true,
         vadSilenceSeconds: 1.0,
         disableReasoningForVoice: true)

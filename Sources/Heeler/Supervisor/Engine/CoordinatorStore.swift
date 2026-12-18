@@ -798,13 +798,17 @@ final class CoordinatorStore {
     private func handleVoiceBargeInStarted() async {
         let shouldCancelTurn = activeTurnTask != nil
             || speechChain != nil
+            || confirmationToken != nil
             || voiceState == .speaking
             || voiceState == .thinking
             || voiceState == .executingTools
+            || voiceState == .awaitingConfirmation
         guard shouldCancelTurn || voiceState != .listening else {
             acceptsSettledUtterance = true
             return
         }
+        let hadConfirmationPresentation = confirmationToken != nil
+        let confirmationWasComplete = confirmationPlaybackCompleted
         if let active = activeTurnTask {
             active.cancel()
             activeTurnTask = nil
@@ -823,6 +827,12 @@ final class CoordinatorStore {
         liveCaption = ""
         await backend.cancelCurrentTurn()
         await transport.cancelInFlightRequests()
+        if gate.pendingAction != nil {
+            refreshPendingAction()
+            if hadConfirmationPresentation && !confirmationWasComplete {
+                gate.noteConfirmationPromptFinished()
+            }
+        }
         acceptsSettledUtterance = true
         voiceState = .listening
     }

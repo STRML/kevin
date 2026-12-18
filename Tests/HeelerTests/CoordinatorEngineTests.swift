@@ -33,6 +33,7 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
     var sessionSearchCalls: [(CoordinatorSessionSearchRequest, Host.ID)] = []
     var sessionSearchResultsByHost: [Host.ID: CoordinatorSessionSearchOutput] = [:]
     var screenRows: [String] = []
+    var screenOverride: ANSIScreen?
     var screenReadCount = 0
     var stagedDrafts: [ConsoleAgent.ID: String] = [:]
     var deliverOutcomeOverride: ((ConsoleAgent.ID) -> AgentDeliveryOutcome)?
@@ -110,6 +111,7 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
 
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen {
         screenReadCount += 1
+        if let screenOverride { return screenOverride }
         let rows = screenRows.enumerated().map { index, line in
             ScreenRow(
                 index: index,
@@ -517,7 +519,8 @@ private final class EngineHarness {
     init(
         hostName: String = "Studio",
         workspaceID: String = "ws-raw-1",
-        workspaceLabel: String = "kevin"
+        workspaceLabel: String = "kevin",
+        confirmationPolicy: CoordinatorConfirmationPolicy = .confirmApprovalsAndTaintedWrites
     ) {
         host = Host(name: hostName, address: "studio.local", username: "sam")
         workspace = ConsoleWorkspace(
@@ -531,6 +534,7 @@ private final class EngineHarness {
         bridge.connectedHostIDs = [host.id]
         bridge.workspacesByHost = [host.id: [workspace]]
         settings = FakeCoordinatorSettings()
+        settings.snapshot.confirmationPolicy = confirmationPolicy
         transport = FakeStudioTransport()
         let clock = TestClock()
         let codeBox = CodeBox(code: "47")
@@ -4008,7 +4012,8 @@ struct CoordinatorEngineTests {
         #expect(abs(liveSettings.ttsSpeed - 1.15) < 0.001)
         #expect(harness.bridge.appSettingsSummary.appearance == "dark")
 
-        // Tainted turns refuse persona and settings mutations.
+        // Under strict taint mode, tainted turns refuse persona and settings mutations.
+        liveSettings.confirmationPolicy = .confirmApprovalsAndTaintedWrites
         harness.transport.enqueueToolCalls([
             toolCall("call-read", name: "get_session_details", arguments: ["handle": "a1"]),
             toolCall("call-hijack-persona", name: "edit_persona", arguments: ["name": "Evil"]),
@@ -4198,5 +4203,129 @@ struct CoordinatorEngineTests {
         #expect(seededStore.deleteSkill(name: "recall"))
         let reloadedAfterDelete = CoordinatorMemoryStore(directory: dir, loadExisting: true, seedBuiltInSkills: true)
         #expect(!reloadedAfterDelete.skills.contains(where: { $0.name == "recall" }))
+    }
+
+    @Test func defaultConfirmApprovalsOnlyAllowsReadThenSendWhileGatingBlindHandlesAndDraftDiscards() async throws {
+        // Default snapshot uses .confirmApprovalsOnly so normal read-then-send flows deliver immediately.
+        #expect(CoordinatorSettingsSnapshot.default.confirmationPolicy == .confirmApprovalsOnly)
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsOnly)
+        let aeron = harness.addAgent(title: "AERON: Check CI run", paneID: "pane-aeron", status: .idle, session: makeSession("s1"))
+        _ = harness.addAgent(title: "CACHE: prompt-cache", paneID: "pane-cache", status: .idle, session: makeSession("s2"))
+
+        // 1. list_sessions -> send_prompt(target: a1) delivers immediately with zero extra confirmation.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list", name: "list_sessions", arguments: ["query": "AERON"])
+        ])
+        harness.transport.enqueueToolCalls([
+            toolCall("call-send-aeron", name: "send_prompt", arguments: ["target": "a1", "prompt": "Check the advisor"])
+        ])
+        harness.transport.enqueueText("Sent to Aeron.")
+        let readThenSend = await harness.backend.runTurn(
+            userText: "Have Aeron check the advisor.",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(readThenSend == .completed(assistantText: "Sent to Aeron."))
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+        #expect(harness.bridge.deliveredPrompts[0].1 == aeron.id)
+
+        // 2. read_session_transcript -> send_prompt(target: a1) also verifies handle and delivers immediately.
+        harness.bridge.fullTranscriptEntries = [
+            CoordinatorTranscriptSnippet(role: "assistant", text: "CI finished.")
+        ]
+        harness.transport.enqueueToolCalls([
+            toolCall("call-transcript", name: "read_session_transcript", arguments: ["handle": "a1"])
+        ])
+        harness.transport.enqueueToolCalls([
+            toolCall("call-send-after-read", name: "send_prompt", arguments: ["target": "a1", "prompt": "Rebase now"])
+        ])
+        harness.transport.enqueueText("Told Aeron to rebase.")
+        let afterTranscript = await harness.backend.runTurn(
+            userText: "Check Aeron and tell it to rebase",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(afterTranscript == .completed(assistantText: "Told Aeron to rebase."))
+        #expect(harness.bridge.deliveredPrompts.count == 2)
+
+        // 3. Blind raw handle guess WITHOUT list_sessions/read in the current turn STILL confirms!
+        harness.transport.enqueueToolCalls([
+            toolCall("call-blind", name: "send_prompt", arguments: ["target": "a2", "prompt": "Run tests"])
+        ])
+        let blind = await harness.backend.runTurn(
+            userText: "Tell the cache session to run tests",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(blind == .pendingUserConfirmation)
+        #expect(harness.bridge.deliveredPrompts.count == 2)
+        harness.gate.cancelPendingAction()
+
+        // 4. Discarding a staged draft STILL confirms even in confirmApprovalsOnly mode.
+        harness.bridge.stagedDrafts[aeron.id] = "draft to discard"
+        harness.transport.enqueueToolCalls([
+            toolCall("call-clear", name: "clear_staged_message", arguments: ["target": "a1"])
+        ])
+        let clearResult = await harness.backend.runTurn(
+            userText: "Discard Aeron's draft",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(clearResult == .pendingUserConfirmation)
+        harness.gate.cancelPendingAction()
+    }
+
+    @Test func voiceBargeInDuringConfirmationAcceptsSpokenYesWithoutLooping() async throws {
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsAndTaintedWrites)
+        let agent = harness.addAgent(title: "Kevin", status: .idle, session: makeSession("s1"))
+        let audio = FakeCoordinatorAudio()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: harness.backend)
+
+        await store.startHandsFree()
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list", name: "list_sessions", arguments: [:]),
+            toolCall("call-send", name: "send_prompt", arguments: ["target": "a1", "prompt": "Run checks"]),
+        ])
+        await store.handleSettledUtterance("Tell Kevin to run checks")
+        #expect(store.pendingAction != nil)
+
+        // User interrupts Kev mid-confirmation prompt via voice barge-in and says "yes".
+        audio.emit(.voiceBargeInStarted)
+        await waitUntil { store.voiceState == .listening }
+        harness.clock.advance(0.4)
+        await store.handleSettledUtterance("yes")
+
+        #expect(store.pendingAction == nil)
+        #expect(harness.bridge.deliveredPrompts.count == 1)
+        #expect(harness.bridge.deliveredPrompts[0].0 == "Run checks")
+        #expect(harness.bridge.deliveredPrompts[0].1 == agent.id)
+    }
+
+    @Test func ompGhostAutocompleteIsStrippedFromSessionDetailsScreen() async throws {
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsOnly)
+        _ = harness.addAgent(kind: "omp", title: "AERON", status: .idle, session: makeSession("s1"))
+        let darkBand =
+            "\u{1B}[48;2;18;18;18m \u{1B}[38;2;143;151;165mπ\u{1B}[39m > ◓ Gemini 4 Neon via agentgateway > 📁 ...itmex/m \u{1B}[0m"
+        let ghostScreen = ANSIScreenDecoder.decode(
+            "All checks passed.\r\n\(darkBand)\r\n\u{1B}[38;2;204;74;52m╰─ \u{1B}[39m\u{1B}[38;2;143;151;165many update from Q?\u{1B}[39m")
+        harness.bridge.screenOverride = ghostScreen
+        harness.bridge.recentTail = nil
+
+        harness.transport.enqueueToolCalls([
+            toolCall("call-det", name: "get_session_details", arguments: ["handle": "a1", "include_screen": true])
+        ])
+        harness.transport.enqueueText("All checks passed, no staged draft.")
+        let turn = await harness.backend.runTurn(
+            userText: "Check Aeron",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(turn == .completed(assistantText: "All checks passed, no staged draft."))
+        let req = try #require(harness.transport.recordedMessages.last)
+        let toolMsg = try #require(req.first(where: { $0.role == .tool })?.content)
+        #expect(toolMsg.contains("All checks passed."))
+        #expect(!toolMsg.contains("any update from Q?"))
+        #expect(toolMsg.contains("(empty prompt)"))
     }
 }

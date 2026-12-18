@@ -1188,7 +1188,13 @@ enum CoordinatorSpeechMatcher {
 
     static func matchesTaintedConfirmation(_ text: String) -> Bool {
         let phrase = normalizedPhrase(text)
-        return phrase == "confirm" || phrase == "yes send it"
+        return phrase == "confirm"
+            || phrase == "yes"
+            || phrase == "yeah"
+            || phrase == "yep"
+            || phrase == "yes send it"
+            || phrase == "yes do it"
+            || phrase == "go ahead"
     }
 
     private static func parsedNumbers(in tokens: [String]) -> [ParsedNumber] {

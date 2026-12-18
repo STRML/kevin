@@ -657,6 +657,8 @@ struct CoordinatorSettingsView: View {
     private var safetySection: some View {
         Section {
             Picker("Confirmation Policy", selection: $settings.confirmationPolicy) {
+                Text("Approvals & Ambiguous Targets Only")
+                    .tag(CoordinatorConfirmationPolicy.confirmApprovalsOnly)
                 Text("Approvals & After Reading Output")
                     .tag(CoordinatorConfirmationPolicy.confirmApprovalsAndTaintedWrites)
                 Text("Confirm Every Write")
