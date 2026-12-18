@@ -531,6 +531,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(ChatVisualStyle.approvalCardBorder, lineWidth: 1))
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
@@ -548,17 +549,28 @@ struct CoordinatorChatView<TabMenu: View>: View {
             }
             let preview = CoordinatorSecretRedactor.redact(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
             if !preview.isEmpty {
-                ScrollView {
+                ViewThatFits(in: .vertical) {
                     Text(preview)
                         .font(.subheadline)
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
+
+                    ScrollView {
+                        Text(preview)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(minHeight: 140, maxHeight: 220)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 140)
+                .frame(maxHeight: 220)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, 10)
                 .background(
                     ChatVisualStyle.approvalOptionSurface,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -804,10 +816,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     Button("Add Photo", systemImage: "photo.on.rectangle") {
                         isShowingPhotoPicker = true
                     }
-                    if UIPasteboard.general.hasImages {
-                        Button("Paste Image", systemImage: "doc.on.clipboard") {
-                            pasteClipboardImage()
-                        }
+                    Button("Paste Image", systemImage: "doc.on.clipboard") {
+                        pasteClipboardImage()
                     }
                     Button("Add File", systemImage: "doc") {
                         isShowingFileImporter = true
@@ -848,12 +858,22 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 .accessibilityIdentifier("coordinator.addMenu")
 
                 HStack(alignment: .bottom, spacing: 0) {
-                    TextField("Ask \(controller.settings.displayName)...", text: $draftText, axis: .vertical)
-                        .lineLimit(1...5)
-                        .textFieldStyle(.plain)
-                        .padding(.vertical, 10)
-                        .onSubmit { submitDraft(store: store) }
-                        .accessibilityIdentifier("coordinator.textField")
+                    ZStack(alignment: .topLeading) {
+                        if draftText.isEmpty {
+                            Text("Ask \(controller.settings.displayName)...")
+                                .font(.body)
+                                .foregroundStyle(Color(uiColor: .placeholderText))
+                                .padding(.vertical, 10)
+                                .allowsHitTesting(false)
+                        }
+                        CoordinatorComposerTextEditor(
+                            text: $draftText,
+                            placeholderLabel: String(localized: "Ask \(controller.settings.displayName)"),
+                            onHardwareReturn: { submitDraft(store: store) },
+                            onPasteImage: { pasteClipboardImage() }
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if showStopButton {
                         AgentComposerStopButton(
@@ -997,10 +1017,21 @@ struct CoordinatorChatView<TabMenu: View>: View {
     }
 
     private func pasteClipboardImage() {
-        guard let image = UIPasteboard.general.image else { return }
-        if let attachment = Self.makeImageAttachment(from: image, filename: "pasted-image.jpg") {
-            pendingAttachments.append(attachment)
-            attachmentError = nil
+        let selection = ClipboardImageSelection.current()
+        switch selection.content {
+        case .image(let data):
+            if let image = UIImage(data: data),
+                let attachment = Self.makeImageAttachment(from: image, filename: "pasted-image.jpg")
+            {
+                pendingAttachments.append(attachment)
+                attachmentError = nil
+            } else {
+                attachmentError = String(localized: "Couldn't read the pasted image.")
+            }
+        case .noImage:
+            attachmentError = String(localized: "No image is on the clipboard.")
+        case .unreadable:
+            attachmentError = String(localized: "Couldn't read the image from the clipboard.")
         }
     }
 
@@ -1683,5 +1714,95 @@ private struct CoordinatorEdgeSwipeToAgents: View {
                     }
             )
             .accessibilityHidden(true)
+    }
+}
+
+/// Thin SwiftUI wrapper around Agent Chat's `AgentComposerUITextView` so Kev's
+/// composer natively supports image paste (edit menu, keyboard suggestion, and
+/// Cmd+V), hardware Return-to-send, and multi-line auto-sizing identically to
+/// every Agent Chat screen.
+private struct CoordinatorComposerTextEditor: UIViewRepresentable {
+    @Binding var text: String
+    let placeholderLabel: String
+    let onHardwareReturn: () -> Void
+    let onPasteImage: () -> Void
+
+    private static let lineLimit = 5
+    private static let verticalInset: CGFloat = 10
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeUIView(context: Context) -> AgentComposerUITextView {
+        let textView = AgentComposerUITextView()
+        textView.delegate = context.coordinator
+        textView.backgroundColor = .clear
+        textView.adjustsFontForContentSizeCategory = false
+        textView.textContainer.lineFragmentPadding = 0
+        textView.accessibilityLabel = placeholderLabel
+        textView.accessibilityIdentifier = "coordinator.textField"
+        textView.onHardwareReturn = onHardwareReturn
+        textView.onPasteImage = onPasteImage
+        return textView
+    }
+
+    func updateUIView(_ textView: AgentComposerUITextView, context: Context) {
+        let traits = UITraitCollection(
+            preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let font = body.withSize(body.pointSize * CGFloat(context.environment.chatTextPercent) / 100)
+        let inset = UIEdgeInsets(
+            top: Self.verticalInset, left: 0, bottom: Self.verticalInset, right: 0)
+        if textView.font != font || textView.textContainerInset != inset {
+            textView.font = font
+            textView.textContainerInset = inset
+            textView.requestCaretLayout()
+            textView.invalidateIntrinsicContentSize()
+        }
+        if textView.text != text {
+            textView.text = text
+        }
+        textView.updateLineLimit(Self.lineLimit)
+        textView.accessibilityLabel = placeholderLabel
+        textView.onHardwareReturn = onHardwareReturn
+        textView.onPasteImage = onPasteImage
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: AgentComposerUITextView,
+        context _: Context
+    ) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        let measured = uiView.draftSize(fitting: width)
+        let maximumHeight = uiView.draftLineHeight * CGFloat(Self.lineLimit)
+            + uiView.textContainerInset.top
+            + uiView.textContainerInset.bottom
+        let height = min(max(AgentDisplayDensity.controlHeight, ceil(measured.height)), maximumHeight)
+        return CGSize(width: width, height: height)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        private var text: Binding<String>
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            text.wrappedValue = textView.text
+            textView.invalidateIntrinsicContentSize()
+            (textView as? AgentComposerUITextView)?.requestCaretLayout()
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn _: NSRange,
+            replacementText replacement: String
+        ) -> Bool {
+            (textView as? AgentComposerUITextView)?.acceptsReplacement(replacement) ?? true
+        }
     }
 }
