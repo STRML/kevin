@@ -1634,4 +1634,35 @@ struct CoordinatorAudioTests {
         engine.completePending()
         #expect(await waitUntil { !harness.session.isSessionActive })
     }
+
+    @Test func vadVoiceBargeInTriggersDuringSpeakingWhenEnabled() {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.2,
+            preSpeechDuration: 0.3,
+            echoTailDuration: 0.3,
+            speechThreshold: 0.02,
+            allowsVoiceBargeIn: true,
+            bargeInSpeechThreshold: 0.045,
+            bargeInMinDuration: 0.16,
+            bargeInOnsetGuard: 0.22))
+        vad.beginListening()
+        vad.beginSpeaking(at: 10.0)
+
+        let loudChunk = pcm(samples: 1_600, value: 6_000)
+        // Inside onset guard (t = 10.1): stays gated so initial speaker click does not trigger.
+        let duringGuard = vad.process(pcm: loudChunk, at: 10.1)
+        #expect(duringGuard.isGated)
+        #expect(!duringGuard.bargeInTriggered)
+
+        // First loud frame after guard (0.1s < 0.16s): accumulates without triggering yet.
+        let firstLoud = vad.process(pcm: loudChunk, at: 10.30)
+        #expect(!firstLoud.bargeInTriggered)
+
+        // Second sustained loud frame (0.2s >= 0.16s): triggers immediate voice barge-in with pre-speech PCM.
+        let secondLoud = vad.process(pcm: loudChunk, at: 10.40)
+        #expect(secondLoud.bargeInTriggered)
+        #expect(secondLoud.speechStarted)
+        #expect(!secondLoud.isGated)
+        #expect((secondLoud.utterancePCM?.isEmpty ?? true) == false)
+    }
 }

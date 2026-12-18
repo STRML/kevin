@@ -14,6 +14,7 @@ struct CoordinatorPendingPrompt: Equatable, Sendable {
 enum CoordinatorWriteSpec: Equatable, Sendable {
     case sendPrompt(prompt: String)
     case sendStagedMessage(preview: String)
+    case clearStagedMessage(preview: String)
     case createSession(
         hostID: Host.ID,
         workspaceID: String,
@@ -106,6 +107,7 @@ enum CoordinatorWriteOutcome: Equatable, Sendable {
     case sent(ConsoleAgent.ID)
     case sentUncertain(ConsoleAgent.ID)
     case stagedInComposer(ConsoleAgent.ID, reason: String)
+    case clearedStagedDraft(ConsoleAgent.ID)
     case created(ConsoleAgent.ID)
     case stop(AgentStopOutcome)
     case answered(choiceID: String)
@@ -605,6 +607,33 @@ final class CoordinatorSafetyGate {
             let outcome = await bridge.sendStagedDraft(for: live.id)
             finishClaim(claimToken, nonce: action.nonce)
             return .executed(Self.writeOutcome(outcome))
+        case .clearStagedMessage:
+            guard let agentID else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("That session is no longer available.")
+            }
+            guard let live = revalidatedLiveAgent(id: agentID, expectedSession: agentSession) else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("That session is no longer live.")
+            }
+            guard live.agent.status != .blocked else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("That session is blocked on a prompt.")
+            }
+            guard bridge.stagedDraft(for: live.id) != nil else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .rejected("No staged message in Composer.")
+            }
+            guard isClaimValid(claimToken, nonce: action.nonce) else { return .cancelled }
+            guard nowProvider() < action.expiresAt else {
+                finishClaim(claimToken, nonce: action.nonce)
+                return .expired
+            }
+            let cleared = bridge.clearStagedDraft(for: live.id)
+            finishClaim(claimToken, nonce: action.nonce)
+            return cleared
+                ? .executed(.clearedStagedDraft(live.id))
+                : .rejected("No staged message in Composer.")
         case .createSession(let hostID, let workspaceID, let checkoutPath, let launchDirectory, let kind):
             guard bridge.hosts.contains(where: { $0.id == hostID }),
                 bridge.connectedHostIDs.contains(hostID)
@@ -853,6 +882,13 @@ final class CoordinatorSafetyGate {
                 return "Confirm sending the staged Composer draft to \(target)? Say confirm or yes send it."
             }
             return "Confirm sending the staged draft \"\(preview)\" to \(target)? Say confirm or yes send it."
+        case .clearStagedMessage(let previewText):
+            let target = agentLabel(for: agentID)
+            let preview = Self.sanitizedSpokenLabel(previewText, limit: 80)
+            if preview.isEmpty {
+                return "Confirm discarding the staged Composer draft for \(target)? Say confirm or yes."
+            }
+            return "Confirm discarding the staged draft \"\(preview)\" for \(target)? Say confirm or yes."
         case .createSession(let hostID, let workspaceID, _, _, let kind):
             let hostName = bridge.hosts.first(where: { $0.id == hostID })?.hostName ?? "that Host"
             let workspaceLabel = bridge.workspacesByHost[hostID]?

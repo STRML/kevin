@@ -143,6 +143,15 @@ private final class FakeCoordinatorConsoleBridge: CoordinatorConsoleBridge {
         return .sent(agentID)
     }
 
+    var clearedStagedDraftCalls: [ConsoleAgent.ID] = []
+
+    @discardableResult
+    func clearStagedDraft(for agentID: ConsoleAgent.ID) -> Bool {
+        clearedStagedDraftCalls.append(agentID)
+        guard stagedDrafts.removeValue(forKey: agentID) != nil else { return false }
+        return true
+    }
+
     func launchAgentSession(
         on hostID: Host.ID,
         workspace: ConsoleWorkspace,
@@ -1208,9 +1217,10 @@ struct CoordinatorEngineTests {
         #expect(
             names == [
                 "list_sessions", "get_session_details", "read_session_transcript", "send_prompt",
-                "send_staged_message", "create_session", "stop_session", "answer_blocked_prompt",
-                "focus_session", "save_memory", "delete_memory", "save_skill", "delete_skill",
-                "edit_persona", "get_app_settings", "update_app_settings",
+                "send_staged_message", "clear_staged_message", "create_session", "stop_session",
+                "answer_blocked_prompt", "focus_session", "save_memory", "delete_memory",
+                "save_skill", "delete_skill", "edit_persona", "get_app_settings",
+                "update_app_settings",
             ])
         let createDefinition = try #require(
             DirectModelCoordinatorBackend.toolDefinitions.first(where: { $0.name == "create_session" }))
@@ -3618,6 +3628,151 @@ struct CoordinatorEngineTests {
         let toolTurn = await harness.backend.runTurn(userText: "Send it", onSentence: { _ in }, onToolActivity: { _ in })
         #expect(toolTurn == .completed(assistantText: "Sent staged."))
         #expect(harness.bridge.sentStagedDraftCalls == [agent.id, agent.id])
+    }
+
+    @Test func clearStagedMessageRequiresConfirmationDiscardsDraftAndRefusesBlockedSessions() async throws {
+        let harness = EngineHarness()
+        let agent = harness.addAgent(status: .working, session: makeSession("s-clear"))
+        harness.bridge.stagedDrafts[agent.id] = "draft to discard"
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: FakeCoordinatorAudio(),
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: harness.backend)
+
+        // Calling clear_staged_message with omitted target stages deterministic confirmation.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-clear-staged", name: "clear_staged_message", arguments: [:])
+        ])
+        await store.sendUserText("clear the staged draft")
+        let pending = try #require(store.pendingAction)
+        if case .taintedWrite(_, let pendingAgentID, _, let writeSpec, _, _) = pending {
+            #expect(pendingAgentID == agent.id)
+            #expect(writeSpec == .clearStagedMessage(preview: "draft to discard"))
+        } else {
+            Issue.record("Expected taintedWrite confirmation for clear_staged_message")
+        }
+        // Draft must remain untouched until confirmed.
+        #expect(harness.bridge.stagedDrafts[agent.id] == "draft to discard")
+
+        // Confirming discards the draft without sending it.
+        await store.confirmPendingAction()
+        #expect(harness.bridge.clearedStagedDraftCalls == [agent.id])
+        #expect(harness.bridge.stagedDrafts[agent.id] == nil)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+        #expect(store.messages.last?.text == "Discarded the staged draft.")
+
+        // Blocked sessions are refused before staging confirmation.
+        let blockedHarness = EngineHarness()
+        let blockedAgent = blockedHarness.addAgent(status: .blocked, session: makeSession("s-blocked"))
+        blockedHarness.bridge.agents = [blockedAgent]
+        blockedHarness.bridge.stagedDrafts[blockedAgent.id] = "blocked draft"
+        let blockedStore = CoordinatorStore(
+            bridge: blockedHarness.bridge,
+            settings: blockedHarness.settings,
+            audio: FakeCoordinatorAudio(),
+            transport: blockedHarness.transport,
+            gate: blockedHarness.gate,
+            backend: blockedHarness.backend)
+        blockedHarness.transport.enqueueToolCalls([
+            toolCall("call-clear-blocked", name: "clear_staged_message", arguments: [:])
+        ])
+        blockedHarness.transport.enqueueText("Blocked session refused.")
+        await blockedStore.sendUserText("discard draft")
+        #expect(blockedStore.pendingAction == nil)
+        #expect(blockedHarness.bridge.stagedDrafts[blockedAgent.id] == "blocked draft")
+        #expect(blockedHarness.bridge.clearedStagedDraftCalls.isEmpty)
+    }
+
+    @Test func sentenceStreamSplitterEmitsEarlyOpeningClauseForLowLatencyTTS() {
+        var splitter = SentenceStreamSplitter()
+        let first = splitter.append("Sure, let me check that session, and then I will report back")
+        #expect(first == ["Sure, let me check that session,"])
+        let rest = splitter.finish()
+        #expect(rest == ["and then I will report back"])
+    }
+
+    @Test func voiceBargeInCancelsActiveTurnAndUpdatesAudioLevels() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        backend.runHandler = {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return .cancelled
+        }
+
+        audio.emit(.levelChanged(0.65))
+        #expect(store.inputAudioLevel == 0.65)
+        audio.emit(.playbackLevelChanged(0.42))
+        #expect(store.outputAudioLevel == 0.42)
+
+        let turn = Task { @MainActor in await store.sendUserText("status update", fromVoice: true) }
+        await waitUntil { backend.runCalls == 1 }
+        audio.emit(.voiceBargeInStarted)
+        await waitUntil { store.voiceState == .listening && store.outputAudioLevel == 0 }
+        #expect(store.voiceState == .listening)
+        #expect(store.outputAudioLevel == 0)
+        await turn.value
+        #expect(backend.cancelCalls >= 1)
+    }
+
+    @Test func attachmentsEncodeImageDataURLsAndFileContentsForModel() async throws {
+        let harness = EngineHarness()
+        let imageBytes = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let imageAttachment = CoordinatorAttachment(
+            filename: "shot.jpg",
+            kind: .image(jpegData: imageBytes, mimeType: "image/jpeg"))
+        let fileAttachment = CoordinatorAttachment(
+            filename: "notes.txt",
+            kind: .file(textContent: "line 1\nline 2", byteCount: 13, mimeType: "text/plain"))
+
+        harness.transport.enqueueText("Looks good.")
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: FakeCoordinatorAudio(),
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: harness.backend)
+
+        await store.sendUserText("Check these", attachments: [imageAttachment, fileAttachment])
+        let userMsg = try #require(store.messages.first(where: { $0.role == .user }))
+        #expect(userMsg.text.contains("[Image: shot.jpg]"))
+        #expect(userMsg.text.contains("[File: notes.txt]"))
+        #expect(userMsg.text.contains("Check these"))
+
+        let sentMessages = try #require(harness.transport.recordedMessages.last)
+        let sentUser = try #require(sentMessages.last(where: { $0.role == .user }))
+        #expect(sentUser.imageDataURLs == ["data:image/jpeg;base64,\(imageBytes.base64EncodedString())"])
+        #expect(sentUser.content?.contains("<attached_file name=\"notes.txt\"") == true)
+        #expect(sentUser.content?.contains("line 1\nline 2") == true)
+
+        // Verify OpenAI multimodal content-part JSON serialization.
+        let encoded = try StudioAPIClient.encodeChatBody(
+            messages: [sentUser],
+            tools: [],
+            model: "test-model",
+            disableReasoning: false)
+        let json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let messages = try #require(json["messages"] as? [[String: Any]])
+        let firstMessage = try #require(messages.first)
+        let parts = try #require(firstMessage["content"] as? [[String: Any]])
+        #expect(parts.count == 2)
+        let firstPartType = parts[0]["type"] as? String
+        let secondPartType = parts[1]["type"] as? String
+        #expect(firstPartType == "text")
+        #expect(secondPartType == "image_url")
     }
 
     @Test func streamedMarkdownPreservesParagraphsAndBullets() async throws {

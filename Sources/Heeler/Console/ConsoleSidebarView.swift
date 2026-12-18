@@ -255,6 +255,96 @@ extension ConsoleView {
         isShowingUsageListMenu = false
     }
 
+    @ViewBuilder
+    func coordinatorTab(coordinator: CoordinatorController) -> some View {
+        if horizontalSizeClass == .regular || usesSidebarNavigation {
+            GeometryReader { geometry in
+                let presentation = ConsoleSplitPresentation(
+                    horizontalSizeClass: horizontalSizeClass,
+                    size: geometry.size,
+                    safeAreaInsets: geometry.safeAreaInsets)
+                NavigationSplitView(
+                    columnVisibility: splitVisibilityBinding(for: .coordinator, presentation: presentation)
+                ) {
+                    sidebarLists(showing: .agents)
+                        .environment(\.isSidebarColumn, presentation.usesRegularColumns)
+                        .environment(\.consoleListShowsDisclosure, !presentation.usesRegularColumns)
+                        .navigationTitle(ConsoleTab.agents.title)
+                        .navigationSplitViewColumnWidth(
+                            min: presentation.sidebarWidth.minimum,
+                            ideal: presentation.sidebarWidth.ideal,
+                            max: presentation.sidebarWidth.maximum)
+                        .navigationBarTitleDisplayMode(usesSidebarNavigation ? .inline : .automatic)
+                        .toolbar { toolbar(for: .agents) }
+                        .toolbar(removing: usesSidebarNavigation ? .title : nil)
+                        .bottomBar(
+                            isShown: usesSidebarNavigation || horizontalSizeClass == .regular,
+                            keyboardInset: tabKeyboards.native
+                        ) {
+                            if usesSidebarNavigation {
+                                sidebarFooter(for: .agents)
+                            } else if horizontalSizeClass == .regular {
+                                wideSidebarListMenus(for: .agents)
+                            }
+                        }
+                        .toolbar(removing: usesSidebarNavigation ? .sidebarToggle : nil)
+                        .modifier(SplitColumnTheme(
+                            colors: presentation.usesRegularColumns ? themeColors : nil, fill: \.raised))
+                } detail: {
+                    CoordinatorChatView(
+                        controller: coordinator,
+                        console: console,
+                        isEmbeddedInTab: true,
+                        showsTabMenu: usesSidebarNavigation || movesTabsForTyping,
+                        hidesTabBar: movesTabsForTyping || usesSidebarNavigation,
+                        onOpenAgent: { id, surface in
+                            openAgentFromCoordinator(id, surface: surface)
+                        }
+                    ) {
+                        tabMenu(for: .coordinator)
+                    }
+                }
+                .navigationSplitViewStyle(.automatic)
+                .onChange(of: presentation, initial: true) { _, presentation in
+                    guard scenePhase != .background else { return }
+                    splitVisibilities[.coordinator, default: ConsoleSplitVisibilityState()]
+                        .update(from: presentation)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    guard phase != .background else { return }
+                    splitVisibilities[.coordinator, default: ConsoleSplitVisibilityState()]
+                        .update(from: presentation)
+                }
+            }
+            .ignoresSafeArea(.container, edges: horizontalSizeClass == .regular ? .top : [])
+            .background {
+                ConsoleTabBarBridge(
+                    chromeScheme: nil,
+                    hidesBar: movesTabsForTyping || usesSidebarNavigation,
+                    request: tabBarRequest)
+            }
+            .toolbarVisibility(
+                movesTabsForTyping || usesSidebarNavigation ? .hidden : .automatic,
+                for: .tabBar)
+        } else {
+            CoordinatorChatView(
+                controller: coordinator,
+                console: console,
+                isEmbeddedInTab: true,
+                showsTabMenu: movesTabsForTyping,
+                hidesTabBar: movesTabsForTyping,
+                onOpenAgent: { id, surface in
+                    openAgentFromCoordinator(id, surface: surface)
+                },
+                onOpenAgentsList: {
+                    openAgentsListFromCoordinator()
+                }
+            ) {
+                tabMenu(for: .coordinator)
+            }
+        }
+    }
+
     func splitView(for tab: ConsoleTab) -> some View {
         GeometryReader { geometry in
             let presentation = ConsoleSplitPresentation(

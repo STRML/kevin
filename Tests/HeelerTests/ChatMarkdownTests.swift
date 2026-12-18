@@ -997,6 +997,195 @@ struct ChatMarkdownTests {
         #expect(fitted.height > 100, "Expected multi-line AWS SSO link to lay out with height > 100pt, got \(fitted.height)")
     }
 
+    @Test("LaTeX inline and display math renders symbols, scripts, fractions, and styles")
+    @MainActor
+    func latexMathRendersSymbolsScriptsAndDisplayBlocks() throws {
+        let screenshotReply = """
+            In **2026**, Alman and Song gave an algorithm with $\\omega = 9/4$ and $N^{o(1)}$ overhead for $N \\times N$ matrices, improving $N^\\beta$ down to $N^{0.49}$.
+
+            - **Exact bound:** **$O(N^2)$** via $N^2(1 + O(N^{-\\lambda}))$ for $Q \\le N^C$
+            - **Log factor:** $O(N^2 \\log Q / \\log N)$ with $C_\\delta = \\exp(O(\\delta^{-3/2} \\log(1/\\delta)))$ and $C \\ge 184{,}801$
+            - **Blocks:** $\\frac{3}{2} N^2$, $X[x\\ y]$, $B^\\top$, and $N^2 \\cdot B$
+            """
+        let blocks = ChatMarkdown.blocks(from: screenshotReply)
+        #expect(blocks.count == 4)
+
+        // Paragraph 0: Greek, superscripts, operators, no raw TeX delimiters.
+        let p0 = blocks[0]
+        #expect(p0.text.contains("ω = 9/4"))
+        #expect(p0.text.contains("No(1)"))
+        #expect(p0.text.contains("N × N"))
+        #expect(p0.text.contains("Nβ"))
+        #expect(p0.text.contains("N0.49"))
+        #expect(!p0.text.contains("$"))
+        #expect(!p0.text.contains("\\"))
+        #expect(p0.hasAnyInlineIntent)
+
+        let p0Superscripts = p0.content.runs
+            .filter { $0[ChatMathScriptAttribute.self] == .superscript }
+            .map { String(p0.content[$0.range].characters) }
+        #expect(p0Superscripts == ["o(1)", "β", "0.49"])
+
+        // List item 1: Bold `$O(N^2)$`, negative exponent, inequality.
+        let li1 = blocks[1]
+        #expect(li1.text.contains("O(N2)"))
+        #expect(li1.text.contains("N2(1 + O(N−λ))"))
+        #expect(li1.text.contains("Q ≤ NC"))
+        let boldSupRuns = li1.content.runs.filter {
+            $0[ChatMathScriptAttribute.self] == .superscript
+                && $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+        }
+        #expect(boldSupRuns.map { String(li1.content[$0.range].characters) } == ["2"])
+
+        // List item 2: Subscript, exp, fractional negative exponent, grouped comma.
+        let li2 = blocks[2]
+        #expect(li2.text.contains("O(N2 log Q / log N)"))
+        #expect(li2.text.contains("Cδ = exp(O(δ−3/2 log(1/δ)))"))
+        #expect(li2.text.contains("C ≥ 184,801"))
+        let li2Subscripts = li2.content.runs
+            .filter { $0[ChatMathScriptAttribute.self] == .subscriptLevel }
+            .map { String(li2.content[$0.range].characters) }
+        #expect(li2Subscripts == ["δ"])
+
+        // List item 3: Fraction, explicit backslash-space, transpose, cdot.
+        let li3 = blocks[3]
+        #expect(li3.text.contains("3/2 N2"))
+        #expect(li3.text.contains("X[x y]"))
+        #expect(li3.text.contains("B⊤"))
+        #expect(li3.text.contains("N2 · B"))
+
+        // Display math (`$$...$$` and `\[...\]`), compound fractions, roots, blackboard bold, inline `\(...\)`.
+        let displaySource = """
+            The identity is:
+            $$
+            \\frac{a + b}{c + d} = \\sqrt{x^2 + 1} + \\sqrt[3]{N} \\in \\mathbb{R}
+            $$
+            And inline \\(\\alpha_i + \\beta_j\\) plus:
+
+            \\[E = mc^2\\]
+            """
+        let displayBlocks = ChatMarkdown.blocks(from: displaySource)
+        #expect(displayBlocks.count == 4)
+        #expect(displayBlocks[0].text == "The identity is:")
+        #expect(displayBlocks[1].isDisplayMath)
+        #expect(displayBlocks[1].text == "(a + b)/(c + d) = √(x2 + 1) + 3√N ∈ ℝ")
+        #expect(displayBlocks[2].text == "And inline αi + βj plus:")
+        #expect(displayBlocks[3].isDisplayMath)
+        #expect(displayBlocks[3].text == "E = mc2")
+
+        // GFM tables render math inside cells and keep clean plain text.
+        let tableSource = """
+            | Metric | Formula |
+            | --- | --- |
+            | Cost | $O(N^2 \\log N)$ |
+            """
+        let tableBlock = try #require(ChatMarkdown.blocks(from: tableSource).first)
+        let table = try #require(tableBlock.table)
+        let formulaCell = table.rows[1][1]
+        #expect(String(formulaCell.characters) == "O(N2 log N)")
+        #expect(formulaCell.runs.contains { $0[ChatMathScriptAttribute.self] == .superscript })
+        #expect(!tableBlock.text.contains("\u{E000}"))
+        #expect(tableBlock.text.contains("O(N2 log N)"))
+
+        // Verify CoreText NSAttributedString applies real baselineOffset & smaller script font.
+        let typography = ChatMarkdownNativeTypography(
+            size: .large,
+            percent: 100,
+            reading: .inherited,
+            chatFont: .system,
+            colorScheme: .dark,
+            density: AgentDisplayDensity.defaultValue,
+            themeColors: .system,
+            displayScale: 2,
+            isMuted: false,
+            usesFootnoteScale: false,
+            nextLineGap: 2,
+            blankLineGap: 10,
+            aboveHeadingGap: 14,
+            belowHeadingGap: 6,
+            standardIndent: 16,
+            minimumColumnWidth: 72)
+        let fonts = ChatMarkdownNativeFontPack(typography: typography)
+        let nativeAttr = fonts.attributedString(
+            for: li2.content,
+            plainText: String(li2.content.characters),
+            hasAnyInlineIntent: li2.hasAnyInlineIntent,
+            baseFont: fonts.body,
+            baseColor: .label)
+        var sawPositiveOffset = false
+        var sawNegativeOffset = false
+        var sawSmallerFont = false
+        nativeAttr.enumerateAttributes(in: NSRange(location: 0, length: nativeAttr.length)) { attrs, _, _ in
+            if let offset = attrs[.baselineOffset] as? CGFloat {
+                if offset > 0 { sawPositiveOffset = true }
+                if offset < 0 { sawNegativeOffset = true }
+                if let f = attrs[.font] as? UIFont, f.pointSize < fonts.body.pointSize {
+                    sawSmallerFont = true
+                }
+            }
+        }
+        #expect(sawPositiveOffset)
+        #expect(sawNegativeOffset)
+        #expect(sawSmallerFont)
+
+        // Verify SwiftUI Text styling paths also apply baselineOffset.
+        let swiftUIStyled = ChatMarkdownView.styled(li2.content, in: .body)
+        #expect(swiftUIStyled.runs.contains { ($0.baselineOffset ?? 0) > 0 })
+        #expect(swiftUIStyled.runs.contains { ($0.baselineOffset ?? 0) < 0 })
+
+        let mixedCodeAndMath = try #require(ChatMarkdown.blocks(from: "Run `bench` in $O(N^2)$ time.").first)
+        let swiftUIReading = ChatMarkdownView.readingText(
+            mixedCodeAndMath.content,
+            font: .body,
+            code: .body.monospaced(),
+            tint: .accentColor,
+            opensImages: false)
+        #expect(swiftUIReading.runs.contains { ($0.baselineOffset ?? 0) > 0 })
+    }
+
+    @Test("LaTeX math leaves currency, shell variables, escaped brackets, and code untouched")
+    func latexMathIgnoresCurrencyShellVarsAndCode() throws {
+        let source = """
+            Costs $5 and $10 (or $5-$10, $100 total), and $50 in $O(N^2)$ time.
+
+            Shell vars $HOME and $PATH or $HOME/$PATH and escaped \\$x^2\\$ and \\[1\\] stay literal.
+
+            Inline `$x^2$` and fenced:
+
+            ```tex
+            $N^2 + \\omega$
+            $$\\frac{1}{2}$$
+            ```
+            """
+        let blocks = ChatMarkdown.blocks(from: source)
+        #expect(blocks.count == 4)
+        #expect(blocks[0].text == "Costs $5 and $10 (or $5-$10, $100 total), and $50 in O(N2) time.")
+        #expect(blocks[1].text == "Shell vars $HOME and $PATH or $HOME/$PATH and escaped $x^2$ and [1] stay literal.")
+        #expect(blocks[2].text == "Inline $x^2$ and fenced:")
+        #expect(blocks[3].kind == .code(language: "tex"))
+        #expect(blocks[3].text == "$N^2 + \\omega$\n$$\\frac{1}{2}$$")
+    }
+
+    @Test("Incremental Markdown parse matches full parse with multi-line display math")
+    func incrementalParseMatchesFullParseWithDisplayMath() {
+        let prefix = String(repeating: "Intro paragraph with inline $\\omega = 9/4$ and $N^2$. ", count: 14)
+        let source = """
+            \(prefix)
+
+            $$
+            C_\\delta = \\exp(O(\\delta^{-3/2}))
+
+            Q \\le N^C
+            $$
+
+            Trailing paragraph with $B^\\top$.
+            """
+        let full = ChatMarkdown.blocks(from: source)
+        let (inc, _) = ChatMarkdown.blocksIncremental(from: source, previousState: nil)
+        #expect(inc.map(\.text) == full.map(\.text))
+        #expect(inc.map(\.isDisplayMath) == full.map(\.isDisplayMath))
+    }
+
     /// A run's text and inline intent.
     struct Styled: Equatable, CustomStringConvertible {
         let text: String

@@ -13,6 +13,10 @@ struct CoordinatorVAD: Sendable {
         var preSpeechDuration: TimeInterval
         var echoTailDuration: TimeInterval
         var speechThreshold: Double
+        var allowsVoiceBargeIn: Bool
+        var bargeInSpeechThreshold: Double
+        var bargeInMinDuration: TimeInterval
+        var bargeInOnsetGuard: TimeInterval
 
         init(
             sampleRate: Double = VoicePCM.sampleRate,
@@ -20,7 +24,11 @@ struct CoordinatorVAD: Sendable {
             maxListenDuration: TimeInterval = 30.0,
             preSpeechDuration: TimeInterval = 0.5,
             echoTailDuration: TimeInterval = 0.3,
-            speechThreshold: Double = 0.02
+            speechThreshold: Double = 0.02,
+            allowsVoiceBargeIn: Bool = false,
+            bargeInSpeechThreshold: Double = 0.045,
+            bargeInMinDuration: TimeInterval = 0.16,
+            bargeInOnsetGuard: TimeInterval = 0.22
         ) {
             self.sampleRate = sampleRate
             self.silenceDuration = silenceDuration
@@ -28,6 +36,10 @@ struct CoordinatorVAD: Sendable {
             self.preSpeechDuration = preSpeechDuration
             self.echoTailDuration = echoTailDuration
             self.speechThreshold = speechThreshold
+            self.allowsVoiceBargeIn = allowsVoiceBargeIn
+            self.bargeInSpeechThreshold = bargeInSpeechThreshold
+            self.bargeInMinDuration = bargeInMinDuration
+            self.bargeInOnsetGuard = bargeInOnsetGuard
         }
     }
 
@@ -43,6 +55,7 @@ struct CoordinatorVAD: Sendable {
         var speechStarted: Bool
         var speechEnded: Bool
         var timedOut: Bool
+        var bargeInTriggered: Bool = false
         /// PCM to append to the active utterance (the pre-speech ring on onset,
         /// then the current speech chunk).
         var utterancePCM: Data?
@@ -57,6 +70,8 @@ struct CoordinatorVAD: Sendable {
 
     private var listenedDuration: TimeInterval = 0
     private var trailingSilence: TimeInterval = 0
+    private var speakingStartedAt: TimeInterval = 0
+    private var bargeInSpeechDuration: TimeInterval = 0
     private var ringBuffer = Data()
     private var utterance = Data()
 
@@ -89,12 +104,16 @@ struct CoordinatorVAD: Sendable {
         muteUntil = 0
         listenedDuration = 0
         trailingSilence = 0
+        speakingStartedAt = 0
+        bargeInSpeechDuration = 0
         ringBuffer.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
 
     mutating func beginSpeaking(at now: TimeInterval) {
         isMuted = true
+        speakingStartedAt = now
+        bargeInSpeechDuration = 0
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
         trailingSilence = 0
         ringBuffer.removeAll(keepingCapacity: true)
@@ -106,6 +125,7 @@ struct CoordinatorVAD: Sendable {
 
     mutating func endSpeaking(at now: TimeInterval) {
         isMuted = false
+        bargeInSpeechDuration = 0
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
     }
 
@@ -117,10 +137,46 @@ struct CoordinatorVAD: Sendable {
             speechStarted: false,
             speechEnded: false,
             timedOut: false,
+            bargeInTriggered: false,
             utterancePCM: nil,
             utterance: nil)
 
-        guard phase != .idle, !gated else { return output }
+        guard phase != .idle else { return output }
+
+        if gated {
+            guard isMuted,
+                configuration.allowsVoiceBargeIn,
+                now >= speakingStartedAt + configuration.bargeInOnsetGuard
+            else {
+                return output
+            }
+            let sampleCount = pcm.count / MemoryLayout<Int16>.size
+            let duration = Double(sampleCount) / configuration.sampleRate
+            let rms = Self.rms(of: pcm)
+            appendToRingBuffer(pcm)
+            if rms >= configuration.bargeInSpeechThreshold {
+                bargeInSpeechDuration += duration
+                if bargeInSpeechDuration >= configuration.bargeInMinDuration {
+                    isMuted = false
+                    muteUntil = 0
+                    bargeInSpeechDuration = 0
+                    phase = .speech
+                    listenedDuration = 0
+                    trailingSilence = 0
+                    utterance = ringBuffer
+                    ringBuffer.removeAll(keepingCapacity: true)
+                    let decibels = rms > 0 ? Float(20 * log10(rms)) : -160
+                    output.level = SystemVoiceRecorder.level(decibels: decibels)
+                    output.isGated = false
+                    output.bargeInTriggered = true
+                    output.speechStarted = true
+                    output.utterancePCM = utterance
+                }
+            } else {
+                bargeInSpeechDuration = 0
+            }
+            return output
+        }
 
         let sampleCount = pcm.count / MemoryLayout<Int16>.size
         let duration = Double(sampleCount) / configuration.sampleRate

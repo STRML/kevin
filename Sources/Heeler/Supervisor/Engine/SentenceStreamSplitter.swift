@@ -6,6 +6,7 @@ import Foundation
 /// versions, and abbreviations stay intact.
 struct SentenceStreamSplitter {
     private var buffer = ""
+    private var emittedCount = 0
 
     mutating func append(_ delta: String) -> [String] {
         guard !delta.isEmpty else { return [] }
@@ -17,20 +18,67 @@ struct SentenceStreamSplitter {
         var output = drain(final: true)
         let remaining = Self.spokenText(from: buffer)
         buffer = ""
-        if !remaining.isEmpty { output.append(remaining) }
+        if !remaining.isEmpty {
+            output.append(remaining)
+            emittedCount += 1
+        }
         return output
     }
 
     private mutating func drain(final: Bool) -> [String] {
         var output: [String] = []
         while !buffer.isEmpty {
-            guard let end = Self.boundaryEnd(in: buffer, final: final) else { break }
+            let end = Self.boundaryEnd(in: buffer, final: final)
+                ?? (!final ? Self.earlyClauseBoundaryEnd(in: buffer, isFirstChunk: emittedCount == 0) : nil)
+            guard let end else { break }
             let raw = String(buffer[buffer.startIndex..<end])
             buffer = String(buffer[end...])
             let spoken = Self.spokenText(from: raw)
-            if !spoken.isEmpty { output.append(spoken) }
+            if !spoken.isEmpty {
+                output.append(spoken)
+                emittedCount += 1
+            }
         }
         return output
+    }
+
+    /// Cuts time-to-first-audio by emitting the opening clause as soon as a
+    /// natural pause (comma, semicolon, colon, dash) arrives after a short
+    /// prefix, or once a long opening run-on crosses 60 characters at a word
+    /// break. Subsequent long clauses also break cleanly around 110 characters
+    /// so on-device TTS never stalls on a giant paragraph.
+    private static func earlyClauseBoundaryEnd(in text: String, isFirstChunk: Bool) -> String.Index? {
+        guard !text.contains("```"), !text.contains("~~~") else { return nil }
+        let minimumForClause = isFirstChunk ? 20 : 96
+        let softWordLimit = isFirstChunk ? 64 : 180
+        var count = 0
+        var index = text.startIndex
+        let end = text.endIndex
+        while index < end {
+            let ch = text[index]
+            count += 1
+            let nextIdx = text.index(after: index)
+            if count >= minimumForClause,
+                ch == "," || ch == ";" || ch == ":" || ch == "\u{2014}" || ch == "\u{2013}",
+                nextIdx < end,
+                text[nextIdx].isWhitespace
+            {
+                var boundary = nextIdx
+                while boundary < end, text[boundary].isWhitespace {
+                    boundary = text.index(after: boundary)
+                }
+                return boundary
+            }
+            if count >= softWordLimit, ch.isWhitespace {
+                var boundary = nextIdx
+                while boundary < end, text[boundary].isWhitespace {
+                    boundary = text.index(after: boundary)
+                }
+                return boundary
+            }
+            index = nextIdx
+        }
+        return nil
     }
 
     // MARK: Boundary scanning

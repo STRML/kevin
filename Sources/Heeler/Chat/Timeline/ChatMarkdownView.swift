@@ -491,14 +491,24 @@ struct ChatMarkdownView: View {
             {
                 return true
             }
+            if run[ChatMathScriptAttribute.self] != nil {
+                return true
+            }
             return opensImages && run[ChatImageLink.PathAttribute.self] != nil
         }
         guard needsTransform else { return content }
         var result = tintingCode(boldingStrongEmphasis(content, in: font), opensImages: opensImages)
         for run in result.runs {
-            if run.inlinePresentationIntent?.contains(.code) == true {
+            let isBoldRun = run[AttributeScopes.SwiftUIAttributes.FontAttribute.self] != nil
+            let isCodeRun = run.inlinePresentationIntent?.contains(.code) == true
+            if isCodeRun {
                 let runFont = run[AttributeScopes.SwiftUIAttributes.FontAttribute.self] ?? font
                 result[run.range].font = runFont.monospaced()
+            }
+            if let script = run[ChatMathScriptAttribute.self] {
+                let baseScriptFont: Font = isCodeRun ? Font.caption2.monospaced() : Font.caption2
+                result[run.range].font = isBoldRun ? baseScriptFont.weight(.bold) : baseScriptFont
+                result[run.range].baselineOffset = script == .superscript ? 5 : -3
             }
             if opensImages, let path = run[ChatImageLink.PathAttribute.self] {
                 result[run.range].link = ChatImageLink.url(
@@ -547,6 +557,11 @@ struct ChatMarkdownView: View {
                 intent.remove(.code)
             } else if isStrong {
                 piece.font = font.weight(.bold)
+            }
+            if let script = run[ChatMathScriptAttribute.self] {
+                let baseScriptFont: Font = isCode ? Font.caption2.monospaced() : Font.caption2
+                piece.font = isStrong ? baseScriptFont.weight(.bold) : baseScriptFont
+                piece.baselineOffset = script == .superscript ? 5 : -3
             }
             intent.remove(.stronglyEmphasized)
             piece.inlinePresentationIntent = intent.isEmpty ? nil : intent
@@ -743,7 +758,14 @@ private struct ChatMarkdownBlockView: View {
     private var content: some View {
         switch block.kind {
         case .paragraph:
-            styledText(in: bodyFont)
+            if block.isDisplayMath {
+                styledText(in: bodyFont)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 4)
+            } else {
+                styledText(in: bodyFont)
+            }
         case .heading(let level):
             styledText(in: style.headingFont(level))
                 .accessibilityAddTraits(.isHeader)
@@ -2329,6 +2351,17 @@ final class ChatMarkdownNativeFontPack {
             if isStrike {
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             }
+            if let script = run[ChatMathScriptAttribute.self] {
+                let runFont = (attributes[.font] as? UIFont) ?? baseFont
+                let scriptSize = max(9, (runFont.pointSize * 0.72).rounded())
+                attributes[.font] = runFont.withSize(scriptSize)
+                switch script {
+                case .superscript:
+                    attributes[.baselineOffset] = (runFont.pointSize * 0.34).rounded()
+                case .subscriptLevel:
+                    attributes[.baselineOffset] = -(runFont.pointSize * 0.18).rounded()
+                }
+            }
             result.append(NSAttributedString(string: pieceText, attributes: attributes))
         }
         return result
@@ -2441,6 +2474,7 @@ struct ChatMarkdownNativePreparedTable {
                 let plain = String(cell.characters)
                 let hasIntent = cell.runs.contains { run in
                     if let intent = run.inlinePresentationIntent, !intent.isEmpty { return true }
+                    if run[ChatMathScriptAttribute.self] != nil { return true }
                     return false
                 }
                 let attr = fonts.attributedString(
@@ -2485,14 +2519,21 @@ enum ChatMarkdownNativePreparedBlock {
         let baseColor = block.quoteDepth > 0 ? fonts.secondaryColor : fonts.primaryColor
         switch block.kind {
         case .paragraph:
+            let paragraphFont = block.isDisplayMath
+                ? fonts.body.withSize(fonts.body.pointSize + 1)
+                : fonts.body
+            let paragraphStyle = block.isDisplayMath
+                ? ChatMarkdownNativeFontPack.paragraphStyle(for: .center)
+                : ChatMarkdownNativeFontPack.leftParagraphStyle
             let attr = fonts.attributedString(
                 for: block.content,
                 plainText: block.text,
                 hasAnyInlineIntent: block.hasAnyInlineIntent,
-                baseFont: fonts.body,
-                baseColor: baseColor)
-            let single = !block.text.contains("\n") && block.text.utf16.count <= 90
-            return .text(attr, singleLineCandidate: single, fallbackLineHeight: ceil(fonts.body.lineHeight))
+                baseFont: paragraphFont,
+                baseColor: baseColor,
+                paragraphStyle: paragraphStyle)
+            let single = !block.isDisplayMath && !block.text.contains("\n") && block.text.utf16.count <= 90
+            return .text(attr, singleLineCandidate: single, fallbackLineHeight: ceil(paragraphFont.lineHeight))
 
         case .heading(let level):
             let font = fonts.headingFont(level)

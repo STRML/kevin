@@ -53,9 +53,14 @@ protocol CoordinatorLocalTTSProvider: Sendable {
     func status() async -> CoordinatorLocalTTSState
     func isInstalled() async -> Bool
     func downloadAndPrepare(voice: String) async throws -> Int64
+    func prewarm(voice: String) async
     func synthesize(text: String, voice: String, speed: Double) async throws -> Data
     func unloadFromMemory() async
     func removeDownloadedModel() async throws
+}
+
+extension CoordinatorLocalTTSProvider {
+    func prewarm(voice _: String) async {}
 }
 
 /// Confirmation policy for medium-risk write actions (`send_prompt`, `create_session`, `stop_session`).
@@ -330,9 +335,37 @@ struct StudioToolCall: Equatable, Codable, Sendable {
     }
 }
 
+struct CoordinatorAttachment: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case image(jpegData: Data, mimeType: String)
+        case file(textContent: String?, byteCount: Int, mimeType: String)
+    }
+
+    let id: UUID
+    let filename: String
+    let kind: Kind
+
+    init(id: UUID = UUID(), filename: String, kind: Kind) {
+        self.id = id
+        self.filename = filename
+        self.kind = kind
+    }
+
+    var isImage: Bool {
+        if case .image = kind { return true }
+        return false
+    }
+
+    var imageDataURL: String? {
+        guard case .image(let data, let mimeType) = kind else { return nil }
+        return "data:\(mimeType);base64,\(data.base64EncodedString())"
+    }
+}
+
 struct StudioChatMessage: Equatable, Codable, Sendable {
     let role: StudioChatRole
     var content: String?
+    var imageDataURLs: [String]?
     let toolCalls: [StudioToolCall]?
     let toolCallID: String?
     let name: String?
@@ -340,12 +373,14 @@ struct StudioChatMessage: Equatable, Codable, Sendable {
     init(
         role: StudioChatRole,
         content: String? = nil,
+        imageDataURLs: [String]? = nil,
         toolCalls: [StudioToolCall]? = nil,
         toolCallID: String? = nil,
         name: String? = nil
     ) {
         self.role = role
         self.content = content
+        self.imageDataURLs = imageDataURLs
         self.toolCalls = toolCalls
         self.toolCallID = toolCallID
         self.name = name
@@ -468,6 +503,8 @@ protocol CoordinatorConsoleBridge: AnyObject {
     func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome
     func stagedDraft(for agentID: ConsoleAgent.ID) -> String?
     func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome
+    @discardableResult
+    func clearStagedDraft(for agentID: ConsoleAgent.ID) -> Bool
     func launchAgentSession(
         on hostID: Host.ID,
         workspace: ConsoleWorkspace,
@@ -482,6 +519,8 @@ protocol CoordinatorConsoleBridge: AnyObject {
 
 extension CoordinatorConsoleBridge {
     func stagedDraft(for _: ConsoleAgent.ID) -> String? { nil }
+    @discardableResult
+    func clearStagedDraft(for _: ConsoleAgent.ID) -> Bool { false }
     func readAppSettings() -> CoordinatorAppSettingsSummary? { nil }
     func applyAppSettings(_ _: CoordinatorAppSettingsPatch) -> [String] { [] }
 
@@ -520,11 +559,13 @@ extension CoordinatorConsoleBridge {
 /// Events pushed from `CoordinatorAudioIO` to `CoordinatorStore`.
 enum CoordinatorAudioEvent: Equatable, Sendable {
     case levelChanged(Double)
+    case playbackLevelChanged(Double)
     case transcriptUpdated(settled: String, revising: String)
     case utteranceFinished(settledText: String?, wavData: Data?)
     case speechPlaybackStarted
     case speechPlaybackFinished
     case bargeInTriggered
+    case voiceBargeInStarted
     case routeOrInterruptionRecovered
     case failed(String)
 }
@@ -543,8 +584,13 @@ protocol CoordinatorAudioIO: AnyObject {
     func enqueueSpeechSentence(_ text: String, wavData: Data?) async
     func finishSpeechQueue() async
     func playEarcon(_ kind: CoordinatorEarconKind)
+    func setVoiceBargeInEnabled(_ enabled: Bool)
     func cancelAllAudio() async
     func teardownForBackground() async
+}
+
+extension CoordinatorAudioIO {
+    func setVoiceBargeInEnabled(_: Bool) {}
 }
 
 enum CoordinatorEarconKind: Equatable, Sendable {
@@ -598,6 +644,13 @@ protocol CoordinatorBackend: AnyObject {
         onSentence: @escaping @MainActor (String) -> Void,
         onToolActivity: @escaping @MainActor (String) -> Void
     ) async -> CoordinatorTurnResult
+    func runTurn(
+        userText: String,
+        attachments: [CoordinatorAttachment],
+        onTextDelta: (@MainActor (String) -> Void)?,
+        onSentence: @escaping @MainActor (String) -> Void,
+        onToolActivity: @escaping @MainActor (String) -> Void
+    ) async -> CoordinatorTurnResult
     func cancelCurrentTurn() async
 }
 
@@ -609,5 +662,19 @@ extension CoordinatorBackend {
         onToolActivity: @escaping @MainActor (String) -> Void
     ) async -> CoordinatorTurnResult {
         await runTurn(userText: userText, onSentence: onSentence, onToolActivity: onToolActivity)
+    }
+
+    func runTurn(
+        userText: String,
+        attachments _: [CoordinatorAttachment],
+        onTextDelta: (@MainActor (String) -> Void)?,
+        onSentence: @escaping @MainActor (String) -> Void,
+        onToolActivity: @escaping @MainActor (String) -> Void
+    ) async -> CoordinatorTurnResult {
+        await runTurn(
+            userText: userText,
+            onTextDelta: onTextDelta,
+            onSentence: onSentence,
+            onToolActivity: onToolActivity)
     }
 }

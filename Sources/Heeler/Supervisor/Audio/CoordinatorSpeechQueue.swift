@@ -319,6 +319,7 @@ final class CoordinatorSpeechQueue {
 
     var onSpeechStarted: (() -> Void)?
     var onSpeechFinished: (() -> Void)?
+    var onPlaybackLevel: ((Double) -> Void)?
     var onError: ((String) -> Void)?
 
     private(set) var isSpeaking = false
@@ -328,6 +329,7 @@ final class CoordinatorSpeechQueue {
     private var finishRequested = false
     private var generation = 0
     private var drainTask: Task<Void, Never>?
+    private var meterTask: Task<Void, Never>?
     private var activeTicket: PlaybackTicket?
 
     init(
@@ -363,6 +365,7 @@ final class CoordinatorSpeechQueue {
         generation += 1
         drainTask?.cancel()
         drainTask = nil
+        stopPlaybackMetering()
         pending.removeAll()
         finishRequested = false
         nextIndex = 0
@@ -492,6 +495,7 @@ final class CoordinatorSpeechQueue {
             onError?(Self.playbackFailureMessage)
             return false
         }
+        startPlaybackMetering(for: buffer)
         let ticket = PlaybackTicket()
         activeTicket = ticket
         var failed = false
@@ -506,6 +510,7 @@ final class CoordinatorSpeechQueue {
                 ticket.finish()
             }
         }
+        stopPlaybackMetering()
         if activeTicket === ticket {
             activeTicket = nil
         }
@@ -516,10 +521,62 @@ final class CoordinatorSpeechQueue {
         return true
     }
 
+    private func startPlaybackMetering(for buffer: AVAudioPCMBuffer) {
+        meterTask?.cancel()
+        guard onPlaybackLevel != nil else { return }
+        let levels = Self.envelopeLevels(of: buffer, sliceDuration: 0.06)
+        guard !levels.isEmpty else { return }
+        meterTask = Task { @MainActor [weak self] in
+            for level in levels {
+                guard !Task.isCancelled, let self else { return }
+                self.onPlaybackLevel?(level)
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.onPlaybackLevel?(0)
+        }
+    }
+
+    private func stopPlaybackMetering() {
+        meterTask?.cancel()
+        meterTask = nil
+        onPlaybackLevel?(0)
+    }
+
+    private static func envelopeLevels(of buffer: AVAudioPCMBuffer, sliceDuration: TimeInterval) -> [Double] {
+        let totalFrames = Int(buffer.frameLength)
+        let sampleRate = buffer.format.sampleRate
+        guard totalFrames > 0, sampleRate > 0, let channelData = buffer.floatChannelData else { return [] }
+        let framesPerSlice = max(1, Int(sampleRate * sliceDuration))
+        let channel = channelData[0]
+        var levels: [Double] = []
+        levels.reserveCapacity((totalFrames + framesPerSlice - 1) / framesPerSlice)
+        var start = 0
+        while start < totalFrames {
+            let end = min(totalFrames, start + framesPerSlice)
+            var sum = 0.0
+            let strideStep = max(1, (end - start) / 128)
+            var count = 0
+            var idx = start
+            while idx < end {
+                let sample = Double(channel[idx])
+                sum += sample * sample
+                count += 1
+                idx += strideStep
+            }
+            let rms = count > 0 ? sqrt(sum / Double(count)) : 0
+            let decibels = rms > 0 ? Float(20 * log10(rms)) : -160
+            levels.append(SystemVoiceRecorder.level(decibels: decibels))
+            start = end
+        }
+        return levels
+    }
+
     private func finishIfDrained() {
         guard finishRequested, pending.isEmpty, drainTask == nil else { return }
         finishRequested = false
         nextIndex = 0
+        stopPlaybackMetering()
         if isSpeaking {
             isSpeaking = false
             onSpeechFinished?()

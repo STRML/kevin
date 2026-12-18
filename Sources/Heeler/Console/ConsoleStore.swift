@@ -6971,6 +6971,20 @@ extension ConsoleStore {
         return outcome
     }
 
+    /// Discards any Composer draft currently staged for `agentID` without
+    /// sending it. Returns true if a non-empty draft was cleared.
+    @discardableResult
+    func clearStagedDraft(for agentID: ConsoleAgent.ID) -> Bool {
+        guard stagedDraft(for: agentID) != nil else { return false }
+        if let session = composerSessions[agentID],
+            !session.composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            session.composer.replaceDraft(with: "")
+        }
+        composerDrafts.clearDraft(for: agentID.hostID, paneID: agentID.paneID)
+        return true
+    }
+
     private func clearStagedDraftIfUnchanged(_ sent: String, for agentID: ConsoleAgent.ID) {
         if let session = composerSessions[agentID], session.composer.draft == sent {
             session.composer.replaceDraft(with: "")

@@ -588,7 +588,19 @@ actor StudioAPIClient: StudioTransport {
 
     private static func messageDictionary(_ message: StudioChatMessage) -> [String: Any] {
         var dictionary: [String: Any] = ["role": message.role.rawValue]
-        if let content = message.content {
+        if let images = message.imageDataURLs, !images.isEmpty {
+            var parts: [[String: Any]] = []
+            if let content = message.content, !content.isEmpty {
+                parts.append(["type": "text", "text": content])
+            }
+            for url in images {
+                parts.append([
+                    "type": "image_url",
+                    "image_url": ["url": url],
+                ])
+            }
+            dictionary["content"] = parts
+        } else if let content = message.content {
             dictionary["content"] = content
         } else {
             dictionary["content"] = NSNull()

@@ -180,6 +180,11 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         await console.sendStagedDraft(for: agentID)
     }
 
+    @discardableResult
+    func clearStagedDraft(for agentID: ConsoleAgent.ID) -> Bool {
+        console.clearStagedDraft(for: agentID)
+    }
+
     func launchAgentSession(
         on hostID: Host.ID,
         workspace: ConsoleWorkspace,

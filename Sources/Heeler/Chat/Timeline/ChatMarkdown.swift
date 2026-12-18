@@ -2,6 +2,25 @@ import Foundation
 import os
 import SwiftUI
 
+/// Script elevation for inline and display LaTeX math rendered in Chat.
+enum ChatMathScript: Int, Codable, Hashable, Sendable {
+    case superscript = 1
+    case subscriptLevel = -1
+}
+
+/// Custom `AttributedString` attribute marking superscript and subscript runs
+/// produced by `ChatMathRenderer`.
+enum ChatMathScriptAttribute: AttributedStringKey {
+    typealias Value = ChatMathScript
+    static let name = "HeelerChatMathScript"
+}
+
+extension AttributeScopes {
+    struct HeelerChatMathAttributes: AttributeScope {
+        let mathScript: ChatMathScriptAttribute
+    }
+}
+
 /// One block of an assistant message's Markdown, in reading order: a
 /// paragraph, a heading, a list item, a code block and so on.
 ///
@@ -117,10 +136,13 @@ struct ChatMarkdownBlock: Sendable, Equatable {
     /// and the one before (see `ChatMarkdown`); otherwise it starts on the
     /// next line. Always false for the first block.
     let blankLineBefore: Bool
+    /// Whether this paragraph holds a standalone display math formula
+    /// (`$$...$$` or `\[...\]`) that should render centered as a block.
+    let isDisplayMath: Bool
 
     init(
         kind: Kind, content: AttributedString, text: String, listDepth: Int = 0, quoteDepth: Int = 0,
-        blankLineBefore: Bool = false, table: Table? = nil
+        blankLineBefore: Bool = false, table: Table? = nil, isDisplayMath: Bool = false
     ) {
         self.renderID = Self.nextRenderID()
         self.table = table
@@ -135,6 +157,9 @@ struct ChatMarkdownBlock: Sendable, Equatable {
             if !sawImage, run[ChatImageLink.PathAttribute.self] != nil { sawImage = true }
             if !sawFile, run[ChatFileLink.self] != nil { sawFile = true }
             if !sawWebLink, run.link != nil { sawWebLink = true }
+            if !sawAnyInlineIntent, run[ChatMathScriptAttribute.self] != nil {
+                sawAnyInlineIntent = true
+            }
             if let intent = run.inlinePresentationIntent, !intent.isEmpty {
                 sawAnyInlineIntent = true
                 if !sawStrongOrCode,
@@ -154,6 +179,7 @@ struct ChatMarkdownBlock: Sendable, Equatable {
         self.listDepth = listDepth
         self.quoteDepth = quoteDepth
         self.blankLineBefore = blankLineBefore
+        self.isDisplayMath = isDisplayMath
     }
 
     func withBlankLineBefore(_ blankLineBefore: Bool) -> ChatMarkdownBlock {
@@ -165,7 +191,8 @@ struct ChatMarkdownBlock: Sendable, Equatable {
             listDepth: listDepth,
             quoteDepth: quoteDepth,
             blankLineBefore: blankLineBefore,
-            table: table)
+            table: table,
+            isDisplayMath: isDisplayMath)
     }
 
     static func == (lhs: ChatMarkdownBlock, rhs: ChatMarkdownBlock) -> Bool {
@@ -176,6 +203,7 @@ struct ChatMarkdownBlock: Sendable, Equatable {
             && lhs.listDepth == rhs.listDepth
             && lhs.quoteDepth == rhs.quoteDepth
             && lhs.blankLineBefore == rhs.blankLineBefore
+            && lhs.isDisplayMath == rhs.isDisplayMath
     }
 }
 
@@ -408,14 +436,24 @@ enum ChatMarkdown {
             return false
         }
 
-        // Track fenced code blocks and only accept split points strictly
-        // outside fences, immediately after one or more blank lines, where the
-        // preceding non-blank line was a safe top-level line (or closing fence)
-        // and the next non-blank line starts a safe top-level paragraph/heading.
+        // Track fenced code blocks and multi-line display math blocks and only
+        // accept split points strictly outside both, immediately after one or
+        // more blank lines, where the preceding non-blank line was a safe
+        // top-level line (or closing fence) and the next non-blank line starts
+        // a safe top-level paragraph/heading.
         var activeFence: (char: UInt8, count: Int)? = nil
+        var activeDisplayMath: UInt8? = nil // 0x24 for $$, 0x5B for \[
         var prevNonBlankLineIndex: Int? = nil
         var prevNonBlankWasClosingFence = false
         var bestSplitOffset: Int? = nil
+
+        func trimmedLineMatches(_ span: LineSpan, _ a: UInt8, _ b: UInt8) -> Bool {
+            var i = span.start
+            while i < span.end, bytes[i] == 0x20 || bytes[i] == 0x09 { i += 1 }
+            var j = span.end
+            while j > i, bytes[j - 1] == 0x20 || bytes[j - 1] == 0x09 { j -= 1 }
+            return j - i == 2 && bytes[i] == a && bytes[i + 1] == b
+        }
 
         for idx in 0..<lines.count {
             let span = lines[idx]
@@ -438,6 +476,17 @@ enum ChatMarkdown {
                         prevNonBlankWasClosingFence = true
                         continue
                     }
+                }
+                continue
+            }
+
+            if let mathDelim = activeDisplayMath {
+                let closes: Bool = (mathDelim == 0x24 && trimmedLineMatches(span, 0x24, 0x24))
+                    || (mathDelim == 0x5B && trimmedLineMatches(span, 0x5C, 0x5D))
+                if closes {
+                    activeDisplayMath = nil
+                    prevNonBlankLineIndex = idx
+                    prevNonBlankWasClosingFence = true
                 }
                 continue
             }
@@ -473,6 +522,19 @@ enum ChatMarkdown {
                 continue
             }
 
+            if trimmedLineMatches(span, 0x24, 0x24) {
+                activeDisplayMath = 0x24
+                prevNonBlankLineIndex = idx
+                prevNonBlankWasClosingFence = false
+                continue
+            }
+            if trimmedLineMatches(span, 0x5C, 0x5B) {
+                activeDisplayMath = 0x5B
+                prevNonBlankLineIndex = idx
+                prevNonBlankWasClosingFence = false
+                continue
+            }
+
             prevNonBlankLineIndex = idx
             prevNonBlankWasClosingFence = false
         }
@@ -486,7 +548,8 @@ enum ChatMarkdown {
     static func blocks(from source: String) -> [ChatMarkdownBlock] {
         if source.allSatisfy(\.isWhitespace) { return [] }
         guard source.utf8.count <= maximumSourceBytes else { return [plainParagraph(source)] }
-        let normalized = normalizingEmptyWebLinks(normalizingLineEndings(source))
+        let linkNormalized = normalizingEmptyWebLinks(normalizingLineEndings(source))
+        let (normalized, mathTable) = ChatMathPreprocessor.protectMath(in: linkNormalized)
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible, languageCode: nil,
@@ -495,7 +558,9 @@ enum ChatMarkdown {
             return [plainParagraph(source)]
         }
         var builder = BlockBuilder(
-            parsed: parsed, lines: normalized.split(separator: "\n", omittingEmptySubsequences: false))
+            parsed: parsed,
+            lines: normalized.split(separator: "\n", omittingEmptySubsequences: false),
+            mathTable: mathTable)
         return builder.build()
     }
 
@@ -697,12 +762,14 @@ private struct BlockBuilder {
 
     let parsed: AttributedString
     let lines: [Substring]
+    let mathTable: ChatMathTable
     private var markedItems: Set<Int> = []
     private var markedLists: Set<Int> = []
 
-    init(parsed: AttributedString, lines: [Substring]) {
+    init(parsed: AttributedString, lines: [Substring], mathTable: ChatMathTable = .empty) {
         self.parsed = parsed
         self.lines = lines
+        self.mathTable = mathTable
     }
 
     mutating func build() -> [ChatMarkdownBlock] {
@@ -1005,13 +1072,15 @@ private struct BlockBuilder {
 
         switch group.role {
         case .html:
-            return make(.html, Self.droppingFinalNewline(String(parsed[group.range].characters)))
+            let raw = Self.droppingFinalNewline(String(parsed[group.range].characters))
+            return make(.html, mathTable.restoringRaw(in: raw))
         case .table:
-            let source = tableText(for: group, at: index, in: groups, quoteDepth: quoteDepth)
+            let rawSource = tableText(for: group, at: index, in: groups, quoteDepth: quoteDepth)
+            let source = mathTable.expandingPlainText(in: rawSource)
             return ChatMarkdownBlock(
                 kind: .table, content: AttributedString(source), text: source,
                 listDepth: listDepth, quoteDepth: quoteDepth, blankLineBefore: blankLineBefore,
-                table: tableCells(group, source: source))
+                table: tableCells(group, source: rawSource))
         case .leaf:
             break
         }
@@ -1019,13 +1088,17 @@ private struct BlockBuilder {
         case .codeBlock(let hint)?:
             // Any language: each line is judged on its own text.
             let language = hint?.split(whereSeparator: \.isWhitespace).first.map(String.init)
-            let text = Self.droppingFinalNewline(String(parsed[group.range].characters))
+            let rawText = Self.droppingFinalNewline(String(parsed[group.range].characters))
+            let text = mathTable.restoringRaw(in: rawText)
             return ChatMarkdownBlock(
                 kind: .code(language: language), content: ChatImageLink.markingLines(text), text: text,
                 listDepth: listDepth, quoteDepth: quoteDepth, blankLineBefore: blankLineBefore)
         case .thematicBreak?:
             return make(.thematicBreak, "")
         default:
+            let isDisplayMath = marker == nil
+                && chain.first?.kind == .paragraph
+                && mathTable.isStandaloneDisplayMath(String(parsed[group.range].characters))
             var content = inlineContent(group.range)
             var marker = marker
             if let bullet = marker, let task = Self.taskMarker(starting: content, bullet: bullet) {
@@ -1047,7 +1120,7 @@ private struct BlockBuilder {
             }
             return ChatMarkdownBlock(
                 kind: kind, content: content, text: text, listDepth: listDepth, quoteDepth: quoteDepth,
-                blankLineBefore: blankLineBefore)
+                blankLineBefore: blankLineBefore, isDisplayMath: isDisplayMath)
         }
     }
 
@@ -1078,9 +1151,12 @@ private struct BlockBuilder {
                 filePath = ChatFileLink.destination(link)
                 attributes.link = nil
             }
-            if attributes.inlinePresentationIntent?.contains(.code) == true, attributes.link == nil {
-                imagePath = imagePath ?? ChatImageLink.path(written: text)
-                if unlinkedText { filePath = ChatFileLink.written(text) }
+            if attributes.inlinePresentationIntent?.contains(.code) == true {
+                text = mathTable.restoringRaw(in: text)
+                if attributes.link == nil {
+                    imagePath = imagePath ?? ChatImageLink.path(written: text)
+                    if unlinkedText { filePath = ChatFileLink.written(text) }
+                }
             }
             if var intent = attributes.inlinePresentationIntent {
                 // `Text` ignores both break intents and draws the characters,
@@ -1095,13 +1171,21 @@ private struct BlockBuilder {
             }
             // A web link around an image keeps its destination.
             if let imagePath, attributes.link == nil {
-                var piece = AttributedString(text, attributes: attributes)
+                var piece = AttributedString(mathTable.expandingPlainText(in: text), attributes: attributes)
                 piece[ChatImageLink.PathAttribute.self] = imagePath
                 content.append(piece)
             } else if let filePath, attributes.link == nil {
-                var piece = AttributedString(text, attributes: attributes)
+                var piece = AttributedString(mathTable.expandingPlainText(in: text), attributes: attributes)
                 piece[ChatFileLink.self] = filePath
                 content.append(piece)
+            } else if mathTable.containsPlaceholder(in: text),
+                attributes.inlinePresentationIntent?.contains(.code) != true
+            {
+                mathTable.appendRendered(
+                    text,
+                    attributes: attributes,
+                    markingImageLinks: unlinkedText,
+                    to: &content)
             } else if unlinkedText, attributes.inlinePresentationIntent?.contains(.code) != true {
                 ChatImageLink.append(text, attributes: attributes, to: &content)
             } else {
@@ -1373,5 +1457,1389 @@ extension ChatMarkdown {
         }
         .filter { !$0.isEmpty }
         .joined(separator: "\n")
+    }
+}
+
+/// Extracted LaTeX math spans keyed by collision-free private-use placeholders
+/// so Foundation's Markdown parser leaves underscores, backslashes, and braces
+/// inside math expressions untouched while still parsing surrounding emphasis,
+/// headings, lists, quotes, and tables.
+struct ChatMathTable: Sendable {
+    struct Entry: Sendable {
+        let raw: String
+        let expression: String
+        let isDisplay: Bool
+    }
+
+    static let empty = ChatMathTable(openSentinel: "\u{E000}", closeSentinel: "\u{E001}", entries: [])
+
+    let openSentinel: Character
+    let closeSentinel: Character
+    let entries: [Entry]
+
+    var isEmpty: Bool { entries.isEmpty }
+
+    func placeholder(at index: Int) -> String {
+        "\(openSentinel)HM\(index)\(closeSentinel)"
+    }
+
+    func containsPlaceholder(in text: String) -> Bool {
+        !entries.isEmpty && text.contains(openSentinel)
+    }
+
+    func isStandaloneDisplayMath(_ text: String) -> Bool {
+        guard !entries.isEmpty else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = parseWholePlaceholder(trimmed), entries.indices.contains(index) else {
+            return false
+        }
+        return entries[index].isDisplay
+    }
+
+    func restoringRaw(in text: String) -> String {
+        guard containsPlaceholder(in: text) else { return text }
+        return replacingPlaceholders(in: text) { entries[$0].raw }
+    }
+
+    func expandingPlainText(in text: String) -> String {
+        guard containsPlaceholder(in: text) else { return text }
+        return replacingPlaceholders(in: text) { index in
+            String(ChatMathRenderer.render(entries[index].expression, inheriting: AttributeContainer()).characters)
+        }
+    }
+
+    func appendRendered(
+        _ text: String,
+        attributes: AttributeContainer,
+        markingImageLinks: Bool,
+        to output: inout AttributedString
+    ) {
+        guard containsPlaceholder(in: text) else {
+            if markingImageLinks {
+                ChatImageLink.append(text, attributes: attributes, to: &output)
+            } else {
+                output.append(AttributedString(text, attributes: attributes))
+            }
+            return
+        }
+
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            guard let openIndex = text[cursor...].firstIndex(of: openSentinel) else {
+                let tail = String(text[cursor...])
+                if markingImageLinks {
+                    ChatImageLink.append(tail, attributes: attributes, to: &output)
+                } else {
+                    output.append(AttributedString(tail, attributes: attributes))
+                }
+                break
+            }
+            if openIndex > cursor {
+                let prefix = String(text[cursor..<openIndex])
+                if markingImageLinks {
+                    ChatImageLink.append(prefix, attributes: attributes, to: &output)
+                } else {
+                    output.append(AttributedString(prefix, attributes: attributes))
+                }
+            }
+            if let match = matchPlaceholder(in: text, at: openIndex), entries.indices.contains(match.index) {
+                output.append(ChatMathRenderer.render(entries[match.index].expression, inheriting: attributes))
+                cursor = match.nextIndex
+            } else {
+                let next = text.index(after: openIndex)
+                output.append(AttributedString(String(text[openIndex..<next]), attributes: attributes))
+                cursor = next
+            }
+        }
+    }
+
+    private func replacingPlaceholders(in text: String, replacement: (Int) -> String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            guard let openIndex = text[cursor...].firstIndex(of: openSentinel) else {
+                result.append(contentsOf: text[cursor...])
+                break
+            }
+            result.append(contentsOf: text[cursor..<openIndex])
+            if let match = matchPlaceholder(in: text, at: openIndex), entries.indices.contains(match.index) {
+                result.append(replacement(match.index))
+                cursor = match.nextIndex
+            } else {
+                result.append(text[openIndex])
+                cursor = text.index(after: openIndex)
+            }
+        }
+        return result
+    }
+
+    private func parseWholePlaceholder(_ text: String) -> Int? {
+        guard !text.isEmpty,
+            let match = matchPlaceholder(in: text, at: text.startIndex),
+            match.nextIndex == text.endIndex
+        else { return nil }
+        return match.index
+    }
+
+    private func matchPlaceholder(in text: String, at openIndex: String.Index) -> (index: Int, nextIndex: String.Index)? {
+        guard openIndex < text.endIndex, text[openIndex] == openSentinel else { return nil }
+        var i = text.index(after: openIndex)
+        guard i < text.endIndex, text[i] == "H" else { return nil }
+        i = text.index(after: i)
+        guard i < text.endIndex, text[i] == "M" else { return nil }
+        i = text.index(after: i)
+        let digitsStart = i
+        while i < text.endIndex, text[i].isASCII, text[i].isNumber {
+            i = text.index(after: i)
+        }
+        guard i > digitsStart, i < text.endIndex, text[i] == closeSentinel,
+            let index = Int(text[digitsStart..<i])
+        else { return nil }
+        return (index, text.index(after: i))
+    }
+}
+
+/// Scans normalized Markdown outside fenced code blocks and inline code spans,
+/// replacing LaTeX math spans (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`) with
+/// placeholders stored in `ChatMathTable`.
+enum ChatMathPreprocessor {
+    static func protectMath(in source: String) -> (String, ChatMathTable) {
+        guard source.contains("$") || source.contains("\\(") || source.contains("\\[") else {
+            return (source, .empty)
+        }
+
+        let (openSentinel, closeSentinel) = pickSentinels(avoiding: source)
+        var entries: [ChatMathTable.Entry] = []
+
+        func register(raw: String, expression: String, isDisplay: Bool) -> String {
+            let idx = entries.count
+            entries.append(.init(raw: raw, expression: expression, isDisplay: isDisplay))
+            return "\(openSentinel)HM\(idx)\(closeSentinel)"
+        }
+
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        var outputLines: [String] = []
+        outputLines.reserveCapacity(lines.count)
+
+        var fenceChar: Character?
+        var fenceLength = 0
+
+        enum MultilineMathKind {
+            case doubleDollar
+            case bracket
+        }
+        var activeMultiline: MultilineMathKind?
+        var multilineRawLines: [Substring] = []
+        var multilineBodyLines: [String] = []
+        var multilinePrefixIndent = ""
+
+        for line in lines {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            let trimmedBoth = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+
+            if let activeChar = fenceChar {
+                let runLength = trimmed.prefix(while: { $0 == activeChar }).count
+                if runLength >= fenceLength,
+                    trimmed.dropFirst(runLength).allSatisfy({ $0 == " " || $0 == "\t" })
+                {
+                    fenceChar = nil
+                    fenceLength = 0
+                }
+                outputLines.append(String(line))
+                continue
+            }
+
+            if let kind = activeMultiline {
+                multilineRawLines.append(line)
+                switch kind {
+                case .doubleDollar:
+                    if trimmedBoth == "$$" {
+                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
+                        let expr = multilineBodyLines.joined(separator: "\n")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        appendDisplayBlock(
+                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
+                            indent: multilinePrefixIndent,
+                            to: &outputLines)
+                        activeMultiline = nil
+                        multilineRawLines.removeAll(keepingCapacity: true)
+                        multilineBodyLines.removeAll(keepingCapacity: true)
+                        continue
+                    }
+                    if trimmedBoth.hasSuffix("$$"), !isEscapedSuffix(trimmedBoth, suffixCount: 2) {
+                        let tailBody = String(trimmedBoth.dropLast(2))
+                        if !tailBody.isEmpty { multilineBodyLines.append(tailBody) }
+                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
+                        let expr = multilineBodyLines.joined(separator: "\n")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        appendDisplayBlock(
+                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
+                            indent: multilinePrefixIndent,
+                            to: &outputLines)
+                        activeMultiline = nil
+                        multilineRawLines.removeAll(keepingCapacity: true)
+                        multilineBodyLines.removeAll(keepingCapacity: true)
+                        continue
+                    }
+                    multilineBodyLines.append(String(line))
+                    continue
+
+                case .bracket:
+                    if trimmedBoth == "\\]" {
+                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
+                        let expr = multilineBodyLines.joined(separator: "\n")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        appendDisplayBlock(
+                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
+                            indent: multilinePrefixIndent,
+                            to: &outputLines)
+                        activeMultiline = nil
+                        multilineRawLines.removeAll(keepingCapacity: true)
+                        multilineBodyLines.removeAll(keepingCapacity: true)
+                        continue
+                    }
+                    if trimmedBoth.hasSuffix("\\]"), !isEscapedSuffix(trimmedBoth, suffixCount: 2) {
+                        let tailBody = String(trimmedBoth.dropLast(2))
+                        if !tailBody.isEmpty { multilineBodyLines.append(tailBody) }
+                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
+                        let expr = multilineBodyLines.joined(separator: "\n")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        appendDisplayBlock(
+                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
+                            indent: multilinePrefixIndent,
+                            to: &outputLines)
+                        activeMultiline = nil
+                        multilineRawLines.removeAll(keepingCapacity: true)
+                        multilineBodyLines.removeAll(keepingCapacity: true)
+                        continue
+                    }
+                    multilineBodyLines.append(String(line))
+                    continue
+                }
+            }
+
+            let leadingSpaces = line.prefix(while: { $0 == " " || $0 == "\t" })
+            let leadingSpaceWidth = leadingSpaces.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+
+            if leadingSpaceWidth <= 3, let first = trimmed.first, first == "`" || first == "~" {
+                let runLength = trimmed.prefix(while: { $0 == first }).count
+                if runLength >= 3 {
+                    fenceChar = first
+                    fenceLength = runLength
+                    outputLines.append(String(line))
+                    continue
+                }
+            }
+
+            // Indented code block lines (4+ spaces) outside lists are left untouched
+            // as a further safety layer; BlockBuilder also restores raw math inside
+            // any `.code` block.
+            if leadingSpaceWidth <= 3 {
+                if trimmedBoth == "$$" {
+                    activeMultiline = .doubleDollar
+                    multilineRawLines = [line]
+                    multilineBodyLines = []
+                    multilinePrefixIndent = String(leadingSpaces)
+                    continue
+                }
+                if trimmedBoth == "\\[" {
+                    activeMultiline = .bracket
+                    multilineRawLines = [line]
+                    multilineBodyLines = []
+                    multilinePrefixIndent = String(leadingSpaces)
+                    continue
+                }
+                if trimmedBoth.hasPrefix("$$"),
+                    !trimmedBoth.dropFirst(2).contains("$$")
+                {
+                    let remainder = String(trimmedBoth.dropFirst(2))
+                    activeMultiline = .doubleDollar
+                    multilineRawLines = [line]
+                    multilineBodyLines = remainder.isEmpty ? [] : [remainder]
+                    multilinePrefixIndent = String(leadingSpaces)
+                    continue
+                }
+                if trimmedBoth.hasPrefix("\\["),
+                    !trimmedBoth.dropFirst(2).contains("\\]")
+                {
+                    let remainder = String(trimmedBoth.dropFirst(2))
+                    activeMultiline = .bracket
+                    multilineRawLines = [line]
+                    multilineBodyLines = remainder.isEmpty ? [] : [remainder]
+                    multilinePrefixIndent = String(leadingSpaces)
+                    continue
+                }
+            }
+
+            // Single-line standalone display math (`$$...$$` or `\[...\]`).
+            if leadingSpaceWidth == 0,
+                let singleDisplay = matchStandaloneSingleLineDisplay(trimmedBoth)
+            {
+                let placeholder = register(
+                    raw: String(line),
+                    expression: singleDisplay,
+                    isDisplay: true)
+                appendDisplayBlock(placeholder: placeholder, indent: "", to: &outputLines)
+                continue
+            }
+
+            // If previous emitted line was a standalone display math placeholder
+            // and this line is non-blank, ensure a blank line separates them.
+            if let last = outputLines.last,
+                last.contains(openSentinel),
+                !trimmedBoth.isEmpty,
+                entries.last?.isDisplay == true,
+                last.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                    == "\(openSentinel)HM\(entries.count - 1)\(closeSentinel)"
+            {
+                outputLines.append("")
+            }
+
+            let rewritten = rewriteInlineMath(in: line, register: register)
+            outputLines.append(rewritten)
+        }
+
+        // Unclosed multi-line math (e.g. while streaming): emit raw lines verbatim.
+        if activeMultiline != nil {
+            for rawLine in multilineRawLines {
+                outputLines.append(String(rawLine))
+            }
+        }
+
+        guard !entries.isEmpty else { return (source, .empty) }
+        return (
+            outputLines.joined(separator: "\n"),
+            ChatMathTable(openSentinel: openSentinel, closeSentinel: closeSentinel, entries: entries)
+        )
+    }
+
+    private static func appendDisplayBlock(
+        placeholder: String,
+        indent: String,
+        to outputLines: inout [String]
+    ) {
+        if let last = outputLines.last, !last.trimmingCharacters(in: CharacterSet(charactersIn: " \t")).isEmpty {
+            outputLines.append("")
+        }
+        outputLines.append(indent + placeholder)
+    }
+
+    private static func matchStandaloneSingleLineDisplay(_ trimmed: String) -> String? {
+        if trimmed.count > 4, trimmed.hasPrefix("$$"), trimmed.hasSuffix("$$"),
+            !isEscapedSuffix(trimmed, suffixCount: 2)
+        {
+            let inner = String(trimmed.dropFirst(2).dropLast(2))
+            if !inner.contains("$$"), !inner.trimmingCharacters(in: .whitespaces).isEmpty {
+                return inner.trimmingCharacters(in: .whitespaces)
+            }
+        }
+        if trimmed.count > 4, trimmed.hasPrefix("\\["), trimmed.hasSuffix("\\]"),
+            !isEscapedSuffix(trimmed, suffixCount: 2)
+        {
+            let inner = String(trimmed.dropFirst(2).dropLast(2))
+            if !inner.contains("\\]"), !inner.trimmingCharacters(in: .whitespaces).isEmpty {
+                return inner.trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private static func rewriteInlineMath(
+        in line: Substring,
+        register: (String, String, Bool) -> String
+    ) -> String {
+        guard line.contains("$") || line.contains("\\(") || line.contains("\\[") else {
+            return String(line)
+        }
+        let chars = Array(line)
+        let n = chars.count
+        var output = ""
+        output.reserveCapacity(n)
+        var i = 0
+        var inlineCodeTicks = 0
+
+        while i < n {
+            let ch = chars[i]
+            if ch == "`" {
+                var end = i
+                while end < n, chars[end] == "`" { end += 1 }
+                let runCount = end - i
+                if inlineCodeTicks == 0 {
+                    inlineCodeTicks = runCount
+                } else if inlineCodeTicks == runCount {
+                    inlineCodeTicks = 0
+                }
+                output.append(contentsOf: chars[i..<end])
+                i = end
+                continue
+            }
+
+            if inlineCodeTicks > 0 {
+                output.append(ch)
+                i += 1
+                continue
+            }
+
+            // Backslash-prefixed constructs.
+            if ch == "\\", i + 1 < n {
+                let next = chars[i + 1]
+                if next == "\\" || next == "$" {
+                    output.append(ch)
+                    output.append(next)
+                    i += 2
+                    continue
+                }
+                if next == "(" {
+                    if let closeIdx = findClosingBackslashDelimiter(in: chars, from: i + 2, closing: ")") {
+                        let inner = String(chars[(i + 2)..<closeIdx])
+                        if !inner.trimmingCharacters(in: .whitespaces).isEmpty {
+                            let raw = String(chars[i..<(closeIdx + 2)])
+                            output.append(register(raw, inner, false))
+                            i = closeIdx + 2
+                            continue
+                        }
+                    }
+                }
+                if next == "[" {
+                    if let closeIdx = findClosingBackslashDelimiter(in: chars, from: i + 2, closing: "]") {
+                        let inner = String(chars[(i + 2)..<closeIdx])
+                        if !inner.trimmingCharacters(in: .whitespaces).isEmpty, looksLikeInlineBracketMath(inner) {
+                            let raw = String(chars[i..<(closeIdx + 2)])
+                            output.append(register(raw, inner, true))
+                            i = closeIdx + 2
+                            continue
+                        }
+                    }
+                }
+                output.append(ch)
+                i += 1
+                continue
+            }
+
+            // Dollar-delimited math (`$$...$$` or `$...$`).
+            if ch == "$" {
+                // Inline `$$...$$` on a single line.
+                if i + 1 < n, chars[i + 1] == "$" {
+                    if let closeIdx = findClosingDoubleDollar(in: chars, from: i + 2) {
+                        let inner = String(chars[(i + 2)..<closeIdx])
+                        if !inner.trimmingCharacters(in: .whitespaces).isEmpty {
+                            let raw = String(chars[i..<(closeIdx + 2)])
+                            output.append(register(raw, inner.trimmingCharacters(in: .whitespaces), true))
+                            i = closeIdx + 2
+                            continue
+                        }
+                    }
+                    output.append("$$")
+                    i += 2
+                    continue
+                }
+
+                // Inline `$...$` with currency and shell-variable safety rules.
+                let prevChar: Character? = i > 0 ? chars[i - 1] : nil
+                let nextChar: Character? = i + 1 < n ? chars[i + 1] : nil
+                let validOpen = nextChar != nil
+                    && nextChar != "$"
+                    && !isHorizontalSpace(nextChar!)
+                    && !isASCIIAlphanumeric(prevChar)
+                    && prevChar != "$"
+                    && prevChar != "\\"
+
+                if validOpen, let closeIdx = findClosingSingleDollar(in: chars, from: i + 1) {
+                    let inner = String(chars[(i + 1)..<closeIdx])
+                    let raw = String(chars[i...closeIdx])
+                    output.append(register(raw, inner, false))
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+
+            output.append(ch)
+            i += 1
+        }
+        return output
+    }
+
+    private static func findClosingBackslashDelimiter(
+        in chars: [Character],
+        from start: Int,
+        closing: Character
+    ) -> Int? {
+        var j = start
+        let n = chars.count
+        while j + 1 < n {
+            if chars[j] == "`" { return nil }
+            if chars[j] == "\\" {
+                if chars[j + 1] == closing {
+                    return j
+                }
+                j += 2
+                continue
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    private static func findClosingDoubleDollar(in chars: [Character], from start: Int) -> Int? {
+        var j = start
+        let n = chars.count
+        while j + 1 < n {
+            if chars[j] == "`" { return nil }
+            if chars[j] == "\\", j + 1 < n {
+                j += 2
+                continue
+            }
+            if chars[j] == "$", chars[j + 1] == "$" {
+                return j
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    /// Finds the closing `$` for an inline math span starting right after the
+    /// opening `$`. Aborts if an unescaped `$` is encountered that is not a
+    /// valid closer (e.g. `"$5 and $10"` or `"$50 in $O(N^2)$"`), or if a
+    /// backtick is reached.
+    private static func findClosingSingleDollar(in chars: [Character], from start: Int) -> Int? {
+        var j = start
+        let n = chars.count
+        while j < n {
+            let c = chars[j]
+            if c == "`" { return nil }
+            if c == "\\", j + 1 < n {
+                j += 2
+                continue
+            }
+            if c == "$" {
+                guard j > start else { return nil }
+                let prev = chars[j - 1]
+                let after: Character? = j + 1 < n ? chars[j + 1] : nil
+                if isHorizontalSpace(prev) || after == "$" || isASCIIAlphanumeric(after) {
+                    return nil
+                }
+                return j
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    /// Avoid mistaking Markdown-escaped brackets like `\[1\]` or `\[TODO\]`
+    /// inline in prose for LaTeX display math.
+    private static func looksLikeInlineBracketMath(_ inner: String) -> Bool {
+        for ch in inner {
+            if "\\^_=+-*/<>|{}".contains(ch) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isHorizontalSpace(_ ch: Character) -> Bool {
+        ch == " " || ch == "\t"
+    }
+
+    private static func isASCIIAlphanumeric(_ ch: Character?) -> Bool {
+        guard let ch, ch.isASCII else { return false }
+        return ch.isLetter || ch.isNumber
+    }
+
+    private static func isEscapedSuffix(_ s: String, suffixCount: Int) -> Bool {
+        guard s.count > suffixCount else { return false }
+        let idx = s.index(s.endIndex, offsetBy: -suffixCount)
+        var slashes = 0
+        var scan = idx
+        while scan > s.startIndex {
+            scan = s.index(before: scan)
+            if s[scan] == "\\" {
+                slashes += 1
+            } else {
+                break
+            }
+        }
+        return slashes % 2 == 1
+    }
+
+    private static func pickSentinels(avoiding source: String) -> (Character, Character) {
+        var code: UInt32 = 0xE000
+        while code + 1 <= 0xF8FF {
+            if let s1 = UnicodeScalar(code), let s2 = UnicodeScalar(code + 1) {
+                let c1 = Character(s1)
+                let c2 = Character(s2)
+                if !source.contains(c1) && !source.contains(c2) {
+                    return (c1, c2)
+                }
+            }
+            code += 2
+        }
+        return ("\u{E000}", "\u{E001}")
+    }
+}
+
+/// Converts a LaTeX math expression into an `AttributedString` with Unicode
+/// math symbols and `ChatMathScriptAttribute` superscript/subscript runs,
+/// preserving surrounding Markdown inline styling (such as bold or links).
+enum ChatMathRenderer {
+    static func render(_ expression: String, inheriting base: AttributeContainer) -> AttributedString {
+        var parser = Parser(chars: Array(expression), base: base)
+        let rendered = parser.parseSequence(stopAt: nil, script: nil, style: base, textMode: false)
+        return trimmingOuterSpaces(rendered)
+    }
+
+    private static func trimmingOuterSpaces(_ attributed: AttributedString) -> AttributedString {
+        let chars = attributed.characters
+        var start = chars.startIndex
+        while start < chars.endIndex, chars[start] == " " {
+            start = chars.index(after: start)
+        }
+        var end = chars.endIndex
+        while end > start {
+            let prev = chars.index(before: end)
+            if chars[prev] == " " {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return AttributedString(attributed[start..<end])
+    }
+
+    private struct SequenceOutput {
+        var out = AttributedString()
+        var lastChar: Character?
+        var pendingSpace = false
+
+        mutating func emit(_ string: String, style: AttributeContainer, script: ChatMathScript?) {
+            guard !string.isEmpty else { return }
+            var runAttrs = style
+            if let script {
+                runAttrs[ChatMathScriptAttribute.self] = script
+            }
+            out.append(AttributedString(string, attributes: runAttrs))
+            lastChar = string.last
+        }
+
+        mutating func append(_ attributed: AttributedString) {
+            guard !attributed.characters.isEmpty else { return }
+            out.append(attributed)
+            lastChar = attributed.characters.last
+        }
+
+        mutating func flushSpace(before nextTokenFirst: Character?, style: AttributeContainer, script: ChatMathScript?) {
+            guard pendingSpace else { return }
+            pendingSpace = false
+            guard let prev = lastChar, prev != " ", prev != "\n",
+                prev != "(", prev != "[", prev != "{", prev != "⟨",
+                prev != "⌊", prev != "⌈"
+            else { return }
+            if let next = nextTokenFirst,
+                next == ")" || next == "]" || next == "}" || next == ","
+                    || next == ";" || next == ":" || next == "." || next == "⟩"
+                    || next == "⌋" || next == "⌉"
+            {
+                return
+            }
+            emit(" ", style: style, script: script)
+        }
+    }
+
+    private struct Parser {
+        let chars: [Character]
+        let base: AttributeContainer
+        var index: Int = 0
+
+        mutating func parseSequence(
+            stopAt closing: Character?,
+            script: ChatMathScript?,
+            style: AttributeContainer,
+            textMode: Bool
+        ) -> AttributedString {
+            var state = SequenceOutput()
+
+            while index < chars.count {
+                let ch = chars[index]
+                if let closing, ch == closing {
+                    index += 1
+                    break
+                }
+
+                if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+                    if textMode {
+                        state.emit(ch == "\n" ? "\n" : " ", style: style, script: script)
+                    } else {
+                        state.pendingSpace = true
+                    }
+                    index += 1
+                    continue
+                }
+
+                if ch == "{" {
+                    index += 1
+                    let group = parseSequence(stopAt: "}", script: script, style: style, textMode: textMode)
+                    if let firstChar = group.characters.first {
+                        state.flushSpace(before: firstChar, style: style, script: script)
+                    }
+                    state.append(group)
+                    continue
+                }
+
+                if ch == "}" {
+                    index += 1
+                    continue
+                }
+
+                if !textMode, ch == "^" || ch == "_" {
+                    let targetScript: ChatMathScript = ch == "^" ? .superscript : .subscriptLevel
+                    state.pendingSpace = false
+                    index += 1
+                    let arg = parseSingleArgument(script: script ?? targetScript, style: style, textMode: false)
+                    state.append(arg)
+                    continue
+                }
+
+                if ch == "\\" {
+                    index += 1
+                    if index >= chars.count {
+                        state.flushSpace(before: "\\", style: style, script: script)
+                        state.emit("\\", style: style, script: script)
+                        break
+                    }
+                    let next = chars[index]
+                    if !next.isLetter {
+                        index += 1
+                        handleSymbolEscape(next, script: script, style: style, state: &state)
+                        continue
+                    }
+
+                    let nameStart = index
+                    while index < chars.count, chars[index].isASCII, chars[index].isLetter {
+                        index += 1
+                    }
+                    let command = String(chars[nameStart..<index])
+                    handleCommand(command, script: script, style: style, state: &state)
+                    continue
+                }
+
+                if !textMode, ch == "'" {
+                    state.pendingSpace = false
+                    var count = 0
+                    while index < chars.count, chars[index] == "'" {
+                        count += 1
+                        index += 1
+                    }
+                    let primes = switch count {
+                    case 1: "′"
+                    case 2: "″"
+                    case 3: "‴"
+                    default: String(repeating: "′", count: count)
+                    }
+                    state.emit(primes, style: style, script: script)
+                    continue
+                }
+
+                if !textMode, ch == "&" {
+                    index += 1
+                    let next = peekNextNonSpaceChar()
+                    if next == "=" || next == "<" || next == ">" {
+                        state.pendingSpace = true
+                    } else {
+                        state.pendingSpace = false
+                        if state.lastChar != " " && state.lastChar != "\n" && state.lastChar != nil {
+                            state.emit("  ", style: style, script: script)
+                        }
+                    }
+                    continue
+                }
+
+                if !textMode, ch == "~" {
+                    state.pendingSpace = false
+                    state.emit(" ", style: style, script: script)
+                    index += 1
+                    continue
+                }
+
+                if !textMode, ch == "-" {
+                    state.flushSpace(before: "−", style: style, script: script)
+                    state.emit("−", style: style, script: script)
+                    index += 1
+                    continue
+                }
+
+                state.flushSpace(before: ch, style: style, script: script)
+                state.emit(String(ch), style: style, script: script)
+                index += 1
+            }
+
+            return state.out
+        }
+
+        private mutating func skipWhitespace() {
+            while index < chars.count,
+                chars[index] == " " || chars[index] == "\t" || chars[index] == "\n" || chars[index] == "\r"
+            {
+                index += 1
+            }
+        }
+
+        private mutating func parseSingleArgument(
+            script: ChatMathScript?,
+            style: AttributeContainer,
+            textMode: Bool
+        ) -> AttributedString {
+            skipWhitespace()
+            guard index < chars.count else { return AttributedString() }
+            let ch = chars[index]
+            if ch == "{" {
+                index += 1
+                return parseSequence(stopAt: "}", script: script, style: style, textMode: textMode)
+            }
+            if ch == "\\" {
+                let start = index
+                index += 1
+                if index < chars.count {
+                    if chars[index].isASCII && chars[index].isLetter {
+                        while index < chars.count, chars[index].isASCII, chars[index].isLetter {
+                            index += 1
+                        }
+                    } else {
+                        index += 1
+                    }
+                }
+                let token = Array(chars[start..<index])
+                var sub = Parser(chars: token, base: base)
+                return sub.parseSequence(stopAt: nil, script: script, style: style, textMode: textMode)
+            }
+            index += 1
+            var attrs = style
+            if let script {
+                attrs[ChatMathScriptAttribute.self] = script
+            }
+            let renderedChar = (!textMode && ch == "-") ? "−" : String(ch)
+            return AttributedString(renderedChar, attributes: attrs)
+        }
+
+        private mutating func parseRawBracedArgument() -> String {
+            skipWhitespace()
+            guard index < chars.count else { return "" }
+            if chars[index] != "{" {
+                let ch = chars[index]
+                index += 1
+                return String(ch)
+            }
+            index += 1
+            var depth = 1
+            var result = ""
+            while index < chars.count, depth > 0 {
+                let ch = chars[index]
+                index += 1
+                if ch == "{" {
+                    depth += 1
+                    result.append(ch)
+                } else if ch == "}" {
+                    depth -= 1
+                    if depth > 0 { result.append(ch) }
+                } else {
+                    result.append(ch)
+                }
+            }
+            return result
+        }
+
+        private mutating func parseOptionalBracketArgument(
+            script: ChatMathScript?,
+            style: AttributeContainer
+        ) -> AttributedString? {
+            let saved = index
+            skipWhitespace()
+            guard index < chars.count, chars[index] == "[" else {
+                index = saved
+                return nil
+            }
+            index += 1
+            return parseSequence(stopAt: "]", script: script, style: style, textMode: false)
+        }
+
+        private mutating func handleSymbolEscape(
+            _ escaped: Character,
+            script: ChatMathScript?,
+            style: AttributeContainer,
+            state: inout SequenceOutput
+        ) {
+            switch escaped {
+            case "\\":
+                state.pendingSpace = false
+                if index < chars.count, chars[index] == "[" {
+                    var scan = index + 1
+                    while scan < chars.count, chars[scan] != "]" { scan += 1 }
+                    if scan < chars.count { index = scan + 1 }
+                }
+                state.emit("\n", style: style, script: script)
+            case "!":
+                state.pendingSpace = false
+            case ",", ";", ":", " ":
+                state.pendingSpace = false
+                state.emit(" ", style: style, script: script)
+            case "{", "}", "$", "%", "#", "&", "_":
+                state.flushSpace(before: escaped, style: style, script: script)
+                state.emit(String(escaped), style: style, script: script)
+            case "|":
+                state.flushSpace(before: "‖", style: style, script: script)
+                state.emit("‖", style: style, script: script)
+            default:
+                state.flushSpace(before: escaped, style: style, script: script)
+                state.emit(String(escaped), style: style, script: script)
+            }
+        }
+
+        private mutating func handleCommand(
+            _ command: String,
+            script: ChatMathScript?,
+            style: AttributeContainer,
+            state: inout SequenceOutput
+        ) {
+            switch command {
+            case "frac", "tfrac", "dfrac", "cfrac":
+                state.flushSpace(before: "(", style: style, script: script)
+                let num = parseSingleArgument(script: script, style: style, textMode: false)
+                let den = parseSingleArgument(script: script, style: style, textMode: false)
+                let wrapNum = Self.needsFractionParens(String(num.characters))
+                let wrapDen = Self.needsFractionParens(String(den.characters))
+                if wrapNum { state.emit("(", style: style, script: script) }
+                state.append(num)
+                if wrapNum { state.emit(")", style: style, script: script) }
+                state.emit("/", style: style, script: script)
+                if wrapDen { state.emit("(", style: style, script: script) }
+                state.append(den)
+                if wrapDen { state.emit(")", style: style, script: script) }
+
+            case "binom", "tbinom", "dbinom":
+                state.flushSpace(before: "(", style: style, script: script)
+                let nArg = parseSingleArgument(script: script, style: style, textMode: false)
+                let kArg = parseSingleArgument(script: script, style: style, textMode: false)
+                state.emit("(", style: style, script: script)
+                state.append(nArg)
+                state.emit(" choose ", style: style, script: script)
+                state.append(kArg)
+                state.emit(")", style: style, script: script)
+
+            case "sqrt":
+                state.flushSpace(before: "√", style: style, script: script)
+                if let rootIdx = parseOptionalBracketArgument(script: script ?? .superscript, style: style) {
+                    state.append(rootIdx)
+                }
+                let radicand = parseSingleArgument(script: script, style: style, textMode: false)
+                let wrap = Self.needsRadicalParens(String(radicand.characters))
+                state.emit("√", style: style, script: script)
+                if wrap { state.emit("(", style: style, script: script) }
+                state.append(radicand)
+                if wrap { state.emit(")", style: style, script: script) }
+
+            case "text", "textrm", "mathrm", "mathsf", "operatorname", "mbox", "hbox":
+                let rendered = parseSingleArgument(script: script, style: style, textMode: true)
+                if let first = rendered.characters.first {
+                    state.flushSpace(before: first, style: style, script: script)
+                }
+                state.append(rendered)
+
+            case "mathbf", "textbf", "boldsymbol", "bm":
+                var boldStyle = style
+                var intent = boldStyle.inlinePresentationIntent ?? []
+                intent.insert(.stronglyEmphasized)
+                boldStyle.inlinePresentationIntent = intent
+                let rendered = parseSingleArgument(script: script, style: boldStyle, textMode: command == "textbf")
+                if let first = rendered.characters.first {
+                    state.flushSpace(before: first, style: style, script: script)
+                }
+                state.append(rendered)
+
+            case "mathit", "textit", "emph", "mathcal", "mathscr", "mathfrak":
+                var emStyle = style
+                var intent = emStyle.inlinePresentationIntent ?? []
+                intent.insert(.emphasized)
+                emStyle.inlinePresentationIntent = intent
+                let rendered = parseSingleArgument(
+                    script: script,
+                    style: emStyle,
+                    textMode: command == "textit" || command == "emph")
+                if let first = rendered.characters.first {
+                    state.flushSpace(before: first, style: style, script: script)
+                }
+                state.append(rendered)
+
+            case "mathtt", "texttt":
+                var codeStyle = style
+                var intent = codeStyle.inlinePresentationIntent ?? []
+                intent.insert(.code)
+                codeStyle.inlinePresentationIntent = intent
+                let rendered = parseSingleArgument(script: script, style: codeStyle, textMode: true)
+                if let first = rendered.characters.first {
+                    state.flushSpace(before: first, style: style, script: script)
+                }
+                state.append(rendered)
+
+            case "mathbb":
+                let raw = parseRawBracedArgument()
+                let mapped = String(raw.map { Self.blackboardBold[$0] ?? $0 })
+                if let first = mapped.first {
+                    state.flushSpace(before: first, style: style, script: script)
+                }
+                state.emit(mapped, style: style, script: script)
+
+            case "bar", "overline", "hat", "widehat", "tilde", "widetilde", "vec", "dot", "ddot":
+                let combining: String = switch command {
+                case "bar", "overline": "\u{0304}"
+                case "hat", "widehat": "\u{0302}"
+                case "tilde", "widetilde": "\u{0303}"
+                case "vec": "\u{20D7}"
+                case "dot": "\u{0307}"
+                default: "\u{0308}"
+                }
+                let inner = parseSingleArgument(script: script, style: style, textMode: false)
+                if let first = inner.characters.first {
+                    state.flushSpace(before: first, style: style, script: script)
+                }
+                if inner.characters.count == 1 {
+                    var combined = inner
+                    var attrs = style
+                    if let script { attrs[ChatMathScriptAttribute.self] = script }
+                    combined.append(AttributedString(combining, attributes: attrs))
+                    state.append(combined)
+                } else {
+                    state.append(inner)
+                }
+
+            case "left", "right", "middle":
+                skipWhitespace()
+                if index < chars.count, chars[index] == "." {
+                    index += 1
+                    return
+                }
+                if command == "left" {
+                    state.flushSpace(before: "(", style: style, script: script)
+                } else {
+                    state.pendingSpace = false
+                }
+
+            case "big", "Big", "bigg", "Bigg",
+                "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
+                "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
+                "limits", "nolimits", "nonumber", "notag", "noindent":
+                return
+
+            case "begin":
+                let env = parseRawBracedArgument()
+                if env == "cases" {
+                    state.flushSpace(before: "{", style: style, script: script)
+                    state.emit("{ ", style: style, script: script)
+                } else if env == "pmatrix" {
+                    state.flushSpace(before: "(", style: style, script: script)
+                    state.emit("(", style: style, script: script)
+                } else if env == "bmatrix" {
+                    state.flushSpace(before: "[", style: style, script: script)
+                    state.emit("[", style: style, script: script)
+                } else if env == "vmatrix" {
+                    state.flushSpace(before: "|", style: style, script: script)
+                    state.emit("|", style: style, script: script)
+                }
+
+            case "end":
+                let env = parseRawBracedArgument()
+                state.pendingSpace = false
+                if env == "pmatrix" {
+                    state.emit(")", style: style, script: script)
+                } else if env == "bmatrix" {
+                    state.emit("]", style: style, script: script)
+                } else if env == "vmatrix" {
+                    state.emit("|", style: style, script: script)
+                }
+
+            case "tag":
+                let tagArg = parseSingleArgument(script: script, style: style, textMode: true)
+                state.pendingSpace = false
+                state.emit("  (", style: style, script: script)
+                state.append(tagArg)
+                state.emit(")", style: style, script: script)
+
+            case "label", "color":
+                _ = parseRawBracedArgument()
+
+            case "phantom", "hphantom", "vphantom":
+                _ = parseRawBracedArgument()
+                state.emit(" ", style: style, script: script)
+
+            case "pmod":
+                let modArg = parseSingleArgument(script: script, style: style, textMode: false)
+                state.pendingSpace = false
+                state.emit(" (mod ", style: style, script: script)
+                state.append(modArg)
+                state.emit(")", style: style, script: script)
+
+            case "quad":
+                state.pendingSpace = false
+                state.emit("  ", style: style, script: script)
+
+            case "qquad":
+                state.pendingSpace = false
+                state.emit("   ", style: style, script: script)
+
+            case "enspace", "thinspace", "medspace", "thickspace", "space":
+                state.pendingSpace = false
+                state.emit(" ", style: style, script: script)
+
+            case "not":
+                skipWhitespace()
+                if index < chars.count, chars[index] == "\\" {
+                    index += 1
+                    let start = index
+                    while index < chars.count, chars[index].isASCII, chars[index].isLetter {
+                        index += 1
+                    }
+                    let negated = String(chars[start..<index])
+                    let symbol: String = switch negated {
+                    case "in": "∉"
+                    case "subset": "⊄"
+                    case "subseteq": "⊈"
+                    case "equiv": "≢"
+                    case "approx": "≉"
+                    case "sim": "≁"
+                    case "le", "leq": "≰"
+                    case "ge", "geq": "≱"
+                    default: "≠"
+                    }
+                    emitSpacedBinary(symbol, script: script, style: style, state: &state)
+                } else if index < chars.count, chars[index] == "=" {
+                    index += 1
+                    emitSpacedBinary("≠", script: script, style: style, state: &state)
+                } else {
+                    state.flushSpace(before: "¬", style: style, script: script)
+                    state.emit("¬", style: style, script: script)
+                }
+
+            default:
+                if let binary = Self.binaryOperators[command] {
+                    emitSpacedBinary(binary, script: script, style: style, state: &state)
+                } else if let symbol = Self.symbols[command] {
+                    state.flushSpace(before: symbol.first, style: style, script: script)
+                    state.emit(symbol, style: style, script: script)
+                } else if let fn = Self.namedFunctions[command] {
+                    state.flushSpace(before: fn.first, style: style, script: script)
+                    state.emit(fn, style: style, script: script)
+                    if let next = peekNextNonSpaceChar(),
+                        next.isLetter || next.isNumber || next == "\\"
+                    {
+                        state.pendingSpace = true
+                    }
+                } else {
+                    state.flushSpace(before: command.first, style: style, script: script)
+                    state.emit(command, style: style, script: script)
+                }
+            }
+        }
+
+        private mutating func emitSpacedBinary(
+            _ symbol: String,
+            script: ChatMathScript?,
+            style: AttributeContainer,
+            state: inout SequenceOutput
+        ) {
+            if script == nil {
+                if let prev = state.lastChar, prev != " ", prev != "\n", prev != "(", prev != "[", prev != "{" {
+                    state.emit(" ", style: style, script: nil)
+                }
+                state.pendingSpace = false
+                state.emit(symbol, style: style, script: nil)
+                if let next = peekNextNonSpaceChar(),
+                    next != ")", next != "]", next != "}", next != ",", next != ".", next != ";", next != ":"
+                {
+                    state.pendingSpace = true
+                }
+            } else {
+                state.pendingSpace = false
+                state.emit(symbol, style: style, script: script)
+            }
+        }
+
+        private func peekNextNonSpaceChar() -> Character? {
+            var j = index
+            while j < chars.count, chars[j] == " " || chars[j] == "\t" {
+                j += 1
+            }
+            return j < chars.count ? chars[j] : nil
+        }
+
+        private static func needsFractionParens(_ plain: String) -> Bool {
+            let trimmed = plain.trimmingCharacters(in: .whitespaces)
+            guard trimmed.count > 1 else { return false }
+            if isWrappedInBalancedParens(trimmed) { return false }
+            var depth = 0
+            for ch in trimmed {
+                if ch == "(" || ch == "[" || ch == "{" {
+                    depth += 1
+                } else if ch == ")" || ch == "]" || ch == "}" {
+                    depth = max(0, depth - 1)
+                } else if depth == 0,
+                    ch == "+" || ch == "−" || ch == "-" || ch == " " || ch == "/" || ch == "×" || ch == "·" || ch == "="
+                {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private static func needsRadicalParens(_ plain: String) -> Bool {
+            let trimmed = plain.trimmingCharacters(in: .whitespaces)
+            guard trimmed.count > 1 else { return false }
+            if isWrappedInBalancedParens(trimmed) { return false }
+            if trimmed.allSatisfy({ $0.isNumber || $0 == "." }) { return false }
+            return true
+        }
+
+        private static func isWrappedInBalancedParens(_ s: String) -> Bool {
+            guard s.first == "(", s.last == ")" else { return false }
+            var depth = 0
+            for (idx, ch) in s.enumerated() {
+                if ch == "(" { depth += 1 }
+                else if ch == ")" {
+                    depth -= 1
+                    if depth == 0 && idx < s.count - 1 { return false }
+                }
+            }
+            return depth == 0
+        }
+
+        private static let blackboardBold: [Character: Character] = [
+            "A": "𝔸", "B": "𝔹", "C": "ℂ", "D": "𝔻", "E": "𝔼", "F": "𝔽", "G": "𝔾",
+            "H": "ℍ", "I": "𝕀", "J": "𝕁", "K": "𝕂", "L": "𝕃", "M": "𝕄", "N": "ℕ",
+            "O": "𝕆", "P": "ℙ", "Q": "ℚ", "R": "ℝ", "S": "𝕊", "T": "𝕋", "U": "𝕌",
+            "V": "𝕍", "W": "𝕎", "X": "𝕏", "Y": "𝕐", "Z": "ℤ", "1": "𝟙",
+        ]
+
+        private static let binaryOperators: [String: String] = [
+            "times": "×",
+            "cdot": "·",
+            "div": "÷",
+            "pm": "±",
+            "mp": "∓",
+            "le": "≤",
+            "leq": "≤",
+            "leqslant": "≤",
+            "ge": "≥",
+            "geq": "≥",
+            "geqslant": "≥",
+            "ll": "≪",
+            "gg": "≫",
+            "ne": "≠",
+            "neq": "≠",
+            "approx": "≈",
+            "equiv": "≡",
+            "sim": "∼",
+            "simeq": "≃",
+            "cong": "≅",
+            "propto": "∝",
+            "asymp": "≍",
+            "doteq": "≐",
+            "triangleq": "≜",
+            "in": "∈",
+            "notin": "∉",
+            "ni": "∋",
+            "subset": "⊂",
+            "subseteq": "⊆",
+            "supset": "⊃",
+            "supseteq": "⊇",
+            "cup": "∪",
+            "cap": "∩",
+            "setminus": "∖",
+            "oplus": "⊕",
+            "otimes": "⊗",
+            "odot": "⊙",
+            "circ": "∘",
+            "bullet": "•",
+            "star": "⋆",
+            "ast": "∗",
+            "wedge": "∧",
+            "land": "∧",
+            "vee": "∨",
+            "lor": "∨",
+            "to": "→",
+            "rightarrow": "→",
+            "longrightarrow": "⟶",
+            "leftarrow": "←",
+            "gets": "←",
+            "longleftarrow": "⟵",
+            "leftrightarrow": "↔",
+            "longleftrightarrow": "⟷",
+            "Rightarrow": "⇒",
+            "implies": "⇒",
+            "Leftarrow": "⇐",
+            "Leftrightarrow": "⇔",
+            "iff": "⇔",
+            "mapsto": "↦",
+            "longmapsto": "⟼",
+            "mid": "|",
+            "parallel": "∥",
+            "perp": "⊥",
+            "prec": "≺",
+            "preceq": "⪯",
+            "succ": "≻",
+            "succeq": "⪰",
+            "bmod": "mod",
+        ]
+
+        private static let symbols: [String: String] = [
+            // Lowercase Greek.
+            "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
+            "epsilon": "ϵ", "varepsilon": "ε", "zeta": "ζ", "eta": "η",
+            "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ",
+            "varkappa": "ϰ", "lambda": "λ", "mu": "μ", "nu": "ν",
+            "xi": "ξ", "omicron": "ο", "pi": "π", "varpi": "ϖ",
+            "rho": "ρ", "varrho": "ϱ", "sigma": "σ", "varsigma": "ς",
+            "tau": "τ", "upsilon": "υ", "phi": "ϕ", "varphi": "φ",
+            "chi": "χ", "psi": "ψ", "omega": "ω",
+            // Uppercase Greek.
+            "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ",
+            "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Upsilon": "Υ",
+            "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
+            // Constants, calculus, logic, set & misc symbols.
+            "infty": "∞", "partial": "∂", "nabla": "∇", "ell": "ℓ",
+            "hbar": "ℏ", "Re": "ℜ", "Im": "ℑ", "wp": "℘", "aleph": "ℵ",
+            "emptyset": "∅", "varnothing": "∅",
+            "forall": "∀", "exists": "∃", "nexists": "∄",
+            "neg": "¬", "lnot": "¬",
+            "top": "⊤", "bot": "⊥", "dagger": "†", "ddagger": "‡",
+            "prime": "′", "angle": "∠", "triangle": "△", "square": "□",
+            "checkmark": "✓", "therefore": "∴", "because": "∵",
+            "uparrow": "↑", "downarrow": "↓", "updownarrow": "↕",
+            "Uparrow": "⇑", "Downarrow": "⇓",
+            // Big operators.
+            "sum": "∑", "prod": "∏", "coprod": "∐",
+            "int": "∫", "iint": "∬", "iiint": "∭", "oint": "∮",
+            "bigcup": "⋃", "bigcap": "⋂", "bigoplus": "⨁", "bigotimes": "⨂",
+            "bigvee": "⋁", "bigwedge": "⋀",
+            // Delimiters and dots.
+            "langle": "⟨", "rangle": "⟩",
+            "lfloor": "⌊", "rfloor": "⌋",
+            "lceil": "⌈", "rceil": "⌉",
+            "lvert": "|", "rvert": "|", "lVert": "‖", "rVert": "‖",
+            "dots": "…", "ldots": "…", "cdots": "⋯", "vdots": "⋮", "ddots": "⋱",
+            "colon": ":",
+            "backslash": "\\",
+        ]
+
+        private static let namedFunctions: [String: String] = [
+            "log": "log", "ln": "ln", "lg": "lg", "exp": "exp",
+            "sin": "sin", "cos": "cos", "tan": "tan",
+            "cot": "cot", "sec": "sec", "csc": "csc",
+            "arcsin": "arcsin", "arccos": "arccos", "arctan": "arctan",
+            "sinh": "sinh", "cosh": "cosh", "tanh": "tanh", "coth": "coth",
+            "lim": "lim", "limsup": "lim sup", "liminf": "lim inf",
+            "sup": "sup", "inf": "inf", "max": "max", "min": "min",
+            "arg": "arg", "argmax": "arg max", "argmin": "arg min",
+            "det": "det", "dim": "dim", "gcd": "gcd", "lcm": "lcm",
+            "Pr": "Pr", "deg": "deg", "ker": "ker", "hom": "hom",
+            "rank": "rank", "tr": "tr", "Var": "Var", "Cov": "Cov",
+            "poly": "poly", "polylog": "polylog", "mod": "mod",
+        ]
     }
 }

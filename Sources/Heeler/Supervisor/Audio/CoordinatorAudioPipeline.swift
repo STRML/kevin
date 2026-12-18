@@ -43,6 +43,9 @@ final class CoordinatorSystemAudioEngine: CoordinatorAudioEngineProtocol, Coordi
         stopInputTap()
         guard let pcmFormat = VoicePCM.format else { throw VoiceRecorderError.microphoneUnavailable }
         let input = engine.inputNode
+        if !input.isVoiceProcessingEnabled {
+            try? input.setVoiceProcessingEnabled(true)
+        }
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw VoiceRecorderError.microphoneUnavailable
@@ -142,6 +145,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var isTapInstalled = false
     private var holdsLease = false
     private var isInterrupted = false
+    private var voiceBargeInEnabled = false
+    private var isCancellingForVoiceBargeIn = false
     private var listenGeneration = 0
     private var sentenceIndex = 0
     private var activeEarcons = 0
@@ -184,6 +189,9 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         }
         queue.onSpeechFinished = { [weak self] in
             self?.speechDidFinish()
+        }
+        queue.onPlaybackLevel = { [weak self] level in
+            self?.onEvent?(.playbackLevelChanged(level))
         }
         queue.onError = { [weak self] message in
             self?.onEvent?(.failed(message))
@@ -234,10 +242,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         }
 
         vad.configuration.silenceDuration = settings.vadSilenceSeconds > 0 ? settings.vadSilenceSeconds : 1.0
+        vad.configuration.allowsVoiceBargeIn = voiceBargeInEnabled
         vad.beginListening()
         utterancePCM.removeAll()
         isInterrupted = false
         isListening = true
+    }
+
+    func setVoiceBargeInEnabled(_ enabled: Bool) {
+        voiceBargeInEnabled = enabled
+        vad.configuration.allowsVoiceBargeIn = enabled
     }
 
     func stopListening() async {
@@ -342,7 +356,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private func acquireLease(capture: Bool) throws {
         let configuration = AppAudioLeaseConfiguration(
             category: .playAndRecord,
-            mode: .default,
+            mode: voiceBargeInEnabled ? .voiceChat : .default,
             options: Self.categoryOptions(useCarHandsFreeHFP: settings.useCarHandsFreeHFP),
             preferBuiltInMicrophone: false,
             allowHapticsDuringRecording: true,
@@ -543,9 +557,13 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private func speechDidFinish() {
         guard isSpeaking else { return }
         isSpeaking = false
-        vad.endSpeaking(at: clock())
+        if !isCancellingForVoiceBargeIn {
+            vad.endSpeaking(at: clock())
+        }
         remoteCommands.endHoldingNowPlaying()
-        onEvent?(.speechPlaybackFinished)
+        if !isCancellingForVoiceBargeIn {
+            onEvent?(.speechPlaybackFinished)
+        }
         releaseLeaseIfIdle()
     }
 
@@ -593,20 +611,42 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         let output = vad.process(pcm: data, at: clock())
         guard !output.isGated else { return }
         onEvent?(.levelChanged(output.level))
-        if output.speechStarted {
+        if output.bargeInTriggered {
+            if isSpeaking {
+                isCancellingForVoiceBargeIn = true
+                speechQueue.cancelAll()
+                isCancellingForVoiceBargeIn = false
+            }
+            onEvent?(.voiceBargeInStarted)
+            guard beginUtterance(prefix: output.utterancePCM ?? Data()) else { return }
+        } else if output.speechStarted {
+            if voiceBargeInEnabled {
+                onEvent?(.voiceBargeInStarted)
+            }
             guard beginUtterance(prefix: output.utterancePCM ?? Data()) else { return }
         } else if let chunk = output.utterancePCM {
             appendUtterance(chunk)
         }
         if output.speechEnded {
             endUtterance(completePCM: output.utterance)
-            stopTapAndVAD()
-            releaseLeaseIfIdle()
+            if voiceBargeInEnabled {
+                // Keep the mic tap warm in full-duplex hands-free mode so
+                // speaking again mid-think or mid-reply immediately barges in.
+                utterancePCM.removeAll()
+            } else {
+                stopTapAndVAD()
+                releaseLeaseIfIdle()
+            }
         } else if output.timedOut {
             cancelActiveUtterance()
-            stopTapAndVAD()
-            releaseLeaseIfIdle()
-            onEvent?(.utteranceFinished(settledText: nil, wavData: nil))
+            if voiceBargeInEnabled {
+                vad.beginListening()
+                utterancePCM.removeAll()
+            } else {
+                stopTapAndVAD()
+                releaseLeaseIfIdle()
+                onEvent?(.utteranceFinished(settledText: nil, wavData: nil))
+            }
         }
     }
 

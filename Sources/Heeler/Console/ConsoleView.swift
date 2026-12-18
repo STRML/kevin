@@ -336,18 +336,7 @@ struct ConsoleView: View {
                 value: ConsoleTab.coordinator
             ) {
                 if let coordinator {
-                    CoordinatorChatView(
-                        controller: coordinator,
-                        console: console,
-                        isEmbeddedInTab: true,
-                        showsTabMenu: usesSidebarNavigation || movesTabsForTyping,
-                        hidesTabBar: movesTabsForTyping || usesSidebarNavigation,
-                        onOpenAgent: { id, surface in
-                            openAgentFromCoordinator(id, surface: surface)
-                        }
-                    ) {
-                        tabMenu(for: .coordinator)
-                    }
+                    coordinatorTab(coordinator: coordinator)
                 } else {
                     Color.clear
                 }
@@ -933,6 +922,15 @@ struct ConsoleView: View {
         case nil:
             openAgentFromQueue(id)
         }
+    }
+
+    func openAgentsListFromCoordinator() {
+        isShowingSwarmsSheet = false
+        isShowingCoordinatorSheet = false
+        isCoordinatorTabSelected = false
+        notificationRouter.path = []
+        selectedTerminal = nil
+        selectedTab.wrappedValue = .agents
     }
 
     func openAgentInChat(_ id: ConsoleAgent.ID) {

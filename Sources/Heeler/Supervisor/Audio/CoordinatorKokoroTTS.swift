@@ -47,6 +47,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     private let rootDirectoryURL: URL?
     private var manager: KokoroAneManager?
     private var activeDownloadTask: Task<Int64, Error>?
+    private var activePrepareTask: Task<KokoroAneManager, Error>?
 
     init(directory: URL? = nil) {
         self.rootDirectoryURL = directory
@@ -126,6 +127,12 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         return try await task.value
     }
 
+    func prewarm(voice: String) async {
+        guard manager == nil else { return }
+        guard let root = resolvedRootURL(), isInstalledOnDisk(at: root) else { return }
+        _ = try? await ensurePreparedManager(root: root, voice: Self.resolvedVoice(voice))
+    }
+
     func synthesize(text: String, voice: String, speed: Double) async throws -> Data {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Data() }
@@ -134,21 +141,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         }
         let chosenVoice = Self.resolvedVoice(voice)
         let speedValue = Self.clampedSpeed(speed)
-        let activeManager: KokoroAneManager
-        if let existing = manager {
-            activeManager = existing
-        } else {
-            let created = KokoroAneManager(
-                variant: .english,
-                defaultVoice: chosenVoice,
-                directory: root,
-                computeUnits: .default,
-                version: .v3)
-            try await created.initialize()
-            try Task.checkCancellation()
-            manager = created
-            activeManager = created
-        }
+        let activeManager = try await ensurePreparedManager(root: root, voice: chosenVoice)
         let wav = try await activeManager.synthesize(
             text: trimmed,
             voice: chosenVoice,
@@ -157,7 +150,38 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         return wav
     }
 
+    private func ensurePreparedManager(root: URL, voice: String) async throws -> KokoroAneManager {
+        if let existing = manager {
+            return existing
+        }
+        if let existingTask = activePrepareTask {
+            return try await existingTask.value
+        }
+        let task = Task<KokoroAneManager, Error> {
+            let created = KokoroAneManager(
+                variant: .english,
+                defaultVoice: voice,
+                directory: root,
+                computeUnits: .default,
+                version: .v3)
+            try await created.initialize()
+            return created
+        }
+        activePrepareTask = task
+        do {
+            let created = try await task.value
+            activePrepareTask = nil
+            manager = created
+            return created
+        } catch {
+            activePrepareTask = nil
+            throw error
+        }
+    }
+
     func unloadFromMemory() async {
+        activePrepareTask?.cancel()
+        activePrepareTask = nil
         let existing = manager
         manager = nil
         if let existing {
