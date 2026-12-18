@@ -426,6 +426,7 @@ final class CoordinatorStore {
         if pendingAction == nil {
             voiceState = .speaking
         }
+        focusCarouselCardIfMentioned(in: trimmed)
         enqueueSpeech(trimmed)
     }
 
@@ -1287,6 +1288,49 @@ final class CoordinatorStore {
 
     func updateSessionCardHighlight(_ highlight: CoordinatorSessionCardHighlight) {
         sessionCardHighlights[highlight.id] = highlight
+        issueCarouselCommand(.focusAgent(highlight.id))
+    }
+
+    /// Stops spoken audio immediately (keeping hands-free active) and jumps
+    /// straight to the full rendered text at the end of the reply.
+    func skipToEndOfSpeech() async {
+        speechChain?.cancel()
+        speechChain = nil
+        await stopSpeakingOnlyFromStore()
+        clearActiveSpokenSegment()
+        await settleAfterTurn()
+    }
+
+    /// Smoothly brings the matching session/workspace card to the front of the
+    /// Car Mode carousel when Kev mentions it during a spoken reply.
+    private func focusCarouselCardIfMentioned(in text: String) {
+        let lower = text.lowercased()
+        guard lower.count >= 4 else { return }
+        let saved = bridge.savedAgentIDs
+        var bestMatch: (id: ConsoleAgent.ID, score: Int)?
+        for agent in bridge.agents where !saved.contains(agent.id) {
+            var score = 0
+            let name = agent.agent.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if name.count >= 4, lower.contains(name) {
+                score = max(score, name.count + 20)
+            }
+            if let repo = agent.repositoryCheckout?.repoName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                repo.count >= 3, lower.contains(repo)
+            {
+                score = max(score, repo.count + 10)
+            }
+            if let ws = agent.workspaceLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                ws.count >= 4, lower.contains(ws)
+            {
+                score = max(score, ws.count + 6)
+            }
+            if score > 0, score > (bestMatch?.score ?? 0) {
+                bestMatch = (agent.id, score)
+            }
+        }
+        if let bestMatch {
+            issueCarouselCommand(.focusAgent(bestMatch.id))
+        }
     }
 
     func issueCarouselCommand(_ action: CoordinatorCarouselCommand.Action) {

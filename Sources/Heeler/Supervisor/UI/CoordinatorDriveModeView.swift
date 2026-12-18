@@ -297,6 +297,24 @@ struct CoordinatorDriveModeView: View {
             }
             .accessibilityIdentifier("coordinator.driveMode.handsFree")
 
+            if store.voiceState == .speaking || store.activeSpokenSegmentIndex != nil {
+                Button {
+                    Task { await store.skipToEndOfSpeech() }
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.headline)
+                        .frame(width: 54, height: 54)
+                        .background(.white.opacity(0.16), in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(.white.opacity(0.28), lineWidth: 1))
+                        .foregroundStyle(.white)
+                }
+                .accessibilityLabel("Skip to End")
+                .accessibilityIdentifier("coordinator.driveMode.skipToEnd")
+                .transition(.scale.combined(with: .opacity))
+            }
+
             Button {
                 Task { await store.bargeIn() }
             } label: {
@@ -316,6 +334,7 @@ struct CoordinatorDriveModeView: View {
             .accessibilityIdentifier("coordinator.driveMode.stop")
         }
         .frame(maxWidth: 460)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: store.voiceState == .speaking || store.activeSpokenSegmentIndex != nil)
     }
 
     // MARK: - Helpers
@@ -946,6 +965,8 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
                     }
                 }
 
+                CoordinatorDriveModeCardSettingsSection()
+
                 Section {
                     NavigationLink {
                         CoordinatorSettingsView(settings: settings, controller: controller, isSheet: false)
@@ -986,9 +1007,14 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                     ForEach(agents, id: \.id) { agent in
                         let queueItem = controller.actionQueueItem(for: agent.id)
                         let highlight = store.sessionCardHighlights[agent.id]
+                        let preview = controller.lastMessagePreview(for: agent)
+                        let hasStagedDraft = controller.hasStagedDraft(for: agent.id)
+                        let isActive = (scrolledID ?? agents.first?.id) == agent.id
                         CoordinatorDriveModeSessionCard(
                             agent: agent,
                             hostName: controller.hostName(for: agent.hostID),
+                            preview: preview,
+                            hasStagedDraft: hasStagedDraft,
                             queueItem: queueItem,
                             highlight: highlight,
                             onPerformChoice: { choice in
@@ -1002,6 +1028,9 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                                 controller.focusAgent(agent.id, surface: nil)
                             }
                         )
+                        .scaleEffect(isActive || reduceMotion ? 1.0 : 0.95)
+                        .opacity(isActive || reduceMotion ? 1.0 : 0.78)
+                        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.80), value: isActive)
                         .containerRelativeFrame(.horizontal, count: 1, spacing: 12)
                         .id(agent.id)
                         .task(id: agent.agent.status == .blocked ? agent.id : nil) {
@@ -1053,8 +1082,8 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                 targetID = agents.first(where: { $0.agent.status == .blocked || $0.agent.status == .error })?.id
                     ?? agents.first?.id
             }
-            if let targetID {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            if let targetID, targetID != scrolledID {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.80)) {
                     scrolledID = targetID
                 }
             }
@@ -1062,19 +1091,69 @@ private struct CoordinatorDriveModeSessionCarousel: View {
     }
 }
 
+private struct CoordinatorDriveModeCardSettingsSection: View {
+    @AppStorage(AgentListMessagePreference.key) private var showLastMessage = AgentListMessagePreference.defaultValue
+    @AppStorage(AgentDisplayDensity.key) private var densityRaw = AgentDisplayDensity.defaultValue.rawValue
+
+    var body: some View {
+        Section {
+            Toggle("Show Last Message", isOn: $showLastMessage)
+                .accessibilityIdentifier("coordinator.driveMode.showLastMessage")
+            Picker("Card Density", selection: $densityRaw) {
+                ForEach(AgentDisplayDensity.allCases, id: \.rawValue) { density in
+                    Text(density.title).tag(density.rawValue)
+                }
+            }
+            .accessibilityIdentifier("coordinator.driveMode.cardDensity")
+        } header: {
+            Text("Session Cards")
+        } footer: {
+            Text("Shared with the Agents list.")
+        }
+    }
+}
+
 private struct CoordinatorDriveModeSessionCard: View {
     let agent: ConsoleAgent
     let hostName: String
+    let preview: (text: String, activityAt: Date?)?
+    let hasStagedDraft: Bool
     let queueItem: ActionQueueItem?
     let highlight: CoordinatorSessionCardHighlight?
     let onPerformChoice: (ActionQueueChoice) -> Void
     let onAskKev: () -> Void
     let onOpen: () -> Void
 
+    @AppStorage(AgentListMessagePreference.key) private var showLastMessage = AgentListMessagePreference.defaultValue
+    @AppStorage(AgentDisplayDensity.key) private var densityRaw = AgentDisplayDensity.defaultValue.rawValue
+
+    private var isCompactDensity: Bool {
+        AgentDisplayDensity(rawValue: densityRaw) == .compact
+    }
+
     private var isUrgent: Bool {
         agent.agent.status == .blocked
             || agent.agent.status == .error
             || highlight?.tone == .urgent
+    }
+
+    private var harnessBadge: String {
+        CoordinatorWorldSnapshot.mappedAgentKind(for: agent.agent.kind).uppercased()
+    }
+
+    private var locationSubtitle: String {
+        var parts: [String] = []
+        if let repo = agent.repositoryCheckout?.repoName, !repo.isEmpty {
+            parts.append(repo)
+        }
+        if let workspace = agent.workspaceLabel, !workspace.isEmpty, workspace != agent.repositoryCheckout?.repoName {
+            parts.append(workspace)
+        }
+        let place = parts.joined(separator: " / ")
+        if !place.isEmpty {
+            return "\(place) · \(hostName)"
+        }
+        return hostName
     }
 
     private var cardAccent: Color {
@@ -1103,43 +1182,78 @@ private struct CoordinatorDriveModeSessionCard: View {
         }
     }
 
-    private var headlineText: String {
+    private var bodyPreviewText: String? {
         if let highlight, !highlight.headline.isEmpty {
             return highlight.headline
         }
         if let queueItem, !queueItem.summaryText.isEmpty {
             return queueItem.summaryText
         }
-        if let workspace = agent.workspaceLabel, !workspace.isEmpty {
-            return workspace
+        if showLastMessage, let text = preview?.text, !text.isEmpty {
+            return text
         }
-        return hostName
+        return nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(cardAccent)
-                    .frame(width: 8, height: 8)
-                Text(agent.agent.displayName)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(statusLabel)
-                    .font(.caption2.weight(.bold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(cardAccent.opacity(isUrgent ? 0.92 : 0.24), in: Capsule())
-                    .foregroundStyle(isUrgent ? .white : cardAccent)
+        VStack(alignment: .leading, spacing: isCompactDensity ? 7 : 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(cardAccent)
+                        .frame(width: 8, height: 8)
+                    Text(agent.agent.displayName)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(harnessBadge)
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.white.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .fixedSize()
+                    Spacer(minLength: 4)
+                    Text(statusLabel)
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(cardAccent.opacity(isUrgent ? 0.92 : 0.24), in: Capsule())
+                        .foregroundStyle(isUrgent ? .white : cardAccent)
+                        .fixedSize()
+                }
+
+                HStack(spacing: 6) {
+                    Text(locationSubtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                    if hasStagedDraft {
+                        Text("Draft staged")
+                            .font(.system(size: 9, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.orange.opacity(0.24), in: Capsule())
+                            .foregroundStyle(.orange)
+                            .fixedSize()
+                    }
+                    Spacer(minLength: 4)
+                    if let activityAt = preview?.activityAt {
+                        Text(activityAt, style: .relative)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.5))
+                            .fixedSize()
+                    }
+                }
             }
 
-            Text(headlineText)
-                .font(.footnote.weight(isUrgent ? .semibold : .regular))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+            if let bodyPreviewText {
+                Text(bodyPreviewText)
+                    .font(.footnote.weight(isUrgent ? .semibold : .regular))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(isCompactDensity ? 2 : 3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let metrics = highlight?.metrics, !metrics.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {

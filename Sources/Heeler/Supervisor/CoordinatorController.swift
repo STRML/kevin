@@ -233,6 +233,28 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         console.snapshotHostSession(agentID)
     }
 
+    func lastMessagePreview(for agent: ConsoleAgent) -> (text: String, activityAt: Date?)? {
+        if let member = console.listMessageMember(for: agent) {
+            let activityDate = member.displayActivityAt.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+            if let text = member.message?.displayText.trimmingCharacters(in: .whitespacesAndNewlines),
+                !text.isEmpty
+            {
+                return (text, activityDate)
+            }
+            if let tail = console.recentChatTail(for: agent.id, maxEntries: 6, maxBytes: 2048),
+                let lastAssistant = tail.last(where: { $0.role == "assistant" })?.text
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                !lastAssistant.isEmpty
+            {
+                return (lastAssistant, activityDate)
+            }
+            if let activityDate {
+                return ("", activityDate)
+            }
+        }
+        return nil
+    }
+
     func deliverBugReportPrompt(_ note: String) async -> Bool {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -963,6 +985,15 @@ final class CoordinatorController {
 
     func enrichActionQueueItem(agentID: ConsoleAgent.ID) async {
         await bridge.enrichActionQueue(agentID: agentID, force: false)
+    }
+
+    func lastMessagePreview(for agent: ConsoleAgent) -> (text: String, activityAt: Date?)? {
+        bridge.lastMessagePreview(for: agent)
+    }
+
+    func hasStagedDraft(for agentID: ConsoleAgent.ID) -> Bool {
+        guard let draft = bridge.stagedDraft(for: agentID) else { return false }
+        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private static func carouselPriority(for status: AgentStatus) -> Int {

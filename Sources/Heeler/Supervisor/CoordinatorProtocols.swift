@@ -883,6 +883,7 @@ protocol CoordinatorConsoleBridge: AnyObject {
     func endObservingHostSession(_ agentID: ConsoleAgent.ID, viewerID: UUID)
     func snapshotHostSession(_ agentID: ConsoleAgent.ID) -> CoordinatorHostSessionSnapshot?
     func deliverBugReportPrompt(_ note: String) async -> Bool
+    func lastMessagePreview(for agent: ConsoleAgent) -> (text: String, activityAt: Date?)?
 }
 
 extension CoordinatorConsoleBridge {
@@ -892,6 +893,7 @@ extension CoordinatorConsoleBridge {
     func readAppSettings() -> CoordinatorAppSettingsSummary? { nil }
     func applyAppSettings(_ _: CoordinatorAppSettingsPatch) -> [String] { [] }
     func deliverBugReportPrompt(_ _: String) async -> Bool { false }
+    func lastMessagePreview(for _: ConsoleAgent) -> (text: String, activityAt: Date?)? { nil }
     func searchHostSessions(
         _ _: CoordinatorSessionSearchRequest,
         on _: Host.ID
