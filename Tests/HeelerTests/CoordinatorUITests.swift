@@ -775,8 +775,13 @@ struct CoordinatorUITests {
         #expect(await fakeKokoro.lastVoice == "af_nova")
         #expect(audio.enqueuedSentences == ["All agents are idle."])
 
-        // Entering background unloads CoreML weights from RAM without deleting files.
+        // Entering background keeps CoreML weights warm for instant Drive Mode resume.
         await controller.didEnterBackground()
+        #expect(await fakeKokoro.unloadCalls == 0)
+        #expect(await fakeKokoro.isInstalled())
+
+        // Disabling Coordinator unloads CoreML weights from RAM without deleting files.
+        await controller.setEnabled(false)
         #expect(await fakeKokoro.unloadCalls == 1)
         #expect(await fakeKokoro.isInstalled())
 

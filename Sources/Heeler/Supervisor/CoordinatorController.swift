@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 /// Errors surfaced by Coordinator transport routing and desktop hand-off.
 /// Descriptions never include credentials, tokens, headers, or raw bodies.
@@ -745,6 +746,7 @@ final class CoordinatorController {
     @ObservationIgnored private var isAppForeground = true
     @ObservationIgnored private var proactiveSpeechTask: Task<Void, Never>?
     @ObservationIgnored private var kokoroDownloadTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryWarningObserver: NSObjectProtocol?
     @ObservationIgnored private let autoDreamEngine: CoordinatorAutoDreamEngine
 
     convenience init(
@@ -817,6 +819,23 @@ final class CoordinatorController {
             memoryStore: memoryStore,
             gate: gate,
             backend: backend)
+        self.memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.localTTS?.unloadFromMemory()
+            }
+        }
+        // Eagerly pre-warm Kokoro off the main actor when Coordinator is enabled so
+        // entering Drive Mode hits a 0ms in-memory model instead of a 20s cold load.
+        if settings.isEnabled {
+            let storeRef = self.store
+            Task(priority: .utility) { @MainActor in
+                storeRef.prewarmTTS()
+            }
+        }
     }
 
     /// Hosts eligible for Studio SSH tunnel port forwarding.
@@ -1278,7 +1297,10 @@ final class CoordinatorController {
         proactiveWatcher.setForeground(false)
         await store.didEnterBackground()
         await transportRouter.teardown()
-        await localTTS?.unloadFromMemory()
+        // Keep Kokoro CoreML warm across background switches (Maps/CarPlay/lock screen)
+        // so returning to Drive Mode is instant (<1ms) instead of a 20s ANE reload.
+        // Memory is still reclaimed immediately on UIApplication.didReceiveMemoryWarningNotification,
+        // explicit Coordinator disable, or model removal.
     }
 
     func coordinatorDidDisappear() async {

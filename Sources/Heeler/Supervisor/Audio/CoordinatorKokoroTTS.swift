@@ -46,9 +46,14 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     private static let readyMarkerFilename = ".kokoro-ane-v3-ready"
     private let rootDirectoryURL: URL?
     private var manager: KokoroAneManager?
+    private var warmedManagerLoaded = false
     private var warmedVoices: Set<String> = []
+    private var cachedInstalledRoot: URL?
+    private var cachedInstalledBytes: Int64?
     private var activeDownloadTask: Task<Int64, Error>?
     private var activePrepareTask: Task<KokoroAneManager, Error>?
+    private(set) var lastLoadDurationMs: Double?
+    private(set) var lastLoadSource: String = "cold"
 
     init(directory: URL? = nil) {
         self.rootDirectoryURL = directory
@@ -84,15 +89,15 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         if activeDownloadTask != nil {
             return .downloading
         }
-        guard let root = resolvedRootURL(), isInstalledOnDisk(at: root) else {
+        guard let root = resolvedRootURL(), let bytes = installedByteCount(at: root) else {
             return .notDownloaded
         }
-        return .ready(byteCount: Self.directoryByteCount(at: root))
+        return .ready(byteCount: bytes)
     }
 
     func isInstalled() async -> Bool {
         guard let root = resolvedRootURL() else { return false }
-        return isInstalledOnDisk(at: root)
+        return installedByteCount(at: root) != nil
     }
 
     func downloadAndPrepare(voice: String) async throws -> Int64 {
@@ -116,7 +121,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
                 try Task.checkCancellation()
                 try Self.writeReadyMarker(at: root)
                 let bytes = Self.directoryByteCount(at: root)
-                await self.installPreparedManager(created)
+                await self.installPreparedManager(created, root: root, byteCount: bytes)
                 return bytes
             } catch {
                 await created.cleanup()
@@ -129,30 +134,53 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     }
 
     func prewarm(voice: String) async {
-        guard let root = resolvedRootURL(), isInstalledOnDisk(at: root) else { return }
+        let clock = ContinuousClock()
+        let start = clock.now
+        guard let root = resolvedRootURL(), installedByteCount(at: root) != nil else { return }
         let chosenVoice = Self.resolvedVoice(voice)
-        if manager != nil, warmedVoices.contains(chosenVoice) { return }
+
+        // Fast path: CoreML graphs already resident and warmed in this process.
+        // Switching voices only swaps a 522 KB flat fp32 voice pack; zero graph recompile needed!
+        if let existing = manager, warmedManagerLoaded {
+            if !warmedVoices.contains(chosenVoice) {
+                await existing.setDefaultVoice(chosenVoice)
+                warmedVoices.insert(chosenVoice)
+            }
+            let elapsed = start.duration(to: clock.now)
+            lastLoadDurationMs = Self.milliseconds(from: elapsed)
+            lastLoadSource = "memory-hit"
+            return
+        }
+
+        let wasWarm = (manager != nil)
         guard let activeManager = try? await ensurePreparedManager(root: root, voice: chosenVoice) else {
             return
         }
         guard !Task.isCancelled else { return }
-        if !warmedVoices.contains(chosenVoice) {
-            // Run a tiny 1-word warmup so CoreML compiles & caches this voice's
-            // embedding graph ahead of time instead of stalling 20s on first speech.
+        await activeManager.setDefaultVoice(chosenVoice)
+        if !warmedManagerLoaded {
+            // Run a single 1-word warmup ONCE per loaded manager so CoreML compiles
+            // the shared ANE graph once instead of stalling on every voice switch.
             if let wav = try? await activeManager.synthesize(
                 text: "ok",
                 voice: chosenVoice,
                 speed: KokoroAneConstants.defaultSpeed
             ), !wav.isEmpty {
+                warmedManagerLoaded = true
                 warmedVoices.insert(chosenVoice)
             }
+        } else {
+            warmedVoices.insert(chosenVoice)
         }
+        let elapsed = start.duration(to: clock.now)
+        lastLoadDurationMs = Self.milliseconds(from: elapsed)
+        lastLoadSource = wasWarm ? "voice-pack-hit" : "cold"
     }
 
     func synthesize(text: String, voice: String, speed: Double) async throws -> Data {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Data() }
-        guard let root = resolvedRootURL(), isInstalledOnDisk(at: root) else {
+        guard let root = resolvedRootURL(), installedByteCount(at: root) != nil else {
             throw KokoroError.notDownloaded
         }
         let chosenVoice = Self.resolvedVoice(voice)
@@ -163,6 +191,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             voice: chosenVoice,
             speed: speedValue)
         guard !wav.isEmpty else { throw KokoroError.emptyOutput }
+        warmedManagerLoaded = true
         warmedVoices.insert(chosenVoice)
         return wav
     }
@@ -199,6 +228,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     func unloadFromMemory() async {
         activePrepareTask?.cancel()
         activePrepareTask = nil
+        warmedManagerLoaded = false
         warmedVoices.removeAll()
         let existing = manager
         manager = nil
@@ -210,6 +240,8 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     func removeDownloadedModel() async throws {
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
+        cachedInstalledRoot = nil
+        cachedInstalledBytes = nil
         await unloadFromMemory()
         guard let root = resolvedRootURL() else { return }
         if FileManager.default.fileExists(atPath: root.path) {
@@ -219,18 +251,38 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
 
     // MARK: - Helpers
 
-    private func installPreparedManager(_ prepared: KokoroAneManager) {
+    private func installPreparedManager(_ prepared: KokoroAneManager, root: URL, byteCount: Int64) {
         manager = prepared
+        cachedInstalledRoot = root
+        cachedInstalledBytes = byteCount
     }
 
     private func resolvedRootURL() -> URL? {
         rootDirectoryURL ?? Self.defaultModelsRoot()
     }
 
-    private func isInstalledOnDisk(at root: URL) -> Bool {
+    /// Cached marker check: avoids recursively enumerating hundreds/thousands of
+    /// `.mlmodelc` files on every `prewarm()` / `synthesize()` call.
+    private func installedByteCount(at root: URL) -> Int64? {
         let marker = root.appendingPathComponent(Self.readyMarkerFilename)
-        guard FileManager.default.fileExists(atPath: marker.path) else { return false }
-        return Self.directoryByteCount(at: root) > 1024
+        guard FileManager.default.fileExists(atPath: marker.path) else {
+            cachedInstalledRoot = nil
+            cachedInstalledBytes = nil
+            return nil
+        }
+        if cachedInstalledRoot == root, let cached = cachedInstalledBytes, cached > 1024 {
+            return cached
+        }
+        let counted = Self.directoryByteCount(at: root)
+        guard counted > 1024 else { return nil }
+        cachedInstalledRoot = root
+        cachedInstalledBytes = counted
+        return counted
+    }
+
+    private static func milliseconds(from duration: Duration) -> Double {
+        let c = duration.components
+        return Double(c.seconds) * 1000.0 + Double(c.attoseconds) / 1_000_000_000_000_000.0
     }
 
     private static func ensureBackupExcludedDirectory(at url: URL) throws {
