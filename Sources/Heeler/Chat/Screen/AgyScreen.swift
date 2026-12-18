@@ -403,8 +403,8 @@ struct AgyScreen: Sendable {
                 marker.palette == ink.palette || (ink.palette == .colored && marker.palette == .colorless)
             else { continue }
             let rest = rows.indices[(top + 2)...].prefix(maximumBoxRows)
-            guard let bottom = rest.first(where: { ruleInk(rows[$0], width: ruleWidth) != nil }),
-                ruleInk(rows[bottom], width: ruleWidth) == ink,
+            guard let bottom = rest.first(where: { bottomRuleInk(rows[$0], width: ruleWidth) != nil }),
+                bottomRuleInk(rows[bottom], width: ruleWidth) == ink,
                 rows[(top + 2)..<bottom].allSatisfy({ $0.isBlank || ($0.indent ?? 0) >= 2 })
             else { continue }
             let runs = DialogRowScanner.runs(of: rows[top + 1], from: 2)
@@ -450,6 +450,53 @@ struct AgyScreen: Sendable {
         let styles = row.visibleRuns.map(\.style)
         if styles.allSatisfy({ $0 == .plain }) { return RuleInk(palette: .colorless, color: nil) }
         guard let color = styles.first?.foreground, styles.allSatisfy({ $0.foreground == color }) else { return nil }
+        return RuleInk(palette: .colored, color: color)
+    }
+
+    /// How a box's bottom `─` rule is drawn: either a plain full-width rule
+    /// (`ruleInk`), or one with a right-aligned embedded indicator such as
+    /// agy 1.6.0's ` ctx 87% ` (`────…──── ctx 87% ──`). The leading and
+    /// trailing `─` segments must share one ink and span at least `width`
+    /// cells with the embedded label; centered dividers such as `/compact`'s
+    /// `── Conversation compacted ──` are rejected.
+    static func bottomRuleInk(_ row: ScreenRow, width: Int) -> RuleInk? {
+        if let plain = ruleInk(row, width: width) { return plain }
+        guard row.indent == 0 else { return nil }
+        let trimmed = row.trimmedText
+        let totalWidth = TerminalCellWidth.width(of: trimmed)
+        guard totalWidth >= width else { return nil }
+        var leadingCount = 0
+        var middleStart = trimmed.startIndex
+        while middleStart < trimmed.endIndex, trimmed[middleStart] == "─" {
+            leadingCount += 1
+            middleStart = trimmed.index(after: middleStart)
+        }
+        var trailingCount = 0
+        var middleEnd = trimmed.endIndex
+        while middleEnd > middleStart {
+            let previous = trimmed.index(before: middleEnd)
+            guard trimmed[previous] == "─" else { break }
+            trailingCount += 1
+            middleEnd = previous
+        }
+        guard leadingCount >= 2, trailingCount >= 1, leadingCount > trailingCount,
+            leadingCount >= width / 2, middleStart < middleEnd
+        else { return nil }
+        let middle = trimmed[middleStart..<middleEnd]
+        guard middle.first == " ", middle.last == " " else { return nil }
+        let label = middle.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty, !label.contains("─") else { return nil }
+        let trailingStart = totalWidth - trailingCount
+        let ruleStyles = row.runs.compactMap { run -> ScreenStyle? in
+            let hitsLeading = run.column < leadingCount && run.endColumn > 0
+            let hitsTrailing = run.column < totalWidth && run.endColumn > trailingStart
+            return (hitsLeading || hitsTrailing) ? run.style : nil
+        }
+        guard !ruleStyles.isEmpty else { return nil }
+        if ruleStyles.allSatisfy({ $0 == .plain }) { return RuleInk(palette: .colorless, color: nil) }
+        guard let color = ruleStyles.first?.foreground, ruleStyles.allSatisfy({ $0.foreground == color }) else {
+            return nil
+        }
         return RuleInk(palette: .colored, color: color)
     }
 
@@ -531,7 +578,7 @@ struct AgyScreen: Sendable {
     ) -> Int? {
         guard start < rows.count else { return nil }
         let limit = min(rows.count, start + maximumStatusTrayRows + 1)
-        guard let closing = (start..<limit).first(where: { ruleInk(rows[$0], width: ruleWidth) == ink }),
+        guard let closing = (start..<limit).first(where: { bottomRuleInk(rows[$0], width: ruleWidth) == ink }),
             closing > start
         else { return nil }
         let slice = rows[start..<closing]
