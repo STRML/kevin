@@ -496,6 +496,7 @@ final class CoordinatorController {
     let settings: CoordinatorSettings
     let store: CoordinatorStore
     let proactiveWatcher: CoordinatorProactiveWatcher
+    let memoryStore: CoordinatorMemoryStore
 
     private(set) var proactiveCards: [ProactiveCard] = []
     private(set) var availableModels: [StudioModelInfo] = []
@@ -545,6 +546,7 @@ final class CoordinatorController {
         let audio = CoordinatorAudioPipeline(audioSession: audioCoordinator)
         let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
         let localTTS = KokoroCoreMLTTSProvider()
+        let memoryStore = CoordinatorMemoryStore()
         self.init(
             settings: settings,
             bridge: bridge,
@@ -552,6 +554,7 @@ final class CoordinatorController {
             audio: audio,
             transportRouter: router,
             localTTS: localTTS,
+            memoryStore: memoryStore,
             deliverHandOff: { url, message, agentID in
                 try await console.deliverHandOff(url, message: message, to: agentID)
             })
@@ -564,18 +567,21 @@ final class CoordinatorController {
         audio: any CoordinatorAudioIO,
         transportRouter: CoordinatorTransportRouter,
         localTTS: (any CoordinatorLocalTTSProvider)? = nil,
+        memoryStore: CoordinatorMemoryStore? = nil,
         deliverHandOff: (@MainActor (URL, String, ConsoleAgent.ID) async throws -> Void)? = nil,
         handOffDirectory: URL = HandOffRecord.directory,
         gate: CoordinatorSafetyGate? = nil,
         backend: (any CoordinatorBackend)? = nil
     ) {
         let gatedAudio = CoordinatorEnabledAudioGate(wrapped: audio)
+        let resolvedMemoryStore = memoryStore ?? CoordinatorMemoryStore(directory: nil, loadExisting: false)
         self.settings = settings
         self.bridge = bridge
         self.consoleBridge = consoleBridge
         self.audioPipeline = gatedAudio
         self.transportRouter = transportRouter
         self.localTTS = localTTS
+        self.memoryStore = resolvedMemoryStore
         self.deliverHandOffHandler = deliverHandOff
         self.handOffDirectory = handOffDirectory
         self.proactiveWatcher = CoordinatorProactiveWatcher(bridge: bridge, isForeground: false)
@@ -585,6 +591,7 @@ final class CoordinatorController {
             audio: gatedAudio,
             transport: transportRouter,
             localTTS: localTTS,
+            memoryStore: memoryStore,
             gate: gate,
             backend: backend)
     }

@@ -25,6 +25,7 @@ struct CoordinatorSettingsView: View {
                 consentSection
                 modelsSection
                 voiceAudioSection
+                memoryAndSkillsSection
                 safetySection
             }
         }
@@ -476,6 +477,29 @@ struct CoordinatorSettingsView: View {
         }
     }
 
+    private var memoryAndSkillsSection: some View {
+        Section {
+            NavigationLink {
+                CoordinatorMemorySkillsView(memoryStore: controller.memoryStore)
+            } label: {
+                HStack {
+                    Label("Memories & Skills", systemImage: "brain")
+                    Spacer()
+                    Text("\(controller.memoryStore.memories.count) · \(controller.memoryStore.skills.count)")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("settings.coordinator.memorySkills")
+        } header: {
+            Text("Memory & Skills")
+        } footer: {
+            Text(
+                "Ask Coordinator to remember preferences, host/project nicknames, or reusable skills. Memories and skills stay local on this device."
+            )
+        }
+    }
+
     private var safetySection: some View {
         Section {
             Picker("Confirmation Policy", selection: $settings.confirmationPolicy) {
@@ -569,5 +593,73 @@ private struct CoordinatorConsentSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct CoordinatorMemorySkillsView: View {
+    let memoryStore: CoordinatorMemoryStore
+
+    var body: some View {
+        List {
+            Section("Memories") {
+                if memoryStore.memories.isEmpty {
+                    Text("No saved memories yet. Tell Coordinator \"remember that ...\" in chat.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(memoryStore.memories) { memory in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(memory.key)
+                                .font(.subheadline.weight(.semibold))
+                            Text(memory.content)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .onDelete { offsets in
+                        for index in offsets {
+                            memoryStore.deleteMemory(id: memoryStore.memories[index].id)
+                        }
+                    }
+                    Button("Clear All Memories", role: .destructive) {
+                        memoryStore.clearMemories()
+                    }
+                }
+            }
+
+            Section("Skills") {
+                if memoryStore.skills.isEmpty {
+                    Text("No saved skills yet. Ask Coordinator to save a reusable workflow or check.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(memoryStore.skills) { skill in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(skill.name)
+                                .font(.subheadline.weight(.semibold))
+                            Text(skill.description)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Text(skill.instructions)
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(3)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .onDelete { offsets in
+                        for index in offsets {
+                            memoryStore.deleteSkill(id: memoryStore.skills[index].id)
+                        }
+                    }
+                    Button("Clear All Skills", role: .destructive) {
+                        memoryStore.clearSkills()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Memories & Skills")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

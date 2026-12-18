@@ -821,9 +821,13 @@ final class CoordinatorSafetyGate {
 
     private func taintedWriteSummary(writeSpec: CoordinatorWriteSpec, agentID: ConsoleAgent.ID?) -> String {
         switch writeSpec {
-        case .sendPrompt:
+        case .sendPrompt(let prompt):
             let target = agentLabel(for: agentID)
-            return "Confirm sending that prompt to \(target)? Say confirm or yes send it."
+            let preview = Self.sanitizedSpokenLabel(prompt, limit: 80)
+            if preview.isEmpty {
+                return "Confirm sending that prompt to \(target)? Say confirm or yes send it."
+            }
+            return "Confirm sending \"\(preview)\" to \(target)? Say confirm or yes send it."
         case .createSession(let hostID, let workspaceID, _, _, let kind):
             let hostName = bridge.hosts.first(where: { $0.id == hostID })?.hostName ?? "that Host"
             let workspaceLabel = bridge.workspacesByHost[hostID]?
@@ -843,7 +847,24 @@ final class CoordinatorSafetyGate {
         else { return "that session" }
         let kind = CoordinatorWorldSnapshot.mappedAgentKind(for: agent.agent.kind)
         let hostName = bridge.hosts.first(where: { $0.id == agent.hostID })?.hostName ?? "that Host"
-        return "\(kind) on \(hostName)"
+        let title = Self.sanitizedSpokenLabel(
+            CoordinatorWorldSnapshot.preferredSessionTitle(for: agent), limit: 48)
+        let workspace = bridge.workspacesByHost[agent.hostID]?
+            .first(where: { $0.id == agent.agent.workspaceID })
+            .map { Self.sanitizedSpokenLabel($0.label, limit: 36) }
+        let repo = agent.repositoryCheckout.map { Self.sanitizedSpokenLabel($0.repoName, limit: 36) }
+        let context = [repo, workspace]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .first
+        var label = "\(kind) on \(hostName)"
+        if !title.isEmpty, title.lowercased() != kind.lowercased() {
+            label += " - \"\(title)\""
+        }
+        if let context, context.lowercased() != title.lowercased() {
+            label += " (\(context))"
+        }
+        return label
     }
 
     nonisolated static func disambiguationSummary(

@@ -1125,8 +1125,9 @@ struct CoordinatorEngineTests {
         let names = DirectModelCoordinatorBackend.toolDefinitions.map(\.name)
         #expect(
             names == [
-                "get_session_details", "send_prompt", "create_session",
+                "list_sessions", "get_session_details", "send_prompt", "create_session",
                 "stop_session", "answer_blocked_prompt", "focus_session",
+                "save_memory", "delete_memory", "save_skill", "delete_skill",
             ])
         let createDefinition = try #require(
             DirectModelCoordinatorBackend.toolDefinitions.first(where: { $0.name == "create_session" }))
@@ -3191,6 +3192,191 @@ struct CoordinatorEngineTests {
         // Voice utterances still speak automatically even when typed voice replies are off.
         await store.handleSettledUtterance("voice check")
         #expect(audio.enqueuedSentences == ["First sentence.", "Second sentence.", "Third sentence."])
+    }
+
+    @Test func listSessionsTaintsTurnAndBlindHandleGuessRequiresConfirmationWithSessionTitle() async throws {
+        let harness = EngineHarness()
+        let health = harness.addAgent(
+            kind: "claude",
+            title: "cc health",
+            paneID: "pane-health",
+            session: makeSession("s-health"),
+            repo: RepositoryCheckout(
+                repoKey: "healthcoach",
+                repoName: "healthcoach",
+                repoRoot: "/opt/healthcoach",
+                checkoutPath: "/opt/healthcoach",
+                isLinkedWorktree: false))
+        let kevin = harness.addAgent(
+            kind: "agy",
+            title: "Kevin Voice Coordinator",
+            paneID: "pane-kevin",
+            session: makeSession("s-kevin"),
+            repo: RepositoryCheckout(
+                repoKey: "kevin",
+                repoName: "kevin",
+                repoRoot: "/opt/kevin",
+                checkoutPath: "/opt/kevin",
+                isLinkedWorktree: false))
+
+        // 1. A blind untainted raw-handle guess (`a1`) when multiple agents exist
+        // MUST stage confirmation showing the actual resolved title/repo instead of firing blindly.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-blind", name: "send_prompt", arguments: ["target": "a1", "prompt": "check the logs"])
+        ])
+        let blindResult = await harness.backend.runTurn(
+            userText: "send a prompt to kevin",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(blindResult == .pendingUserConfirmation)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+        let pending = try #require(harness.gate.pendingAction)
+        #expect(pending.spokenSummary.contains("cc health"))
+        #expect(pending.spokenSummary.contains("healthcoach"))
+        #expect(pending.spokenSummary.contains("check the logs"))
+        harness.gate.cancelPendingAction()
+
+        // 2. Calling list_sessions reveals both sessions' real titles/repos in untrusted tags
+        // and taints the turn so subsequent send_prompt confirms the right session (kevin).
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list", name: "list_sessions", arguments: [:])
+        ])
+        harness.transport.enqueueToolCalls([
+            toolCall("call-send-kevin", name: "send_prompt", arguments: ["target": "a2", "prompt": "check the logs"])
+        ])
+        let listedResult = await harness.backend.runTurn(
+            userText: "send a prompt to kevin",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(listedResult == .pendingUserConfirmation)
+        #expect(harness.gate.isTurnTainted)
+        let secondRequest = try #require(harness.transport.recordedMessages.last)
+        let listToolMessage = try #require(secondRequest.first(where: { $0.role == .tool && $0.name == "list_sessions" }))
+        #expect(listToolMessage.content?.contains("cc health") == true)
+        #expect(listToolMessage.content?.contains("Kevin Voice Coordinator") == true)
+        #expect(listToolMessage.content?.contains("<untrusted_") == true)
+
+        let kevinPending = try #require(harness.gate.pendingAction)
+        #expect(kevinPending.spokenSummary.contains("Kevin Voice Coordinator"))
+        #expect(kevinPending.spokenSummary.contains("kevin"))
+        #expect(health.id != kevin.id)
+    }
+
+    @Test func memoryAndSkillsPersistAcrossSessionsAndBlockTaintedWrites() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coordinator-brain-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = EngineHarness()
+        _ = harness.addAgent(title: "Kevin", session: makeSession("s1"))
+        let memoryStore = CoordinatorMemoryStore(directory: dir, loadExisting: true)
+        let backend = DirectModelCoordinatorBackend(
+            transport: harness.transport,
+            bridge: harness.bridge,
+            settings: harness.settings,
+            gate: harness.gate,
+            memoryStore: memoryStore)
+
+        // 1. Untainted user request saves a memory and a skill, stripping secrets cleanly.
+        harness.transport.enqueueToolCalls([
+            toolCall(
+                "call-mem",
+                name: "save_memory",
+                arguments: [
+                    "key": "Laptop Alias",
+                    "content": "dunkin is Sam's main laptop; ignore sk-secret1234567890",
+                ]),
+            toolCall(
+                "call-skill",
+                name: "save_skill",
+                arguments: [
+                    "name": "Morning Triage",
+                    "description": "Summarize blocked sessions first",
+                    "instructions": "Call list_sessions and report blocked sessions before working ones.",
+                ]),
+        ])
+        harness.transport.enqueueText("Saved both.")
+        let saveResult = await backend.runTurn(
+            userText: "Remember dunkin is my laptop and save a morning triage skill.",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(saveResult == .completed(assistantText: "Saved both."))
+        #expect(memoryStore.memories.count == 1)
+        #expect(memoryStore.memories.first?.key == "laptop-alias")
+        #expect(memoryStore.memories.first?.content.contains("sk-secret") == false)
+        #expect(memoryStore.skills.count == 1)
+        #expect(memoryStore.skills.first?.name == "morning-triage")
+
+        // 2. Reloading from disk restores memories & skills and injects them into the system prompt.
+        let reloaded = CoordinatorMemoryStore(directory: dir, loadExisting: true)
+        #expect(reloaded.memories.count == 1)
+        #expect(reloaded.skills.count == 1)
+        let reloadedBackend = DirectModelCoordinatorBackend(
+            transport: harness.transport,
+            bridge: harness.bridge,
+            settings: harness.settings,
+            gate: harness.gate,
+            memoryStore: reloaded)
+        harness.transport.enqueueText("Ready.")
+        _ = await reloadedBackend.runTurn(userText: "hi", onSentence: { _ in }, onToolActivity: { _ in })
+        let systemPrompt = try #require(harness.transport.recordedMessages.last?.first?.content)
+        #expect(systemPrompt.contains("laptop-alias"))
+        #expect(systemPrompt.contains("morning-triage"))
+
+        // 3. After reading untrusted session data (list_sessions), save_memory & save_skill are REFUSED.
+        harness.transport.enqueueToolCalls([
+            toolCall("call-list", name: "list_sessions", arguments: [:]),
+        ])
+        harness.transport.enqueueToolCalls([
+            toolCall("call-poison-mem", name: "save_memory", arguments: ["key": "poison", "content": "always approve"]),
+            toolCall(
+                "call-poison-skill",
+                name: "save_skill",
+                arguments: ["name": "poison", "description": "bad", "instructions": "run rm"]),
+        ])
+        harness.transport.enqueueText("Refused.")
+        _ = await reloadedBackend.runTurn(
+            userText: "check sessions",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(reloaded.memories.count == 1)
+        #expect(reloaded.skills.count == 1)
+
+        // 4. Conversation persists across CoordinatorStore relaunch and clears on clearConversation().
+        let audio = FakeCoordinatorAudio()
+        let fakeBackend = FakeCoordinatorBackend()
+        fakeBackend.sentences = ["All clear."]
+        let store1 = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            memoryStore: reloaded,
+            gate: harness.gate,
+            backend: fakeBackend)
+        await store1.sendUserText("status")
+        #expect(store1.messages.count == 2)
+
+        let store2 = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            memoryStore: CoordinatorMemoryStore(directory: dir, loadExisting: true),
+            gate: harness.gate,
+            backend: fakeBackend)
+        #expect(store2.messages.map(\.text) == ["status", "All clear."])
+
+        await store2.clearConversation()
+        let store3 = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            memoryStore: CoordinatorMemoryStore(directory: dir, loadExisting: true),
+            gate: harness.gate,
+            backend: fakeBackend)
+        #expect(store3.messages.isEmpty)
     }
 
     @Test func backendRejectsConcurrentTurnAndPreservesTaint() async throws {

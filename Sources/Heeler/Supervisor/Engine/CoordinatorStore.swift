@@ -56,6 +56,7 @@ final class CoordinatorStore {
     @ObservationIgnored private let audio: CoordinatorAudioIO
     @ObservationIgnored private let transport: StudioTransport
     @ObservationIgnored private let localTTS: (any CoordinatorLocalTTSProvider)?
+    @ObservationIgnored private let memoryStore: CoordinatorMemoryStore?
     @ObservationIgnored private let gate: CoordinatorSafetyGate
     @ObservationIgnored private let backend: CoordinatorBackend
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
@@ -85,6 +86,7 @@ final class CoordinatorStore {
         audio: CoordinatorAudioIO,
         transport: StudioTransport,
         localTTS: (any CoordinatorLocalTTSProvider)? = nil,
+        memoryStore: CoordinatorMemoryStore? = nil,
         gate: CoordinatorSafetyGate? = nil,
         backend: CoordinatorBackend? = nil
     ) {
@@ -94,6 +96,7 @@ final class CoordinatorStore {
         self.audio = audio
         self.transport = transport
         self.localTTS = localTTS
+        self.memoryStore = memoryStore
         self.gate = resolvedGate
         self.backend =
             backend
@@ -101,7 +104,14 @@ final class CoordinatorStore {
                 transport: transport,
                 bridge: bridge,
                 settings: settings,
-                gate: resolvedGate)
+                gate: resolvedGate,
+                memoryStore: memoryStore)
+        if let persisted = memoryStore?.loadConversation(), !persisted.isEmpty {
+            self.messages = persisted.compactMap { item in
+                guard let role = ConversationMessage.Role(rawValue: item.role) else { return nil }
+                return ConversationMessage(id: item.id, role: role, text: item.text)
+            }
+        }
         audio.onEvent = { [weak self] event in
             self?.handleAudioEvent(event)
         }
@@ -221,6 +231,7 @@ final class CoordinatorStore {
         switch result {
         case .completed:
             toolActivity = nil
+            persistConversation()
             if currentTurnSpeaks {
                 await drainSpeech()
                 await audio.finishSpeechQueue()
@@ -800,6 +811,7 @@ final class CoordinatorStore {
         activeAssistantMessageID = nil
         currentTurnSpeaks = false
         messages.removeAll()
+        memoryStore?.clearConversation()
         liveCaption = ""
         toolActivity = nil
         errorMessage = nil
@@ -908,7 +920,24 @@ final class CoordinatorStore {
             text: text,
             isUntrustedToolOutput: isUntrustedToolOutput)
         messages.append(message)
+        persistConversation()
         return message.id
+    }
+
+    private func persistConversation() {
+        guard let memoryStore else { return }
+        var redactor = UntrustedExportRedactor()
+        let persisted: [CoordinatorPersistedMessage] = messages.compactMap { message in
+            guard !message.isUntrustedToolOutput else { return nil }
+            let clean = CoordinatorSecretRedactor.redact(redactor.redact(message.text))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return nil }
+            return CoordinatorPersistedMessage(
+                id: message.id,
+                role: message.role.rawValue,
+                text: clean)
+        }
+        memoryStore.saveConversation(persisted)
     }
 
     private func refreshPendingAction() {

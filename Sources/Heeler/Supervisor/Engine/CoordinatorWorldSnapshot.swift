@@ -223,11 +223,18 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
     private static func resolve(candidates: [CoordinatorTargetCandidate]) -> CoordinatorTargetResolution {
         let sorted = candidates.sorted(by: candidateSort)
         guard let best = sorted.first else { return .notFound }
-        let tied = sorted.filter { $0.score == best.score }
-        if tied.count == 1 {
+        if sorted.count == 1 {
             return .unique(best)
         }
-        return .ambiguous(tied)
+        let second = sorted[1]
+        // Only auto-select one candidate when it decisively outscores every
+        // other match; close scores surface the disambiguation picker so a
+        // prompt is never silently routed to the wrong session.
+        if best.score >= second.score + 4 {
+            return .unique(best)
+        }
+        let close = sorted.filter { best.score - $0.score < 4 }
+        return .ambiguous(Array(close.prefix(5)))
     }
 
     private static func candidateSort(
@@ -407,7 +414,7 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
                 repoName: repoName,
                 hostName: hostName,
                 kindLabel: kindLabel,
-                displayName: agent.agent.displayName,
+                displayName: preferredSessionTitle(for: agent),
                 kindSearchText: kindSearchText(kindLabel: kindLabel, mappedKind: mappedKind),
                 remoteTitleSearchText: remoteTitleSearchText(agent: agent),
                 repoSearchText: repoSearchText(agent: agent),
@@ -491,6 +498,23 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
             parts.append(kind.displayName)
         }
         return parts.joined(separator: " ")
+    }
+
+    static func preferredSessionTitle(for agent: ConsoleAgent) -> String {
+        let candidates: [String?] = [
+            agent.agent.title,
+            agent.agent.terminalTitleStripped,
+            agent.tabLabel,
+            agent.paneLabel,
+            agent.agent.displayName,
+        ]
+        for raw in candidates {
+            guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !value.isEmpty
+            else { continue }
+            return value
+        }
+        return mappedAgentKind(for: agent.agent.kind)
     }
 
     private static func remoteTitleSearchText(agent: ConsoleAgent) -> String {
