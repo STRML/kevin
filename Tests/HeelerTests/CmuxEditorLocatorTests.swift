@@ -142,4 +142,117 @@ struct CmuxEditorLocatorTests {
         engine.receive(echoed, sequence: 2, at: start + .milliseconds(60))
         #expect(engine.guesses.isEmpty)
     }
+
+    // MARK: - Antigravity CLI (agy)
+
+    private static let agyRuleStyle = CmuxGrid.Style(foreground: .palette(8))
+    private static let agyPromptStyle = CmuxGrid.Style(foreground: .palette(12))
+
+    private func agyGrid(
+        input: [CmuxGrid.Span] = [],
+        extraInputRow: [CmuxGrid.Span] = [],
+        below: [CmuxGrid.Span] = [],
+        glyph: String = ">",
+        bottomRuleText: String? = nil,
+        cursor: CmuxGrid.Cursor? = .init(row: 4, column: 2, visible: true)
+    ) -> CmuxGrid {
+        let promptStyle = glyph == "!"
+            ? CmuxGrid.Style(foreground: .palette(4), flags: [.bold])
+            : Self.agyPromptStyle
+        var spans = [
+            CmuxGrid.Span(row: 0, column: 0, text: "Done.", style: .default),
+            CmuxGrid.Span(row: 3, column: 0, text: Self.rule, style: Self.agyRuleStyle),
+            CmuxGrid.Span(row: 4, column: 0, text: glyph + " ", style: promptStyle),
+        ]
+        spans += input
+        spans += extraInputRow
+        let bottom = extraInputRow.isEmpty ? 5 : 6
+        spans.append(CmuxGrid.Span(
+            row: bottom, column: 0, text: bottomRuleText ?? Self.rule, style: Self.agyRuleStyle))
+        spans += below
+        if below.isEmpty {
+            spans.append(CmuxGrid.Span(row: bottom + 1, column: 0, text: "? for shortcuts", style: Self.dim))
+        }
+        return CmuxGrid(
+            surfaceID: "s", columns: Self.columns, rows: 10, cursor: cursor, rowSpans: spans, anchor: "screen")
+    }
+
+    @Test("locator(for:) returns locators for Claude Code and Antigravity CLI")
+    func locatorForProgramSupportsClaudeAndAgy() {
+        #expect(CmuxEditorLocator.locator(for: .claude) != nil)
+        #expect(CmuxEditorLocator.locator(for: .agy) != nil)
+        #expect(CmuxEditorLocator.locator(for: .codex) == nil)
+    }
+
+    @Test("an empty agy box locates at column 2 using the hardware cursor")
+    func agyEmptyBoxWithHardwareCursor() throws {
+        let editor = try #require(CmuxEditorLocator.agy(agyGrid()))
+        #expect(editor.row == 4)
+        #expect(editor.start == 2)
+        #expect(editor.end == 2)
+        #expect(editor.caret == 2)
+        #expect(editor.isEmpty)
+        #expect(!editor.caretIsInverseCell)
+        #expect(editor.opens == ["/", "@", "!"])
+    }
+
+    @Test("agy typed text with hardware cursor at the end")
+    func agyDraftWithHardwareCursorAtEnd() throws {
+        let editor = try #require(CmuxEditorLocator.agy(
+            agyGrid(input: [span("fix the tests", at: 2)], cursor: .init(row: 4, column: 15, visible: true))))
+        #expect(editor.end == 15)
+        #expect(editor.caret == 15)
+        #expect(editor.clearEnd == 15)
+        #expect(!editor.isEmpty)
+        #expect(!editor.caretIsInverseCell)
+    }
+
+    @Test("agy bottom rule with embedded context badge still locates via hardware cursor")
+    func agyEmbeddedContextIndicatorBottomRule() throws {
+        let badge = " ctx 42% "
+        let left = String(repeating: "─", count: Self.columns - badge.count - 2)
+        let embeddedRule = left + badge + "──"
+        let editor = try #require(CmuxEditorLocator.agy(
+            agyGrid(input: [span("hello", at: 2)], bottomRuleText: embeddedRule,
+                    cursor: .init(row: 4, column: 7, visible: true))))
+        #expect(editor.row == 4)
+        #expect(editor.start == 2)
+        #expect(editor.end == 7)
+        #expect(editor.caret == 7)
+        #expect(!editor.isEmpty)
+    }
+
+    @Test("agy refuses bash mode, wrapped drafts, overlays, and hidden cursors")
+    func agyRefusesBashModeWrappedDraftAndOverlay() {
+        #expect(CmuxEditorLocator.agy(agyGrid(glyph: "!")) == nil)
+        let wrapped = agyGrid(
+            input: [span("first line", at: 2)],
+            extraInputRow: [span("second line", at: 2, row: 5)],
+            cursor: .init(row: 5, column: 13, visible: true))
+        #expect(CmuxEditorLocator.agy(wrapped) == nil)
+        let popup = agyGrid(
+            input: [span("/help", at: 2)],
+            below: [span("> /help   Show help", at: 0, row: 6)],
+            cursor: .init(row: 4, column: 7, visible: true))
+        #expect(CmuxEditorLocator.agy(popup) == nil)
+        #expect(CmuxEditorLocator.agy(agyGrid(cursor: .init(row: 4, column: 2, visible: false))) == nil)
+    }
+
+    @Test("PredictionEngine predicts underlined text and advances the hardware cursor in an agy box")
+    func engineInTheAgyBox() throws {
+        let empty = agyGrid()
+        var engine = PredictionEngine(locate: CmuxEditorLocator.agy)
+        let start = ContinuousClock.now
+        engine.receive(empty, sequence: 1, at: start)
+        engine.accept([.character("h"), .character("i")], at: start + .milliseconds(5))
+        let drawn = engine.render(on: empty)
+        let row = drawn.rowSpans.filter { $0.row == 4 && $0.column >= 2 }.sorted { $0.column < $1.column }
+        #expect(row.map(\.text).joined() == "hi")
+        #expect(row.first { $0.style.flags.contains(.underline) }?.text == "hi")
+        #expect(drawn.cursor?.row == 4 && drawn.cursor?.column == 4)
+        let echoed = agyGrid(input: [span("hi", at: 2)], cursor: .init(row: 4, column: 4, visible: true))
+        engine.fenced(2, .sent(afterSeq: 1), at: start + .milliseconds(10))
+        engine.receive(echoed, sequence: 2, at: start + .milliseconds(60))
+        #expect(engine.guesses.isEmpty)
+    }
 }
