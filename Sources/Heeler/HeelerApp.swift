@@ -14,15 +14,24 @@ struct HeelerApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // Work around libghostty's ensureLocale() calling unsetenv("LANG") on
-        // unset/empty locale, which shrinks Darwin's environ without updating
+        // Pick the first locale accepted by libc on this device so libghostty's
+        // ensureLocale() succeeds on setlocale(LC_ALL, "") and never reaches
+        // unsetenv("LANG"), which shrinks Darwin's environ without updating
         // Zig's cached std.os.environ.len and crashes ghostty_config_finalize
         // with a NULL deref (Lakr233/libghostty-spm#131, #132).
-        if getenv("LANG").map({ $0.pointee == 0 }) ?? true {
-            setenv("LANG", "en_US.UTF-8", 1)
+        let localeCandidates = ["en_US.UTF-8", "C.UTF-8", "C"]
+        var workingLocale = localeCandidates.first { setlocale(LC_ALL, $0) != nil } ?? "C"
+        setenv("LC_ALL", workingLocale, 1)
+        setenv("LANG", workingLocale, 1)
+        if setlocale(LC_ALL, "") == nil {
+            workingLocale = "C"
+            setenv("LC_ALL", "C", 1)
+            setenv("LANG", "C", 1)
+            _ = setlocale(LC_ALL, "C")
         }
         PerfTrace.startIfEnabled()
         DiagnosticsRuntime.start()
+        AppLog.event(.info, .app, "Configured libc locale before Ghostty init", fields: ["locale": workingLocale])
         Task.detached(priority: .utility) {
             try? ImagePreparer.cleanupRemnants()
             try? FilePreparer.cleanupRemnants()
