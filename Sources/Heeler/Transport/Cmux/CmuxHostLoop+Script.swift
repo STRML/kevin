@@ -2661,7 +2661,7 @@ class Loop:
         for other in self.attached.values():
             if other is not attachment:
                 other.boost_until = 0.0
-        attachment.boost_until = now + self.timing["boost_for"]
+        attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
         if not boosted:
             attachment.poll_at = 0.0
 
@@ -2672,8 +2672,8 @@ class Loop:
             raise Failure("invalid", "text must be a non-empty string")
         params = {"surface_id": attachment.surface, "client_id": attachment.participant, "text": text}
         if command.get("paste") is True:
-            return self.send(attachment, "mobile.terminal.paste", dict(params, submit_key="none"), fence=True)
-        return self.send(attachment, "mobile.terminal.input", params, fence=True)
+            return self.send(attachment, "mobile.terminal.paste", dict(params, submit_key="none"), fence=True, boost=True)
+        return self.send(attachment, "mobile.terminal.input", params, fence=True, boost=True)
 
     def key(self, command):
         attachment = self.attachment(command)
@@ -2682,11 +2682,11 @@ class Loop:
             raise Failure("invalid", "Unknown key")
         if name in TYPED_KEYS:
             params = {"surface_id": attachment.surface, "client_id": attachment.participant, "text": TYPED_KEYS[name]}
-            return self.send(attachment, "mobile.terminal.input", params, fence=True)
+            return self.send(attachment, "mobile.terminal.input", params, fence=True, boost=True)
         pressed = cmux_key(name)
         if pressed is None:
             raise Failure("invalid", "Unknown key")
-        return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": pressed}, fence=True)
+        return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": pressed}, fence=True, boost=True)
 
     def scroll(self, command):
         attachment = self.attachment(command)

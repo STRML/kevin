@@ -4,14 +4,17 @@ import Foundation
 /// editor only where the app can positively identify one, with a caret it can read: anything else
 /// is not guessed.
 enum CmuxEditorLocator {
-    /// Typed into an empty Claude Code box these open a command list, a file picker or shell mode.
+    /// Typed into an empty Claude Code or agy box these open a command list, a file picker or shell mode.
     private static let claudeOpeners: Set<Character> = ["/", "@", "!"]
+    private static let agyOpeners: Set<Character> = ["/", "@", "!"]
     /// The columns of the prompt marker and the space after it.
     private static let claudeFieldStart = 2
+    private static let agyFieldStart = 2
 
     static func locator(for program: ChatProgram) -> PredictionEngine.Locator? {
         switch program {
         case .claude: claude
+        case .agy: agy
         default: nil
         }
     }
@@ -28,19 +31,110 @@ enum CmuxEditorLocator {
         default: return nil
         }
         guard let box = ClaudeInputBox.locate(in: screen), box.glyph == "❯", box.inputRows.count == 1 else { return nil }
-        let row = box.inputRows.lowerBound
+        return locateSingleRow(
+            in: grid, row: box.inputRows.lowerBound, fieldStart: claudeFieldStart,
+            isEmpty: isEmpty, opens: claudeOpeners)
+    }
+
+    /// Antigravity CLI's box: one input row between two rules, a `>` and a space, then the draft.
+    /// agy leaves the terminal's hardware cursor visible on the input row (or an inverse caret cell
+    /// if a theme draws one). A wrapped draft, bash mode, popup, dialog, swarm board, pending
+    /// double-press, blocking footer or exited screen is nil.
+    static func agy(_ grid: CmuxGrid) -> PredictionEditor? {
+        let screen = grid.chatScreen
+        let row: Int
+        let isEmpty: Bool
+        let state = InputBoxStateDetector.detect(screen, program: .agy)
+        switch state {
+        case .empty, .text:
+            guard let box = AgyScreen(screen).composer,
+                  box.mode == .prompt,
+                  box.bottomRule == box.topRule + 2,
+                  !AgyScreen.takesKeysFromBox(screen.rows.dropFirst(box.bottomRule + 1))
+            else { return nil }
+            row = box.topRule + 1
+            isEmpty = if case .empty = state { true } else { false }
+        case .unknown:
+            guard let fallback = agyCursorAnchoredRow(in: grid, screen: screen) else { return nil }
+            row = fallback.row
+            isEmpty = fallback.isEmpty
+        default:
+            return nil
+        }
+        return locateSingleRow(
+            in: grid, row: row, fieldStart: agyFieldStart, isEmpty: isEmpty, opens: agyOpeners)
+    }
+
+    /// Fallback for newer agy builds (e.g. 1.6.0) whose bottom rule embeds an inline badge such as
+    /// `ctx XX%`, when `grid.cursor` sits visibly on a single-row `> ` prompt between two rules.
+    /// `AgyScreen` reads no composer there, so the rows under the bottom rule are checked here.
+    private static func agyCursorAnchoredRow(
+        in grid: CmuxGrid, screen: ANSIScreen
+    ) -> (row: Int, isEmpty: Bool)? {
+        let agy = AgyScreen(screen)
+        guard !agy.hasExited, agy.composer == nil,
+              !agy.showsDialog, !agy.showsSwarmBoard,
+              let cursor = grid.cursor, cursor.visible,
+              cursor.row > 0, cursor.row + 1 < grid.rows,
+              cursor.column >= agyFieldStart,
+              cursor.row + 1 < screen.rows.count
+        else { return nil }
+
+        let ruleWidth = max(1, screen.columns)
+        guard isRuleRow(screen.rows[cursor.row - 1].trimmedText, width: ruleWidth, allowEmbeddedLabel: false),
+              isRuleRow(screen.rows[cursor.row + 1].trimmedText, width: ruleWidth, allowEmbeddedLabel: true),
+              !AgyScreen.takesKeysFromBox(screen.rows.dropFirst(cursor.row + 2))
+        else { return nil }
+
+        var prefix: [Int: Character] = [:]
+        for span in grid.rowSpans where span.row == cursor.row {
+            let width = span.cellWidth ?? span.text.reduce(0) { $0 + CmuxCellWidth.of($1) }
+            guard width == span.text.count else { return nil }
+            for (offset, ch) in span.text.enumerated() where span.column + offset < agyFieldStart {
+                prefix[span.column + offset] = ch
+            }
+        }
+        // The `> ` prompt prefix at columns 0..1, never `! ` bash mode.
+        guard prefix[0] == ">", prefix[1] == nil || prefix[1] == " " || prefix[1] == "\u{00A0}" else {
+            return nil
+        }
+        let promptRow = screen.rows[cursor.row]
+        let field = DialogRowScanner.runs(of: promptRow, from: agyFieldStart).filter { !DialogRowScanner.isBlank($0) }
+        let showsPlaceholder = cursor.column == agyFieldStart && !field.isEmpty
+            && (field.allSatisfy(\.style.isDim)
+                || AgyScreen.coloredModeHint(
+                    in: promptRow, markerColor: promptRow.runs.first?.style.foreground,
+                    ruleWidth: AgyScreen.ruleWidth(columns: screen.columns)) != nil)
+        return (row: cursor.row, isEmpty: field.isEmpty || showsPlaceholder)
+    }
+
+    private static func isRuleRow(_ text: String, width: Int, allowEmbeddedLabel: Bool) -> Bool {
+        guard !text.isEmpty,
+              let first = text.first, first == "─" || first == "━",
+              let last = text.last, last == "─" || last == "━"
+        else { return false }
+        let ruleCount = text.filter { $0 == "─" || $0 == "━" }.count
+        if !allowEmbeddedLabel {
+            return ruleCount == text.count && text.count >= max(8, width - 2)
+        }
+        return text.count >= max(8, width - 2) && ruleCount * 2 >= text.count
+    }
+
+    private static func locateSingleRow(
+        in grid: CmuxGrid, row: Int, fieldStart: Int, isEmpty: Bool, opens: Set<Character>
+    ) -> PredictionEditor? {
         var cells: [Int: (character: Character, isInverse: Bool)] = [:]
         for span in grid.rowSpans where span.row == row {
             let width = span.cellWidth ?? span.text.reduce(0) { $0 + CmuxCellWidth.of($1) }
             guard width == span.text.count else { return nil }
-            for (offset, character) in span.text.enumerated() where span.column + offset >= claudeFieldStart {
+            for (offset, character) in span.text.enumerated() where span.column + offset >= fieldStart {
                 cells[span.column + offset] = (character, span.style.flags.contains(.inverse))
             }
         }
         let inverse = cells.filter(\.value.isInverse).keys
         guard inverse.count <= 1 else { return nil }
         let drawn = cells.filter { !$0.value.character.isWhitespace }.keys
-        let end = max((drawn.max() ?? claudeFieldStart - 1) + 1, claudeFieldStart)
+        let end = max((drawn.max() ?? fieldStart - 1) + 1, fieldStart)
         let caret: Int
         let caretIsInverseCell: Bool
         if let column = inverse.first {
@@ -52,9 +146,9 @@ enum CmuxEditorLocator {
         } else {
             return nil
         }
-        guard caret >= claudeFieldStart, !isEmpty || caret == claudeFieldStart else { return nil }
+        guard caret >= fieldStart, !isEmpty || caret == fieldStart else { return nil }
         return PredictionEditor(
-            row: row, start: claudeFieldStart, end: end, clearEnd: caretIsInverseCell ? max(end, caret + 1) : end,
-            caret: caret, isEmpty: isEmpty, caretIsInverseCell: caretIsInverseCell, opens: claudeOpeners)
+            row: row, start: fieldStart, end: end, clearEnd: caretIsInverseCell ? max(end, caret + 1) : end,
+            caret: caret, isEmpty: isEmpty, caretIsInverseCell: caretIsInverseCell, opens: opens)
     }
 }

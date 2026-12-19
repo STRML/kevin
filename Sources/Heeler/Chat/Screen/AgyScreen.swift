@@ -325,9 +325,7 @@ struct AgyScreen: Sendable {
             } else {
                 blockingFooter = afterTray.compactMap(Self.blockingFooterHint).first
                 let hints = afterTray.map(Self.hint)
-                pendingDoublePress = hints.first {
-                    $0.hasPrefix("press ") && $0.contains(" again to ") && !Self.readyHints.contains($0)
-                }
+                pendingDoublePress = hints.first(where: Self.isPendingDoublePress)
                 if let working = hints.first(where: Self.workingHints.contains) {
                     footerHint = working
                 } else if let ready = hints.first(where: { !$0.isEmpty && Self.readyHints.contains($0) }) {
@@ -425,19 +423,16 @@ struct AgyScreen: Sendable {
         in rows: [ScreenRow], marker: (mode: Composer.Mode, palette: Palette, color: ScreenColor?),
         palette: Palette, prompt: Int, bodyEnd: Int, topRule: Int, bottomRule: Int, ruleWidth: Int
     ) -> Composer {
-        let runs = DialogRowScanner.runs(of: rows[prompt], from: 2)
-        let first = ScreenRow.normalizedSpaces(runs.map(\.text).joined()).trimmingCharacters(in: .whitespaces)
+        let first = fieldText(of: rows[prompt])
         let more = rows[(prompt + 1)..<bodyEnd].map(\.trimmedText).filter { !$0.isEmpty }
         // In colors a mode's hint is drawn in a color of its own, grey
         // in agy's default scheme, and a draft in the terminal's own or,
         // for a known command, the `>`'s. Another scheme can draw a
         // draft's text in a third color, so only a mode's own hint in
         // such a color reads as one; any other text stays typed.
-        let inked = runs.filter { !DialogRowScanner.isBlank($0) }
         let isHint =
-            palette == .colored && more.isEmpty && !inked.isEmpty
-            && inked.allSatisfy { $0.style.foreground != nil && $0.style.foreground != marker.color }
-            && modeHint(first, row: rows[prompt], ruleWidth: ruleWidth) != nil
+            palette == .colored && more.isEmpty
+            && coloredModeHint(in: rows[prompt], markerColor: marker.color, ruleWidth: ruleWidth) != nil
         let lines = isHint || first.isEmpty ? more : [first] + more
         return Composer(
             mode: marker.mode, draft: lines.joined(separator: "\n"), placeholder: isHint ? first : nil,
@@ -638,6 +633,40 @@ struct AgyScreen: Sendable {
         "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
         "Plan mode: research & plan only (shift+tab to cycle)",
     ]
+
+    /// The text of a prompt row after the marker and its blank.
+    private static func fieldText(of row: ScreenRow) -> String {
+        let runs = DialogRowScanner.runs(of: row, from: 2)
+        return ScreenRow.normalizedSpaces(runs.map(\.text).joined()).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The mode's hint in a prompt row drawn in colors. In colors a mode's
+    /// hint is drawn in a color of its own, grey in agy's default scheme,
+    /// and a draft in the terminal's own or, for a known command, the `>`'s.
+    /// Another scheme can draw a draft's text in a third color, so only a
+    /// mode's own hint in such a color reads as one; any other text stays
+    /// typed.
+    static func coloredModeHint(in row: ScreenRow, markerColor: ScreenColor?, ruleWidth: Int) -> String? {
+        let inked = DialogRowScanner.runs(of: row, from: 2).filter { !DialogRowScanner.isBlank($0) }
+        guard !inked.isEmpty,
+            inked.allSatisfy({ $0.style.foreground != nil && $0.style.foreground != markerColor })
+        else { return nil }
+        return modeHint(fieldText(of: row), row: row, ruleWidth: ruleWidth)
+    }
+
+    /// Whether the rows under a prompt row's bottom rule take the next key
+    /// from the draft: a popup, a picker, a focused task row, a footer mode
+    /// that changes what Enter does, or a pending double press.
+    static func takesKeysFromBox(_ under: some Sequence<ScreenRow>) -> Bool {
+        let drawn = under.filter { !$0.isBlank }
+        if drawn.count > maximumFooterRows || drawn.contains(where: isOverlayRow) { return true }
+        if drawn.contains(where: { blockingFooterHint(of: $0) != nil }) { return true }
+        return drawn.map(hint).contains(where: isPendingDoublePress)
+    }
+
+    private static func isPendingDoublePress(_ hint: String) -> Bool {
+        hint.hasPrefix("press ") && hint.contains(" again to ") && !readyHints.contains(hint)
+    }
 
     /// The footers a colorless box's text can be a mode's hint over.
     private static let modeHintFooters = workingHints.union(["? for shortcuts"])

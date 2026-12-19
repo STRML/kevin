@@ -45,7 +45,7 @@ struct PredictionEngine: Sendable {
     static let expiryFloor = Duration.milliseconds(500)
     private static let framesKept = 4
 
-    private let locate: Locator
+    private var locate: Locator
     /// Off where the Host does not fence typed input, or after it failed to.
     var isEnabled = true
     private(set) var isPaused = false
@@ -74,6 +74,19 @@ struct PredictionEngine: Sendable {
 
     init(locate: @escaping Locator) {
         self.locate = locate
+    }
+
+    /// A new reader of the pane's editor. Every guess goes. `freshProgram` is a switch to a
+    /// different program: its first guesses draw, and the pause and kill streak start over. A
+    /// pane that only briefly lists no program keeps both, and the epoch the last kill began.
+    mutating func setLocator(_ locator: @escaping Locator, freshProgram: Bool, at now: ContinuousClock.Instant) {
+        locate = locator
+        killAll(counting: false, at: now)
+        guard freshProgram else { return }
+        epoch += 1
+        epochs = [epoch: Epoch(shows: true, confirmed: false)]
+        isPaused = false
+        kills.removeAll()
     }
 
     /// Whether a guess is part of what `render(on:)` draws.

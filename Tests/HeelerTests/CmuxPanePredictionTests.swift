@@ -18,7 +18,7 @@ struct CmuxPanePredictionTests {
     @MainActor private final class Fixture {
         let surfaceID = UUID().uuidString
         let model = CmuxVTModel(columns: CmuxPanePredictionTests.columns, rows: CmuxPanePredictionTests.rows)
-        let gate = ScriptedTransportCallGate()
+        var gate = ScriptedTransportCallGate()
         var attach: CmuxPaneAttach?
         var session: TerminalAttachSession?
         var reply: CmuxReply?
@@ -30,23 +30,43 @@ struct CmuxPanePredictionTests {
         var drewAGuess = false
         var heard: ContinuousClock.Instant
 
+        var activeProgram: ChatProgram?
+
         init(
-            locator: PredictionEngine.Locator? = CmuxEditorLocator.claude, isPredictable: Bool = true,
+            locator: PredictionEngine.Locator? = CmuxEditorLocator.claude,
+            program: ChatProgram? = nil,
+            usesDynamicProgram: Bool = false,
+            isPredictable: Bool = true,
             heard: ContinuousClock.Instant = ContinuousClock.now, staleAfter: Duration = .seconds(7),
             expiryFloor: Duration = PredictionEngine.expiryFloor
         ) {
             self.heard = heard
+            self.activeProgram = program
+            let programProvider: (@MainActor () -> ChatProgram?)? =
+                usesDynamicProgram ? { @MainActor [weak self] in self?.activeProgram } : nil
+            let predictableProvider: @MainActor () -> Bool =
+                if usesDynamicProgram {
+                    { @MainActor [weak self] in
+                        guard let current = self?.activeProgram else { return false }
+                        return CmuxEditorLocator.locator(for: current) != nil
+                    }
+                } else {
+                    { @MainActor in isPredictable }
+                }
             let attach = CmuxPaneAttach(
                 surfaceID: surfaceID,
                 write: { [weak self] input in self?.typed.append(input) },
                 typedWrite: { [weak self] input in
                     guard let self else { return nil }
                     typed.append(input)
-                    await gate.waitUntilOpen()
+                    let currentGate = self.gate
+                    await currentGate.waitUntilOpen()
                     if let failure { throw failure }
                     return reply
                 },
-                predictionLocator: locator, isPredictable: { isPredictable },
+                predictionLocator: locator,
+                predictionProgram: programProvider,
+                isPredictable: predictableProvider,
                 lastHeard: { [weak self] in self?.heard ?? ContinuousClock.now },
                 linkStaleAfter: staleAfter, predictionExpiryFloor: expiryFloor, release: {})
             self.attach = attach
@@ -317,6 +337,54 @@ struct CmuxPanePredictionTests {
         try await settles { fixture.typed == [.text("/")] }
         try await quiet()
         #expect(fixture.underlined().isEmpty)
+        await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func dynamicProgramSwitchesFromShellToAgyAndPredictsTypedKeys() async throws {
+        let ruleStyle = CmuxGrid.Style(foreground: .palette(8))
+        let promptStyle = CmuxGrid.Style(foreground: .palette(12))
+        let dim = CmuxGrid.Style(flags: [.faint])
+        func agyBox(_ draft: String = "") -> CmuxGrid {
+            var spans = [
+                CmuxGrid.Span(row: 0, column: 0, text: "Done.", style: .default),
+                CmuxGrid.Span(row: 3, column: 0, text: Self.rule, style: ruleStyle),
+                CmuxGrid.Span(row: 4, column: 0, text: "> ", style: promptStyle),
+                CmuxGrid.Span(row: 5, column: 0, text: Self.rule, style: ruleStyle),
+                CmuxGrid.Span(row: 6, column: 0, text: "? for shortcuts", style: dim),
+            ]
+            if !draft.isEmpty {
+                spans.append(CmuxGrid.Span(row: 4, column: 2, text: draft, style: .default))
+            }
+            return CmuxGrid(
+                surfaceID: "", columns: Self.columns, rows: Self.rows,
+                cursor: .init(row: 4, column: 2 + draft.count, visible: true),
+                rowSpans: spans, anchor: "screen")
+        }
+
+        let fixture = Fixture(program: nil, usesDynamicProgram: true)
+        fixture.receive(agyBox().with(surfaceID: fixture.surfaceID), sequence: 1)
+        try await settles { fixture.painted > 0 && fixture.row().hasPrefix(">") }
+
+        // While the pane is still reported as a non-predictable shell, typing does not guess.
+        fixture.type("x")
+        try await settles { fixture.typed == [.text("x")] }
+        try await quiet()
+        #expect(fixture.underlined().isEmpty)
+        fixture.reply = CmuxReply(afterSeq: 1)
+        await fixture.gate.open()
+        fixture.receive(agyBox().with(surfaceID: fixture.surfaceID), sequence: 2)
+        fixture.gate = ScriptedTransportCallGate()
+
+        // Once agy is detected in the pane, typing predicts immediately and confirms on echo.
+        fixture.activeProgram = .agy
+        fixture.type("hi")
+        try await settles { fixture.underlined() == "hi" }
+        #expect(fixture.row().dropFirst(2).hasPrefix("hi"))
+        fixture.reply = CmuxReply(afterSeq: 2)
+        await fixture.gate.open()
+        fixture.receive(agyBox("hi").with(surfaceID: fixture.surfaceID), sequence: 3)
+        try await settles { fixture.underlined().isEmpty && fixture.row().dropFirst(2).hasPrefix("hi") }
         await fixture.finish()
     }
 }

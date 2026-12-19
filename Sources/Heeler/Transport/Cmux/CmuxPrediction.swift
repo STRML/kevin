@@ -8,6 +8,11 @@ final class CmuxPrediction {
     private let now: @MainActor () -> ContinuousClock.Instant
     /// Whether the pane's program is one the locator reads, as the Host last listed it.
     private let isReadable: @MainActor () -> Bool
+    /// Optional dynamic program resolver when one pane can switch between predictable programs.
+    private let program: (@MainActor () -> ChatProgram?)?
+    private var activeProgram: ChatProgram?
+    /// The last program the pane listed that the locator reads.
+    private var lastPredictedProgram: ChatProgram?
     /// When the Host last sent anything, for the engine's freshness rule.
     private let heardAt: @MainActor () -> ContinuousClock.Instant
     private let repaint: @MainActor () -> Void
@@ -19,17 +24,49 @@ final class CmuxPrediction {
     private var encodedThrough = 0
     private(set) var renderedIDs: [Int] = []
 
+    private nonisolated static let noLocator: PredictionEngine.Locator = { _ in nil }
+
     init(locate: @escaping PredictionEngine.Locator, now: @escaping @MainActor () -> ContinuousClock.Instant,
-         isReadable: @escaping @MainActor () -> Bool, heardAt: @escaping @MainActor () -> ContinuousClock.Instant,
+         isReadable: @escaping @MainActor () -> Bool,
+         program: (@MainActor () -> ChatProgram?)? = nil,
+         heardAt: @escaping @MainActor () -> ContinuousClock.Instant,
          staleAfter: Duration, expiryFloor: Duration = PredictionEngine.expiryFloor,
          repaint: @escaping @MainActor () -> Void) {
-        engine = PredictionEngine(locate: locate)
+        let initialProgram = program?()
+        let initialLocator: PredictionEngine.Locator =
+            if program != nil {
+                initialProgram.flatMap(CmuxEditorLocator.locator(for:)) ?? Self.noLocator
+            } else {
+                locate
+            }
+        engine = PredictionEngine(locate: initialLocator)
         engine.staleAfter = staleAfter
         engine.expiryFloor = expiryFloor
         self.now = now
         self.isReadable = isReadable
+        self.program = program
+        self.activeProgram = initialProgram
+        self.lastPredictedProgram = initialProgram.flatMap { CmuxEditorLocator.locator(for: $0) == nil ? nil : $0 }
         self.heardAt = heardAt
         self.repaint = repaint
+    }
+
+    /// Follows the pane's program. Returns whether a drawn guess was cleared, so the caller repaints.
+    @discardableResult
+    private func syncLocatorIfNeeded() -> Bool {
+        guard let program else { return false }
+        let current = program()
+        guard current != activeProgram else { return false }
+        activeProgram = current
+        let drew = engine.hasDrawnGuess
+        guard let current, let locator = CmuxEditorLocator.locator(for: current) else {
+            engine.setLocator(Self.noLocator, freshProgram: false, at: now())
+            return drew
+        }
+        let freshProgram = lastPredictedProgram != current
+        lastPredictedProgram = current
+        engine.setLocator(locator, freshProgram: freshProgram, at: now())
+        return drew
     }
 
     /// Whether the last paint may hold a guess: a click on it would land on guessed pixels.
@@ -39,6 +76,7 @@ final class CmuxPrediction {
     /// Bytes that are not the user typing in the box (a snippet, a secret, an insert for a dialog)
     /// are `guessing: false`: they count for the reply and draw nothing.
     func accept(_ bytes: Data, guessing: Bool) {
+        if syncLocatorIfNeeded() { repaint() }
         let keys = PredictedKey.read(TmuxKeyReader.read(bytes))
         let guessed = guessing && isReadable()
         accept(guessed ? keys : keys.map { $0 == .submit ? .submit : .other }, guessed: guessed)
@@ -87,6 +125,7 @@ final class CmuxPrediction {
 
     /// A newer screen from the Host.
     func received(_ grid: CmuxGrid, sequence: Int) {
+        syncLocatorIfNeeded()
         engine.heard(at: heardAt())
         engine.receive(grid, sequence: sequence, at: now())
         traceOutcome("predict.screen", "seq=\(sequence)")
@@ -111,6 +150,7 @@ final class CmuxPrediction {
     /// The grid to paint. What the result draws is what the trace and the click guard see: a
     /// guess the render refused to draw is not on screen.
     func render(on grid: CmuxGrid) -> CmuxGrid {
+        syncLocatorIfNeeded()
         let result = engine.rendering(on: grid)
         renderedIDs = result.drawn
         return result.grid
