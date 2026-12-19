@@ -326,6 +326,11 @@ enum TerminalLinkPolicy {
             return nil
         }
 
+        // Never glue a new list bullet item (e.g. "• mlx-router #39...") onto the end of a URL line.
+        if startsNewBulletItem(lowerContent) {
+            return nil
+        }
+
         // 2. Padded, indented, quoted, or box-bordered TUI wrap (e.g. OMP, Claude Code).
         if !lowerMargin.isEmpty,
            marginsMatchForWrap(upper: upperTrimmed, upperMargin: upperMargin, lowerMargin: lowerMargin)
@@ -449,6 +454,17 @@ enum TerminalLinkPolicy {
         return text.hasPrefix("/") || text.hasPrefix("~/")
     }
 
+    private static func startsNewBulletItem(_ text: Substring) -> Bool {
+        guard let first = text.first else { return false }
+        let after = text.index(after: text.startIndex)
+        guard after < text.endIndex, text[after].isWhitespace else { return false }
+        return bulletMarkerCharacters.contains(first)
+    }
+
+    private static let bulletMarkerCharacters: Set<Character> = [
+        "•", "◦", "▪", "●", "○", "▸", "▹", "⁃", "–", "—", "-", "*", "+",
+    ]
+
     private static func allWebURLTargets(in text: String) -> [String] {
         var targets: [String] = []
         var searchStart = text.startIndex
@@ -569,10 +585,12 @@ enum TerminalLinkPolicy {
     private static func isCandidateTerminator(_ ch: Character) -> Bool {
         if ch.isWhitespace { return true }
         switch ch {
-        case "\"", "'", "<", ">", "`":
+        case "\"", "'", "<", ">", "`", "•", "◦", "▪", "●", "○":
             return true
         default:
-            return ch.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+            return ch.unicodeScalars.contains {
+                $0.value < 0x20 || $0.value == 0x7F || (0x2500...0x257F).contains($0.value)
+            }
         }
     }
 

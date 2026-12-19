@@ -2006,6 +2006,8 @@ final class AgentComposerUITextView: UITextView {
     private var sendingReturnPresses: Set<ObjectIdentifier> = []
 
     override func didMoveToWindow() {
+        isMovingToWindow = true
+        defer { isMovingToWindow = false }
         super.didMoveToWindow()
         guard window != nil, claimsKeyboardWhenReady else { return }
         claimsKeyboardWhenReady = false
@@ -2303,6 +2305,7 @@ final class AgentComposerUITextView: UITextView {
     private var lastReportedHeight: (width: CGFloat, lineLimit: Int, height: CGFloat)?
     private var hasPendingHeightInvalidation = false
     private var deferredIntrinsicInvalidation = false
+    private var isMovingToWindow = false
     /// Counts the draft's edits, to its text and to how it is styled.
     private var draftRevision = 0
     var currentDraftRevision: Int { draftRevision }
@@ -2339,6 +2342,14 @@ final class AgentComposerUITextView: UITextView {
     /// clamped height changed, avoiding a full safe-area layout pass on every
     /// character typed on the same line or past the line-limit scroll cap.
     override func invalidateIntrinsicContentSize() {
+        // Never run TextKit 2 sizeThatFits re-entrantly while UIKit moves the view
+        // between windows (crashes inside super.didMoveToWindow() on iOS 27.3).
+        if isMovingToWindow || window == nil {
+            resetReportedHeight()
+            intrinsicInvalidationCount += 1
+            super.invalidateIntrinsicContentSize()
+            return
+        }
         let width = bounds.width
         if width > 0, let last = lastReportedHeight,
            abs(last.width - width) <= 0.5, last.lineLimit == activeLineLimit

@@ -309,6 +309,22 @@ struct TerminalLinkTapTests {
         )
     }
 
+    @Test("Does not join a wrapped URL into a following bullet line")
+    func doesNotJoinURLIntoFollowingBulletLine() {
+        let lines = [
+            "  https://github.com/beamivalice/sushi/pull/1277",
+            "  • mlx-router #39 (b7e0a36, live prefill)",
+        ]
+        let col = lines[0].count - 3
+        let resolved = TerminalLinkPolicy.url(inViewportLines: lines, atRow: 0, column: col, gridColumns: 52)
+        #expect(resolved == URL(string: "https://github.com/beamivalice/sushi/pull/1277"))
+
+        // Even without whitespace between URL and bullet glyph, terminate cleanly.
+        let adjacent = ["https://github.com/beamivalice/sushi/pull/1277•next"]
+        let adjacentResolved = TerminalLinkPolicy.url(inViewportLines: adjacent, atRow: 0, column: 10, gridColumns: 80)
+        #expect(adjacentResolved == URL(string: "https://github.com/beamivalice/sushi/pull/1277"))
+    }
+
     @Test("OSC 8 delegate routes local media links to onOpenHostMedia without prompting web open")
     func terminalDelegateRoutesOSC8MediaLinks() {
         let view = TerminalScreenView.makeConfiguredTerminal()
