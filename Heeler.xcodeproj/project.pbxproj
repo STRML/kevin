@@ -865,6 +865,7 @@
 		863EE37BA20E7EEBA107B2D7 /* ForegroundChatLoadWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE62F80A04A739A6DF21AE2E /* ForegroundChatLoadWatch.swift */; };
 		8668C3C60FB9539A7DD1A4EC /* Base64URL.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32413805C1AA874DBEE37547 /* Base64URL.swift */; };
 		86EA13918F2EE2103B2DEFB3 /* AgentLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6A9489C21BDCFA7616782BF /* AgentLiveActivityWidget.swift */; };
+		87264A33F0D95C69AF6AD3EF /* HeelerEnvGuard.c in Sources */ = {isa = PBXBuildFile; fileRef = 86A4234F2976CC1CF9253A90 /* HeelerEnvGuard.c */; };
 		873A23EB8A4B5274ED3AE5FB /* CoordinatorChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5D422920BB5A24801A90481 /* CoordinatorChatView.swift */; };
 		875053C38A03704E29431ED4 /* FakeCoreSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7286C0E9A8E33F442F0160E5 /* FakeCoreSocket.swift */; };
 		878A680009A3E2101B60E309 /* CoordinatorPhase0Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 823F198AA8F0A28CBFF3BD97 /* CoordinatorPhase0Tests.swift */; };
@@ -2551,6 +2552,7 @@
 		8676E870CC318F78C437284B /* HeelerAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeelerAppModel.swift; sourceTree = "<group>"; };
 		8681C73E764759AE85E25960 /* HostFileCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostFileCache.swift; sourceTree = "<group>"; };
 		8685922F4558E91588C4A956 /* AgentComposerChatRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentComposerChatRouteTests.swift; sourceTree = "<group>"; };
+		86A4234F2976CC1CF9253A90 /* HeelerEnvGuard.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = HeelerEnvGuard.c; sourceTree = "<group>"; };
 		86CF5F0136C3ED0B1F7F4EED /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		86F44B0C95580FC88ED880FD /* ConsoleDetailPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleDetailPresentationTests.swift; sourceTree = "<group>"; };
 		873F0AF3401CEF5101975443 /* VoiceWebSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWebSocket.swift; sourceTree = "<group>"; };
@@ -4834,6 +4836,7 @@
 				B61F52361F92871766FDFCF8 /* DiagnosticsRuntime.swift */,
 				370440588E213A9F60690A06 /* DiagnosticsStore.swift */,
 				D87125EC2DFA91F0DEFA9933 /* HangWatchdog.swift */,
+				86A4234F2976CC1CF9253A90 /* HeelerEnvGuard.c */,
 				7264B4EDB82DBE8486FAA263 /* MemoryWatchdog.swift */,
 				74677EA8EDBBF5A1030F025D /* RemoteLogStreamer.swift */,
 				90CBE5EB21BE035CCE1350F4 /* RemoteLogStreamSettings.swift */,
@@ -6396,6 +6399,7 @@
 				3DAC6CF7A208AC5DAC4F733C /* HarnessCoordinatorBackend.swift in Sources */,
 				6C33AC12CE7ACC5730240A75 /* HeelerApp.swift in Sources */,
 				774DA9A1D528F1354DB777A8 /* HeelerAppModel.swift in Sources */,
+				87264A33F0D95C69AF6AD3EF /* HeelerEnvGuard.c in Sources */,
 				849BECE4DCE9A6C51C86EB65 /* HeelerPlugin.swift in Sources */,
 				3D21AAD999AE7ADD02E84634 /* HeelerPluginInstallation.swift in Sources */,
 				72A8E55DBF189B769BDB2FA7 /* HeelerPluginStatusStore.swift in Sources */,
