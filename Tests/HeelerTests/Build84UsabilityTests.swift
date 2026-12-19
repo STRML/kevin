@@ -403,11 +403,9 @@ struct Build84UsabilityTests {
         let hostID = Host.ID()
 
         let store = ComposerDraftStore(fileURL: fileURL, saveDebounce: .seconds(30))
-        // Populate 64 panes so a synchronous full-dictionary JSON encode would be expensive.
         for index in 0..<ComposerDraftStore.defaultMaxEntries {
             store.setDraft(String(repeating: "a", count: 512), for: hostID, paneID: "p\(index)")
         }
-        // Simulate 100 rapid keystrokes on an active draft.
         var typed = ""
         for index in 0..<100 {
             typed.append(Character(UnicodeScalar(97 + (index % 26))!))
@@ -432,5 +430,30 @@ struct Build84UsabilityTests {
         #expect(tightStore.flush() == true)
         #expect(tightStore.jsonBoundEncodeCount > 0)
         #expect(try Data(contentsOf: escapedURL).count <= 200)
+    }
+
+    @MainActor @Test func composerDraftStoreDebouncedSaveStaysWithinFileByteBound() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "ComposerDraftStoreDebounceTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: "composer-drafts.json")
+        let hostID = Host.ID()
+        let store = ComposerDraftStore(
+            fileURL: fileURL,
+            saveDebounce: .milliseconds(20),
+            maxDraftUTF8Bytes: 120,
+            maxEntries: 10,
+            maxFileBytes: 200)
+        store.setDraft(String(repeating: "\\", count: 80), for: hostID, paneID: "b1")
+        store.setDraft(String(repeating: "\\", count: 80), for: hostID, paneID: "b2")
+
+        var written: Data?
+        for _ in 0..<200 where written == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            written = try? Data(contentsOf: fileURL)
+        }
+        let data = try #require(written)
+        #expect(data.count <= 200)
+        #expect(store.jsonBoundEncodeCount > 0)
     }
 }

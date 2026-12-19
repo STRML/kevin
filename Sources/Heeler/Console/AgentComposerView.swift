@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -364,6 +365,7 @@ struct AgentComposerView<InputReplacement: View>: View {
     @State private var isVoiceSetupPresented = false
     @State private var previewedImage: ComposerImagePreviewSheet.Item?
     @State private var isInputFocused = false
+    @State private var suggestionDismissal = ComposerSuggestionDismissal()
     /// Until `onAppear` has settled where the keyboard goes; see
     /// `inheritsPendingKeyboard`.
     @State private var isOpening = true
@@ -575,6 +577,13 @@ struct AgentComposerView<InputReplacement: View>: View {
                 leftRunningRow(leftRunning)
             }
         }
+        .background {
+            ComposerSuggestionsDraftObserver(
+                store: store,
+                commandMenu: commandMenu,
+                skills: skills,
+                dismissal: suggestionDismissal)
+        }
     }
 
     private var suggestions: some View {
@@ -582,7 +591,8 @@ struct AgentComposerView<InputReplacement: View>: View {
             store: store,
             isInputFocused: isInputFocused,
             commandMenu: commandMenu,
-            skills: skills)
+            skills: skills,
+            dismissal: suggestionDismissal)
     }
 
     private var editorRow: some View {
@@ -1116,6 +1126,13 @@ extension AgentComposerView where InputReplacement == EmptyView {
     }
 }
 
+/// Whether the user dismissed the current suggestion list. Shared by the slot
+/// and its draft observer so neither rebuilds `AgentComposerView.body`.
+@MainActor @Observable
+private final class ComposerSuggestionDismissal {
+    var isDismissed = false
+}
+
 /// Isolates `store.draft` and suggestion matching to a leaf view so keystrokes
 /// never rebuild `AgentComposerView.body`.
 private struct ComposerSuggestionsSlot: View {
@@ -1123,7 +1140,7 @@ private struct ComposerSuggestionsSlot: View {
     let isInputFocused: Bool
     let commandMenu: [ChatCommand]?
     let skills: SkillsPaneStore?
-    @State private var isSuggestionsDismissed = false
+    let dismissal: ComposerSuggestionDismissal
 
     private var presentation: AgentComposerSuggestionPresentation {
         AgentComposerSuggestionPresentation.resolve(
@@ -1134,47 +1151,63 @@ private struct ComposerSuggestionsSlot: View {
     }
 
     var body: some View {
-        Group {
-            if isInputFocused, !isSuggestionsDismissed {
-                switch presentation {
-                case .commands(let commands):
-                    ChatCommandSuggestions(
-                        commands: commands,
-                        skillsPhase: skills?.phase,
-                        onRetrySkills: skills.map { store in
-                            { Task { await store.refresh() } }
+        if isInputFocused, !dismissal.isDismissed {
+            switch presentation {
+            case .commands(let commands):
+                ChatCommandSuggestions(
+                    commands: commands,
+                    skillsPhase: skills?.phase,
+                    onRetrySkills: skills.map { store in
+                        { Task { await store.refresh() } }
+                    },
+                    onSelect: { command in
+                        store.replaceDraft(with: "/\(command.name) ")
+                    },
+                    onDismiss: { dismissal.isDismissed = true })
+            case .skills(let trigger):
+                if let skills {
+                    AgentComposerSkillSuggestions(
+                        skills: skills,
+                        trigger: trigger,
+                        onSelect: { skill in
+                            store.replaceTrailingToken(
+                                trigger.token, with: skill.insertionText)
                         },
-                        onSelect: { command in
-                            store.replaceDraft(with: "/\(command.name) ")
-                        },
-                        onDismiss: { isSuggestionsDismissed = true })
-                case .skills(let trigger):
-                    if let skills {
-                        AgentComposerSkillSuggestions(
-                            skills: skills,
-                            trigger: trigger,
-                            onSelect: { skill in
-                                store.replaceTrailingToken(
-                                    trigger.token, with: skill.insertionText)
-                            },
-                            onDismiss: { isSuggestionsDismissed = true })
-                    }
-                case .none:
-                    EmptyView()
+                        onDismiss: { dismissal.isDismissed = true })
                 }
+            case .none:
+                EmptyView()
             }
         }
-        .onChange(of: store.draft) { _, draft in
-            let hasActiveTrigger =
-                (commandMenu.flatMap { ChatCommandMenu.suggestions(for: draft, in: $0) } != nil)
-                || (skills.flatMap { SkillSuggestionTrigger.detect(draft: draft, prefixes: $0.triggerPrefixes) } != nil)
-            if !hasActiveTrigger {
-                isSuggestionsDismissed = false
-            } else if !isSuggestionsDismissed, let skills {
-                // Typing the prefix is the pane-selection moment: load once,
-                // then reuse (the ConsoleStore caches underneath).
-                Task { await skills.loadIfNeeded() }
+    }
+}
+
+/// Always present behind the input area, so a dismissed (and therefore
+/// empty) suggestions slot still learns when its trigger goes away.
+private struct ComposerSuggestionsDraftObserver: View {
+    let store: AgentComposerStore
+    let commandMenu: [ChatCommand]?
+    let skills: SkillsPaneStore?
+    let dismissal: ComposerSuggestionDismissal
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .onChange(of: store.draft) { _, draft in
+                resetDismissalIfNeeded(for: draft)
             }
+    }
+
+    private func resetDismissalIfNeeded(for draft: String) {
+        let hasActiveTrigger =
+            (commandMenu.flatMap { ChatCommandMenu.suggestions(for: draft, in: $0) } != nil)
+            || (skills.flatMap { SkillSuggestionTrigger.detect(draft: draft, prefixes: $0.triggerPrefixes) } != nil)
+        if !hasActiveTrigger {
+            dismissal.isDismissed = false
+        } else if !dismissal.isDismissed, let skills {
+            // Typing the prefix is the pane-selection moment: load once,
+            // then reuse (the ConsoleStore caches underneath).
+            Task { await skills.loadIfNeeded() }
         }
     }
 }
@@ -1679,7 +1712,6 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
 
     func updateUIView(_ textView: AgentComposerUITextView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.lineLimit = lineLimit
         let dynamicTypeSize = context.environment.dynamicTypeSize
         let chatTextPercent = context.environment.chatTextPercent
         if coordinator.lastDynamicTypeSize != dynamicTypeSize
@@ -1783,7 +1815,6 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var onEdit: (String, NSRange) -> Void
         var onComposingChange: (Bool) -> Void
-        var lineLimit = 5
         var lastDynamicTypeSize: DynamicTypeSize?
         var lastChatTextPercent: Int?
         var lastVerticalInset: CGFloat?
@@ -1827,12 +1858,8 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             publishEditIfNeeded(textView)
             onComposingChange(textView.markedTextRange != nil)
-            if let composerView = textView as? AgentComposerUITextView {
-                composerView.invalidateIntrinsicContentSizeIfHeightChanged(lineLimit: lineLimit)
-                composerView.requestCaretLayout()
-            } else {
-                textView.invalidateIntrinsicContentSize()
-            }
+            textView.invalidateIntrinsicContentSize()
+            (textView as? AgentComposerUITextView)?.requestCaretLayout()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -2309,14 +2336,8 @@ final class AgentComposerUITextView: UITextView {
     }
 
     /// Invalidates SwiftUI's intrinsic-size measurement only when the editor's
-    /// clamped height actually changed, avoiding a full safe-area layout pass
-    /// on every character typed on the same line or past the 5-line scroll cap.
-    func invalidateIntrinsicContentSizeIfHeightChanged(lineLimit: Int) {
-        activeLineLimit = max(1, lineLimit)
-        deferredIntrinsicInvalidation = false
-        invalidateIntrinsicContentSize()
-    }
-
+    /// clamped height changed, avoiding a full safe-area layout pass on every
+    /// character typed on the same line or past the line-limit scroll cap.
     override func invalidateIntrinsicContentSize() {
         let width = bounds.width
         if width > 0, let last = lastReportedHeight,

@@ -1663,7 +1663,7 @@ private struct CoordinatorComposerBar: View {
 
     private func submit() {
         let text = draftText
-        guard !pendingAttachments.isEmpty || text.contains(where: { !$0.isWhitespace }) else { return }
+        guard hasDraftOrAttachments else { return }
         draftText = ""
         onSubmit(text)
     }
@@ -1966,12 +1966,8 @@ private struct CoordinatorComposerTextEditor: UIViewRepresentable {
             lastReportedText = value
             lastReportedRevision = (textView as? AgentComposerUITextView)?.currentDraftRevision
             text.wrappedValue = value
-            if let composerView = textView as? AgentComposerUITextView {
-                composerView.invalidateIntrinsicContentSizeIfHeightChanged(lineLimit: CoordinatorComposerTextEditor.lineLimit)
-                composerView.requestCaretLayout()
-            } else {
-                textView.invalidateIntrinsicContentSize()
-            }
+            textView.invalidateIntrinsicContentSize()
+            (textView as? AgentComposerUITextView)?.requestCaretLayout()
         }
 
         func textView(

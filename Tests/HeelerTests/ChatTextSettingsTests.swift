@@ -89,8 +89,10 @@ struct ChatTextSettingsTests {
         }
     }
 
-    @MainActor private func layoutComposer(keyboard: AgentComposerKeyboardPresentation) -> AgentComposerView<EmptyView> {
-        let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+    @MainActor private func layoutComposer(
+        keyboard: AgentComposerKeyboardPresentation,
+        store: AgentComposerStore = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+    ) -> AgentComposerView<EmptyView> {
         let actions = AgentComposerActions(
             canBegin: true, attachLinkCount: 0, addImage: {}, addFile: nil, showAttachLinks: {},
             openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil,
@@ -294,7 +296,8 @@ struct ChatTextSettingsTests {
         let name = "composer-intrinsic-gate-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let composer = layoutComposer(keyboard: .system)
+        let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+        let composer = layoutComposer(keyboard: .system, store: store)
             .dynamicTypeSize(.large).defaultAppStorage(defaults)
             .fixedSize(horizontal: false, vertical: true)
         let host = UIHostingController(rootView: composer.frame(maxHeight: .infinity, alignment: .top))
@@ -319,10 +322,13 @@ struct ChatTextSettingsTests {
         }
         let editor = try #require(findEditor(in: host.view))
         try #require(editor.becomeFirstResponder())
-        for _ in 0..<10 {
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(10))
+        func settle() async throws {
+            for _ in 0..<10 {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
+        try await settle()
 
         // Single-line edits that keep height unchanged must not invalidate intrinsic content size.
         let beforeSingleLine = editor.intrinsicInvalidationCount
@@ -331,24 +337,33 @@ struct ChatTextSettingsTests {
             window.layoutIfNeeded()
         }
         #expect(editor.intrinsicInvalidationCount == beforeSingleLine)
+        let singleLineHeight = editor.bounds.height
 
         // Growing to a second line must invalidate so SwiftUI expands the composer.
         editor.insertText("\nline 2")
         window.layoutIfNeeded()
         #expect(editor.intrinsicInvalidationCount > beforeSingleLine)
+        try await settle()
+        let twoLineHeight = editor.bounds.height
+        #expect(twoLineHeight > singleLineHeight)
 
         // Growing past the 5-line cap stabilizes height again; further lines must skip invalidation.
         editor.insertText("\n3\n4\n5\n6\n7")
-        for _ in 0..<10 {
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await settle()
+        #expect(editor.bounds.height > twoLineHeight)
         let atCapCount = editor.intrinsicInvalidationCount
         editor.insertText("\n8")
         window.layoutIfNeeded()
         editor.insertText(" more")
         window.layoutIfNeeded()
         #expect(editor.intrinsicInvalidationCount == atCapCount)
+
+        // A programmatic clear must still shrink the composer, so a latched
+        // pending invalidation cannot pin it at the capped height.
+        store.clearDraft()
+        try await settle()
+        #expect(editor.text.isEmpty)
+        #expect(abs(editor.bounds.height - singleLineHeight) <= 0.5)
     }
 
     @MainActor private func makeWindow(hosting controller: UIViewController) throws -> UIWindow {
