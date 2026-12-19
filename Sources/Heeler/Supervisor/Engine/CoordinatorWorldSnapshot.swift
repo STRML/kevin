@@ -158,8 +158,9 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         let liveIDs = Set(agents.values.map(\.agentID))
         let saved = savedAgentIDs.filter { !liveIDs.contains($0) }
         var scored: [CoordinatorTargetCandidate] = []
+        let hostNamesByID = Dictionary(hosts.values.map { ($0.id, $0.hostName) }, uniquingKeysWith: { first, _ in first })
         for id in saved.sorted(by: Self.savedSort) {
-            let hostName = hosts.values.first(where: { $0.id == id.hostID })?.hostName ?? "that Host"
+            let hostName = hostNamesByID[id.hostID] ?? "that Host"
             let paneTokens = Self.searchTokens(id.paneID)
             let hostTokens = Self.searchTokens(hostName)
             var score = 0

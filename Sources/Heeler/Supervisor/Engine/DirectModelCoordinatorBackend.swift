@@ -897,9 +897,10 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         }
         if !sortedWorkspaces.isEmpty {
             lines.append("Workspaces:")
+            let hostNamesByID = Dictionary(snapshot.registry.hosts.values.map { ($0.id, $0.hostName) }, uniquingKeysWith: { first, _ in first })
             var matchedWorkspaces = 0
             for ws in sortedWorkspaces {
-                let hostName = snapshot.registry.hosts.values.first(where: { $0.id == ws.hostID })?.hostName ?? "Host"
+                let hostName = hostNamesByID[ws.hostID] ?? "Host"
                 let label = CoordinatorSafetyGate.sanitizedSpokenLabel(ws.workspace.label, limit: 60)
                 if !filter.isEmpty {
                     let haystack = "\(ws.handle) \(hostName) \(label)".lowercased()
