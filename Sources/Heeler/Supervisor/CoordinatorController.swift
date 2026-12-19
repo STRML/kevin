@@ -56,6 +56,7 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     private let appearance: AppAppearanceSettings?
     private let defaults: UserDefaults
     var onFocusAgent: (@MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void)?
+    var onPromptDispatched: (@MainActor (ConsoleAgent.ID) -> Void)?
 
     init(
         console: ConsoleStore,
@@ -170,7 +171,8 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     }
 
     func deliverAgentPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
-        await console.deliverAgentPrompt(prompt, to: agentID, allowTerminalRoute: true)
+        let outcome = await console.deliverAgentPrompt(prompt, to: agentID, allowTerminalRoute: true)
+        return notePromptDispatched(outcome)
     }
 
     func stagedDraft(for agentID: ConsoleAgent.ID) -> String? {
@@ -178,7 +180,18 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
     }
 
     func sendStagedDraft(for agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
-        await console.sendStagedDraft(for: agentID)
+        let outcome = await console.sendStagedDraft(for: agentID)
+        return notePromptDispatched(outcome)
+    }
+
+    private func notePromptDispatched(_ outcome: AgentDeliveryOutcome) -> AgentDeliveryOutcome {
+        switch outcome {
+        case .sent(let id), .sentUncertain(let id):
+            onPromptDispatched?(id)
+        case .stagedInComposer:
+            break
+        }
+        return outcome
     }
 
     @discardableResult
@@ -819,6 +832,12 @@ final class CoordinatorController {
             memoryStore: memoryStore,
             gate: gate,
             backend: backend)
+        consoleBridge?.onPromptDispatched = { [weak self] agentID in
+            self?.proactiveWatcher.noteDispatchedPrompt(agentID: agentID)
+        }
+        store.onVoiceSettled = { [weak self] in
+            self?.refreshProactiveAlerts()
+        }
         self.memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -1173,46 +1192,53 @@ final class CoordinatorController {
             || !store.liveCaption.isEmpty
         proactiveWatcher.setActiveUserTurn(userTurnBusy)
         let alerts = proactiveWatcher.refresh()
-        guard !alerts.isEmpty else { return }
         for alert in alerts {
             proactiveCards.insert(ProactiveCard(alert: alert), at: 0)
         }
         if proactiveCards.count > 20 {
             proactiveCards.removeLast(proactiveCards.count - 20)
         }
-        let canSpeakInDriveMode =
-            isAppForeground
-            && settings.isEnabled
-            && isDriveModeActive
-            && settings.proactiveAlertsInDriveMode
-            && !userTurnBusy
-            && (store.voiceState == .idle || store.voiceState == .listening)
-        if canSpeakInDriveMode {
-            let spoken = alerts.prefix(2).map(\.spokenText).joined(separator: " ")
-            proactiveSpeechTask?.cancel()
-            proactiveSpeechTask = Task { @MainActor [weak self] in
-                guard let self,
-                    !Task.isCancelled,
-                    self.isAppForeground,
-                    self.settings.isEnabled,
-                    self.isDriveModeActive,
-                    self.settings.proactiveAlertsInDriveMode,
-                    self.store.pendingAction == nil
-                else { return }
-                self.audioPipeline.playEarcon(.proactiveChime)
-                var wavData: Data?
-                let snap = self.settings.snapshot
-                if snap.ttsMode == .onDeviceKokoro, let localTTS = self.localTTS,
-                    await localTTS.isInstalled()
-                {
-                    wavData = try? await localTTS.synthesize(
-                        text: spoken, voice: snap.ttsVoice, speed: snap.ttsSpeed)
-                }
-                guard !Task.isCancelled else { return }
-                await self.audioPipeline.enqueueSpeechSentence(spoken, wavData: wavData)
-                guard !Task.isCancelled else { return }
-                await self.audioPipeline.finishSpeechQueue()
+        let canSpeakNow = !userTurnBusy && (store.voiceState == .idle || store.voiceState == .listening)
+        guard canSpeakNow else { return }
+        let reportBacks = isReportBackSpeechAllowed ? proactiveWatcher.takeReportBacks() : []
+        let reportedIDs = Set(reportBacks.map(\.agentID))
+        var spokenAlerts = reportBacks
+        if isDriveModeSpeechAllowed {
+            spokenAlerts += alerts.filter { !reportedIDs.contains($0.agentID) }
+        }
+        guard !spokenAlerts.isEmpty else { return }
+        speakProactively(spokenAlerts.prefix(2).map(\.spokenText).joined(separator: " "))
+    }
+
+    private var isDriveModeSpeechAllowed: Bool {
+        isAppForeground && settings.isEnabled && isDriveModeActive && settings.proactiveAlertsInDriveMode
+    }
+
+    private var isReportBackSpeechAllowed: Bool {
+        isAppForeground && settings.isEnabled && (store.isHandsFreeActive || store.isVoiceRepliesEnabled)
+    }
+
+    private func speakProactively(_ spoken: String) {
+        proactiveSpeechTask?.cancel()
+        proactiveSpeechTask = Task { @MainActor [weak self] in
+            guard let self,
+                !Task.isCancelled,
+                self.isDriveModeSpeechAllowed || self.isReportBackSpeechAllowed,
+                self.store.pendingAction == nil
+            else { return }
+            self.audioPipeline.playEarcon(.proactiveChime)
+            var wavData: Data?
+            let snap = self.settings.snapshot
+            if snap.ttsMode == .onDeviceKokoro, let localTTS = self.localTTS,
+                await localTTS.isInstalled()
+            {
+                wavData = try? await localTTS.synthesize(
+                    text: spoken, voice: snap.ttsVoice, speed: snap.ttsSpeed)
             }
+            guard !Task.isCancelled else { return }
+            await self.audioPipeline.enqueueSpeechSentence(spoken, wavData: wavData)
+            guard !Task.isCancelled else { return }
+            await self.audioPipeline.finishSpeechQueue()
         }
     }
 

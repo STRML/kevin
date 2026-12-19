@@ -35,6 +35,15 @@ final class CoordinatorProactiveWatcher {
     private var knownConnectedHosts: Set<Host.ID> = []
     private var baselinedHosts: Set<Host.ID> = []
     private var announced: [ConsoleAgent.ID: CoordinatorProactiveSignature] = [:]
+    private var dispatched: [ConsoleAgent.ID: DispatchedPrompt] = [:]
+
+    static let dispatchedPromptTTL: TimeInterval = 30 * 60
+    static let reportBackPreviewLimit = 160
+
+    private struct DispatchedPrompt {
+        let sentAt: Date
+        let baseline: CoordinatorProactiveSignature?
+    }
 
     init(bridge: CoordinatorConsoleBridge, isForeground: Bool = false) {
         self.bridge = bridge
@@ -108,6 +117,97 @@ final class CoordinatorProactiveWatcher {
             baselinedHosts.insert(hostID)
         }
         return alerts
+    }
+
+    /// Remembers that Kev just sent a prompt to `agentID` so its next
+    /// blocked, error, or finished state is reported back by voice. The
+    /// signature at send time is the baseline, so a stale `.done` from the
+    /// previous turn does not count.
+    func noteDispatchedPrompt(agentID: ConsoleAgent.ID, now: Date = Date()) {
+        let baseline = bridge.agents.first(where: { $0.id == agentID }).flatMap { signature(for: $0) }
+        dispatched[agentID] = DispatchedPrompt(sentAt: now, baseline: baseline)
+    }
+
+    var dispatchedAgentIDs: Set<ConsoleAgent.ID> {
+        Set(dispatched.keys)
+    }
+
+    /// Returns one terse report-back per dispatched agent that reached a new
+    /// blocked, error, or finished state, and stops tracking it. Holds every
+    /// report while a user turn is active so Kev never talks over the user.
+    func takeReportBacks(now: Date = Date()) -> [CoordinatorProactiveAlert] {
+        dispatched = dispatched.filter { now.timeIntervalSince($0.value.sentAt) < Self.dispatchedPromptTTL }
+        guard !isUserTurnActive, !dispatched.isEmpty else { return [] }
+        let agents = bridge.agents
+        let connected = bridge.connectedHostIDs
+        let kindLabels = Self.kindLabels(for: agents)
+        var reports: [CoordinatorProactiveAlert] = []
+        for agent in agents {
+            guard let entry = dispatched[agent.id],
+                connected.contains(agent.hostID),
+                let current = signature(for: agent),
+                current != entry.baseline
+            else { continue }
+            dispatched[agent.id] = nil
+            reports.append(
+                reportBack(
+                    for: agent,
+                    signature: current,
+                    kindLabel: kindLabels[agent.id] ?? "agent"))
+        }
+        return reports
+    }
+
+    private func reportBack(
+        for agent: ConsoleAgent,
+        signature: CoordinatorProactiveSignature,
+        kindLabel: String
+    ) -> CoordinatorProactiveAlert {
+        let preview = bridge.lastMessagePreview(for: agent).map { Self.speakablePreview($0.text) } ?? ""
+        let spokenText: String
+        switch (signature.kind, preview.isEmpty) {
+        case (.done, true):
+            spokenText = "\(kindLabel) finished."
+        case (.done, false):
+            spokenText = "\(kindLabel) finished: \(preview)"
+        case (.blocked, true):
+            spokenText = "\(kindLabel) is blocked and needs you."
+        case (.blocked, false):
+            spokenText = "\(kindLabel) needs you: \(preview)"
+        case (.error, true):
+            spokenText = "\(kindLabel) hit an error."
+        case (.error, false):
+            spokenText = "\(kindLabel) hit an error: \(preview)"
+        }
+        return CoordinatorProactiveAlert(
+            agentID: signature.agentID,
+            kind: signature.kind,
+            status: agent.agent.status,
+            fingerprintOrEpoch: signature.fingerprintOrEpoch,
+            spokenText: spokenText)
+    }
+
+    /// Collapses whitespace and keeps the first sentence, cut at a word
+    /// boundary when it runs past `reportBackPreviewLimit`.
+    static func speakablePreview(_ text: String) -> String {
+        let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let firstSentence = sentenceEnd(in: collapsed).map { String(collapsed[...$0]) } ?? collapsed
+        guard firstSentence.count > reportBackPreviewLimit else { return firstSentence }
+        let prefix = firstSentence.prefix(reportBackPreviewLimit)
+        let cut = prefix.lastIndex(of: " ").map { prefix[..<$0] } ?? prefix
+        return cut.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "..."
+    }
+
+    private static func sentenceEnd(in text: String) -> String.Index? {
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(after: index)
+            if ".!?".contains(text[index]), next == text.endIndex || text[next] == " " {
+                return index
+            }
+            index = next
+        }
+        return nil
     }
 
     private func reset() {

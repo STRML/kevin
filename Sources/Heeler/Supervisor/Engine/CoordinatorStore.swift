@@ -58,7 +58,12 @@ final class CoordinatorStore {
     }
 
     private(set) var messages: [ConversationMessage] = []
-    private(set) var voiceState: VoiceState = .idle
+    private(set) var voiceState: VoiceState = .idle {
+        didSet {
+            guard voiceState != oldValue, voiceState == .idle || voiceState == .listening else { return }
+            onVoiceSettled?()
+        }
+    }
     private(set) var pendingAction: CoordinatorPendingAction?
     private(set) var lastStagedDelivery: StagedDelivery?
     private(set) var liveCaption: String = ""
@@ -107,6 +112,9 @@ final class CoordinatorStore {
     @ObservationIgnored private var turnFirstAudioAt: Date?
     @ObservationIgnored private var needsParagraphBreakBeforeNextDelta = false
     @ObservationIgnored private var currentTurnSpeaks = false
+    @ObservationIgnored private var dispatchAckSpokenInTurn = false
+    /// Called when voice returns to idle or listening, so held report-backs can play.
+    @ObservationIgnored var onVoiceSettled: (@MainActor () -> Void)?
     @ObservationIgnored private var speechChain: Task<Void, Never>?
     @ObservationIgnored private var prewarmTTSTask: Task<Void, Never>?
     @ObservationIgnored private var prewarmTTSGeneration: UInt64 = 0
@@ -303,6 +311,7 @@ final class CoordinatorStore {
         turnFirstAudioAt = nil
         needsParagraphBreakBeforeNextDelta = false
         modelSpeechEnqueuedForTurn = false
+        dispatchAckSpokenInTurn = false
         turnPlaybackBaseline = playbackFinishedCount
         let result = await backend.runTurn(
             userText: userText,
@@ -409,12 +418,27 @@ final class CoordinatorStore {
         enqueueSpeech(trimmed)
     }
 
+    static let dispatchAckText = "On it."
+    private static let dispatchActivities: Set<String> = ["Sending prompt", "Sending staged draft"]
+
     private func handleToolActivity(_ activity: String) {
         toolActivity = activity
         voiceState = .executingTools
         if activeAssistantMessageID != nil {
             needsParagraphBreakBeforeNextDelta = true
         }
+        speakDispatchAckIfNeeded(for: activity)
+    }
+
+    private func speakDispatchAckIfNeeded(for activity: String) {
+        guard currentTurnSpeaks,
+            Self.dispatchActivities.contains(activity),
+            !dispatchAckSpokenInTurn,
+            !modelSpeechEnqueuedForTurn
+        else { return }
+        dispatchAckSpokenInTurn = true
+        modelSpeechEnqueuedForTurn = true
+        enqueueSpeech(Self.dispatchAckText)
     }
 
     private func handlePendingConfirmation() async {
