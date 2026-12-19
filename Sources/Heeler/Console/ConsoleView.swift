@@ -195,14 +195,18 @@ struct ConsoleView: View {
     var body: some View {
         let _ = PerfTrace.count("ConsoleView.body")
         tabs.environment(\.openFullAgentSettings, { isShowingSettingsSheet = true })
-            .environment(\.talkToAgent, coordinator?.settings.isEnabled == true
-                ? { openCoordinator(scopedAgentID: $0) } : nil)
+            .environment(\.talkToAgent, talkToAgentAction)
             .modifier(ConsoleDetailCoresRetention(cores: detailCores, held: heldDetails))
             .modifier(
                 HostUpdatesPrompt(
                     updates: hostUpdates,
                     isAtRoot: usesSidebarNavigation || detailOnStage == nil,
                     isCovered: { isPresentingOverConsole }))
+    }
+
+    private var talkToAgentAction: (@MainActor (ConsoleAgent.ID) -> Void)? {
+        guard coordinator?.settings.isEnabled == true else { return nil }
+        return { id in openCoordinator(scopedAgentID: id) }
     }
 
     var hostUpdatesBadge: Text? {
