@@ -80,7 +80,7 @@ final class ThermalPerfMonitor {
             fields["rssMB"] = String(format: "%.1f", rssMB)
         }
         let level: AppLog.Level = (thermal == .serious || thermal == .critical || cpuPercent >= 80)
-            ? .warning : .info
+            ? .warn : .info
         AppLog.event(level, .app, "Perf sample", fields: fields)
     }
 
