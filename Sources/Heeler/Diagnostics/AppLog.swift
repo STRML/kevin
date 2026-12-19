@@ -539,10 +539,20 @@ final class AppLogSpool: @unchecked Sendable {
         }
     }
 
+    private final class ISO8601Box: @unchecked Sendable {
+        let formatter: ISO8601DateFormatter
+
+        init() {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.formatter = formatter
+        }
+    }
+
+    private static let iso8601Formatter = OSAllocatedUnfairLock(initialState: ISO8601Box())
+
     private static func iso8601(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        iso8601Formatter.withLock { $0.formatter.string(from: date) }
     }
 
     private static func mirrorToOSLog(_ entry: AppLog.Entry) {
