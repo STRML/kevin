@@ -72,12 +72,6 @@ struct ScreenCursor: Hashable, Sendable {
     let row: Int
     let column: Int
     let visible: Bool
-
-    init(row: Int, column: Int, visible: Bool = true) {
-        self.row = row
-        self.column = column
-        self.visible = visible
-    }
 }
 
 /// A decoded `agent.read` of the visible screen.

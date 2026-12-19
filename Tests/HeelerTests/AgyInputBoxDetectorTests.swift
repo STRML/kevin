@@ -686,6 +686,14 @@ struct AgyInputBoxDetectorTests {
         Self.grey + String(repeating: "─", count: width) + SGR.reset
     }
 
+    private static let roundedTop = Self.grey + "╭" + String(repeating: "─", count: 60) + "╮" + SGR.reset
+    private static let roundedBottom = Self.grey + "╰" + String(repeating: "─", count: 60) + "╯" + SGR.reset
+
+    private static func synthetic(_ lines: [String], cursor: ScreenCursor?) -> ANSIScreen {
+        let base = ScreenFixture.synthetic(lines)
+        return ANSIScreen(rows: base.rows, reportedColumns: base.columns, cursor: cursor)
+    }
+
     /// An empty box at `columns`, a past prompt and the rows `over` above
     /// it, `under` it, and `footer`.
     private static func box(
@@ -966,28 +974,19 @@ struct AgyInputBoxDetectorTests {
     /// from `cmux`'s `render_grid` still locates the input box without
     /// loosening dialog, draft, bash-mode, or exit checks.
     @Test func cursorAnchoredFallbackSurvivesBorderStyleChanges() {
-        func synthetic(_ lines: [String], cursor: ScreenCursor?) -> ANSIScreen {
-            let base = ScreenFixture.synthetic(lines)
-            return ANSIScreen(rows: base.rows, reportedColumns: base.columns, cursor: cursor)
-        }
-
-        let columns = 62
-        let roundedTop = Self.grey + "╭" + String(repeating: "─", count: columns - 2) + "╮" + SGR.reset
-        let roundedBottom = Self.grey + "╰" + String(repeating: "─", count: columns - 2) + "╯" + SGR.reset
-
         // Rounded box borders with visible cursor on the empty prompt row.
-        let rounded = synthetic(
+        let rounded = Self.synthetic(
             [
-                roundedTop,
+                Self.roundedTop,
                 Self.blue + ">" + SGR.reset + " ",
-                roundedBottom,
+                Self.roundedBottom,
                 Self.grey + "? for shortcuts" + SGR.reset,
             ],
             cursor: ScreenCursor(row: 1, column: 2, visible: true))
         #expect(Self.detect(rounded) == .empty(placeholder: nil))
 
         // No bottom border at all, anchored by cursor + recognized footer.
-        let borderless = synthetic(
+        let borderless = Self.synthetic(
             [
                 "",
                 Self.blue + ">" + SGR.reset + " ",
@@ -997,12 +996,12 @@ struct AgyInputBoxDetectorTests {
         #expect(Self.detect(borderless) == .empty(placeholder: nil))
 
         // Mode hint placeholder under rounded borders reads as empty.
-        let withPlaceholder = synthetic(
+        let withPlaceholder = Self.synthetic(
             [
-                roundedTop,
+                Self.roundedTop,
                 Self.blue + ">" + SGR.reset + " " + Self.grey
                     + "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)" + SGR.reset,
-                roundedBottom,
+                Self.roundedBottom,
                 Self.grey + "? for shortcuts" + SGR.reset,
             ],
             cursor: ScreenCursor(row: 1, column: 2, visible: true))
@@ -1011,34 +1010,34 @@ struct AgyInputBoxDetectorTests {
                 == .empty(placeholder: "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"))
 
         // Multi-line draft with cursor on the continuation row still holds as `.text`.
-        let wrappedDraft = synthetic(
+        let wrappedDraft = Self.synthetic(
             [
-                roundedTop,
+                Self.roundedTop,
                 Self.blue + ">" + SGR.reset + " first line",
                 "  second line",
-                roundedBottom,
+                Self.roundedBottom,
                 Self.grey + "? for shortcuts" + SGR.reset,
             ],
             cursor: ScreenCursor(row: 2, column: 13, visible: true))
         #expect(Self.detect(wrappedDraft) == .text("first line\nsecond line"))
 
         // Bash mode (`!`) under rounded borders still holds as `.shellMode`.
-        let bashMode = synthetic(
+        let bashMode = Self.synthetic(
             [
-                roundedTop,
+                Self.roundedTop,
                 "\u{1B}[0m\u{1B}[1;38;5;4m!\u{1B}[0m ls",
-                roundedBottom,
+                Self.roundedBottom,
                 Self.grey + "? for shortcuts" + SGR.reset,
             ],
             cursor: ScreenCursor(row: 1, column: 4, visible: true))
         #expect(Self.detect(bashMode) == .shellMode("ls"))
 
         // Hidden cursor does not activate the fallback.
-        let hiddenCursor = synthetic(
+        let hiddenCursor = Self.synthetic(
             [
-                roundedTop,
+                Self.roundedTop,
                 Self.blue + ">" + SGR.reset + " ",
-                roundedBottom,
+                Self.roundedBottom,
                 Self.grey + "? for shortcuts" + SGR.reset,
             ],
             cursor: ScreenCursor(row: 1, column: 2, visible: false))
@@ -1048,7 +1047,7 @@ struct AgyInputBoxDetectorTests {
         }
 
         // Dialog with a visible cursor still reads as `.dialog`, never `.empty`.
-        let dialogScreen = synthetic(
+        let dialogScreen = Self.synthetic(
             [
                 "Accept this file edit?",
                 Self.blue + ">" + SGR.reset + " 1. Yes",
@@ -1059,11 +1058,11 @@ struct AgyInputBoxDetectorTests {
         #expect(Self.detect(dialogScreen) == .dialog(title: nil))
 
         // Exited agy with a visible cursor still reads as `.noComposer`.
-        let exitedScreen = synthetic(
+        let exitedScreen = Self.synthetic(
             [
-                roundedTop,
+                Self.roundedTop,
                 Self.blue + ">" + SGR.reset + " ",
-                roundedBottom,
+                Self.roundedBottom,
                 "Resume with -c (or command below):",
                 "  agy -r abc123",
             ],
@@ -1074,7 +1073,7 @@ struct AgyInputBoxDetectorTests {
         }
 
         // Bare `>` with neither a box border nor a known agy footer is rejected.
-        let barePrompt = synthetic(
+        let barePrompt = Self.synthetic(
             [
                 "Welcome to Node.js",
                 "> ",
@@ -1083,6 +1082,101 @@ struct AgyInputBoxDetectorTests {
             cursor: ScreenCursor(row: 1, column: 2, visible: true))
         guard case .unknown = Self.detect(barePrompt) else {
             Issue.record("activated cursor fallback on non-agy prompt")
+            return
+        }
+    }
+
+    /// The cursor fallback never accepts a `─` box `composer(in:)` already
+    /// rejected for mismatched ink or a centered divider.
+    @Test func cursorFallbackKeepsStrictRuleRejections() {
+        let otherRuleColor = "\u{1B}[0m\u{1B}[38;2;200;100;50m"
+        let mismatched = Self.synthetic(
+            [
+                Self.rule(62),
+                Self.blue + ">" + SGR.reset,
+                otherRuleColor + String(repeating: "─", count: 51) + " ctx 58% ──" + SGR.reset,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        guard case .unknown = Self.detect(mismatched) else {
+            Issue.record("cursor fallback accepted mismatched bottom rule color")
+            return
+        }
+
+        let label = " Conversation compacted "
+        let side = String(repeating: "─", count: (62 - label.count) / 2)
+        let centered = Self.synthetic(
+            [
+                Self.rule(62),
+                Self.blue + ">" + SGR.reset,
+                Self.grey + side + label + side + SGR.reset,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        guard case .unknown = Self.detect(centered) else {
+            Issue.record("cursor fallback accepted centered divider as bottom rule")
+            return
+        }
+    }
+
+    /// Output under a bare `>` that only has a double-space gap is no agy
+    /// footer, so the cursor fallback rejects it.
+    @Test func cursorFallbackRejectsDoubleSpacedOutputAsFooter() {
+        let screen = Self.synthetic(
+            [
+                "",
+                Self.blue + ">" + SGR.reset + " ",
+                "build ok  12 files",
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        guard case .unknown = Self.detect(screen) else {
+            Issue.record("cursor fallback read double-spaced output as an agy footer")
+            return
+        }
+    }
+
+    /// A centered label on an odd-width bottom rule has equal leading and
+    /// trailing segments, so it is no right-aligned indicator.
+    @Test func bottomRuleWithCenteredLabelOnOddWidthIsRejected() {
+        let side = String(repeating: "─", count: 29)
+        let screen = ScreenFixture.synthetic([
+            Self.rule(61),
+            Self.blue + ">" + SGR.reset,
+            Self.grey + side + " X " + side + SGR.reset,
+            Self.grey + "? for shortcuts" + SGR.reset,
+        ])
+        guard case .unknown = Self.detect(screen) else {
+            Issue.record("accepted a centered label on an odd-width bottom rule")
+            return
+        }
+    }
+
+    @Test func cursorFallbackYieldsToADialogUnderABorderedPrompt() {
+        let screen = Self.synthetic(
+            [
+                Self.roundedTop,
+                Self.blue + ">" + SGR.reset + " ",
+                Self.roundedBottom,
+                Self.grey + "↑/↓ Navigate · enter Select" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        guard case .dialog = Self.detect(screen) else {
+            Issue.record("cursor fallback read a dialog as the composer")
+            return
+        }
+    }
+
+    @Test func cursorFallbackNeedsTheCursorPastTheMarker() {
+        let screen = Self.synthetic(
+            [
+                Self.roundedTop,
+                Self.blue + ">" + SGR.reset + " ",
+                Self.roundedBottom,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 1, visible: true))
+        guard case .unknown = Self.detect(screen) else {
+            Issue.record("cursor fallback accepted a cursor on the marker's blank")
             return
         }
     }

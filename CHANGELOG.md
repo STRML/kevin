@@ -36,6 +36,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ### Fixed
 
+- Antigravity CLI 1.6.0+ Chat now finds the Composer when the box's bottom rule shows the ` ctx NN% ` context indicator. On cmux Hosts, Chat also finds it from the terminal cursor when agy draws the box borders in another style. (PR #2)
 - Fixed the keyboard immediately popping back up after scrolling Chat to dismiss it (`AgentComposerView` `AgentComposerTextEditor` now ignores stale unchanged SwiftUI focus values and rechecks `wantsFocus` before async `becomeFirstResponder`).
 - Bumped bundled Host Helper to `0.5.37` so Macs pick up the Claude Code 60s `idle_prompt` false-alert fix, suppressed `"Needs input · …"` idle reminders even when cmux replaces the body with the last assistant reply or a stray sidebar update lands after `Stop`, and healed pre-`0.5.37` stuck `blocked` panes back to `idle` (`plugin/helper/cmux/turn-state.js`).
 - Kept the Agents list and Queue tabs using the native vertical sidebar on iPhone Duo's outer display, matching Terminals, Swarms, and Settings (`ConsoleSidebarView`, `ActionQueueTabView`).
