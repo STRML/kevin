@@ -112,7 +112,7 @@ enum CoordinatorSpeechPronunciation {
     /// Rewrites developer jargon and acronyms into speakable phonetic forms.
     /// Safe to run on every sentence sent to TTS; leaves ordinary prose untouched.
     static func normalizeForSpeech(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = stripScreenOnlyMarkdown(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
         var output = trimmed
         // Strip inline markdown ticks so TTS reads identifiers cleanly.
@@ -122,5 +122,40 @@ enum CoordinatorSpeechPronunciation {
             output = rule.regex.stringByReplacingMatches(in: output, options: [], range: range, withTemplate: rule.replacement)
         }
         return output
+    }
+
+    /// Drops lines that only make sense on screen (fenced code, Markdown tables,
+    /// unified diff headers) in one linear pass. An unclosed fence hides the rest of the text.
+    static func stripScreenOnlyMarkdown(_ text: String) -> String {
+        var kept: [Substring] = []
+        var insideFence = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let marker = fenceMarker(trimmedLine) {
+                if !trimmedLine.dropFirst(marker.count).contains(marker) {
+                    insideFence.toggle()
+                }
+                continue
+            }
+            if insideFence || isTableLine(trimmedLine) || isDiffHeaderLine(trimmedLine) { continue }
+            kept.append(line)
+        }
+        return kept.joined(separator: "\n")
+    }
+
+    private static func fenceMarker(_ line: String) -> String? {
+        ["```", "~~~"].first { line.hasPrefix($0) }
+    }
+
+    private static func isTableLine(_ line: String) -> Bool {
+        if line.hasPrefix("|") { return true }
+        let separatorCharacters: Set<Character> = ["|", ":", "-", " "]
+        return line.contains("|") && line.contains("---") && line.allSatisfy(separatorCharacters.contains)
+    }
+
+    private static let diffHeaderPrefixes = ["@@", "diff --git ", "+++ ", "--- "]
+
+    private static func isDiffHeaderLine(_ line: String) -> Bool {
+        diffHeaderPrefixes.contains { line.hasPrefix($0) }
     }
 }

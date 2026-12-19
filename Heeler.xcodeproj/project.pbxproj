@@ -1525,6 +1525,7 @@
 		F0A24E42E4C6010BB5A483C1 /* ChatImagePreviewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9B02C82B59FFA986258EBA9 /* ChatImagePreviewController.swift */; };
 		F0A8E77693C3508A42EBF75F /* HostLiveActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3C7B94577B96CE8B76F3BB /* HostLiveActivityCoordinator.swift */; };
 		F0D3BF79EA150F23B9CCF9A6 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = 06941316A1092BAE0677F8B5 /* FluidAudio */; };
+		F130B74432F6DE906764E586 /* CoordinatorSpeechPronunciationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E56E901C0524F13AE639AB4 /* CoordinatorSpeechPronunciationTests.swift */; };
 		F13FEAFA65C75F4341F54D20 /* ConsoleSheetPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13300392C48361465F32D1C9 /* ConsoleSheetPresentation.swift */; };
 		F179667CF0A3DAD2F3F796E6 /* live-activity-content-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 9ED544C5E701A1ACD12C6F79 /* live-activity-content-v1.json */; };
 		F1896998EA513073CF4EE713 /* PushRegistrationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F63F7D63E32AA0C85E9F8FBC /* PushRegistrationStore.swift */; };
@@ -2284,6 +2285,7 @@
 		5CF97775419CB64615F98F43 /* TmuxChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxChatTests.swift; sourceTree = "<group>"; };
 		5D6754A072F62FD9FFF3046F /* herdr-core-frames-v1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "herdr-core-frames-v1.json"; sourceTree = "<group>"; };
 		5DD0B30510BC7D4BF50312AF /* NewHostSetupGuideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewHostSetupGuideTests.swift; sourceTree = "<group>"; };
+		5E56E901C0524F13AE639AB4 /* CoordinatorSpeechPronunciationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatorSpeechPronunciationTests.swift; sourceTree = "<group>"; };
 		5E84D48903B9E34AE65DEEAD /* ChatRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRow.swift; sourceTree = "<group>"; };
 		5E8A1BCBBB2322E297472810 /* ConsoleCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleCommands.swift; sourceTree = "<group>"; };
 		5EEE917F40DF50E950C1326F /* HerdrKeyGrammar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrKeyGrammar.swift; sourceTree = "<group>"; };
@@ -3570,6 +3572,7 @@
 				385118759D5E8AAACAE9A682 /* CoordinatorAudioTests.swift */,
 				2EE19CCE883B22BBBE2D1DEA /* CoordinatorEngineTests.swift */,
 				823F198AA8F0A28CBFF3BD97 /* CoordinatorPhase0Tests.swift */,
+				5E56E901C0524F13AE639AB4 /* CoordinatorSpeechPronunciationTests.swift */,
 				D77E883AE38E101895BE124D /* CoordinatorTransportTests.swift */,
 				EF9835D70F2DA5C4B7F8D7BF /* CoordinatorUITests.swift */,
 				6DB45FDC4521D47E5B758B68 /* DemoChatSampleTests.swift */,
@@ -7052,6 +7055,7 @@
 				1CC289E602C824A3EAD402D8 /* CoordinatorAudioTests.swift in Sources */,
 				9A9F5E8CCE6F87E97CFDE9F0 /* CoordinatorEngineTests.swift in Sources */,
 				878A680009A3E2101B60E309 /* CoordinatorPhase0Tests.swift in Sources */,
+				F130B74432F6DE906764E586 /* CoordinatorSpeechPronunciationTests.swift in Sources */,
 				582664C762C47A0D3C3A733B /* CoordinatorTransportTests.swift in Sources */,
 				45E62D349BFE0AD5E7FBECEA /* CoordinatorUITests.swift in Sources */,
 				6823B01E86A657A7E8EDD726 /* DemoChatSampleTests.swift in Sources */,
