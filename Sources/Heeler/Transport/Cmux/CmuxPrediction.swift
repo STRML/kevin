@@ -63,7 +63,7 @@ final class CmuxPrediction {
             engine.setLocator(Self.noLocator, freshProgram: false, at: now())
             return drew
         }
-        let freshProgram = lastPredictedProgram.map { $0 != current } ?? false
+        let freshProgram = lastPredictedProgram != current
         lastPredictedProgram = current
         engine.setLocator(locator, freshProgram: freshProgram, at: now())
         return drew

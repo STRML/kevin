@@ -49,7 +49,8 @@ enum CmuxEditorLocator {
         case .empty, .text:
             guard let box = AgyScreen(screen).composer,
                   box.mode == .prompt,
-                  box.bottomRule == box.topRule + 2
+                  box.bottomRule == box.topRule + 2,
+                  !AgyScreen.takesKeysFromBox(screen.rows.dropFirst(box.bottomRule + 1))
             else { return nil }
             row = box.topRule + 1
             isEmpty = if case .empty = state { true } else { false }
