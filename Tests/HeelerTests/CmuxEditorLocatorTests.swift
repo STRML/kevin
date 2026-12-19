@@ -255,4 +255,118 @@ struct CmuxEditorLocatorTests {
         engine.receive(echoed, sequence: 2, at: start + .milliseconds(60))
         #expect(engine.guesses.isEmpty)
     }
+
+    // MARK: agy 1.6 bottom rule with an embedded `ctx 42%` badge
+
+    private static let tokyoNight = CmuxGrid.Style(foreground: .rgb(.init(0x7a, 0xa2, 0xf7)))
+
+    private func agyContextGrid(
+        input: [CmuxGrid.Span] = [], below: [CmuxGrid.Span] = [], cursorColumn: Int = 2
+    ) -> CmuxGrid {
+        let badge = " ctx 42% "
+        let embeddedRule = String(repeating: "─", count: Self.columns - badge.count - 2) + badge + "──"
+        return agyGrid(
+            input: input, below: below, bottomRuleText: embeddedRule,
+            cursor: .init(row: 4, column: cursorColumn, visible: true))
+    }
+
+    @Test("under an embedded ctx badge, the ordinary footer still locates the empty box")
+    func agyContextBadgeWithFooter() throws {
+        let editor = try #require(CmuxEditorLocator.agy(agyContextGrid(
+            below: [span("? for shortcuts", at: 0, row: 6, style: Self.dim)])))
+        #expect(editor.isEmpty)
+        #expect(editor.caret == 2)
+    }
+
+    @Test(
+        "under an embedded ctx badge, what takes the next key from the draft is not an editor",
+        arguments: [
+            "> /help   Show help", "› selected", "No matches", "Tasks", "Switch Model",
+            "Action required (1 of 2)", "> ● [03:08:03] sleep 40 running",
+            "-- INSERT --", "-- VISUAL --", "activated code search mode", "activated bash mode",
+            "press ctrl+b again to send command to background",
+        ])
+    func agyContextBadgeRefusesWhatTakesKeys(_ footer: String) {
+        let grid = agyContextGrid(
+            input: [span("hi", at: 2)], below: [span(footer, at: 0, row: 6)], cursorColumn: 4)
+        #expect(CmuxEditorLocator.agy(grid) == nil)
+    }
+
+    @Test(
+        "a mode's hint in a color of its own is an empty box, without dim, whole or cut at the edge",
+        arguments: [AgyScreen.modeHints[2], String(AgyScreen.modeHints[1].prefix(55)) + "..."])
+    func agyColoredModeHintIsAPlaceholder(_ hint: String) throws {
+        let grid = agyContextGrid(input: [span(hint, at: 2, style: Self.tokyoNight)])
+        let editor = try #require(CmuxEditorLocator.agy(grid))
+        #expect(editor.isEmpty)
+    }
+
+    @Test("other text in a color of its own is a typed draft")
+    func agyColoredDraftIsTyped() throws {
+        let grid = agyContextGrid(input: [span("fix the tests", at: 2, style: Self.tokyoNight)], cursorColumn: 15)
+        let editor = try #require(CmuxEditorLocator.agy(grid))
+        #expect(!editor.isEmpty)
+    }
+
+    // MARK: Program switches
+
+    private final class Pane {
+        var program: ChatProgram? = .agy
+        var repaints = 0
+    }
+
+    @MainActor
+    private func prediction(_ pane: Pane, at clock: ContinuousClock.Instant) -> CmuxPrediction {
+        CmuxPrediction(
+            locate: CmuxEditorLocator.agy, now: { clock }, isReadable: { true }, program: { pane.program },
+            heardAt: { clock }, staleAfter: .seconds(60), repaint: { pane.repaints += 1 })
+    }
+
+    @MainActor
+    private func pause(_ prediction: CmuxPrediction, on grid: CmuxGrid) {
+        for sequence in 1...PredictionEngine.killsToPause {
+            prediction.received(grid, sequence: sequence)
+            prediction.accept(Data("a".utf8), guessing: true)
+            prediction.fenced(1, reply: .failure(CancellationError()))
+        }
+    }
+
+    @MainActor @Test("agy, then no program, then agy again keeps the pause three kills began")
+    func transientProgramLossKeepsThePause() {
+        let pane = Pane()
+        let prediction = prediction(pane, at: .now)
+        let box = agyGrid()
+        pause(prediction, on: box)
+        pane.program = nil
+        prediction.received(box, sequence: 10)
+        pane.program = .agy
+        prediction.received(box, sequence: 11)
+        prediction.accept(Data("b".utf8), guessing: true)
+        #expect(!prediction.hasDrawnGuess)
+    }
+
+    @MainActor @Test("a switch to another program the locator reads starts guessing over")
+    func switchToAnotherProgramResetsThePause() {
+        let pane = Pane()
+        let prediction = prediction(pane, at: .now)
+        pause(prediction, on: agyGrid())
+        pane.program = .claude
+        prediction.received(grid(input: [span(" ", at: 2, style: Self.reverse)]), sequence: 10)
+        prediction.accept(Data("b".utf8), guessing: true)
+        #expect(prediction.hasDrawnGuess)
+    }
+
+    @MainActor @Test("a key after the pane leaves agy repaints away the guess it drew")
+    func leavingAgyRepaintsTheDrawnGuess() {
+        let pane = Pane()
+        let prediction = prediction(pane, at: .now)
+        prediction.received(agyGrid(), sequence: 1)
+        prediction.accept(Data("a".utf8), guessing: true)
+        #expect(prediction.hasDrawnGuess)
+        let before = pane.repaints
+        pane.program = .codex
+        prediction.accept(Data("b".utf8), guessing: true)
+        #expect(!prediction.hasDrawnGuess)
+        #expect(pane.repaints == before + 1)
+    }
 }

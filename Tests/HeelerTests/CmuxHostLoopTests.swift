@@ -277,13 +277,6 @@ import Testing
         #expect(reader.takeNeedsScriptPayload() == true)
         #expect(reader.takeNeedsScriptPayload() == false)
     }
-
-    @Test func hostLoopBoostsPollingOnTypedInputAndKeys() {
-        let program = CmuxHostLoop.program
-        #expect(program.contains(#"self.send(attachment, "mobile.terminal.input", params, fence=True, boost=True)"#))
-        #expect(program.contains(#"self.send(attachment, "mobile.terminal.paste", dict(params, submit_key="none"), fence=True, boost=True)"#))
-        #expect(program.contains(#"self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": pressed}, fence=True, boost=True)"#))
-    }
 }
 
 /// The reader can decode all these frames before a consumer takes a single one.

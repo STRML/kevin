@@ -76,9 +76,13 @@ struct PredictionEngine: Sendable {
         self.locate = locate
     }
 
-    mutating func setLocator(_ locator: @escaping Locator, at now: ContinuousClock.Instant) {
+    /// A new reader of the pane's editor. Every guess goes. `freshProgram` is a switch to a
+    /// different program: its first guesses draw, and the pause and kill streak start over. A
+    /// pane that only briefly lists no program keeps both, and the epoch the last kill began.
+    mutating func setLocator(_ locator: @escaping Locator, freshProgram: Bool, at now: ContinuousClock.Instant) {
         locate = locator
         killAll(counting: false, at: now)
+        guard freshProgram else { return }
         epoch += 1
         epochs = [epoch: Epoch(shows: true, confirmed: false)]
         isPaused = false

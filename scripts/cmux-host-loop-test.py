@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import pwd
 import queue
@@ -1926,6 +1927,71 @@ class ScrollTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertIsNone(loop.size_held())
         self.assertEqual(list(Path(loop.fake.state.name).glob("claim-*")), [])
+
+
+class TypedBoostTests(unittest.TestCase):
+    """Typed input and keys ask for the screen at once and then poll fast for a while, on that
+    attachment only, never cutting short a longer boost already running. Drives `Loop.input` and
+    `Loop.key` in process on a clock of its own, so `boost_until` and `poll_at` are read exactly."""
+
+    BOOST_FOR = 0.6
+
+    def setUp(self):
+        self.namespace = {"__name__": "cmux_host_loop"}
+        exec(compile(program(), "cmux_host_loop", "exec"), self.namespace)
+        self.clock = 100.0
+        self.namespace["time"] = type("Clock", (), {
+            "monotonic": staticmethod(lambda: self.clock), "time": staticmethod(lambda: 0.0)})
+        host_class = self.namespace["Loop"]
+        self.host = host_class.__new__(host_class)
+        self.one = self.attachment(ONE)
+        self.two = self.attachment(TWO)
+        self.two.boost_until = self.clock + 5.0
+        self.calls = []
+        self.host.__dict__.update(
+            timing={"boost_for": self.BOOST_FOR}, attached={ONE: self.one, TWO: self.two}, key_sent_at={},
+            fast_list_deadlines=[], list_at=math.inf, summaries_checked_at=0.0, statuses_checked_at=0.0,
+            authorize=lambda attachment: None, still_wanted=lambda: None,
+            attachment=lambda command: self.one,
+            call=lambda method, params: self.calls.append((method, params)) or {})
+
+    @staticmethod
+    def attachment(surface):
+        return type("Attachment", (), dict(
+            surface=surface, participant="phone", screens=3, paused=False, forced=False,
+            boost_until=0.0, poll_at=50.0))()
+
+    def commands(self):
+        return {
+            "text": (self.host.input, {"text": "a"}, "mobile.terminal.input"),
+            "paste": (self.host.input, {"text": "one\ntwo", "paste": True}, "mobile.terminal.paste"),
+            "typed key": (self.host.key, {"key": "ctrl-m"}, "mobile.terminal.input"),
+            "pressed key": (self.host.key, {"key": "up"}, "surface.send_key"),
+        }
+
+    def test_each_typed_command_polls_at_once_then_boosts_that_attachment_only(self):
+        for name in self.commands():
+            with self.subTest(name):
+                self.setUp()
+                send, command, method = self.commands()[name]
+                send(command)
+                self.assertEqual([called for called, _ in self.calls], [method])
+                self.assertEqual(self.one.poll_at, 0.0)
+                self.assertEqual(self.one.boost_until, self.clock + self.BOOST_FOR)
+                self.assertEqual(self.two.boost_until, 0.0)
+
+    def test_a_key_during_a_boost_extends_it_without_another_immediate_poll(self):
+        self.one.boost_until = self.clock + 0.1
+        self.one.poll_at = self.clock + 0.02
+        self.host.key({"key": "left"})
+        self.assertEqual(self.one.poll_at, self.clock + 0.02)
+        self.assertEqual(self.one.boost_until, self.clock + self.BOOST_FOR)
+
+    def test_a_key_never_shortens_a_longer_resize_boost(self):
+        resize_boost = self.clock + 1.2
+        self.one.boost_until = resize_boost
+        self.host.input({"text": "a"})
+        self.assertEqual(self.one.boost_until, resize_boost)
 
 
 class WheelTests(unittest.TestCase):

@@ -2661,7 +2661,7 @@ class Loop:
         for other in self.attached.values():
             if other is not attachment:
                 other.boost_until = 0.0
-        attachment.boost_until = now + self.timing["boost_for"]
+        attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
         if not boosted:
             attachment.poll_at = 0.0
 

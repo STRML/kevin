@@ -44,21 +44,15 @@ enum CmuxEditorLocator {
         let screen = grid.chatScreen
         let row: Int
         let isEmpty: Bool
-        switch InputBoxStateDetector.detect(screen, program: .agy) {
-        case .empty:
+        let state = InputBoxStateDetector.detect(screen, program: .agy)
+        switch state {
+        case .empty, .text:
             guard let box = AgyScreen(screen).composer,
                   box.mode == .prompt,
                   box.bottomRule == box.topRule + 2
             else { return nil }
             row = box.topRule + 1
-            isEmpty = true
-        case .text:
-            guard let box = AgyScreen(screen).composer,
-                  box.mode == .prompt,
-                  box.bottomRule == box.topRule + 2
-            else { return nil }
-            row = box.topRule + 1
-            isEmpty = false
+            isEmpty = if case .empty = state { true } else { false }
         case .unknown:
             guard let fallback = agyCursorAnchoredRow(in: grid, screen: screen) else { return nil }
             row = fallback.row
@@ -72,53 +66,45 @@ enum CmuxEditorLocator {
 
     /// Fallback for newer agy builds (e.g. 1.6.0) whose bottom rule embeds an inline badge such as
     /// `ctx XX%`, when `grid.cursor` sits visibly on a single-row `> ` prompt between two rules.
+    /// `AgyScreen` reads no composer there, so the rows under the bottom rule are checked here.
     private static func agyCursorAnchoredRow(
         in grid: CmuxGrid, screen: ANSIScreen
     ) -> (row: Int, isEmpty: Bool)? {
         let agy = AgyScreen(screen)
-        guard !agy.hasExited, agy.composer == nil, agy.below == nil,
+        guard !agy.hasExited, agy.composer == nil,
               !agy.showsDialog, !agy.showsSwarmBoard,
               let cursor = grid.cursor, cursor.visible,
               cursor.row > 0, cursor.row + 1 < grid.rows,
               cursor.column >= agyFieldStart,
-              cursor.row < screen.rows.count, cursor.row + 1 < screen.rows.count
+              cursor.row + 1 < screen.rows.count
         else { return nil }
 
         let ruleWidth = max(1, screen.columns)
         guard isRuleRow(screen.rows[cursor.row - 1].trimmedText, width: ruleWidth, allowEmbeddedLabel: false),
-              isRuleRow(screen.rows[cursor.row + 1].trimmedText, width: ruleWidth, allowEmbeddedLabel: true)
+              isRuleRow(screen.rows[cursor.row + 1].trimmedText, width: ruleWidth, allowEmbeddedLabel: true),
+              !AgyScreen.takesKeysFromBox(screen.rows.dropFirst(cursor.row + 2))
         else { return nil }
 
-        // Reject if an overlay/popup menu sits below the bottom rule.
-        let footerLines = screen.rows[(cursor.row + 2)...]
-            .map(\.trimmedText)
-            .filter { !$0.isEmpty }
-        guard footerLines.count <= 2,
-              !footerLines.contains(where: { $0.hasPrefix("/") || $0.hasPrefix("❯") })
-        else { return nil }
-
-        // Require the `> ` prompt prefix at columns 0..1 (never `! ` bash mode).
         var prefix: [Int: Character] = [:]
-        var hasTypedText = false
         for span in grid.rowSpans where span.row == cursor.row {
             let width = span.cellWidth ?? span.text.reduce(0) { $0 + CmuxCellWidth.of($1) }
             guard width == span.text.count else { return nil }
-            for (offset, ch) in span.text.enumerated() {
-                let col = span.column + offset
-                if col < agyFieldStart {
-                    prefix[col] = ch
-                } else if !ch.isWhitespace {
-                    let isPlaceholder = cursor.column == agyFieldStart && span.style.flags.contains(.faint)
-                    if !isPlaceholder {
-                        hasTypedText = true
-                    }
-                }
+            for (offset, ch) in span.text.enumerated() where span.column + offset < agyFieldStart {
+                prefix[span.column + offset] = ch
             }
         }
+        // The `> ` prompt prefix at columns 0..1, never `! ` bash mode.
         guard prefix[0] == ">", prefix[1] == nil || prefix[1] == " " || prefix[1] == "\u{00A0}" else {
             return nil
         }
-        return (row: cursor.row, isEmpty: !hasTypedText)
+        let promptRow = screen.rows[cursor.row]
+        let field = DialogRowScanner.runs(of: promptRow, from: agyFieldStart).filter { !DialogRowScanner.isBlank($0) }
+        let showsPlaceholder = cursor.column == agyFieldStart && !field.isEmpty
+            && (field.allSatisfy(\.style.isDim)
+                || AgyScreen.coloredModeHint(
+                    in: promptRow, markerColor: promptRow.runs.first?.style.foreground,
+                    ruleWidth: AgyScreen.ruleWidth(columns: screen.columns)) != nil)
+        return (row: cursor.row, isEmpty: field.isEmpty || showsPlaceholder)
     }
 
     private static func isRuleRow(_ text: String, width: Int, allowEmbeddedLabel: Bool) -> Bool {
