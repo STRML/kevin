@@ -960,4 +960,130 @@ struct AgyInputBoxDetectorTests {
             return
         }
     }
+
+    /// When a future agy build changes border glyphs, omits the bottom border,
+    /// or puts new chrome on either border, the live terminal cursor forwarded
+    /// from `cmux`'s `render_grid` still locates the input box without
+    /// loosening dialog, draft, bash-mode, or exit checks.
+    @Test func cursorAnchoredFallbackSurvivesBorderStyleChanges() {
+        func synthetic(_ lines: [String], cursor: ScreenCursor?) -> ANSIScreen {
+            let base = ScreenFixture.synthetic(lines)
+            return ANSIScreen(rows: base.rows, reportedColumns: base.columns, cursor: cursor)
+        }
+
+        let columns = 62
+        let roundedTop = Self.grey + "╭" + String(repeating: "─", count: columns - 2) + "╮" + SGR.reset
+        let roundedBottom = Self.grey + "╰" + String(repeating: "─", count: columns - 2) + "╯" + SGR.reset
+
+        // Rounded box borders with visible cursor on the empty prompt row.
+        let rounded = synthetic(
+            [
+                roundedTop,
+                Self.blue + ">" + SGR.reset + " ",
+                roundedBottom,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        #expect(Self.detect(rounded) == .empty(placeholder: nil))
+
+        // No bottom border at all, anchored by cursor + recognized footer.
+        let borderless = synthetic(
+            [
+                "",
+                Self.blue + ">" + SGR.reset + " ",
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        #expect(Self.detect(borderless) == .empty(placeholder: nil))
+
+        // Mode hint placeholder under rounded borders reads as empty.
+        let withPlaceholder = synthetic(
+            [
+                roundedTop,
+                Self.blue + ">" + SGR.reset + " " + Self.grey
+                    + "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)" + SGR.reset,
+                roundedBottom,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        #expect(
+            Self.detect(withPlaceholder)
+                == .empty(placeholder: "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"))
+
+        // Multi-line draft with cursor on the continuation row still holds as `.text`.
+        let wrappedDraft = synthetic(
+            [
+                roundedTop,
+                Self.blue + ">" + SGR.reset + " first line",
+                "  second line",
+                roundedBottom,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 2, column: 13, visible: true))
+        #expect(Self.detect(wrappedDraft) == .text("first line\nsecond line"))
+
+        // Bash mode (`!`) under rounded borders still holds as `.shellMode`.
+        let bashMode = synthetic(
+            [
+                roundedTop,
+                "\u{1B}[0m\u{1B}[1;38;5;4m!\u{1B}[0m ls",
+                roundedBottom,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 4, visible: true))
+        #expect(Self.detect(bashMode) == .shellMode("ls"))
+
+        // Hidden cursor does not activate the fallback.
+        let hiddenCursor = synthetic(
+            [
+                roundedTop,
+                Self.blue + ">" + SGR.reset + " ",
+                roundedBottom,
+                Self.grey + "? for shortcuts" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: false))
+        guard case .unknown = Self.detect(hiddenCursor) else {
+            Issue.record("activated cursor fallback with hidden cursor")
+            return
+        }
+
+        // Dialog with a visible cursor still reads as `.dialog`, never `.empty`.
+        let dialogScreen = synthetic(
+            [
+                "Accept this file edit?",
+                Self.blue + ">" + SGR.reset + " 1. Yes",
+                "  2. No",
+                Self.grey + "↑/↓ Navigate · enter Select" + SGR.reset,
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        #expect(Self.detect(dialogScreen) == .dialog(title: nil))
+
+        // Exited agy with a visible cursor still reads as `.noComposer`.
+        let exitedScreen = synthetic(
+            [
+                roundedTop,
+                Self.blue + ">" + SGR.reset + " ",
+                roundedBottom,
+                "Resume with -c (or command below):",
+                "  agy -r abc123",
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        guard case .noComposer = Self.detect(exitedScreen) else {
+            Issue.record("activated cursor fallback on exited agy")
+            return
+        }
+
+        // Bare `>` with neither a box border nor a known agy footer is rejected.
+        let barePrompt = synthetic(
+            [
+                "Welcome to Node.js",
+                "> ",
+                "some unrelated output",
+            ],
+            cursor: ScreenCursor(row: 1, column: 2, visible: true))
+        guard case .unknown = Self.detect(barePrompt) else {
+            Issue.record("activated cursor fallback on non-agy prompt")
+            return
+        }
+    }
 }

@@ -280,6 +280,11 @@ struct AgyScreen: Sendable {
         // bottom-most (live 2026-11-09, 200).
         let live = (rows.lastIndex(where: Self.isExitLine) ?? -1) + 1
         var composer = Self.composer(in: rows, from: live, ruleWidth: ruleWidth)
+        if composer == nil, let cursor = screen.cursor, cursor.visible,
+            !Self.showsDialog(rows, from: live), !Self.showsSwarmBoard(rows, from: live)
+        {
+            composer = Self.cursorComposer(in: rows, from: live, cursor: cursor, ruleWidth: ruleWidth)
+        }
         var footerHint: String?
         var footerRow: ScreenRow?
         var below: String?
@@ -427,6 +432,98 @@ struct AgyScreen: Sendable {
         }
         return nil
     }
+
+    /// Fallback when border chrome changed shape (new box-drawing style,
+    /// embedded labels on either rule, or no bottom rule), using the live
+    /// terminal cursor forwarded from `cmux`'s `render_grid`.
+    ///
+    /// Requires a visible cursor at column >= 2 on or below a column-0 `>` / `!`
+    /// prompt row within `maximumBoxRows`, no `Resume with -c` exit line at or
+    /// after the prompt row, and structural confirmation of agy's composer
+    /// (either a full-width box-drawing border right above the prompt row, or a
+    /// recognized agy footer below the box).
+    private static func cursorComposer(
+        in rows: [ScreenRow], from start: Int, cursor: ScreenCursor, ruleWidth: Int
+    ) -> Composer? {
+        guard cursor.visible, cursor.column >= 2,
+            cursor.row >= start, cursor.row < rows.count
+        else { return nil }
+        var promptRow: Int?
+        var marker: (mode: Composer.Mode, palette: Palette, color: ScreenColor?)?
+        let minPromptRow = max(start, cursor.row - maximumBoxRows + 1)
+        for candidate in stride(from: cursor.row, through: minPromptRow, by: -1) {
+            if let found = promptMarker(of: rows[candidate]) {
+                promptRow = candidate
+                marker = found
+                break
+            }
+            guard rows[candidate].isBlank || (rows[candidate].indent ?? 0) >= 2 else {
+                return nil
+            }
+        }
+        guard let promptRow, let marker, promptRow > start else { return nil }
+        guard !rows[promptRow...].contains(where: isExitLine) else { return nil }
+
+        let maxEnd = min(rows.count, promptRow + maximumBoxRows)
+        var bodyEnd = max(promptRow, cursor.row) + 1
+        while bodyEnd < maxEnd {
+            let row = rows[bodyEnd]
+            if let indent = row.indent {
+                if indent >= 2 {
+                    bodyEnd += 1
+                    continue
+                }
+                break
+            }
+            if let nextDrawn = rows[bodyEnd..<maxEnd].first(where: { !$0.isBlank }),
+                (nextDrawn.indent ?? 0) >= 2
+            {
+                bodyEnd += 1
+                continue
+            }
+            break
+        }
+
+        let hasBottomBorder = bodyEnd < rows.count && isBoxBorderRow(rows[bodyEnd], minimumWidth: ruleWidth)
+        let bottomRule = hasBottomBorder ? bodyEnd : bodyEnd - 1
+        let topRule = promptRow - 1
+
+        let hasTopBorder = isBoxBorderRow(rows[topRule], minimumWidth: ruleWidth)
+        let footerRows = (bottomRule + 1) < rows.count
+            ? rows[(bottomRule + 1)...].filter { !$0.isBlank }
+            : []
+        let hasKnownFooter = footerRows.prefix(maximumFooterRows).contains { row in
+            let hintText = hint(of: row)
+            return (!hintText.isEmpty && (readyHints.contains(hintText) || workingHints.contains(hintText)))
+                || footerModel(of: row) != nil
+        }
+        guard hasTopBorder || hasKnownFooter else { return nil }
+
+        let runs = DialogRowScanner.runs(of: rows[promptRow], from: 2)
+        let first = ScreenRow.normalizedSpaces(runs.map(\.text).joined()).trimmingCharacters(in: .whitespaces)
+        let more = rows[(promptRow + 1)..<bodyEnd].map(\.trimmedText).filter { !$0.isEmpty }
+        let inked = runs.filter { !DialogRowScanner.isBlank($0) }
+        let isHint =
+            marker.palette == .colored && more.isEmpty && !inked.isEmpty
+            && inked.allSatisfy { $0.style.foreground != nil && $0.style.foreground != marker.color }
+            && modeHint(first, row: rows[promptRow], ruleWidth: ruleWidth) != nil
+        let lines = isHint || first.isEmpty ? more : [first] + more
+        return Composer(
+            mode: marker.mode, draft: lines.joined(separator: "\n"), placeholder: isHint ? first : nil,
+            topRule: topRule, bottomRule: bottomRule, palette: marker.palette)
+    }
+
+    /// Whether `row` starts at column 0 with a box-drawing border character
+    /// (such as `─`, `━`, `═`, `╭`, `╰`, `┌`, `└`) and spans at least
+    /// `minimumWidth` cells — accepting any border style or embedded label.
+    private static func isBoxBorderRow(_ row: ScreenRow, minimumWidth: Int) -> Bool {
+        guard row.indent == 0 else { return false }
+        let trimmed = row.trimmedText
+        guard let first = trimmed.first, boxBorderStarts.contains(first) else { return false }
+        return TerminalCellWidth.width(of: trimmed) >= minimumWidth
+    }
+
+    private static let boxBorderStarts: Set<Character> = ["─", "━", "═", "╌", "╍", "╭", "╰", "┌", "└", "├"]
 
     /// The most rows a box spans, rules included: agy grows it upward as a
     /// draft grows.
