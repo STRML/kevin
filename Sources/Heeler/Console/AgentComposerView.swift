@@ -2174,9 +2174,13 @@ final class AgentComposerUITextView: UITextView {
         super.layoutSubviews()
         defer { updateEdgeFade() }
         if deferredIntrinsicInvalidation,
+           !isMovingToWindow,
+           window != nil,
            textLayoutManager?.textContentManager?.hasEditingTransaction != true
         {
             deferredIntrinsicInvalidation = false
+            isEvaluatingDeferredInvalidation = true
+            defer { isEvaluatingDeferredInvalidation = false }
             invalidateIntrinsicContentSize()
         }
         let size = bounds.size
@@ -2305,6 +2309,7 @@ final class AgentComposerUITextView: UITextView {
     private var lastReportedHeight: (width: CGFloat, lineLimit: Int, height: CGFloat)?
     private var hasPendingHeightInvalidation = false
     private var deferredIntrinsicInvalidation = false
+    private var isEvaluatingDeferredInvalidation = false
     private var isMovingToWindow = false
     /// Counts the draft's edits, to its text and to how it is styled.
     private var draftRevision = 0
@@ -2343,7 +2348,7 @@ final class AgentComposerUITextView: UITextView {
     /// character typed on the same line or past the line-limit scroll cap.
     override func invalidateIntrinsicContentSize() {
         // Never run TextKit 2 sizeThatFits re-entrantly while UIKit moves the view
-        // between windows (crashes inside super.didMoveToWindow() on iOS 27.3).
+        // between windows or inside NSTextStorage.processEditing / dictation updates.
         if isMovingToWindow || window == nil {
             resetReportedHeight()
             intrinsicInvalidationCount += 1
@@ -2357,8 +2362,11 @@ final class AgentComposerUITextView: UITextView {
             if hasPendingHeightInvalidation {
                 return
             }
-            if textLayoutManager?.textContentManager?.hasEditingTransaction == true {
+            if !isEvaluatingDeferredInvalidation
+                || textLayoutManager?.textContentManager?.hasEditingTransaction == true
+            {
                 deferredIntrinsicInvalidation = true
+                setNeedsLayout()
                 return
             }
             let nextHeight = measureClampedHeight(fitting: width, lineLimit: activeLineLimit)

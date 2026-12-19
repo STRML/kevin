@@ -334,6 +334,7 @@ struct ChatTextSettingsTests {
         let beforeSingleLine = editor.intrinsicInvalidationCount
         for ch in "hello world" {
             editor.insertText(String(ch))
+            editor.layoutIfNeeded()
             window.layoutIfNeeded()
         }
         #expect(editor.intrinsicInvalidationCount == beforeSingleLine)
@@ -341,6 +342,7 @@ struct ChatTextSettingsTests {
 
         // Growing to a second line must invalidate so SwiftUI expands the composer.
         editor.insertText("\nline 2")
+        editor.layoutIfNeeded()
         window.layoutIfNeeded()
         #expect(editor.intrinsicInvalidationCount > beforeSingleLine)
         try await settle()
@@ -353,8 +355,10 @@ struct ChatTextSettingsTests {
         #expect(editor.bounds.height > twoLineHeight)
         let atCapCount = editor.intrinsicInvalidationCount
         editor.insertText("\n8")
+        editor.layoutIfNeeded()
         window.layoutIfNeeded()
         editor.insertText(" more")
+        editor.layoutIfNeeded()
         window.layoutIfNeeded()
         #expect(editor.intrinsicInvalidationCount == atCapCount)
 
