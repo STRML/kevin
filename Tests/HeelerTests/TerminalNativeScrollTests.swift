@@ -1818,4 +1818,316 @@ struct TerminalNativeScrollTests {
         #expect(dock?.ruleRow == 18)
         #expect(dock?.rowCount == 64 - 18)
     }
+
+    @MainActor
+    @Test("First upward flick on an alternate-screen pane stays visible until the Mac replies and reveals older rows")
+    func firstUpwardFlickSurvivesRubberBandReleaseUntilMacResponds() {
+        let viewportRows = 26
+        let footer = [
+            String(repeating: "─", count: 43),
+            ">",
+            String(repeating: "─", count: 31) + " ctx 98% ──",
+            "? for shortcuts",
+            "status | Day 0h",
+        ]
+        let bodyHeight = viewportRows - footer.count // 21 rows
+        let transcript = (0..<80).map { "agy-row-\(String(format: "%03d", $0)) output" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 43,
+                rows: Array(transcript[top..<bottom]) + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 43,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        host.ingestLive(frame(scrollUp: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+        #expect(requests.count == 1)
+        #expect(requests[0].older == true)
+        // Dock-aware 21-row body => 55% = 11.5 rows => 3 wheel lines on first batch.
+        #expect(requests[0].lines == 3)
+
+        // Finger lifts and UIKit rubber-band returns to y = 0 BEFORE the Mac replies.
+        host.scrollView.contentOffset = .zero
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+        // Overlay must stay active while awaiting the upward response instead of hiding and dropping it.
+        #expect(!host.isHidden)
+
+        // Mac replies with 9 older rows via `ingestLive`: rows stitch and reveal at y = 0.
+        host.ingestLive(frame(scrollUp: 9))
+        #expect(!host.isHidden)
+        #expect(host.store.distanceFromLiveBottom == 9)
+        #expect(host.store.bodyRows.first?.plainText == transcript[transcript.count - bodyHeight - 9])
+        #expect(abs(host.scrollView.contentOffset.y) < 0.01)
+
+        // Typing (`scrollToLiveBottom`) while awaiting an upward reply cancels waiting and hides cleanly.
+        let host2 = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host2.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 43,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+        host2.onRequestRemoteScroll = { _, _ in }
+        host2.ingestLive(frame(scrollUp: 0))
+        host2.scrollViewWillBeginDragging(host2.scrollView)
+        host2.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host2.scrollViewDidScroll(host2.scrollView)
+        host2.scrollView.contentOffset = .zero
+        host2.scrollViewDidEndDragging(host2.scrollView, willDecelerate: false)
+        #expect(!host2.isHidden)
+        host2.scrollToLiveBottom(animated: false)
+        #expect(host2.isHidden)
+    }
+
+    @MainActor
+    @Test("Upward prefetch halves batch size on overshoot and adapts to observed rows per wheel line")
+    func upwardPrefetchAdaptsOnOvershoot() throws {
+        let viewportRows = 26
+        let footer = [
+            String(repeating: "─", count: 43),
+            ">",
+            String(repeating: "─", count: 43),
+            "? for shortcuts",
+            "status",
+        ]
+        let bodyHeight = viewportRows - footer.count // 21 rows
+        let transcript = (0..<120).map { "accel-row-\(String(format: "%03d", $0)) content" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 43,
+                rows: Array(transcript[top..<bottom]) + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 43,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        host.ingest(frame(scrollUp: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+        let firstBatch = try #require(requests.first?.lines)
+        #expect(firstBatch == 3)
+
+        // Simulate an accelerating TUI jumping 40 rows (zero overlap with the 21-row body).
+        host.ingest(frame(scrollUp: 40))
+        try #require(requests.count == 2)
+        #expect(requests[1].older == true)
+        #expect(requests[1].lines == 1)
+
+        // Next smaller batch returns 9 rows (9 rows/line measured).
+        // Start a brand-new drag (which clears `upwardBatchCap`) and prove `observedUpwardRowsPerLine`
+        // alone keeps the batch size capped at 1 line.
+        host.ingest(frame(scrollUp: 49))
+        #expect(host.store.distanceFromLiveBottom == 9)
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+        try #require(requests.count >= 3)
+        #expect(requests.last?.lines == 1)
+    }
+
+    @MainActor
+    @Test("Repeated unmatched upward overshoots with preserved history stop instead of looping")
+    func upwardOvershootWithPreservedHistoryTripsRemoteTopInsteadOfLooping() {
+        let viewportRows = 26
+        let footer = [
+            String(repeating: "─", count: 43),
+            ">",
+            String(repeating: "─", count: 43),
+            "? for shortcuts",
+            "status",
+        ]
+        let bodyHeight = viewportRows - footer.count
+        let transcript = (0..<180).map { "loop-row-\(String(format: "%03d", $0)) content" }
+
+        func frame(scrollUp: Int) -> CmuxGrid {
+            let bottom = transcript.count - scrollUp
+            let top = max(0, bottom - bodyHeight)
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 43,
+                rows: Array(transcript[top..<bottom]) + footer,
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 43,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        host.ingest(frame(scrollUp: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+        #expect(requests.count == 1)
+
+        // First prefetch succeeds so `isViewingHistory` / `preserveHistoryOnUnmatched` is active.
+        host.ingest(frame(scrollUp: 9))
+        #expect(host.store.distanceFromLiveBottom == 9)
+
+        // Repeated zero-overlap overshoots while dragging must trip `reachedRemoteTop` and stop.
+        for jump in [60, 100, 140, 155] {
+            host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+            host.scrollViewDidScroll(host.scrollView)
+            host.ingest(frame(scrollUp: jump))
+        }
+        let countAfterLock = requests.count
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+        #expect(requests.count == countAfterLock)
+    }
+
+    @MainActor
+    @Test("Stalled upward scroll hides after timeout on empty top and unlocks on the next drag")
+    func upwardTopLockResetsOnNewDragAndEmptyFlickHidesAfterTimeout() async throws {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let bodyHeight = viewportRows - footer.count
+        let liveRows = (0..<bodyHeight).map { "only-page-\($0)" } + footer
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        host.ingestLive(Self.makeGrid(screen: .alternate, columns: 48, rows: liveRows, tracksMouse: true))
+
+        // 1. Flick up and release when the pane has no scrollback: overlay stays visible while waiting,
+        //    then cleanly hides once the upward response timeout elapses with no reply.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+        host.scrollView.contentOffset = .zero
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+        #expect(!host.isHidden)
+        #expect(requests.count == 1)
+
+        let hideDeadline = ContinuousClock.now + .seconds(2)
+        while !host.isHidden, ContinuousClock.now < hideDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(host.isHidden)
+
+        // 2. Hold pull past top until all 3 stalled upward attempts trip `reachedRemoteTop` at maxOffsetY == 0.
+        requests.removeAll()
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+
+        let stallDeadline = ContinuousClock.now + .seconds(3)
+        while requests.count < 3, ContinuousClock.now < stallDeadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(requests.count == 3)
+        // Wait past the 3rd attempt's timeout so `reachedRemoteTop` trips and stops further retries.
+        try await Task.sleep(for: .milliseconds(550))
+        let countAfterTopLock = requests.count
+        #expect(countAfterTopLock == 3)
+        // 3. Starting a brand-new drag directly from the locked state must clear `reachedRemoteTop`.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: -24)
+        host.scrollViewDidScroll(host.scrollView)
+        #expect(requests.count == countAfterTopLock + 1)
+        #expect(requests.last?.older == true)
+    }
+
+    @MainActor
+    @Test("Primary-screen hidden ingest preserves deep initial backfill and streaming history past 240 rows")
+    func primaryScreenHiddenIngestPreservesDeepBackfillAndStreamingHistory() {
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 480))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 60,
+            rows: 30,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        // Frame 1: real cmux initial viewport (0 scrollback rows sent, but historyRows already == 2000).
+        let live0 = (0..<30).map { "live-init-\($0)" }
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live0, scrollback: [], historyRows: 2000))
+        #expect(host.isHidden)
+
+        // Frame 2: deep 2,000-row initial backfill while overlay stays hidden.
+        let deepSB = (0..<2000).map { "backfill-\($0)" }
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live0, scrollback: deepSB, historyRows: 2000))
+        #expect(host.isHidden)
+
+        // Frame 3: subsequent live poll drops to the 240-row window while user hasn't scrolled yet.
+        let livePollSB = (1760..<2000).map { "backfill-\($0)" }
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live0, scrollback: livePollSB, historyRows: 2000))
+
+        // 300 more lines stream into scrollback in two 150-line jumps (still hidden at bottom).
+        let stream1SB = (1910..<2150).map { $0 < 2000 ? "backfill-\($0)" : "stream-\($0 - 2000)" }
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live0, scrollback: stream1SB, historyRows: 2150))
+        let stream2SB = (2060..<2300).map { "stream-\($0 - 2000)" }
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live0, scrollback: stream2SB, historyRows: 2300))
+
+        // User starts dragging up: all 2,300 history rows + 30 live rows must be preserved and scrollable.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        #expect(host.store.bodyRows.count == 2330)
+        #expect(host.store.bodyRows.first?.plainText == "backfill-0")
+        #expect(host.store.bodyRows[2299].plainText == "stream-299")
+        #expect(host.maxOffsetY >= CGFloat(2299) * 16)
+    }
 }
