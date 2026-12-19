@@ -40,6 +40,24 @@ final class DiagnosticsCollector: NSObject, MXMetricManagerSubscriber {
         deliver(payloads)
     }
 
+    func didReceive(_ payloads: [MXMetricPayload]) {
+        for payload in payloads {
+            var fields: [String: String] = [
+                "periodEnd": payload.timeStampEnd.ISO8601Format(),
+            ]
+            if let cpu = payload.cpuMetrics {
+                fields["cpu"] = String(describing: cpu.cumulativeCPUTime)
+            }
+            if let gpu = payload.gpuMetrics {
+                fields["gpu"] = String(describing: gpu.cumulativeGPUTime)
+            }
+            if let memory = payload.memoryMetrics {
+                fields["peakMemory"] = String(describing: memory.peakMemoryUsage)
+            }
+            AppLog.event(.info, .app, "MetricKit metrics received", fields: fields)
+        }
+    }
+
     private func deliver(_ payloads: [MXDiagnosticPayload]) {
         let received = payloads.map { ($0.jsonRepresentation(), $0.timeStampEnd) }
         let store = store
@@ -55,6 +73,7 @@ enum DiagnosticsRuntime {
     private static var collector: DiagnosticsCollector?
     private static var watchdog: HangWatchdog?
     private static var memoryWatchdog: MemoryWatchdog?
+    private static var thermalMonitor: ThermalPerfMonitor?
 
     static var isTestFlight: Bool {
         Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
@@ -76,6 +95,17 @@ enum DiagnosticsRuntime {
         let collector = DiagnosticsCollector(store: store)
         collector.start()
         Self.collector = collector
+
+        let monitor = ThermalPerfMonitor()
+        monitor.start()
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { monitor.setActive(true) }
+        }
+        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { monitor.setActive(false) }
+        }
+        Self.thermalMonitor = monitor
+
         guard isTestFlight else { return }
         startWatchdogs(store: store)
     }

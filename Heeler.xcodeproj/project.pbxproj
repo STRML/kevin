@@ -129,6 +129,7 @@
 		14395AECF592C85DB38AF441 /* ChatCandidatePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16CEC77328FEC952AA5841E /* ChatCandidatePickerView.swift */; };
 		143A46DB20266BCCDF1206F6 /* AgentNotificationBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6EA52B6C673891A3ABBA27E /* AgentNotificationBannerView.swift */; };
 		14500112C25383EFD80A7A32 /* AgentNotificationRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D5CBA3E14F186170A2EF2CA /* AgentNotificationRendererTests.swift */; };
+		148C1E13850FCBE7F808A7AC /* ThermalPerfMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42AD79AB111D424E698814AF /* ThermalPerfMonitor.swift */; };
 		14A1B1184BCC835C0DB2D6BC /* AgentUsageScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF4BBB4383C53242A0829ACE /* AgentUsageScope.swift */; };
 		14A296E94208F9AD69805D49 /* ConsoleSheetsModifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73507DF4849401CCFCF8EAF3 /* ConsoleSheetsModifier.swift */; };
 		14ABF57F6CF8B279755E681A /* CoordinatorSpeechQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9688B666991D6B32C856ED3 /* CoordinatorSpeechQueue.swift */; };
@@ -2118,6 +2119,7 @@
 		423EDC5B2A1A0A20551CF9D9 /* ChatConversationStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatConversationStatus.swift; sourceTree = "<group>"; };
 		427512344847A84699F819A0 /* TerminalFontSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalFontSettingsTests.swift; sourceTree = "<group>"; };
 		42886E3CCB145D52127A80CA /* GitHubWriteSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubWriteSheet.swift; sourceTree = "<group>"; };
+		42AD79AB111D424E698814AF /* ThermalPerfMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThermalPerfMonitor.swift; sourceTree = "<group>"; };
 		42C318F1F85471BC71AEDCF8 /* Build84PerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Build84PerfTests.swift; sourceTree = "<group>"; };
 		430F78B9739BA6B62C0F2FCE /* OpenCodeTerminalTitle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenCodeTerminalTitle.swift; sourceTree = "<group>"; };
 		431389855EAA66004BCCB5B9 /* AgentRowLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRowLayoutTests.swift; sourceTree = "<group>"; };
@@ -4841,6 +4843,7 @@
 				74677EA8EDBBF5A1030F025D /* RemoteLogStreamer.swift */,
 				90CBE5EB21BE035CCE1350F4 /* RemoteLogStreamSettings.swift */,
 				7429943A24EFFFE829E30CF9 /* StallStackSampler.swift */,
+				42AD79AB111D424E698814AF /* ThermalPerfMonitor.swift */,
 			);
 			path = Diagnostics;
 			sourceTree = "<group>";
@@ -6757,6 +6760,7 @@
 				A32FEE6CB03586CB5117A3C5 /* TerminalZoomSettings.swift in Sources */,
 				7436C64F9C18244C09925E44 /* ThemeAppearance.swift in Sources */,
 				2D4F50D81371D8600A404DC2 /* ThemeColors.swift in Sources */,
+				148C1E13850FCBE7F808A7AC /* ThermalPerfMonitor.swift in Sources */,
 				A3048755E431CE08A6FF7A68 /* TideGitPrompt.swift in Sources */,
 				335A086A54860A41B1141821 /* TmuxAgentRule.swift in Sources */,
 				9766D00AFCF01872135C6894 /* TmuxArgument.swift in Sources */,
