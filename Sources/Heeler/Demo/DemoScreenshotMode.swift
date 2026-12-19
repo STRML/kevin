@@ -93,6 +93,7 @@ enum DemoScreenshotMode {
         @State private var activity: AppActivityCoordinator
         @State private var hostRemoval: HostRemovalDependencies
         @State private var hostUpdates: HostUpdatesStore
+        @State private var coordinator: CoordinatorController
         @State private var diffLayout = DiffLayoutSettings(defaults: DemoScreenshotFixture.makeDefaults(), offersSideBySide: UIDevice.current.userInterfaceIdiom == .pad)
         /// Off, with process-local settings: the mic shows as in the app, and
         /// nothing reaches the Keychain or a speech service.
@@ -121,6 +122,16 @@ enum DemoScreenshotMode {
             _activity = State(initialValue: composition.activity)
             _hostRemoval = State(initialValue: composition.hostRemoval)
             _hostUpdates = State(initialValue: composition.hostUpdates)
+            let coordinatorDefaults = DemoScreenshotFixture.makeDefaults()
+            let demoCoordinator = CoordinatorController(
+                console: composition.console,
+                hostStore: composition.hosts,
+                audioCoordinator: AppAudioSessionCoordinator(),
+                appearance: composition.appearance,
+                defaults: coordinatorDefaults,
+                secrets: VolatileSecretStore())
+            demoCoordinator.settings.isEnabled = true
+            _coordinator = State(initialValue: demoCoordinator)
         }
 
         private var terminal: TerminalSettings {
@@ -231,6 +242,7 @@ enum DemoScreenshotMode {
             .environment(\.hostRemovalDependencies, hostRemoval)
             .environment(hostUpdates)
             .environment(voiceInput)
+            .environment(coordinator)
             // The app reads a Host's plugin as its connection comes up.
             .task(id: reachableHosts) { await hostUpdates.hostsDidConnect(Array(reachableHosts)) }
             .task {

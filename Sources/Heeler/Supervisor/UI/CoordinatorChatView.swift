@@ -135,13 +135,15 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     navigationStatusHeader(store: store)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        clearChat(store: store)
-                    } label: {
-                        Label("New Conversation", systemImage: "square.and.pencil")
+                    if isEmbeddedInTab {
+                        Button {
+                            clearChat(store: store)
+                        } label: {
+                            Label("New Conversation", systemImage: "square.and.pencil")
+                        }
+                        .disabled(store.messages.isEmpty && controller.proactiveCards.isEmpty)
+                        .accessibilityIdentifier("coordinator.clearButton")
                     }
-                    .disabled(store.messages.isEmpty && controller.proactiveCards.isEmpty)
-                    .accessibilityIdentifier("coordinator.clearButton")
 
                     Button {
                         Task { await store.setVoiceRepliesEnabled(!store.isVoiceRepliesEnabled) }
@@ -295,6 +297,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
                     if controller.attentionCount > 0 {
                         Label("\(controller.attentionCount)", systemImage: "exclamationmark.circle.fill")
