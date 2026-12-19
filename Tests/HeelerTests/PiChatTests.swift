@@ -1836,6 +1836,10 @@ struct PiChatTests {
         #expect(detect("╰─ hello  \(SGR.italic)\(hint)\(SGR.reset)") == .text("hello"))
         #expect(detect("╰─ hello \(SGR.italic)\(hint)\(SGR.reset)") == .text("hello \(hint)"))
         #expect(detect("╰─    \u{F0636} \(SGR.italic)to see 2 running agents\(SGR.reset)") == .empty(placeholder: nil))
+        #expect(detect("╰─    \u{1B}[38;2;0;200;255m←←\u{1B}[0m \(SGR.italic)to see 2 running agents\(SGR.reset)") == .empty(placeholder: nil))
+        #expect(detect("╰─    \u{1B}[38;2;0;200;255mLeft Left\u{1B}[0m \(SGR.italic)to see 1 running agent\(SGR.reset)") == .empty(placeholder: nil))
+        #expect(detect("╰─    hello  \u{1B}[38;2;0;200;255m←←\u{1B}[0m \(SGR.italic)to see 2 running agents\(SGR.reset)") == .text("hello"))
+        #expect(detect("╰─    hello \u{1B}[38;2;0;200;255m←←\u{1B}[0m \(SGR.italic)to see 2 running agents\(SGR.reset)") == .text("hello ←← to see 2 running agents"))
         #expect(detect("╰─    \(SGR.italic)something else\(SGR.reset)") == .text("something else"))
     }
 
