@@ -2134,7 +2134,7 @@ class Loop:
         if not isinstance(size_state, dict):
             if (attachment.nudge_target is None
                     and attachment.mismatch_nudges < 4
-                    and now - attachment.size_changed_at >= 1.2
+                    and now - attachment.size_changed_at >= 0.55
                     and want_cols > 20):
                 attachment.mismatch_nudges += 1
                 attachment.size = (want_cols - 1, want_rows)
@@ -2181,7 +2181,7 @@ class Loop:
                 attachment.renew_at = 0.0
             elif (attachment.nudge_target is None
                   and attachment.mismatch_nudges < 4
-                  and now - attachment.size_changed_at >= 1.2
+                  and now - attachment.size_changed_at >= 0.55
                   and want_cols > 20):
                 # Priority is already held, yet cmux kept returning an older grid size
                 # (e.g. after a viewport_transition or governor drop). Briefly nudging

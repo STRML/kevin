@@ -1354,8 +1354,9 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
 struct TerminalSurfaceScaleSettle: Equatable, Sendable {
     /// When the follow-up passes run after a size change, in seconds from
     /// that change: once the renderer has had a few frames, after a standard
-    /// rotation/split-view animation, and again for slower iOS 26 spring transitions.
-    static let followUpDelays: [TimeInterval] = [0.1, 0.35, 0.7]
+    /// rotation/split-view animation, again for slower iOS 26 spring transitions,
+    /// and once more after cmux's viewport apply governor settles.
+    static let followUpDelays: [TimeInterval] = [0.1, 0.35, 0.7, 1.1]
     private var lastBoundsSize: CGSize?
 
     /// Records one layout pass at `size`. True when the size changed since
