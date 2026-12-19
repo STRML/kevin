@@ -137,6 +137,7 @@ final class CmuxPaneAttach {
          scroll: (@MainActor (Input, _ withdrawal: CmuxCancellation) async throws -> CmuxReply?)? = nil,
          typedWrite: (@MainActor (Input) async throws -> CmuxReply?)? = nil,
          predictionLocator: PredictionEngine.Locator? = nil,
+         predictionProgram: (@MainActor () -> ChatProgram?)? = nil,
          isPredictable: @escaping @MainActor () -> Bool = { true },
          lastHeard: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
          linkStaleAfter: Duration = .seconds(7),
@@ -169,6 +170,7 @@ final class CmuxPaneAttach {
         self.release = release
         prediction = predictionLocator.map { locate in
             CmuxPrediction(locate: locate, now: now, isReadable: isPredictable,
+                program: predictionProgram,
                 heardAt: lastHeard, staleAfter: linkStaleAfter, expiryFloor: predictionExpiryFloor,
                 repaint: { [weak self] in self?.repaint() })
         }
