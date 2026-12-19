@@ -14,6 +14,11 @@ struct HeelerApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // Ensure TERM_PROGRAM is present before libghostty caches
+        // global.environ so ghostty_config_finalize's TERM_PROGRAM scan always
+        // hits a match and exits before reaching a trailing NULL entry
+        // (build 155 crash AGpua5ayTWb6lLoZ1WT0jXA: x8=17, x9=16, x12=0x0).
+        setenv("TERM_PROGRAM", "kevin", 0)
         // Pick the first locale accepted by libc on this device so libghostty's
         // ensureLocale() succeeds on setlocale(LC_ALL, "") and never reaches
         // unsetenv("LANG"), which shrinks Darwin's environ without updating
