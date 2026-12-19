@@ -280,6 +280,11 @@ struct AgyScreen: Sendable {
         // bottom-most (live 2026-11-09, 200).
         let live = (rows.lastIndex(where: Self.isExitLine) ?? -1) + 1
         var composer = Self.composer(in: rows, from: live, ruleWidth: ruleWidth)
+        if composer == nil, let cursor = screen.cursor, cursor.visible,
+            !Self.showsDialog(rows, from: live), !Self.showsSwarmBoard(rows, from: live)
+        {
+            composer = Self.cursorComposer(in: rows, from: live, cursor: cursor, ruleWidth: ruleWidth)
+        }
         var footerHint: String?
         var footerRow: ScreenRow?
         var below: String?
@@ -403,30 +408,125 @@ struct AgyScreen: Sendable {
                 marker.palette == ink.palette || (ink.palette == .colored && marker.palette == .colorless)
             else { continue }
             let rest = rows.indices[(top + 2)...].prefix(maximumBoxRows)
-            guard let bottom = rest.first(where: { ruleInk(rows[$0], width: ruleWidth) != nil }),
-                ruleInk(rows[bottom], width: ruleWidth) == ink,
+            guard let bottom = rest.first(where: { bottomRuleInk(rows[$0], width: ruleWidth) != nil }),
+                bottomRuleInk(rows[bottom], width: ruleWidth) == ink,
                 rows[(top + 2)..<bottom].allSatisfy({ $0.isBlank || ($0.indent ?? 0) >= 2 })
             else { continue }
-            let runs = DialogRowScanner.runs(of: rows[top + 1], from: 2)
-            let first = ScreenRow.normalizedSpaces(runs.map(\.text).joined()).trimmingCharacters(in: .whitespaces)
-            let more = rows[(top + 2)..<bottom].map(\.trimmedText).filter { !$0.isEmpty }
-            // In colors a mode's hint is drawn in a color of its own, grey
-            // in agy's default scheme, and a draft in the terminal's own or,
-            // for a known command, the `>`'s. Another scheme can draw a
-            // draft's text in a third color, so only a mode's own hint in
-            // such a color reads as one; any other text stays typed.
-            let inked = runs.filter { !DialogRowScanner.isBlank($0) }
-            let isHint =
-                ink.palette == .colored && more.isEmpty && !inked.isEmpty
-                && inked.allSatisfy { $0.style.foreground != nil && $0.style.foreground != marker.color }
-                && modeHint(first, row: rows[top + 1], ruleWidth: ruleWidth) != nil
-            let lines = isHint || first.isEmpty ? more : [first] + more
-            return Composer(
-                mode: marker.mode, draft: lines.joined(separator: "\n"), placeholder: isHint ? first : nil,
-                topRule: top, bottomRule: bottom, palette: ink.palette)
+            return boxComposer(
+                in: rows, marker: marker, palette: ink.palette, prompt: top + 1, bodyEnd: bottom,
+                topRule: top, bottomRule: bottom, ruleWidth: ruleWidth)
         }
         return nil
     }
+
+    /// The box whose prompt row is `prompt` and whose draft runs through the
+    /// row before `bodyEnd`.
+    private static func boxComposer(
+        in rows: [ScreenRow], marker: (mode: Composer.Mode, palette: Palette, color: ScreenColor?),
+        palette: Palette, prompt: Int, bodyEnd: Int, topRule: Int, bottomRule: Int, ruleWidth: Int
+    ) -> Composer {
+        let runs = DialogRowScanner.runs(of: rows[prompt], from: 2)
+        let first = ScreenRow.normalizedSpaces(runs.map(\.text).joined()).trimmingCharacters(in: .whitespaces)
+        let more = rows[(prompt + 1)..<bodyEnd].map(\.trimmedText).filter { !$0.isEmpty }
+        // In colors a mode's hint is drawn in a color of its own, grey
+        // in agy's default scheme, and a draft in the terminal's own or,
+        // for a known command, the `>`'s. Another scheme can draw a
+        // draft's text in a third color, so only a mode's own hint in
+        // such a color reads as one; any other text stays typed.
+        let inked = runs.filter { !DialogRowScanner.isBlank($0) }
+        let isHint =
+            palette == .colored && more.isEmpty && !inked.isEmpty
+            && inked.allSatisfy { $0.style.foreground != nil && $0.style.foreground != marker.color }
+            && modeHint(first, row: rows[prompt], ruleWidth: ruleWidth) != nil
+        let lines = isHint || first.isEmpty ? more : [first] + more
+        return Composer(
+            mode: marker.mode, draft: lines.joined(separator: "\n"), placeholder: isHint ? first : nil,
+            topRule: topRule, bottomRule: bottomRule, palette: palette)
+    }
+
+    /// Fallback when border chrome changed shape (new box-drawing style,
+    /// embedded labels on either rule, or no bottom rule), using the live
+    /// terminal cursor forwarded from `cmux`'s `render_grid`.
+    ///
+    /// Requires a cursor at column >= 2 on or below a column-0 `>` / `!`
+    /// prompt row within `maximumBoxRows`, and structural confirmation of
+    /// agy's composer (either a full-width box-drawing border right above the
+    /// prompt row, or a recognized agy footer hint below the box). A box
+    /// drawn with `─` rules on both sides belongs to `composer(in:)`, so one
+    /// it rejected (mismatched ink, a centered divider) stays rejected here.
+    private static func cursorComposer(
+        in rows: [ScreenRow], from start: Int, cursor: ScreenCursor, ruleWidth: Int
+    ) -> Composer? {
+        guard cursor.column >= 2, cursor.row >= start, cursor.row < rows.count else { return nil }
+        var promptRow: Int?
+        var marker: (mode: Composer.Mode, palette: Palette, color: ScreenColor?)?
+        let minPromptRow = max(start, cursor.row - maximumBoxRows + 1)
+        for candidate in stride(from: cursor.row, through: minPromptRow, by: -1) {
+            if let found = promptMarker(of: rows[candidate]) {
+                promptRow = candidate
+                marker = found
+                break
+            }
+            guard rows[candidate].isBlank || (rows[candidate].indent ?? 0) >= 2 else {
+                return nil
+            }
+        }
+        guard let promptRow, let marker, promptRow > start else { return nil }
+
+        let maxEnd = min(rows.count, promptRow + maximumBoxRows)
+        var bodyEnd = max(promptRow, cursor.row) + 1
+        while bodyEnd < maxEnd {
+            let row = rows[bodyEnd]
+            if let indent = row.indent {
+                if indent >= 2 {
+                    bodyEnd += 1
+                    continue
+                }
+                break
+            }
+            if let nextDrawn = rows[bodyEnd..<maxEnd].first(where: { !$0.isBlank }),
+                (nextDrawn.indent ?? 0) >= 2
+            {
+                bodyEnd += 1
+                continue
+            }
+            break
+        }
+
+        let hasBottomBorder = bodyEnd < rows.count && isBoxBorderRow(rows[bodyEnd], minimumWidth: ruleWidth)
+        let bottomRule = hasBottomBorder ? bodyEnd : bodyEnd - 1
+        let topRule = promptRow - 1
+        let drawsStrictRules =
+            hasBottomBorder && ruleInk(rows[topRule], width: ruleWidth) != nil
+            && rows[bottomRule].trimmedText.first == "─"
+        guard !drawsStrictRules else { return nil }
+
+        let hasTopBorder = isBoxBorderRow(rows[topRule], minimumWidth: ruleWidth)
+        let footerRows = (bottomRule + 1) < rows.count
+            ? rows[(bottomRule + 1)...].filter { !$0.isBlank }
+            : []
+        let hasKnownFooter = footerRows.prefix(maximumFooterRows).contains { row in
+            let hintText = hint(of: row)
+            return !hintText.isEmpty && (readyHints.contains(hintText) || workingHints.contains(hintText))
+        }
+        guard hasTopBorder || hasKnownFooter else { return nil }
+
+        return boxComposer(
+            in: rows, marker: marker, palette: marker.palette, prompt: promptRow, bodyEnd: bodyEnd,
+            topRule: topRule, bottomRule: bottomRule, ruleWidth: ruleWidth)
+    }
+
+    /// Whether `row` starts at column 0 with a box-drawing border character
+    /// (such as `─`, `━`, `═`, `╭`, `╰`, `┌`, `└`) and spans at least
+    /// `minimumWidth` cells, accepting any border style or embedded label.
+    private static func isBoxBorderRow(_ row: ScreenRow, minimumWidth: Int) -> Bool {
+        guard row.indent == 0 else { return false }
+        let trimmed = row.trimmedText
+        guard let first = trimmed.first, boxBorderStarts.contains(first) else { return false }
+        return TerminalCellWidth.width(of: trimmed) >= minimumWidth
+    }
+
+    private static let boxBorderStarts: Set<Character> = ["─", "━", "═", "╌", "╍", "╭", "╰", "┌", "└", "├"]
 
     /// The most rows a box spans, rules included: agy grows it upward as a
     /// draft grows.
@@ -447,10 +547,58 @@ struct AgyScreen: Sendable {
     /// short of the width on narrower screens.
     static func ruleInk(_ row: ScreenRow, width: Int) -> RuleInk? {
         guard row.indent == 0, DialogRowScanner.isRule(row, of: "─", minimumWidth: width) else { return nil }
-        let styles = row.visibleRuns.map(\.style)
+        return ink(of: row.visibleRuns.map(\.style))
+    }
+
+    /// The ink a rule's runs share: colorless when all are plain, colored
+    /// when all share one foreground, nil otherwise.
+    static func ink(of styles: [ScreenStyle]) -> RuleInk? {
         if styles.allSatisfy({ $0 == .plain }) { return RuleInk(palette: .colorless, color: nil) }
         guard let color = styles.first?.foreground, styles.allSatisfy({ $0.foreground == color }) else { return nil }
         return RuleInk(palette: .colored, color: color)
+    }
+
+    /// How a box's bottom `─` rule is drawn: either a plain full-width rule
+    /// (`ruleInk`), or one with a right-aligned embedded indicator such as
+    /// agy 1.6.0's ` ctx 87% ` (`────…──── ctx 87% ──`). The leading and
+    /// trailing `─` segments must share one ink and span at least `width`
+    /// cells with the embedded label; centered dividers such as `/compact`'s
+    /// `── Conversation compacted ──` are rejected.
+    static func bottomRuleInk(_ row: ScreenRow, width: Int) -> RuleInk? {
+        if let plain = ruleInk(row, width: width) { return plain }
+        guard row.indent == 0 else { return nil }
+        let trimmed = row.trimmedText
+        let totalWidth = TerminalCellWidth.width(of: trimmed)
+        guard totalWidth >= width else { return nil }
+        var leadingCount = 0
+        var middleStart = trimmed.startIndex
+        while middleStart < trimmed.endIndex, trimmed[middleStart] == "─" {
+            leadingCount += 1
+            middleStart = trimmed.index(after: middleStart)
+        }
+        var trailingCount = 0
+        var middleEnd = trimmed.endIndex
+        while middleEnd > middleStart {
+            let previous = trimmed.index(before: middleEnd)
+            guard trimmed[previous] == "─" else { break }
+            trailingCount += 1
+            middleEnd = previous
+        }
+        guard leadingCount >= 2, trailingCount >= 1, leadingCount > trailingCount,
+            leadingCount >= width / 2, middleStart < middleEnd
+        else { return nil }
+        let middle = trimmed[middleStart..<middleEnd]
+        guard middle.first == " ", middle.last == " " else { return nil }
+        let label = middle.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty, !label.contains("─") else { return nil }
+        let trailingStart = totalWidth - trailingCount
+        let ruleStyles = row.runs.compactMap { run -> ScreenStyle? in
+            let hitsLeading = run.column < leadingCount && run.endColumn > 0
+            let hitsTrailing = run.column < totalWidth && run.endColumn > trailingStart
+            return (hitsLeading || hitsTrailing) ? run.style : nil
+        }
+        guard !ruleStyles.isEmpty else { return nil }
+        return ink(of: ruleStyles)
     }
 
     /// The palette of a `─` rule from column 0 at least `width` cells wide

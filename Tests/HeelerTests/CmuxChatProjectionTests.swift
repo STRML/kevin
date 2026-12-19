@@ -1292,4 +1292,17 @@ extension CmuxChatProjectionTests {
             }
         }
     }
+
+    @Test func chatScreenForwardsLiveCursorAndDropsOutOfBoundsCursor() throws {
+        let json = ##"{"format":"cmux.render-grid.v1","columns":62,"rows":5,"cursor":{"row":1,"column":2,"visible":true,"style":"block","blinking":true},"styles":[{"id":1,"foreground":"#3C4043","foreground_source":"rgb"},{"id":2,"foreground":"#8AB4F8","foreground_source":"rgb"}],"row_spans":[{"row":0,"column":0,"text":"╭────────────────────────────────────────────────────────────╮","style_id":1},{"row":1,"column":0,"text":">","style_id":2},{"row":1,"column":1,"text":" "},{"row":2,"column":0,"text":"╰────────────────────────────────────────────────────────────╯","style_id":1},{"row":3,"column":0,"text":"? for shortcuts","style_id":1}]}"##
+        let grid = try JSONDecoder().decode(CmuxGrid.self, from: Data(json.utf8))
+        let screen = grid.chatScreen
+
+        #expect(screen.cursor == ScreenCursor(row: 1, column: 2, visible: true))
+        #expect(InputBoxStateDetector.detect(screen, program: .agy) == .empty(placeholder: nil))
+
+        var outOfBounds = grid
+        outOfBounds.cursor = CmuxGrid.Cursor(row: 99, column: 2, visible: true)
+        #expect(outOfBounds.chatScreen.cursor == nil)
+    }
 }
