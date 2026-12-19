@@ -367,9 +367,6 @@ struct AgentComposerView<InputReplacement: View>: View {
     /// Until `onAppear` has settled where the keyboard goes; see
     /// `inheritsPendingKeyboard`.
     @State private var isOpening = true
-    /// An explicit dismissal hides suggestions for the current trigger token;
-    /// removing the token arms them again.
-    @State private var isSuggestionsDismissed = false
     @State private var isDropTargeted = false
     @Environment(\.themeColors) private var themeColors
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
@@ -509,16 +506,6 @@ struct AgentComposerView<InputReplacement: View>: View {
             keyboardPresentationFollowsFocus(isFocused)
             if isFocused { keyboardHandoff.keyboardCameUp() }
         }
-        .onChange(of: store.draft) { _, _ in
-            let hasActiveTrigger = commandMenuMatches != nil || suggestionTrigger != nil
-            if !hasActiveTrigger {
-                isSuggestionsDismissed = false
-            } else if !isSuggestionsDismissed, let skills {
-                // Typing the prefix is the pane-selection moment: load once,
-                // then reuse (the ConsoleStore caches underneath).
-                Task { await skills.loadIfNeeded() }
-            }
-        }
     }
 
     @ViewBuilder
@@ -590,36 +577,12 @@ struct AgentComposerView<InputReplacement: View>: View {
         }
     }
 
-    @ViewBuilder
     private var suggestions: some View {
-        if isInputFocused, !isSuggestionsDismissed {
-            switch suggestionPresentation {
-            case .commands(let commands):
-                ChatCommandSuggestions(
-                    commands: commands,
-                    skillsPhase: skills?.phase,
-                    onRetrySkills: skills.map { store in
-                        { Task { await store.refresh() } }
-                    },
-                    onSelect: { command in
-                        store.replaceDraft(with: "/\(command.name) ")
-                    },
-                    onDismiss: { isSuggestionsDismissed = true })
-            case .skills(let trigger):
-                if let skills {
-                    AgentComposerSkillSuggestions(
-                        skills: skills,
-                        trigger: trigger,
-                        onSelect: { skill in
-                            store.replaceTrailingToken(
-                                trigger.token, with: skill.insertionText)
-                        },
-                        onDismiss: { isSuggestionsDismissed = true })
-                }
-            case .none:
-                EmptyView()
-            }
-        }
+        ComposerSuggestionsSlot(
+            store: store,
+            isInputFocused: isInputFocused,
+            commandMenu: commandMenu,
+            skills: skills)
     }
 
     private var editorRow: some View {
@@ -696,27 +659,21 @@ struct AgentComposerView<InputReplacement: View>: View {
 
     /// Keep one text view mounted through expansion, keyboard handoff and recording.
     private var editor: some View {
-        ZStack(alignment: .topLeading) {
-            AgentComposerTextEditor(
-                text: store.draft, selectedRange: store.draftSelection,
-                onEdit: { store.applyEditorDraft($0, selection: $1) },
-                isFocused: inputFocus, keyboardPresentation: keyboardPresentation,
-                lineLimit: isCollapsed ? 1 : 5, verticalInset: density.editorVerticalInset,
-                keyboardHandoffID: keyboardHandoffID, isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
-                onFirstResponderRequest: onFirstResponderRequest, onKeyboardHandoffSettled: onKeyboardHandoffSettled,
-                onHardwareReturn: sendDraft, onComposingChange: { store.setEditorComposing($0) },
-                onPasteImage: actions.canBegin ? actions.pasteImage : nil)
-            if store.draft.isEmpty {
-                Text(sendPolicy.route == .terminal ? (store.writeInPlaceholder ?? String(localized: "Message")) : String(localized: "Message"))
-                    .font(chatFonts.body)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .padding(.top, density.editorVerticalInset)
-                    .allowsHitTesting(false)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: AgentDisplayDensity.controlHeight, alignment: .leading)
-        .accessibilityElement(children: .contain)
+        ComposerEditorSlot(
+            store: store,
+            placeholder: sendPolicy.route == .terminal
+                ? (store.writeInPlaceholder ?? String(localized: "Message"))
+                : String(localized: "Message"),
+            isFocused: inputFocus,
+            keyboardPresentation: keyboardPresentation,
+            lineLimit: isCollapsed ? 1 : 5,
+            verticalInset: density.editorVerticalInset,
+            keyboardHandoffID: keyboardHandoffID,
+            isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
+            onFirstResponderRequest: onFirstResponderRequest,
+            onKeyboardHandoffSettled: onKeyboardHandoffSettled,
+            onHardwareReturn: sendDraft,
+            onPasteImage: actions.canBegin ? actions.pasteImage : nil)
     }
 
     private func failureRow(
@@ -905,38 +862,13 @@ struct AgentComposerView<InputReplacement: View>: View {
     @ViewBuilder
     private var primaryButton: some View {
         if offersSend {
-            switch primaryControl {
-            case .send:
-                AgentComposerSendButton(
-                    isEnabled: store.canSend,
-                    usesChatEmeraldAccent: sendPolicy.route == .chat,
-                    accessibilityHint: store.sendAccessibilityHint
-                ) {
-                    sendDraft()
-                }
-            case .stop:
-                AgentComposerStopButton(
-                    isStopping: store.stop.isStopping,
-                    accessibilityHint: stopHint
-                ) {
-                    guard let interrupt else { return }
-                    store.stop.stop(waiting: interrupt.wait, using: interrupt.perform)
-                }
-            }
+            ComposerPrimaryButtonSlot(
+                store: store,
+                status: status,
+                usesChatEmeraldAccent: sendPolicy.route == .chat,
+                interrupt: interrupt,
+                sendDraft: sendDraft)
         }
-    }
-
-    private var stopHint: String {
-        interrupt?.accessibilityHint ?? AgentComposerInterrupt.escapeHint
-    }
-
-    private var primaryControl: AgentComposerPrimaryControl {
-        AgentComposerPrimaryControl(
-            status: status, draft: store.draft,
-            hasAttachments: !store.imageAttachments.isEmpty,
-            canStop: store.isConnectionAvailable && interrupt != nil && !store.stop.isHeldAfterSend
-                && !store.isWorkingInBackgroundOnly,
-            alsoWhileBlocked: store.offersStopWhileBlocked)
     }
 
     private var isCollapsed: Bool {
@@ -992,15 +924,6 @@ struct AgentComposerView<InputReplacement: View>: View {
     private var opensFocusedOnHardwareKeyboard: Bool {
         keyboardHandoff.opensFocused && keyboardHandoffID == nil
             && inputReplacement == nil && !showsLiveVoiceRecorder
-    }
-
-    /// The invocation token at the end of the draft, when this agent has
-    /// skill sources at all. Prefixes ride the skills and their catalog, not
-    /// the Composer.
-    private var suggestionTrigger: SkillSuggestionTrigger? {
-        guard let skills else { return nil }
-        return SkillSuggestionTrigger.detect(
-            draft: store.draft, prefixes: skills.triggerPrefixes)
     }
 
     private var isKeyboardPresented: Bool {
@@ -1064,24 +987,6 @@ struct AgentComposerView<InputReplacement: View>: View {
         guard presentation != keyboardPresentation else { return }
         prepareKeyboardPresentation(presentation)
         keyboardPresentation = presentation
-    }
-
-    /// The `/` menu's matches for the draft while a leading `/` query is open,
-    /// including an empty array while skills are loading or failed.
-    private var commandMenuMatches: [ChatCommand]? {
-        guard let commandMenu else { return nil }
-        return ChatCommandMenu.suggestions(for: store.draft, in: commandMenu)
-    }
-
-    /// Resolves whether the suggestion strip shows Chat's leading `/` command
-    /// menu or falls through to inline skill suggestions (for Codex `$skill`
-    /// triggers, mid-message `/skill` tokens, or non-leading skill prefixes).
-    private var suggestionPresentation: AgentComposerSuggestionPresentation {
-        AgentComposerSuggestionPresentation.resolve(
-            draft: store.draft,
-            commandMenu: commandMenu,
-            skillsPhase: skills?.phase,
-            skillTriggerPrefixes: skills?.triggerPrefixes ?? [])
     }
 
     /// Blocked delivery types into Attach without Enter; the tools keyboard
@@ -1208,6 +1113,149 @@ extension AgentComposerView where InputReplacement == EmptyView {
             terminalKeys: terminalKeys,
             interrupt: interrupt,
             offersSend: offersSend)
+    }
+}
+
+/// Isolates `store.draft` and suggestion matching to a leaf view so keystrokes
+/// never rebuild `AgentComposerView.body`.
+private struct ComposerSuggestionsSlot: View {
+    let store: AgentComposerStore
+    let isInputFocused: Bool
+    let commandMenu: [ChatCommand]?
+    let skills: SkillsPaneStore?
+    @State private var isSuggestionsDismissed = false
+
+    private var presentation: AgentComposerSuggestionPresentation {
+        AgentComposerSuggestionPresentation.resolve(
+            draft: store.draft,
+            commandMenu: commandMenu,
+            skillsPhase: skills?.phase,
+            skillTriggerPrefixes: skills?.triggerPrefixes ?? [])
+    }
+
+    var body: some View {
+        Group {
+            if isInputFocused, !isSuggestionsDismissed {
+                switch presentation {
+                case .commands(let commands):
+                    ChatCommandSuggestions(
+                        commands: commands,
+                        skillsPhase: skills?.phase,
+                        onRetrySkills: skills.map { store in
+                            { Task { await store.refresh() } }
+                        },
+                        onSelect: { command in
+                            store.replaceDraft(with: "/\(command.name) ")
+                        },
+                        onDismiss: { isSuggestionsDismissed = true })
+                case .skills(let trigger):
+                    if let skills {
+                        AgentComposerSkillSuggestions(
+                            skills: skills,
+                            trigger: trigger,
+                            onSelect: { skill in
+                                store.replaceTrailingToken(
+                                    trigger.token, with: skill.insertionText)
+                            },
+                            onDismiss: { isSuggestionsDismissed = true })
+                    }
+                case .none:
+                    EmptyView()
+                }
+            }
+        }
+        .onChange(of: store.draft) { _, draft in
+            let hasActiveTrigger =
+                (commandMenu.flatMap { ChatCommandMenu.suggestions(for: draft, in: $0) } != nil)
+                || (skills.flatMap { SkillSuggestionTrigger.detect(draft: draft, prefixes: $0.triggerPrefixes) } != nil)
+            if !hasActiveTrigger {
+                isSuggestionsDismissed = false
+            } else if !isSuggestionsDismissed, let skills {
+                // Typing the prefix is the pane-selection moment: load once,
+                // then reuse (the ConsoleStore caches underneath).
+                Task { await skills.loadIfNeeded() }
+            }
+        }
+    }
+}
+
+/// Isolates `store.draft` and `store.draftSelection` observation to the editor
+/// and placeholder so typing never re-evaluates `AgentComposerView.body`.
+private struct ComposerEditorSlot: View {
+    let store: AgentComposerStore
+    let placeholder: String
+    @Binding var isFocused: Bool
+    let keyboardPresentation: AgentComposerKeyboardPresentation
+    let lineLimit: Int
+    let verticalInset: CGFloat
+    let keyboardHandoffID: UUID?
+    let isKeyboardHandoffCurrent: (UUID) -> Bool
+    let onFirstResponderRequest: (UUID, Bool) -> Void
+    let onKeyboardHandoffSettled: (UUID) -> Void
+    let onHardwareReturn: () -> Void
+    let onPasteImage: (() -> Void)?
+    @Environment(\.chatFonts) private var chatFonts
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            AgentComposerTextEditor(
+                text: store.draft, selectedRange: store.draftSelection,
+                onEdit: { store.applyEditorDraft($0, selection: $1) },
+                isFocused: $isFocused, keyboardPresentation: keyboardPresentation,
+                lineLimit: lineLimit, verticalInset: verticalInset,
+                keyboardHandoffID: keyboardHandoffID, isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
+                onFirstResponderRequest: onFirstResponderRequest, onKeyboardHandoffSettled: onKeyboardHandoffSettled,
+                onHardwareReturn: onHardwareReturn, onComposingChange: { store.setEditorComposing($0) },
+                onPasteImage: onPasteImage)
+            if store.draft.isEmpty {
+                Text(placeholder)
+                    .font(chatFonts.body)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .padding(.top, verticalInset)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: AgentDisplayDensity.controlHeight, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Isolates Send/Stop button updates from `AgentComposerView.body` so
+/// keystrokes only toggle this leaf when `draft` or `canSend` changes.
+private struct ComposerPrimaryButtonSlot: View {
+    let store: AgentComposerStore
+    let status: AgentStatus
+    let usesChatEmeraldAccent: Bool
+    let interrupt: AgentComposerInterrupt?
+    let sendDraft: () -> Void
+
+    private var primaryControl: AgentComposerPrimaryControl {
+        AgentComposerPrimaryControl(
+            status: status, draft: store.draft,
+            hasAttachments: !store.imageAttachments.isEmpty,
+            canStop: store.isConnectionAvailable && interrupt != nil && !store.stop.isHeldAfterSend
+                && !store.isWorkingInBackgroundOnly,
+            alsoWhileBlocked: store.offersStopWhileBlocked)
+    }
+
+    var body: some View {
+        switch primaryControl {
+        case .send:
+            AgentComposerSendButton(
+                isEnabled: store.canSend,
+                usesChatEmeraldAccent: usesChatEmeraldAccent,
+                accessibilityHint: store.sendAccessibilityHint,
+                action: sendDraft)
+        case .stop:
+            AgentComposerStopButton(
+                isStopping: store.stop.isStopping,
+                accessibilityHint: interrupt?.accessibilityHint ?? AgentComposerInterrupt.escapeHint
+            ) {
+                guard let interrupt else { return }
+                store.stop.stop(waiting: interrupt.wait, using: interrupt.perform)
+            }
+        }
     }
 }
 
@@ -1630,23 +1678,44 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: AgentComposerUITextView, context: Context) {
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
-        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-        let font = body.withSize(body.pointSize * CGFloat(context.environment.chatTextPercent) / 100)
-        let inset = UIEdgeInsets(top: verticalInset, left: 0, bottom: verticalInset, right: 0)
-        if textView.font != font || textView.textContainerInset != inset {
-            textView.font = font
-            textView.textContainerInset = inset
-            textView.requestCaretLayout()
-            textView.invalidateIntrinsicContentSize()
+        let coordinator = context.coordinator
+        coordinator.lineLimit = lineLimit
+        let dynamicTypeSize = context.environment.dynamicTypeSize
+        let chatTextPercent = context.environment.chatTextPercent
+        if coordinator.lastDynamicTypeSize != dynamicTypeSize
+            || coordinator.lastChatTextPercent != chatTextPercent
+            || coordinator.lastVerticalInset != verticalInset
+        {
+            let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+            let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+            let font = body.withSize(body.pointSize * CGFloat(chatTextPercent) / 100)
+            let inset = UIEdgeInsets(top: verticalInset, left: 0, bottom: verticalInset, right: 0)
+            coordinator.lastDynamicTypeSize = dynamicTypeSize
+            coordinator.lastChatTextPercent = chatTextPercent
+            coordinator.lastVerticalInset = verticalInset
+            if textView.font != font || textView.textContainerInset != inset {
+                textView.font = font
+                textView.textContainerInset = inset
+                textView.resetReportedHeight()
+                textView.requestCaretLayout()
+                textView.invalidateIntrinsicContentSize()
+            }
         }
-        context.coordinator.onEdit = onEdit
-        context.coordinator.onComposingChange = onComposingChange
-        if textView.text != text {
+        coordinator.onEdit = onEdit
+        coordinator.onComposingChange = onComposingChange
+        let syncedFromEditor =
+            coordinator.lastReportedRevision == textView.currentDraftRevision
+            && coordinator.lastReportedText == text
+        if !syncedFromEditor, textView.text != text {
             textView.text = text
+            coordinator.lastReportedText = text
+            coordinator.lastReportedRevision = textView.currentDraftRevision
         }
-        if textView.selectedRange != selectedRange {
+        if !(syncedFromEditor && coordinator.lastReportedSelection == selectedRange),
+           textView.selectedRange != selectedRange
+        {
             textView.selectedRange = selectedRange
+            coordinator.lastReportedSelection = selectedRange
         }
         textView.updateLineLimit(lineLimit)
         textView.updateKeyboard(presentation: keyboardPresentation)
@@ -1654,7 +1723,6 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         textView.onHardwareReturn = onHardwareReturn
         textView.onPasteImage = onPasteImage
         let shouldFocus = isFocused
-        let coordinator = context.coordinator
         let focusChanged = coordinator.lastSwiftUIFocus != shouldFocus
         let handoffChanged =
             keyboardHandoffID != nil && coordinator.lastKeyboardHandoffID != keyboardHandoffID
@@ -1707,11 +1775,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         guard let width = proposal.width else { return nil }
         let span = PerfTrace.begin("chat.composer.size")
         defer { PerfTrace.end(span) }
-        let measured = uiView.draftSize(fitting: width)
-        let maximumHeight = uiView.draftLineHeight * CGFloat(lineLimit)
-            + uiView.textContainerInset.top
-            + uiView.textContainerInset.bottom
-        let height = min(max(AgentDisplayDensity.controlHeight, ceil(measured.height)), maximumHeight)
+        let height = uiView.clampedHeight(fitting: width, lineLimit: lineLimit)
         return CGSize(width: width, height: height)
     }
 
@@ -1719,6 +1783,13 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var onEdit: (String, NSRange) -> Void
         var onComposingChange: (Bool) -> Void
+        var lineLimit = 5
+        var lastDynamicTypeSize: DynamicTypeSize?
+        var lastChatTextPercent: Int?
+        var lastVerticalInset: CGFloat?
+        var lastReportedText: String?
+        var lastReportedSelection: NSRange?
+        var lastReportedRevision: Int?
         /// The latest focus intent, from either SwiftUI or UIKit, so a
         /// deferred focus change can recheck it before acting.
         var wantsFocus = false
@@ -1740,16 +1811,33 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
             self.isFocused = isFocused
         }
 
+        private func publishEditIfNeeded(_ textView: UITextView) {
+            let text = textView.text ?? ""
+            let selection = textView.selectedRange
+            let revision = (textView as? AgentComposerUITextView)?.currentDraftRevision
+            if lastReportedText == text, lastReportedSelection == selection, lastReportedRevision == revision {
+                return
+            }
+            lastReportedText = text
+            lastReportedSelection = selection
+            lastReportedRevision = revision
+            onEdit(text, selection)
+        }
+
         func textViewDidChange(_ textView: UITextView) {
-            onEdit(textView.text, textView.selectedRange)
+            publishEditIfNeeded(textView)
             onComposingChange(textView.markedTextRange != nil)
-            textView.invalidateIntrinsicContentSize()
-            (textView as? AgentComposerUITextView)?.requestCaretLayout()
+            if let composerView = textView as? AgentComposerUITextView {
+                composerView.invalidateIntrinsicContentSizeIfHeightChanged(lineLimit: lineLimit)
+                composerView.requestCaretLayout()
+            } else {
+                textView.invalidateIntrinsicContentSize()
+            }
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             (textView as? AgentComposerUITextView)?.requestCaretLayout()
-            onEdit(textView.text, textView.selectedRange)
+            publishEditIfNeeded(textView)
             onComposingChange(textView.markedTextRange != nil)
         }
 
@@ -2056,7 +2144,20 @@ final class AgentComposerUITextView: UITextView {
     override func layoutSubviews() {
         super.layoutSubviews()
         defer { updateEdgeFade() }
+        if deferredIntrinsicInvalidation,
+           textLayoutManager?.textContentManager?.hasEditingTransaction != true
+        {
+            deferredIntrinsicInvalidation = false
+            invalidateIntrinsicContentSize()
+        }
         let size = bounds.size
+        if size.width > 0, size.height > 0 {
+            let committed = measureClampedHeight(fitting: size.width, lineLimit: activeLineLimit)
+            if abs(size.height - committed) <= 1.0 {
+                lastReportedHeight = (size.width, activeLineLimit, committed)
+                hasPendingHeightInvalidation = false
+            }
+        }
         let scrolling = isTracking || isDragging || isDecelerating
         guard size.width > 0, size.height > 0,
               needsCaretLayout || size != laidOutSize || (deferredCaretLayout && !scrolling)
@@ -2171,8 +2272,72 @@ final class AgentComposerUITextView: UITextView {
     }
 
     private var fitted: (key: DraftFitting, size: CGSize)?
+    private var activeLineLimit = 5
+    private var lastReportedHeight: (width: CGFloat, lineLimit: Int, height: CGFloat)?
+    private var hasPendingHeightInvalidation = false
+    private var deferredIntrinsicInvalidation = false
     /// Counts the draft's edits, to its text and to how it is styled.
     private var draftRevision = 0
+    var currentDraftRevision: Int { draftRevision }
+    /// Counts intrinsic-size invalidations forwarded to UIKit/SwiftUI for tests.
+    private(set) var intrinsicInvalidationCount = 0
+
+    func resetReportedHeight() {
+        lastReportedHeight = nil
+        hasPendingHeightInvalidation = false
+        deferredIntrinsicInvalidation = false
+    }
+
+    private func measureClampedHeight(fitting width: CGFloat, lineLimit: Int) -> CGFloat {
+        let measured = draftSize(fitting: width)
+        let maximumHeight = draftLineHeight * CGFloat(lineLimit)
+            + textContainerInset.top
+            + textContainerInset.bottom
+        return min(max(AgentDisplayDensity.controlHeight, ceil(measured.height)), maximumHeight)
+    }
+
+    func clampedHeight(fitting width: CGFloat, lineLimit: Int) -> CGFloat {
+        activeLineLimit = max(1, lineLimit)
+        let height = measureClampedHeight(fitting: width, lineLimit: activeLineLimit)
+        // SwiftUI can probe unrelated widths before choosing this view's actual width;
+        // only record the height for the view's laid-out width so probes don't defeat gating.
+        if bounds.width > 0, abs(width - bounds.width) <= 0.5 {
+            lastReportedHeight = (width, activeLineLimit, height)
+            hasPendingHeightInvalidation = false
+        }
+        return height
+    }
+
+    /// Invalidates SwiftUI's intrinsic-size measurement only when the editor's
+    /// clamped height actually changed, avoiding a full safe-area layout pass
+    /// on every character typed on the same line or past the 5-line scroll cap.
+    func invalidateIntrinsicContentSizeIfHeightChanged(lineLimit: Int) {
+        activeLineLimit = max(1, lineLimit)
+        deferredIntrinsicInvalidation = false
+        invalidateIntrinsicContentSize()
+    }
+
+    override func invalidateIntrinsicContentSize() {
+        let width = bounds.width
+        if width > 0, let last = lastReportedHeight,
+           abs(last.width - width) <= 0.5, last.lineLimit == activeLineLimit
+        {
+            if hasPendingHeightInvalidation {
+                return
+            }
+            if textLayoutManager?.textContentManager?.hasEditingTransaction == true {
+                deferredIntrinsicInvalidation = true
+                return
+            }
+            let nextHeight = measureClampedHeight(fitting: width, lineLimit: activeLineLimit)
+            if abs(nextHeight - last.height) <= 0.5 {
+                return
+            }
+            hasPendingHeightInvalidation = true
+        }
+        intrinsicInvalidationCount += 1
+        super.invalidateIntrinsicContentSize()
+    }
 
     private func installDraftObserver() {
         NotificationCenter.default.addObserver(
@@ -2228,10 +2393,12 @@ final class AgentComposerUITextView: UITextView {
     /// One line truncates the draft after its first line, shown from the
     /// top; more wraps it in full, as typing needs.
     func updateLineLimit(_ lineLimit: Int) {
+        activeLineLimit = max(1, lineLimit)
         let maximumLines = lineLimit == 1 ? 1 : 0
         guard textContainer.maximumNumberOfLines != maximumLines else { return }
         textContainer.maximumNumberOfLines = maximumLines
         textContainer.lineBreakMode = maximumLines == 1 ? .byTruncatingTail : .byWordWrapping
+        resetReportedHeight()
         requestCaretLayout()
         if maximumLines == 1 {
             setContentOffset(.zero, animated: false)
