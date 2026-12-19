@@ -1265,4 +1265,34 @@ struct CmuxChatTypingTests {
         }
         #expect(pane.writes == ["dropped paste"])
     }
+
+    @Test func sendRetriesTransientDisconnectDuringReconnectBeforeWriting() async throws {
+        let empty = try ScreenFixture.text("agy-02-idle-empty-120x40")
+        let draft = try ScreenFixture.text("agy-14-idle-draft-oneline-120x40")
+        let pane = Pane()
+        pane.program = .agy
+        pane.paint = empty
+        pane.echo = { _ in draft }
+        pane.afterWrite = {
+            if pane.writes.last == "enter" { pane.paint = empty }
+        }
+        let clock = ManualClock()
+        var openAttempts = 0
+        let typing = CmuxChatTyping(clock: clock.clock, open: {
+            openAttempts += 1
+            if openAttempts <= 2 {
+                throw URLError(.cannotConnectToHost)
+            }
+            return try pane.open()
+        })
+        // Seed screenHolder on an initial successful open.
+        openAttempts = 3
+        _ = try await typing.readScreen()
+        openAttempts = 0
+
+        let outcome = await typing.send("hello reconnect", route: .chat, attach: nil)
+        #expect(outcome == .submitted)
+        #expect(openAttempts == 3)
+        #expect(pane.writes == ["hello reconnect", "enter"])
+    }
 }

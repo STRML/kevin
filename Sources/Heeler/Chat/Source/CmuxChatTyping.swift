@@ -277,36 +277,40 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         current: (@MainActor @Sendable () -> Bool)?
     ) async -> CheckedSendOutcome {
         let expected = inputHolder
-        do {
-            return try await withInput { lease in
-                if let refusal = await verifying?.refusal() { return .refused(refusal) }
-                let before = try await lease.read()
-                if route == .chat, expected != before.holder || inputHolder != before.holder {
-                    return .refused(.inputNotReady(Self.agentChanged))
-                }
-                guard before.showsLiveRows else { return .refused(.inputNotReady(Self.notLive)) }
-                guard !before.blocked else { return .refused(.agentBlocked) }
-                guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
-                // The policy read the box a moment ago; this is the read the paste rests on.
-                if route == .chat, let hold = Self.hardHold(in: before.screen, program: before.holder.program) {
-                    return .refused(.inputNotReady(hold))
-                }
-                try Task.checkCancellation()
-                let pasted: CmuxChatDelivery
-                state.withheld = nil
-                do {
-                    let base = Self.unmoved(
-                        since: before, needsPasteMode: true, screen: Self.sameDialog(as: before))
-                    let program = before.holder.program
-                    // The paste's own turn holds Chat to the same box the read did.
-                    let unmoved: CmuxChatCheck = { sight in
-                        try base(sight)
-                        if route == .chat, let hold = Self.hardHold(in: sight.screen, program: program) {
-                            throw Refusal(message: hold)
-                        }
+        let started = clock.now()
+        var didAttemptWrite = false
+        while true {
+            do {
+                return try await withInput { lease in
+                    if let refusal = await verifying?.refusal() { return .refused(refusal) }
+                    let before = try await lease.read()
+                    if route == .chat, expected != before.holder || inputHolder != before.holder {
+                        return .refused(.inputNotReady(Self.agentChanged))
                     }
-                    pasted = try await write(.paste(text), on: lease, restingOn: (before.localWrites, unmoved))
-                } catch is TypedElsewhere {
+                    guard before.showsLiveRows else { return .refused(.inputNotReady(Self.notLive)) }
+                    guard !before.blocked else { return .refused(.agentBlocked) }
+                    guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
+                    // The policy read the box a moment ago; this is the read the paste rests on.
+                    if route == .chat, let hold = Self.hardHold(in: before.screen, program: before.holder.program) {
+                        return .refused(.inputNotReady(hold))
+                    }
+                    try Task.checkCancellation()
+                    let pasted: CmuxChatDelivery
+                    state.withheld = nil
+                    didAttemptWrite = true
+                    do {
+                        let base = Self.unmoved(
+                            since: before, needsPasteMode: true, screen: Self.sameDialog(as: before))
+                        let program = before.holder.program
+                        // The paste's own turn holds Chat to the same box the read did.
+                        let unmoved: CmuxChatCheck = { sight in
+                            try base(sight)
+                            if route == .chat, let hold = Self.hardHold(in: sight.screen, program: program) {
+                                throw Refusal(message: hold)
+                            }
+                        }
+                        pasted = try await write(.paste(text), on: lease, restingOn: (before.localWrites, unmoved))
+                    } catch is TypedElsewhere {
                     logSendFailure("typedBeforePaste", route: route, snapshot: before)
                     return .refused(.inputNotReady(Self.typedBeforePaste))
                 } catch is ScreenChanged {
@@ -422,18 +426,33 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .outcomeUnknown
                 }
             }
-        } catch let refusal as Refusal {
-            AppLog.event(
-                .warn, .composer, "cmux chat send refused before paste",
-                fields: ["route": "\(route)", "reason": refusal.message, "textLength": "\(text.count)"])
-            return .refused(.inputNotReady(refusal.message))
-        } catch {
-            AppLog.event(
-                .error, .cmux, "cmux pane unreachable during chat send",
-                fields: ["route": "\(route)", "error": AppLog.describeError(error), "textLength": "\(text.count)"])
-            return .failed(Self.disconnected)
+            } catch let refusal as Refusal {
+                AppLog.event(
+                    .warn, .composer, "cmux chat send refused before paste",
+                    fields: ["route": "\(route)", "reason": refusal.message, "textLength": "\(text.count)"])
+                return .refused(.inputNotReady(refusal.message))
+            } catch is CancellationError {
+                return .failed(Self.disconnected)
+            } catch {
+                // Retry transient disconnect errors only before any byte is written,
+                // so sends triggered during a brief "Reconnecting..." window succeed
+                // without risking a duplicate paste.
+                if !didAttemptWrite, !Task.isCancelled,
+                   clock.now() - started < Self.reconnectWaitBudget
+                {
+                    try? await clock.sleep(Self.reconnectPollInterval)
+                    if !Task.isCancelled { continue }
+                }
+                AppLog.event(
+                    .error, .cmux, "cmux pane unreachable during chat send",
+                    fields: ["route": "\(route)", "error": AppLog.describeError(error), "textLength": "\(text.count)"])
+                return .failed(Self.disconnected)
+            }
         }
     }
+
+    private static let reconnectWaitBudget: Duration = .milliseconds(2500)
+    private static let reconnectPollInterval: Duration = .milliseconds(250)
 
     private func logSendFailure(
         _ reason: String, route: ComposerRoute, snapshot: CmuxChatSnapshot, error: (any Error)? = nil
