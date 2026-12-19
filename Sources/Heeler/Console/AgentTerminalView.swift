@@ -306,6 +306,7 @@ struct AgentTerminalView: View {
     @Environment(\.detailCrossfade) private var detailCrossfade
     @Environment(\.consoleHostFilter) private var hostFilter
     @Environment(\.revealDetailSidebar) private var revealDetailSidebar
+    @Environment(\.talkToAgent) private var talkToAgent
     @Environment(\.showsDetailBackButton) private var showsBackButton
     @Environment(\.usesVerticalToolbar) private var usesVerticalToolbar
     /// Whether the back header is out, or folded into its one button.
@@ -1109,7 +1110,8 @@ struct AgentTerminalView: View {
             reportBug: {
                 sharedModals.bugReportRequest = console.makeBugReportRequest(
                     activeAgent: agent, hosts: hosts, session: session)
-            })
+            },
+            talkToAgent: talkToAgent == nil ? nil : { [id = agent.id] in talkToAgent?(id) })
     }
 
     /// The More menu's Back to Console: the sidebar beside a detail that

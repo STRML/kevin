@@ -135,6 +135,8 @@ struct AgentComposerActions {
     /// Opens the in-app Bug Report sheet after capturing a screenshot and the
     /// full live app state. Nil hides the entry.
     var reportBug: (() -> Void)? = nil
+    /// Opens the Coordinator scoped to this Agent. Nil hides the entry.
+    var talkToAgent: (() -> Void)? = nil
 }
 
 /// What removing a saved Chat entry says, from its row or its detail.
@@ -362,6 +364,7 @@ struct AgentComposerView<InputReplacement: View>: View {
     /// The app's microphone owner; absent in previews and tests, which
     /// leaves the mic out.
     @Environment(VoiceInputSession.self) private var voiceInput: VoiceInputSession?
+    @Environment(CoordinatorController.self) private var coordinator: CoordinatorController?
     @State private var isVoiceSetupPresented = false
     @State private var previewedImage: ComposerImagePreviewSheet.Item?
     @State private var isInputFocused = false
@@ -601,6 +604,7 @@ struct AgentComposerView<InputReplacement: View>: View {
                 TerminalQuickRowButton(custom: isToolsKeyboardPresented)
             }
             voiceButton
+            talkToAgentButton
             addMenu
                 .modifier(attachLinksPopover)
             HStack(alignment: .bottom, spacing: 0) {
@@ -822,6 +826,24 @@ struct AgentComposerView<InputReplacement: View>: View {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var talkToAgentButton: some View {
+        if let talkToAgent = actions.talkToAgent, coordinator?.settings.isEnabled == true {
+            Button(action: talkToAgent) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(secondaryActionTint)
+                    .frame(width: 32, height: 32)
+                    .background(secondaryActionTint.opacity(0.14), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Talk to this agent"))
+            .accessibilityIdentifier("composer.talkToAgent")
         }
     }
 

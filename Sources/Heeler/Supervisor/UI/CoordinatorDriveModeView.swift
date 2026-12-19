@@ -8,6 +8,8 @@ import UIKit
 /// foreground-only idle timer management.
 struct CoordinatorDriveModeView: View {
     let controller: CoordinatorController
+    var scope: CoordinatorAgentScope? = nil
+    var onClearScope: @MainActor () -> Void = {}
     let onExit: @MainActor () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -31,6 +33,11 @@ struct CoordinatorDriveModeView: View {
             VStack(spacing: 12) {
                 topStrip(store: store)
 
+                if let scope {
+                    CoordinatorAgentScopeChip(scope: scope, onClear: onClearScope)
+                        .environment(\.colorScheme, .dark)
+                }
+
                 CoordinatorDriveModeOrbSection(
                     store: store,
                     activeCardAccent: activeCardAccent,
@@ -45,6 +52,7 @@ struct CoordinatorDriveModeView: View {
                         controller: controller,
                         store: store,
                         reduceMotion: reduceMotion,
+                        initialFocusID: scope?.id,
                         onOpenAgent: { agentID in
                             Task { await store.stopHandsFreeAndSilence() }
                             onExit()
@@ -82,6 +90,9 @@ struct CoordinatorDriveModeView: View {
             controller.driveModeDidAppear()
             controller.store.prewarmTTS()
             updateIdleTimer(for: scenePhase)
+            if let scope {
+                controller.store.issueCarouselCommand(.focusAgent(scope.id))
+            }
             if controller.settings.isEnabled, !controller.store.isHandsFreeActive {
                 Task { await controller.store.startHandsFree() }
             }
@@ -1109,6 +1120,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
     let controller: CoordinatorController
     let store: CoordinatorStore
     let reduceMotion: Bool
+    let initialFocusID: ConsoleAgent.ID?
     let onOpenAgent: (ConsoleAgent.ID) -> Void
     let onActiveAccentChanged: (Color) -> Void
 
@@ -1205,7 +1217,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
         .frame(maxWidth: 580)
         .onAppear {
             if scrolledID == nil {
-                scrolledID = agents.first?.id
+                scrolledID = agents.first { $0.id == initialFocusID }?.id ?? agents.first?.id
             }
             if let active = agents.first(where: { $0.id == (scrolledID ?? agents.first?.id) }) {
                 onActiveAccentChanged(cardAccent(for: active))

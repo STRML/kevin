@@ -43,11 +43,13 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @State private var jumpToLatestRequest = 0
     @State private var isFollowingTimeline = true
     @State private var availableHeight: CGFloat = 0
+    @State private var scopedAgentID: ConsoleAgent.ID?
 
     init(
         controller: CoordinatorController,
         console: ConsoleStore,
         initialDriveMode: Bool = false,
+        initialScopedAgentID: ConsoleAgent.ID? = nil,
         isEmbeddedInTab: Bool = false,
         showsTabMenu: Bool = false,
         hidesTabBar: Bool = false,
@@ -58,6 +60,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
         self.controller = controller
         self.console = console
         self.initialDriveMode = initialDriveMode
+        self._scopedAgentID = State(initialValue: initialScopedAgentID)
         self.isEmbeddedInTab = isEmbeddedInTab
         self.showsTabMenu = showsTabMenu
         self.hidesTabBar = hidesTabBar
@@ -70,6 +73,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
         controller: CoordinatorController,
         console: ConsoleStore,
         initialDriveMode: Bool = false,
+        initialScopedAgentID: ConsoleAgent.ID? = nil,
         onOpenAgent: @escaping @MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void,
         onOpenAgentsList: (@MainActor () -> Void)? = nil
     ) where TabMenu == EmptyView {
@@ -77,12 +81,21 @@ struct CoordinatorChatView<TabMenu: View>: View {
             controller: controller,
             console: console,
             initialDriveMode: initialDriveMode,
+            initialScopedAgentID: initialScopedAgentID,
             isEmbeddedInTab: false,
             showsTabMenu: false,
             hidesTabBar: false,
             onOpenAgent: onOpenAgent,
             onOpenAgentsList: onOpenAgentsList,
             tabMenu: { EmptyView() })
+    }
+
+    private var agentScope: CoordinatorAgentScope? {
+        guard let scopedAgentID else { return nil }
+        let agent = console.chatDisplayAgents.first { $0.id == scopedAgentID }
+            ?? console.agents.first { $0.id == scopedAgentID }
+        guard let agent else { return nil }
+        return CoordinatorAgentScope(id: agent.id, label: agent.agent.displayName, hostName: agent.hostName)
     }
 
     private var chatThemeColors: ThemeColors {
@@ -259,6 +272,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .fullScreenCover(isPresented: $isShowingDriveMode) {
             CoordinatorDriveModeView(
                 controller: controller,
+                scope: agentScope,
+                onClearScope: { scopedAgentID = nil },
                 onExit: { isShowingDriveMode = false })
         }
         .photosPicker(
@@ -419,6 +434,13 @@ struct CoordinatorChatView<TabMenu: View>: View {
             Rectangle()
                 .fill(ChatVisualStyle.dividerLine)
                 .frame(height: 1)
+            if let agentScope {
+                CoordinatorAgentScopeChip(scope: agentScope) { scopedAgentID = nil }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+            }
             CoordinatorComposerBar(
                 store: store,
                 displayName: controller.settings.displayName,
@@ -889,7 +911,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
         pendingAttachments.removeAll()
         attachmentError = nil
         followRequest += 1
-        Task { await store.sendUserText(text, attachments: attachments) }
+        let outbound = agentScope.map { "\($0.routingHeader)\n\(text)" } ?? text
+        Task { await store.sendUserText(outbound, attachments: attachments) }
     }
 
     private func handleMicButtonTap(store: CoordinatorStore) async {
@@ -1972,5 +1995,51 @@ private struct CoordinatorComposerTextEditor: UIViewRepresentable {
         ) -> Bool {
             (textView as? AgentComposerUITextView)?.acceptsReplacement(replacement) ?? true
         }
+    }
+}
+
+/// The one Agent a Coordinator conversation was opened for.
+struct CoordinatorAgentScope: Equatable {
+    let id: ConsoleAgent.ID
+    let label: String
+    let hostName: String
+
+    var routingHeader: String {
+        "[Target session: \(label) on \(hostName) (pane \(id.paneID))]"
+    }
+}
+
+/// Names the scoped Agent; the clear button returns to the whole Console.
+struct CoordinatorAgentScopeChip: View {
+    let scope: CoordinatorAgentScope
+    let onClear: @MainActor () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock.fill")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(ChatVisualStyle.emerald)
+            Text(scope.label)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Button(action: onClear) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Stop talking to \(scope.label)"))
+            .accessibilityIdentifier("coordinator.scopeChip.clear")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 2)
+        .background(ChatVisualStyle.emerald.opacity(0.14), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "Talking to \(scope.label)"))
+        .accessibilityIdentifier("coordinator.scopeChip")
     }
 }

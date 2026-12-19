@@ -78,6 +78,7 @@ struct ConsoleView: View {
     @State var isShowingSwarmsSheet = false
     @State var isShowingCoordinatorSheet = false
     @State var launchCoordinatorInDriveMode = false
+    @State var scopedAgentID: ConsoleAgent.ID? = nil
     @State private var queueSceneID = UUID()
     @State var hostIssuesLastFailures: [Host.ID: TransportError] = [:]
     @State var manualReconnectInFlightHostIDs: Set<Host.ID> = []
@@ -194,6 +195,8 @@ struct ConsoleView: View {
     var body: some View {
         let _ = PerfTrace.count("ConsoleView.body")
         tabs.environment(\.openFullAgentSettings, { isShowingSettingsSheet = true })
+            .environment(\.talkToAgent, coordinator?.settings.isEnabled == true
+                ? { openCoordinator(scopedAgentID: $0) } : nil)
             .modifier(ConsoleDetailCoresRetention(cores: detailCores, held: heldDetails))
             .modifier(
                 HostUpdatesPrompt(
@@ -229,12 +232,14 @@ struct ConsoleView: View {
             }
             .sheet(isPresented: $isShowingCoordinatorSheet, onDismiss: {
                 launchCoordinatorInDriveMode = false
+                scopedAgentID = nil
             }) {
                 if let coordinator {
                     CoordinatorChatView(
                         controller: coordinator,
                         console: console,
                         initialDriveMode: launchCoordinatorInDriveMode,
+                        initialScopedAgentID: scopedAgentID,
                         onOpenAgent: { id, surface in
                             openAgentFromCoordinator(id, surface: surface)
                         })
@@ -898,14 +903,17 @@ struct ConsoleView: View {
         detailDidOpenFromSidebar()
     }
 
-    func openCoordinator(driveMode: Bool = false) {
-        if !driveMode, tabVisibility.isShown(.coordinator) {
+    /// A scoped Agent always opens the sheet, which carries the scope; the
+    /// Coordinator tab keeps its own unscoped conversation view.
+    func openCoordinator(driveMode: Bool = false, scopedAgentID: ConsoleAgent.ID? = nil) {
+        if !driveMode, scopedAgentID == nil, tabVisibility.isShown(.coordinator) {
             isShowingSwarmsSheet = false
-        isShowingCoordinatorSheet = false
+            isShowingCoordinatorSheet = false
             launchCoordinatorInDriveMode = false
             selectedTab.wrappedValue = .coordinator
             return
         }
+        self.scopedAgentID = scopedAgentID
         launchCoordinatorInDriveMode = driveMode
         isShowingCoordinatorSheet = true
     }
@@ -1066,4 +1074,10 @@ struct ConsoleView: View {
 private struct ConsoleListPick: Equatable {
     let id = UUID()
     let selection: ConsoleSelection?
+}
+
+extension EnvironmentValues {
+    /// Opens the Coordinator scoped to one Agent; nil while the Coordinator
+    /// is off, which hides Talk to This Agent.
+    @Entry var talkToAgent: (@MainActor (ConsoleAgent.ID) -> Void)? = nil
 }
