@@ -205,10 +205,13 @@ final class CoordinatorSafetyGate {
         return "\(opening)\n\(scrubbed)\n\(closing)"
     }
 
+    static let untrustedTagRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "</?untrusted_[^>]*>",
+        options: [.caseInsensitive])
+
     static func strippingUntrustedTags(from text: String) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: "</?untrusted_[^>]*>",
-            options: [.caseInsensitive])
+        guard text.range(of: "untrusted_", options: .caseInsensitive) != nil,
+            let regex = untrustedTagRegex
         else { return text }
         var result = text
         while true {

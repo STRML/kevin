@@ -89,8 +89,10 @@ struct ChatTextSettingsTests {
         }
     }
 
-    @MainActor private func layoutComposer(keyboard: AgentComposerKeyboardPresentation) -> AgentComposerView<EmptyView> {
-        let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+    @MainActor private func layoutComposer(
+        keyboard: AgentComposerKeyboardPresentation,
+        store: AgentComposerStore = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+    ) -> AgentComposerView<EmptyView> {
         let actions = AgentComposerActions(
             canBegin: true, attachLinkCount: 0, addImage: {}, addFile: nil, showAttachLinks: {},
             openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil,
@@ -288,6 +290,80 @@ struct ChatTextSettingsTests {
             try await Task.sleep(for: .milliseconds(15))
         }
         #expect(editor.isFirstResponder)
+    }
+
+    @MainActor @Test func sameHeightTypingSkipsIntrinsicContentSizeInvalidation() async throws {
+        let name = "composer-intrinsic-gate-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+        let composer = layoutComposer(keyboard: .system, store: store)
+            .dynamicTypeSize(.large).defaultAppStorage(defaults)
+            .fixedSize(horizontal: false, vertical: true)
+        let host = UIHostingController(rootView: composer.frame(maxHeight: .infinity, alignment: .top))
+        host.safeAreaRegions = []
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 678)
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        window.layoutIfNeeded()
+        func findEditor(in view: UIView) -> AgentComposerUITextView? {
+            if let editor = view as? AgentComposerUITextView { return editor }
+            for child in view.subviews {
+                if let editor = findEditor(in: child) { return editor }
+            }
+            return nil
+        }
+        let editor = try #require(findEditor(in: host.view))
+        try #require(editor.becomeFirstResponder())
+        func settle() async throws {
+            for _ in 0..<10 {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await settle()
+
+        // Single-line edits that keep height unchanged must not invalidate intrinsic content size.
+        let beforeSingleLine = editor.intrinsicInvalidationCount
+        for ch in "hello world" {
+            editor.insertText(String(ch))
+            window.layoutIfNeeded()
+        }
+        #expect(editor.intrinsicInvalidationCount == beforeSingleLine)
+        let singleLineHeight = editor.bounds.height
+
+        // Growing to a second line must invalidate so SwiftUI expands the composer.
+        editor.insertText("\nline 2")
+        window.layoutIfNeeded()
+        #expect(editor.intrinsicInvalidationCount > beforeSingleLine)
+        try await settle()
+        let twoLineHeight = editor.bounds.height
+        #expect(twoLineHeight > singleLineHeight)
+
+        // Growing past the 5-line cap stabilizes height again; further lines must skip invalidation.
+        editor.insertText("\n3\n4\n5\n6\n7")
+        try await settle()
+        #expect(editor.bounds.height > twoLineHeight)
+        let atCapCount = editor.intrinsicInvalidationCount
+        editor.insertText("\n8")
+        window.layoutIfNeeded()
+        editor.insertText(" more")
+        window.layoutIfNeeded()
+        #expect(editor.intrinsicInvalidationCount == atCapCount)
+
+        // A programmatic clear must still shrink the composer, so a latched
+        // pending invalidation cannot pin it at the capped height.
+        store.clearDraft()
+        try await settle()
+        #expect(editor.text.isEmpty)
+        #expect(abs(editor.bounds.height - singleLineHeight) <= 0.5)
     }
 
     @MainActor private func makeWindow(hosting controller: UIViewController) throws -> UIWindow {

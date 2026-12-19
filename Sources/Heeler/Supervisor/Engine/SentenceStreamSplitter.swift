@@ -207,34 +207,54 @@ struct SentenceStreamSplitter {
     static func spokenText(from raw: String) -> String {
         guard !raw.isEmpty else { return "" }
         var text = raw
-        text = replace(#"(?s)```.*?```"#, in: text, with: " ")
-        text = replace(#"(?s)~~~.*?~~~"#, in: text, with: " ")
-        text = replace(#"(?s)```.*$"#, in: text, with: " ")
-        text = replace(#"(?s)~~~.*$"#, in: text, with: " ")
-        text = replace(#"!\[[^\]]*\]\([^)]*\)"#, in: text, with: "")
-        text = replace(#"\[([^\]]+)\]\([^)]*\)"#, in: text, with: "$1")
+        if text.contains("```") {
+            text = apply(Self.backtickFenceRegex, in: text, with: " ")
+            text = apply(Self.backtickUnclosedRegex, in: text, with: " ")
+        }
+        if text.contains("~~~") {
+            text = apply(Self.tildeFenceRegex, in: text, with: " ")
+            text = apply(Self.tildeUnclosedRegex, in: text, with: " ")
+        }
+        if text.contains("![") {
+            text = apply(Self.imageLinkRegex, in: text, with: "")
+        }
+        text = apply(Self.markdownLinkRegex, in: text, with: "$1")
         text = text.replacingOccurrences(of: "`", with: "")
-        text = replace(#"https?://[^\s<>()]+"#, in: text, with: "")
-        text = replace(#"www\.[^\s<>()]+"#, in: text, with: "")
+        text = apply(Self.httpURLRegex, in: text, with: "")
+        text = apply(Self.wwwURLRegex, in: text, with: "")
         text = replacingLongPaths(in: text)
         text = text.replacingOccurrences(of: "**", with: "")
         text = text.replacingOccurrences(of: "__", with: "")
-        text = replace(#"(?m)^[ \t]*#{1,6}[ \t]+"#, in: text, with: "")
-        text = replace(#"(?m)^[ \t]*[-*+][ \t]+"#, in: text, with: "")
-        text = replace(#"(?m)^[ \t]*>[ \t]*"#, in: text, with: "")
-        text = replace(#"\s+"#, in: text, with: " ")
-        text = replace(#"\s+([.,!?;:])"#, in: text, with: "$1")
+        text = apply(Self.headingRegex, in: text, with: "")
+        text = apply(Self.bulletRegex, in: text, with: "")
+        text = apply(Self.blockquoteRegex, in: text, with: "")
+        text = apply(Self.whitespaceRegex, in: text, with: " ")
+        text = apply(Self.spaceBeforePunctRegex, in: text, with: "$1")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static let backtickFenceRegex = try? NSRegularExpression(pattern: #"(?s)```.*?```"#)
+    private static let tildeFenceRegex = try? NSRegularExpression(pattern: #"(?s)~~~.*?~~~"#)
+    private static let backtickUnclosedRegex = try? NSRegularExpression(pattern: #"(?s)```.*$"#)
+    private static let tildeUnclosedRegex = try? NSRegularExpression(pattern: #"(?s)~~~.*$"#)
+    private static let imageLinkRegex = try? NSRegularExpression(pattern: #"!\[[^\]]*\]\([^)]*\)"#)
+    private static let markdownLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]*\)"#)
+    private static let httpURLRegex = try? NSRegularExpression(pattern: #"https?://[^\s<>()]+"#)
+    private static let wwwURLRegex = try? NSRegularExpression(pattern: #"www\.[^\s<>()]+"#)
+    private static let headingRegex = try? NSRegularExpression(pattern: #"(?m)^[ \t]*#{1,6}[ \t]+"#)
+    private static let bulletRegex = try? NSRegularExpression(pattern: #"(?m)^[ \t]*[-*+][ \t]+"#)
+    private static let blockquoteRegex = try? NSRegularExpression(pattern: #"(?m)^[ \t]*>[ \t]*"#)
+    private static let whitespaceRegex = try? NSRegularExpression(pattern: #"\s+"#)
+    private static let spaceBeforePunctRegex = try? NSRegularExpression(pattern: #"\s+([.,!?;:])"#)
+    private static let longPathRegexes: [NSRegularExpression] = [
+        #"[A-Za-z0-9._@+~-]*(?:/[A-Za-z0-9._@+-]+){2,}/?"#,
+        #"[A-Za-z]:\\[^\s]+"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     private static func replacingLongPaths(in text: String) -> String {
-        let patterns = [
-            #"[A-Za-z0-9._@+~-]*(?:/[A-Za-z0-9._@+-]+){2,}/?"#,
-            #"[A-Za-z]:\\[^\s]+"#,
-        ]
+        guard text.contains("/") || text.contains("\\") else { return text }
         var result = text
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+        for regex in longPathRegexes {
             let original = result
             let nsRange = NSRange(original.startIndex..<original.endIndex, in: original)
             let matches = regex.matches(in: original, options: [], range: nsRange)
@@ -249,8 +269,8 @@ struct SentenceStreamSplitter {
         return result
     }
 
-    private static func replace(_ pattern: String, in text: String, with template: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+    private static func apply(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {
+        guard let regex else { return text }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.stringByReplacingMatches(
             in: text,

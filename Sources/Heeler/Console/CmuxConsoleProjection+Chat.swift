@@ -401,7 +401,11 @@ extension CmuxGrid {
             }
             return ScreenRow(index: row, runs: runs)
         }
-        return ANSIScreen(rows: lines, reportedColumns: columns)
+        let screenCursor = cursor.flatMap { cursor -> ScreenCursor? in
+            guard (0..<rows).contains(cursor.row), cursor.column >= 0 else { return nil }
+            return ScreenCursor(row: cursor.row, column: cursor.column, visible: cursor.visible)
+        }
+        return ANSIScreen(rows: lines, reportedColumns: columns, cursor: screenCursor)
     }
 }
 

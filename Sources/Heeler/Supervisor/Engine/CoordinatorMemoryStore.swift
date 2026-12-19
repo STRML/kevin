@@ -187,6 +187,13 @@ final class CoordinatorMemoryStore {
     private(set) var reportedBugFingerprints: [CoordinatorDreamBugFingerprint] = []
 
     @ObservationIgnored private let directoryURL: URL?
+    @ObservationIgnored private static let ioQueue = DispatchQueue(label: "kevin.coordinator.memory-io", qos: .utility)
+    @ObservationIgnored private static let jsonEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
+    @ObservationIgnored private static let jsonDecoder = JSONDecoder()
 
     init(directory: URL? = nil, loadExisting: Bool = true, seedBuiltInSkills: Bool? = nil) {
         self.directoryURL = directory ?? Self.defaultDirectoryURL()
@@ -320,9 +327,10 @@ final class CoordinatorMemoryStore {
     // MARK: - Conversation persistence
 
     func loadConversation() -> [CoordinatorPersistedMessage] {
+        Self.ioQueue.sync {}
         guard let url = fileURL(named: "conversation.json"),
             let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([CoordinatorPersistedMessage].self, from: data)
+            let decoded = try? Self.jsonDecoder.decode([CoordinatorPersistedMessage].self, from: data)
         else { return [] }
         return Array(decoded.suffix(Self.maxPersistedMessages))
     }
@@ -334,7 +342,9 @@ final class CoordinatorMemoryStore {
 
     func clearConversation() {
         guard let url = fileURL(named: "conversation.json") else { return }
-        try? FileManager.default.removeItem(at: url)
+        Self.ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     // MARK: - Auto-Dream Log, Inbox & Bug Dedupe
@@ -550,33 +560,35 @@ final class CoordinatorMemoryStore {
     }
 
     private func loadFromDisk() {
+        // Ensure any previously queued off-main-actor writes to this directory finish before reading.
+        Self.ioQueue.sync {}
         if let url = fileURL(named: "memories.json"),
             let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([CoordinatorMemoryItem].self, from: data)
+            let decoded = try? Self.jsonDecoder.decode([CoordinatorMemoryItem].self, from: data)
         {
             memories = Array(decoded.prefix(Self.maxMemories))
         }
         if let url = fileURL(named: "skills.json"),
             let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([CoordinatorSkillItem].self, from: data)
+            let decoded = try? Self.jsonDecoder.decode([CoordinatorSkillItem].self, from: data)
         {
             skills = Array(decoded.prefix(Self.maxSkills))
         }
         if let url = fileURL(named: "dream-log.json"),
             let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([CoordinatorDreamLogEntry].self, from: data)
+            let decoded = try? Self.jsonDecoder.decode([CoordinatorDreamLogEntry].self, from: data)
         {
             dreamLog = Array(decoded.prefix(Self.maxDreamLogEntries))
         }
         if let url = fileURL(named: "dream-proposals.json"),
             let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([CoordinatorDreamProposal].self, from: data)
+            let decoded = try? Self.jsonDecoder.decode([CoordinatorDreamProposal].self, from: data)
         {
             dreamProposals = Array(decoded.prefix(Self.maxDreamProposals))
         }
         if let url = fileURL(named: "dream-reported.json"),
             let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode([CoordinatorDreamBugFingerprint].self, from: data)
+            let decoded = try? Self.jsonDecoder.decode([CoordinatorDreamBugFingerprint].self, from: data)
         {
             reportedBugFingerprints = Array(decoded.prefix(64))
         }
@@ -595,10 +607,11 @@ final class CoordinatorMemoryStore {
     }
 
     func seedBuiltInSkillsIfNeeded() {
+        Self.ioQueue.sync {}
         var seedState = SeedState(seededSkillNames: [])
         if let url = fileURL(named: "seed-state.json"),
             let data = try? Data(contentsOf: url),
-            let decoded = try? JSONDecoder().decode(SeedState.self, from: data)
+            let decoded = try? Self.jsonDecoder.decode(SeedState.self, from: data)
         {
             seedState = decoded
         }
@@ -629,14 +642,17 @@ final class CoordinatorMemoryStore {
 
     private func writeJSON<T: Encodable>(_ value: T, named filename: String) {
         guard let directoryURL, let url = fileURL(named: filename) else { return }
-        do {
-            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(value)
-            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch {
-            // Persistence is best-effort; in-memory state stays authoritative.
+        guard let data = try? Self.jsonEncoder.encode(value) else { return }
+        // Push atomic flash write (temp file + fsync + rename) off @MainActor onto a serial utility queue.
+        Self.ioQueue.async {
+            do {
+                if !FileManager.default.fileExists(atPath: directoryURL.path) {
+                    try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+                }
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } catch {
+                // Persistence is best-effort; in-memory state stays authoritative.
+            }
         }
     }
 }

@@ -158,8 +158,9 @@ struct CoordinatorHandleRegistry: Equatable, Sendable {
         let liveIDs = Set(agents.values.map(\.agentID))
         let saved = savedAgentIDs.filter { !liveIDs.contains($0) }
         var scored: [CoordinatorTargetCandidate] = []
+        let hostNamesByID = Dictionary(hosts.values.map { ($0.id, $0.hostName) }, uniquingKeysWith: { first, _ in first })
         for id in saved.sorted(by: Self.savedSort) {
-            let hostName = hosts.values.first(where: { $0.id == id.hostID })?.hostName ?? "that Host"
+            let hostName = hostNamesByID[id.hostID] ?? "that Host"
             let paneTokens = Self.searchTokens(id.paneID)
             let hostTokens = Self.searchTokens(hostName)
             var score = 0
@@ -625,71 +626,67 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
 /// Strips lightweight credential shapes from text that leaves the device for
 /// an external model endpoint.
 enum CoordinatorSecretRedactor {
-    static func redact(_ text: String) -> String {
-        guard !text.isEmpty else { return text }
+    private struct CompiledRule {
+        let regex: NSRegularExpression
+        let escapedTemplate: String
+    }
+
+    private static let compiledRules: [CompiledRule] = {
         let patterns: [(pattern: String, replacement: String, options: NSRegularExpression.Options)] = [
             (
                 "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
                 "[redacted private key]",
                 [.dotMatchesLineSeparators]
             ),
-            (
-                "(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+",
-                "Bearer [redacted]",
-                []
-            ),
-            (
-                "\\bsk-[A-Za-z0-9_-]{8,}\\b",
-                "[redacted]",
-                []
-            ),
-            (
-                "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}\\b",
-                "[redacted]",
-                []
-            ),
-            (
-                "\\bAKIA[0-9A-Z]{16}\\b",
-                "[redacted]",
-                []
-            ),
-            (
-                "\\bASIA[0-9A-Z]{16}\\b",
-                "[redacted]",
-                []
-            ),
-            (
-                "(?i)\\bX-Heeler-Tunnel-Token\\s*[:=]\\s*[^\\s]+",
-                "X-Heeler-Tunnel-Token: [redacted]",
-                []
-            ),
-            (
-                "(?i)\\bx-api-key\\s*[:=]\\s*[^\\s]+",
-                "x-api-key: [redacted]",
-                []
-            ),
-            (
-                "(?i)\\bAuthorization\\s*:\\s*Basic\\s+[A-Za-z0-9+/=]+",
-                "Authorization: Basic [redacted]",
-                []
-            ),
-            (
-                "\\bgithub_pat_[A-Za-z0-9_]{8,}\\b",
-                "[redacted]",
-                []
-            ),
+            ("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", []),
+            ("\\bsk-[A-Za-z0-9_-]{8,}\\b", "[redacted]", []),
+            ("\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}\\b", "[redacted]", []),
+            ("\\bAKIA[0-9A-Z]{16}\\b", "[redacted]", []),
+            ("\\bASIA[0-9A-Z]{16}\\b", "[redacted]", []),
+            ("(?i)\\bX-Heeler-Tunnel-Token\\s*[:=]\\s*[^\\s]+", "X-Heeler-Tunnel-Token: [redacted]", []),
+            ("(?i)\\bx-api-key\\s*[:=]\\s*[^\\s]+", "x-api-key: [redacted]", []),
+            ("(?i)\\bAuthorization\\s*:\\s*Basic\\s+[A-Za-z0-9+/=]+", "Authorization: Basic [redacted]", []),
+            ("\\bgithub_pat_[A-Za-z0-9_]{8,}\\b", "[redacted]", []),
         ]
-        var result = text
-        for entry in patterns {
+        return patterns.compactMap { entry in
             guard let regex = try? NSRegularExpression(pattern: entry.pattern, options: entry.options) else {
-                continue
+                return nil
             }
+            return CompiledRule(
+                regex: regex,
+                escapedTemplate: NSRegularExpression.escapedTemplate(for: entry.replacement))
+        }
+    }()
+
+    /// Cheap literal pre-scan so ordinary prose skips all 10 regex passes completely.
+    private static func mightContainSecret(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("sk-")
+            || lower.contains("ghp_")
+            || lower.contains("gho_")
+            || lower.contains("ghu_")
+            || lower.contains("ghs_")
+            || lower.contains("ghr_")
+            || lower.contains("github_pat_")
+            || lower.contains("akia")
+            || lower.contains("asia")
+            || lower.contains("bearer")
+            || lower.contains("private key")
+            || lower.contains("x-heeler-tunnel-token")
+            || lower.contains("x-api-key")
+            || lower.contains("authorization")
+    }
+
+    static func redact(_ text: String) -> String {
+        guard !text.isEmpty, mightContainSecret(text) else { return text }
+        var result = text
+        for rule in compiledRules {
             let range = NSRange(result.startIndex..<result.endIndex, in: result)
-            result = regex.stringByReplacingMatches(
+            result = rule.regex.stringByReplacingMatches(
                 in: result,
                 options: [],
                 range: range,
-                withTemplate: NSRegularExpression.escapedTemplate(for: entry.replacement))
+                withTemplate: rule.escapedTemplate)
         }
         return result
     }

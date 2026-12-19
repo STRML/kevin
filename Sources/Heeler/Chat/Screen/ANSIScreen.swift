@@ -65,6 +65,15 @@ struct ScreenRow: Hashable, Sendable {
     }
 }
 
+/// The live terminal cursor reported alongside a grid snapshot (for example
+/// from `cmux`'s `render_grid`). Zero-based row and column indices into
+/// `ANSIScreen.rows`.
+struct ScreenCursor: Hashable, Sendable {
+    let row: Int
+    let column: Int
+    let visible: Bool
+}
+
 /// A decoded `agent.read` of the visible screen.
 struct ANSIScreen: Sendable {
     let rows: [ScreenRow]
@@ -74,15 +83,18 @@ struct ANSIScreen: Sendable {
     let columns: Int
     /// The width supplied by a terminal protocol that reports its grid.
     let reportedColumns: Int?
+    /// The live terminal cursor when supplied by the terminal protocol.
+    let cursor: ScreenCursor?
     var cmuxDialogRead: CmuxDialogRead?
     var cmuxFrame: CmuxAnswerFence?
     var blockedReadNumber = 0
     /// The uninterrupted Claude foreground process this Chat read can present as Blocked.
     var claudeRun: UUID?
 
-    init(rows: [ScreenRow], reportedColumns: Int? = nil) {
+    init(rows: [ScreenRow], reportedColumns: Int? = nil, cursor: ScreenCursor? = nil) {
         self.rows = rows
         self.reportedColumns = reportedColumns
+        self.cursor = cursor
         columns = rows.map(\.width).max() ?? 0
     }
 }
