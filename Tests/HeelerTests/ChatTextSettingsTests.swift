@@ -290,6 +290,67 @@ struct ChatTextSettingsTests {
         #expect(editor.isFirstResponder)
     }
 
+    @MainActor @Test func sameHeightTypingSkipsIntrinsicContentSizeInvalidation() async throws {
+        let name = "composer-intrinsic-gate-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let composer = layoutComposer(keyboard: .system)
+            .dynamicTypeSize(.large).defaultAppStorage(defaults)
+            .fixedSize(horizontal: false, vertical: true)
+        let host = UIHostingController(rootView: composer.frame(maxHeight: .infinity, alignment: .top))
+        host.safeAreaRegions = []
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 678)
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        window.layoutIfNeeded()
+        func findEditor(in view: UIView) -> AgentComposerUITextView? {
+            if let editor = view as? AgentComposerUITextView { return editor }
+            for child in view.subviews {
+                if let editor = findEditor(in: child) { return editor }
+            }
+            return nil
+        }
+        let editor = try #require(findEditor(in: host.view))
+        try #require(editor.becomeFirstResponder())
+        for _ in 0..<10 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Single-line edits that keep height unchanged must not invalidate intrinsic content size.
+        let beforeSingleLine = editor.intrinsicInvalidationCount
+        for ch in "hello world" {
+            editor.insertText(String(ch))
+            window.layoutIfNeeded()
+        }
+        #expect(editor.intrinsicInvalidationCount == beforeSingleLine)
+
+        // Growing to a second line must invalidate so SwiftUI expands the composer.
+        editor.insertText("\nline 2")
+        window.layoutIfNeeded()
+        #expect(editor.intrinsicInvalidationCount > beforeSingleLine)
+
+        // Growing past the 5-line cap stabilizes height again; further lines must skip invalidation.
+        editor.insertText("\n3\n4\n5\n6\n7")
+        for _ in 0..<10 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let atCapCount = editor.intrinsicInvalidationCount
+        editor.insertText("\n8")
+        window.layoutIfNeeded()
+        editor.insertText(" more")
+        window.layoutIfNeeded()
+        #expect(editor.intrinsicInvalidationCount == atCapCount)
+    }
+
     @MainActor private func makeWindow(hosting controller: UIViewController) throws -> UIWindow {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

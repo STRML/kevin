@@ -129,7 +129,9 @@ final class AgentComposerStore: ComposerDraftOperations {
     private(set) var draft = "" {
         didSet {
             if draft != oldValue {
-                notice = nil
+                if notice != nil {
+                    notice = nil
+                }
                 onDraftChanged?(draft)
             }
         }
@@ -466,9 +468,12 @@ final class AgentComposerStore: ComposerDraftOperations {
     /// ``replaceDraft(with:)``, this keeps the view's caret.
     func applyEditorDraft(_ text: String, selection: NSRange) {
         let clamped = Self.clamped(selection, to: text)
-        guard draft != text || draftSelection != clamped else { return }
-        draft = text
-        draftSelection = clamped
+        if draft != text {
+            draft = text
+        }
+        if draftSelection != clamped {
+            draftSelection = clamped
+        }
     }
 
     /// Whether the editor holds marked text, from the input method.
@@ -1725,6 +1730,8 @@ final class ComposerDraftStore {
     private var entryOrder: [String] = []
     private var mutationRevision: UInt64 = 0
     private let pendingSaveTask = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    /// Counts exact JSON byte-size probes for tests verifying the typing hot path avoids encoding.
+    private(set) var jsonBoundEncodeCount = 0
 
     init(
         fileURL: URL? = nil,
@@ -1786,7 +1793,7 @@ final class ComposerDraftStore {
             drafts[key] = normalized
             entryOrder.removeAll { $0 == key }
             entryOrder.append(key)
-            enforceBounds()
+            enforceEntryCountBound()
         } else {
             drafts.removeValue(forKey: key)
             entryOrder.removeAll { $0 == key }
@@ -1855,17 +1862,34 @@ final class ComposerDraftStore {
         guard let fileURL else { return true }
         writer.drainSync()
         guard writer.lastSucceededRevision < mutationRevision else { return true }
+        enforceFileByteBound()
         let snapshot = drafts
         let targetRevision = mutationRevision
         return writer.writeSync(snapshot, revision: targetRevision, to: fileURL)
     }
 
-    private func enforceBounds() {
+    private func enforceEntryCountBound() {
         while drafts.count > maxEntries, let oldest = entryOrder.first {
             entryOrder.removeFirst()
             drafts.removeValue(forKey: oldest)
         }
-        while entryOrder.count > 1, Self.encodedByteCount(drafts) > maxFileBytes, let oldest = entryOrder.first {
+    }
+
+    /// Worst-case UTF-8 byte length of `drafts` once JSON-encoded (`\u00XX` per byte plus
+    /// quotes, colon, comma, and outer braces). When this fits within `maxFileBytes`,
+    /// exact JSON encoding cannot exceed the limit.
+    private var worstCaseEncodedByteCount: Int {
+        var total = 2
+        for (key, value) in drafts {
+            total += (key.utf8.count + value.utf8.count) * 6 + 6
+        }
+        return total
+    }
+
+    private func enforceFileByteBound() {
+        enforceEntryCountBound()
+        guard worstCaseEncodedByteCount > maxFileBytes else { return }
+        while entryOrder.count > 1, measureEncodedByteCount(drafts) > maxFileBytes, let oldest = entryOrder.first {
             entryOrder.removeFirst()
             drafts.removeValue(forKey: oldest)
         }
@@ -1873,7 +1897,7 @@ final class ComposerDraftStore {
         // (e.g. heavy backslash/control escaping), shrink that draft until
         // the encoded JSON fits cleanly within `maxFileBytes`.
         if let onlyKey = entryOrder.first, entryOrder.count == 1,
-           Self.encodedByteCount(drafts) > maxFileBytes,
+           measureEncodedByteCount(drafts) > maxFileBytes,
            let current = drafts[onlyKey]
         {
             if let fitted = Self.fitSingleDraft(current, forKey: onlyKey, maxFileBytes: maxFileBytes) {
@@ -1883,6 +1907,11 @@ final class ComposerDraftStore {
                 drafts.removeValue(forKey: onlyKey)
             }
         }
+    }
+
+    private func measureEncodedByteCount(_ payload: [String: String]) -> Int {
+        jsonBoundEncodeCount += 1
+        return Self.encodedByteCount(payload)
     }
 
     private static func encodedByteCount(_ payload: [String: String]) -> Int {
@@ -1931,6 +1960,7 @@ final class ComposerDraftStore {
 
     private func persistAsyncIfDirty() {
         guard let fileURL, writer.lastSucceededRevision < mutationRevision else { return }
+        enforceFileByteBound()
         let snapshot = drafts
         let targetRevision = mutationRevision
         writer.writeAsync(snapshot, revision: targetRevision, to: fileURL)
