@@ -32,7 +32,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     static let rowsPerTile = 16
     private static let remoteScrollCooldown: CFTimeInterval = 0.040
     private static let remoteSyncFollowUpDelay: Duration = .milliseconds(80)
-    private static let upwardResponseTimeout: CFTimeInterval = 0.180
+    private static let upwardResponseTimeout: CFTimeInterval = 0.450
     private static let remoteSyncDeadbandRows = 2
     private static let remoteSyncRowsPerTick = 3
     private static let remoteSyncMaxTicks = 10
@@ -102,6 +102,10 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private var awaitingUpwardResponse = false
     private var consecutiveStalledUpwardSyncs = 0
     private var reachedRemoteTop = false
+    private var lastRequestedUpwardLines = 0
+    private var upwardBatchCap: Int?
+    private var observedUpwardRowsPerLine: Double?
+    private var needsHiddenGeometrySync = false
     private nonisolated(unsafe) var memoryWarningObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var backgroundObserver: (any NSObjectProtocol)?
 
@@ -336,8 +340,27 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     /// Fast path for live terminal frames while the history overlay is hidden at
     /// the live bottom edge: avoids 50 Hz `TerminalRowStore.ingest` and
     /// `CATransaction` layout churn on `@MainActor` until the user starts scrolling.
+    /// For primary-screen panes, still absorbs deep opening backfills and periodic
+    /// scrollback advances so history past the 240-row live poll window is never lost.
     func ingestLive(_ grid: CmuxGrid) {
-        if isHidden, !wantsLiveBottom, !isUserDragging, !scrollView.isDragging, !scrollView.isDecelerating {
+        if isHidden, !wantsLiveBottom, !awaitingUpwardResponse,
+           !isUserDragging, !scrollView.isDragging, !scrollView.isDecelerating
+        {
+            if grid.activeScreen == .primary, shouldCheckpointPrimaryHistory(for: grid) {
+                if let previous = pendingLiveGrid, previous.activeScreen == .primary {
+                    _ = store.ingest(
+                        previous,
+                        localColumns: localGridSize.columns,
+                        localRows: localGridSize.rows)
+                }
+                _ = store.ingest(
+                    grid,
+                    localColumns: localGridSize.columns,
+                    localRows: localGridSize.rows)
+                pendingLiveGrid = nil
+                needsHiddenGeometrySync = true
+                return
+            }
             pendingLiveGrid = grid
             return
         }
@@ -345,11 +368,34 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         ingest(grid)
     }
 
+    private func shouldCheckpointPrimaryHistory(for grid: CmuxGrid) -> Bool {
+        guard grid.isFull, grid.isPaintable, grid.scrollbackRows > 0 else { return false }
+        if store.isEmpty {
+            // Capture the deep initial backfill (e.g. 2,000 rows) before a later
+            // 240-row live poll overwrites `pendingLiveGrid`.
+            return grid.openingHistory != nil || grid.scrollbackRows > 240
+        }
+        guard store.mode == .primary,
+              let storedTotal = store.historyTotal,
+              let incomingTotal = grid.historyRows,
+              incomingTotal > storedTotal
+        else { return false }
+        let threshold = max(1, UInt64(grid.scrollbackRows / 2))
+        return incomingTotal - storedTotal >= threshold
+    }
+
     private func flushPendingLiveGridIfNeeded() {
-        guard let grid = pendingLiveGrid else { return }
-        pendingLiveGrid = nil
-        onWillFlushPendingGrid?()
-        ingest(grid)
+        if let grid = pendingLiveGrid {
+            pendingLiveGrid = nil
+            needsHiddenGeometrySync = false
+            onWillFlushPendingGrid?()
+            ingest(grid)
+        } else if needsHiddenGeometrySync {
+            needsHiddenGeometrySync = false
+            onWillFlushPendingGrid?()
+            purgeTiles()
+            layoutScrollGeometry(keepPinnedToBottom: true)
+        }
     }
 
     func ingest(_ grid: CmuxGrid) {
@@ -376,15 +422,33 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let hadPrepended = update.prependedTopRows > 0
         let hadTrimmed = update.trimmedTopRows > 0
 
+        let wasAwaitingUpward = awaitingUpwardResponse
         if update.prependedTopRows > 0 {
             reachedRemoteTop = false
             consecutiveStalledUpwardSyncs = 0
+            if lastRequestedUpwardLines > 0 {
+                let measured = Double(update.prependedTopRows) / Double(lastRequestedUpwardLines)
+                if let existing = observedUpwardRowsPerLine {
+                    observedUpwardRowsPerLine = max(measured, existing * 0.7 + measured * 0.3)
+                } else {
+                    observedUpwardRowsPerLine = max(Double(Self.remoteSyncRowsPerTick), measured)
+                }
+            }
         }
         let remoteMovedUp = update.prependedTopRows > 0
             || (lastSyncedWindowStart.map { store.liveWindowStart < $0 } ?? false)
         let remoteMovedDown = (lastSyncedWindowStart.map { store.liveWindowStart > $0 } ?? false)
             || (lastSyncedRemoteScrollBack != store.remoteScrollBackLines)
-        if awaitingUpwardResponse && (remoteMovedUp || update.reset) {
+        if awaitingUpwardResponse && update.unmatched {
+            // The upward scroll burst overshot the viewport with no overlapping rows;
+            // halve the batch size and retry cleanly instead of stalling at `reachedRemoteTop`.
+            awaitingUpwardResponse = false
+            lastRemoteScrollAt = 0
+            if lastRequestedUpwardLines > 1 {
+                upwardBatchCap = max(1, lastRequestedUpwardLines / 2)
+                consecutiveStalledUpwardSyncs = 0
+            }
+        } else if awaitingUpwardResponse && (remoteMovedUp || update.reset) {
             awaitingUpwardResponse = false
             lastRemoteScrollAt = 0
         } else if !awaitingUpwardResponse && remoteMovedDown {
@@ -415,8 +479,20 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let settledAtLiveBottom = !isUserDragging && !scrollView.isDragging && !scrollView.isDecelerating
             && store.distanceFromLiveBottom == 0 && store.remoteScrollBackLines == nil
             && (wasAtBottom || (wasAtPhoneBottom && (wantsLiveBottom || update.appendedBottomRows > 0)))
-        if update.reset || settledAtLiveBottom {
+        let keepPullOffsetOnUpwardOvershoot =
+            update.reset && update.unmatched && wasAwaitingUpward
+            && (isUserDragging || scrollView.isDragging || scrollView.isDecelerating)
+            && previousOffsetY < 0
+        if (update.reset && !keepPullOffsetOnUpwardOvershoot) || settledAtLiveBottom {
             setContentOffsetSilently(CGPoint(x: 0, y: maxOffsetY))
+        } else if hadPrepended, wasAwaitingUpward,
+                  !isUserDragging, !scrollView.isDragging, !scrollView.isDecelerating,
+                  previousMaxOffsetY <= 1.0, previousOffsetY >= -1.0
+        {
+            // The user flicked up from an initial 0-scrollback alternate screen and released
+            // before the Mac replied: reveal the newly prepended older rows instead of shifting
+            // the offset all the way back down to the old bottom.
+            setContentOffsetSilently(.zero)
         } else if hadPrepended || hadTrimmed || update.pinnedTopOffsetAdjustment != 0 {
             let deltaY = CGFloat(rowDelta) * rowHeight
             if deltaY != 0 {
@@ -479,6 +555,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     func reset() {
         cancelRemoteSync()
+        observedUpwardRowsPerLine = nil
+        needsHiddenGeometrySync = false
         isUserDragging = false
         lastDragDirectionDown = false
         wantsLiveBottom = false
@@ -505,6 +583,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         consecutiveStalledUpwardSyncs = 0
         awaitingUpwardResponse = false
         reachedRemoteTop = false
+        lastRequestedUpwardLines = 0
+        upwardBatchCap = nil
         lastSyncedWindowStart = nil
         lastSyncedBodyCount = nil
         lastSyncedRemoteScrollBack = nil
@@ -535,6 +615,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         remoteSyncTask = nil
         lastRemoteScrollAt = 0
         awaitingUpwardResponse = false
+        reachedRemoteTop = false
+        upwardBatchCap = nil
         isUserDragging = true
         lastScrollOffsetY = scrollView.contentOffset.y
         lastDragDirectionDown = false
@@ -699,6 +781,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             && !isUserDragging
             && !scrollView.isDragging
             && !scrollView.isDecelerating
+            && !awaitingUpwardResponse
             && store.distanceFromLiveBottom == 0
             && !remoteStillScrolledBack
             && scrollView.contentOffset.y >= maxOffsetY - 1.0
@@ -722,10 +805,12 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     /// Maximum wheel lines per upward alternate-screen prefetch request that
     /// still leaves >=45% visible body overlap for `TerminalRowStore` stitching.
     private var upwardPrefetchLines: Int {
-        let body = max(4, store.visibleBodyRowCount)
-        let maxSafeRows = max(Self.remoteSyncRowsPerTick, (body * 55) / 100)
-        let maxSafeLines = max(1, maxSafeRows / Self.remoteSyncRowsPerTick)
-        return min(Self.remoteSyncMaxUpwardLines, maxSafeLines)
+        let body = max(4, store.estimatedScrollableBodyRowCount)
+        let maxSafeRows = max(Double(Self.remoteSyncRowsPerTick), Double(body) * 0.55)
+        let rowsPerLine = max(Double(Self.remoteSyncRowsPerTick), observedUpwardRowsPerLine ?? Double(Self.remoteSyncRowsPerTick))
+        let maxSafeLines = max(1, Int(floor(maxSafeRows / rowsPerLine)))
+        let capped = upwardBatchCap.map { min(maxSafeLines, $0) } ?? maxSafeLines
+        return min(Self.remoteSyncMaxUpwardLines, max(1, capped))
     }
 
     /// Keeps the remote alternate-screen terminal synchronized with the phone's
@@ -820,6 +905,20 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
 
         guard let request = desired else {
+            if awaitingUpwardResponse {
+                let elapsed = CACurrentMediaTime() - lastRemoteScrollAt
+                if elapsed < Self.upwardResponseTimeout {
+                    let remainingMs = max(10, Int(ceil((Self.upwardResponseTimeout - elapsed) * 1000)))
+                    scheduleRemoteSyncFollowUp(after: .milliseconds(remainingMs))
+                    return
+                }
+                awaitingUpwardResponse = false
+                remoteSyncTask?.cancel()
+                remoteSyncTask = nil
+                consecutiveStalledSyncs = 0
+                updateVisibility()
+                return
+            }
             remoteSyncTask?.cancel()
             remoteSyncTask = nil
             consecutiveStalledSyncs = 0
@@ -880,6 +979,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                     reachedRemoteTop = true
                     remoteSyncTask?.cancel()
                     remoteSyncTask = nil
+                    updateVisibility()
                     return
                 }
             }
@@ -893,6 +993,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         lastRemoteScrollAt = now
         if request.older {
             awaitingUpwardResponse = true
+            lastRequestedUpwardLines = request.lines
         }
         if !isActivelyMoving {
             if lastSyncedWindowStart == store.liveWindowStart,
