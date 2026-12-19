@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 
 /// App entry point. M0 ships only the buildable skeleton; the Console UI
@@ -13,6 +14,13 @@ struct HeelerApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // Work around libghostty's ensureLocale() calling unsetenv("LANG") on
+        // unset/empty locale, which shrinks Darwin's environ without updating
+        // Zig's cached std.os.environ.len and crashes ghostty_config_finalize
+        // with a NULL deref (Lakr233/libghostty-spm#131, #132).
+        if getenv("LANG").map({ $0.pointee == 0 }) ?? true {
+            setenv("LANG", "en_US.UTF-8", 1)
+        }
         PerfTrace.startIfEnabled()
         DiagnosticsRuntime.start()
         Task.detached(priority: .utility) {
