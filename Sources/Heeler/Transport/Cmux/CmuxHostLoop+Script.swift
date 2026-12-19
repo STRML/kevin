@@ -2118,41 +2118,14 @@ class Loop:
         if got_cols == want_cols and got_rows == want_rows:
             attachment.mismatch_nudges = 0
             return
-        # When a persistent alternate-screen TUI (such as agy) is already at the exact target
-        # column width but a different row count (e.g. unfolding Duo onto a 114x64 Mac pane or
-        # dismissing the keyboard from 114x25 -> 114x52), arm the (cols - 1, rows) -> target
-        # nudge immediately while still letting priority policy promotion run below on the
-        # very same poll. Never fire this on inline TUIs such as omp, which temporarily borrow
-        # the alternate screen for ~100 ms while reflowing a resize.
-        is_omp = self.is_omp_surface(surface)
-        is_transient_alt_borrow = (
-            is_omp
-            or (attachment.seen_primary
-                and attachment.size_changed_at > 0.0
-                and (now - attachment.size_changed_at) < 1.5
-                and (attachment.alt_since == 0.0 or (now - attachment.alt_since) < 0.3))
-        )
-        if (grid.get("active_screen") == "alternate"
-                and not is_transient_alt_borrow
-                and got_cols == want_cols
-                and got_rows != want_rows
-                and attachment.nudge_target is None
-                and attachment.mismatch_nudges == 0
-                and want_cols > 20):
-            attachment.mismatch_nudges += 1
-            attachment.size = (want_cols - 1, want_rows)
-            attachment.nudge_target = (want_cols, want_rows)
-            attachment.nudge_restore_at = None
-            attachment.nudge_deadline = now + 2.0
-            attachment.size_changed_at = now
-            attachment.renew_at = attachment.poll_at = 0.0
-            attachment.forced = True
-            attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
-            want_cols = want_cols - 1
         # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
         # Keep polling briskly and re-asserting briefly so the resized grid lands
         # as soon as the governor flushes rather than waiting for the 1 s renew tick.
+        # Do not eagerly nudge columns by -1 on the first mismatch: differential TUIs
+        # such as agy wrap/corrupt status lines and leave blank gaps across a double
+        # resize. Let the target resize settle first; the 1.2 s stall-recovery nudges
+        # below still kick in if cmux genuinely fails to apply the new row count.
         if now - attachment.size_changed_at < 6.0:
             attachment.boost_until = max(attachment.boost_until, now + 0.3)
             attachment.poll_at = min(attachment.poll_at, now + 0.05)
@@ -2816,26 +2789,12 @@ class Loop:
         attachment.nudge_deadline = 0.0
         attachment.mismatch_nudges = 0
         attachment.alt_borrow_until = 0.0
-        # Differential alternate-screen TUIs (such as agy) can skip redrawing newly revealed
-        # rows on a vertical-only resize where columns stay identical (e.g. dismissing the
-        # phone keyboard or switching to a Mac pane of the same column width). Briefly
-        # nudging columns by -1 forces a full-screen TUI repaint immediately, then restores
-        # the exact requested column width once cmux's 400 ms viewport governor window clears.
-        # Skip for inline TUIs such as omp, which redraw every row on resize and would only
-        # suffer a double alt-screen borrow and reflow from a width nudge.
-        prev_alt = attachment.last_alt_size
-        prev_size = prev_alt if prev_alt is not None else (attachment.size if attachment.screens == 0 else None)
-        if (not self.is_omp_surface(attachment.surface)
-                and not attachment.seen_primary
-                and prev_size is not None
-                and prev_size[0] == target[0]
-                and target[1] > prev_size[1]
-                and target[0] > 20):
-            attachment.size = (target[0] - 1, target[1])
-            attachment.nudge_target = target
-            attachment.nudge_deadline = now + 2.0
-        else:
-            attachment.size = target
+        # Apply the exact target size directly instead of eagerly nudging columns by -1.
+        # Differential alternate-screen TUIs (such as agy) wrap and leave stale status
+        # lines/blank gaps across a (cols - 1, rows) -> (cols, rows) double resize; if
+        # cmux stalls on the old row count, promote_mobile_size_policy's 1.2 s recovery
+        # nudge handles it without corrupting normal keyboard dismissals.
+        attachment.size = target
         attachment.size_changed_at = now
         attachment.renew_at = attachment.poll_at = 0.0
         attachment.forced = True

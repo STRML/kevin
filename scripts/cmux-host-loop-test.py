@@ -2487,7 +2487,7 @@ class ReplacedExecTests(unittest.TestCase):
         self.due(first)
         self.assertEqual((self.renewals() - before, first.stopping), (0, True))
 
-    def test_vertical_only_alternate_growth_nudges_columns_then_restores(self):
+    def test_vertical_only_alternate_growth_applies_target_directly_and_recovers_on_stall(self):
         loop = self.start()
         self.fake.active_screen = "alternate"
         identifier = loop.attach({"surface_id": ONE})["attachment"]
@@ -2498,11 +2498,26 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertIsNone(attachment.nudge_target)
 
         # Keyboard dismissal: rows grow 11 -> 33 with unchanged columns (80).
+        # Must apply exact target directly (no eager cols-1 double resize).
         loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": False})
+        self.assertEqual(attachment.size, (80, 33))
+        self.assertIsNone(attachment.nudge_target)
+
+        # If cmux immediately returns the old row count before the 1.2s stall window, do NOT nudge yet.
+        loop.promote_mobile_size_policy(
+            ONE, attachment, {}, {"active_screen": "alternate", "columns": 80, "rows": 11}, time.monotonic()
+        )
+        self.assertEqual(attachment.size, (80, 33))
+        self.assertIsNone(attachment.nudge_target)
+
+        # Only after stalling >= 1.2s does promote_mobile_size_policy arm the recovery nudge.
+        attachment.size_changed_at = time.monotonic() - 1.5
+        loop.promote_mobile_size_policy(
+            ONE, attachment, {}, {"active_screen": "alternate", "columns": 80, "rows": 11}, time.monotonic()
+        )
         self.assertEqual(attachment.size, (79, 33))
         self.assertEqual(attachment.nudge_target, (80, 33))
         loop.poll(ONE)
-        self.assertEqual(attachment.last_alt_size, (79, 33))
         self.assertIsNotNone(attachment.nudge_restore_at)
 
         # A convergence retry asking for (80, 33) during the settle window preserves the nudge.
@@ -2603,7 +2618,7 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertIsNone(attachment.last_alt_size)
         self.assertEqual(attachment.alt_borrow_until, 0.0)
 
-    def test_shell_surface_entering_persistent_alt_screen_regains_vertical_nudge(self):
+    def test_shell_surface_entering_persistent_alt_screen_applies_vertical_growth_directly(self):
         self.fake.active_screen = "primary"
         loop = self.start()
         identifier = loop.attach({"surface_id": ONE})["attachment"]
@@ -2620,10 +2635,10 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertFalse(attachment.seen_primary)
         self.assertEqual(attachment.last_alt_size, (66, 37))
 
-        # Dismissing keyboard (vertical-only growth 37 -> 64) must arm the cols-1 nudge.
+        # Dismissing keyboard (vertical-only growth 37 -> 64) applies exact target directly.
         loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 66, "rows": 64, "take": False})
-        self.assertEqual(attachment.size, (65, 64))
-        self.assertEqual(attachment.nudge_target, (66, 64))
+        self.assertEqual(attachment.size, (66, 64))
+        self.assertIsNone(attachment.nudge_target)
 
     def test_it_revokes_nothing_the_user_has_reopened(self):
         first, attachment = self.sized()
