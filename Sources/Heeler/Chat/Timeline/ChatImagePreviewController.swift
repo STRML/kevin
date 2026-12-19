@@ -32,6 +32,13 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
     private var needsImageFit = true
     private(set) var loadedData: Data?
     private(set) var isLoaded = false
+    /// Notified when `isLoaded` changes so a hosting gallery updates its toolbar.
+    var onLoadStateChange: ((Bool) -> Void)?
+    /// Notified when zoom state crosses the 1.02x threshold so a hosting gallery
+    /// can lock horizontal paging and sheet dismissal while panning a zoomed image.
+    var onZoomStateChange: ((Bool) -> Void)?
+    /// Notified when the Save button checkmark should show or reset inside a gallery.
+    var onSaveFeedbackChange: ((Bool) -> Void)?
 
     /// Exposed for regression tests verifying zoom persistence across layout updates.
     var zoomScaleForTesting: CGFloat { scroll.zoomScale }
@@ -242,6 +249,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
         let zoomed = scroll.zoomScale > 1.02
         isModalInPresentation = zoomed
         navigationController?.isModalInPresentation = zoomed
+        onZoomStateChange?(zoomed)
     }
 
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
@@ -303,6 +311,15 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
     private func updateActionButtons(enabled: Bool) {
         shareBarButton?.isEnabled = enabled
         saveBarButton?.isEnabled = enabled
+        onLoadStateChange?(enabled)
+    }
+
+    func performShare(from anchor: UIBarButtonItem? = nil) {
+        shareLoadedImage(anchor: anchor)
+    }
+
+    func performSave() {
+        saveLoadedImage()
     }
 
     static func shareFileName(for path: String) -> String {
@@ -329,7 +346,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
         }
     }
 
-    private func shareLoadedImage() {
+    private func shareLoadedImage(anchor: UIBarButtonItem? = nil) {
         guard let data = loadedData else { return }
         let tempURL = writeTemporaryShareFile(for: data)
         let items: [Any]
@@ -341,7 +358,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
             return
         }
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        sheet.popoverPresentationController?.barButtonItem = shareBarButton
+        sheet.popoverPresentationController?.barButtonItem = anchor ?? shareBarButton
         if let tempURL {
             let tempDir = tempURL.deletingLastPathComponent()
             sheet.completionWithItemsHandler = { _, _, _, _ in
@@ -389,10 +406,12 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
     private func showSavedCheckmark() {
         feedbackTask?.cancel()
         saveBarButton?.image = UIImage(systemName: "checkmark")
+        onSaveFeedbackChange?(true)
         feedbackTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
             self?.saveBarButton?.image = UIImage(systemName: "arrow.down.to.line")
+            self?.onSaveFeedbackChange?(false)
         }
     }
 
@@ -411,5 +430,279 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
         navigation.sheetPresentationController?.detents = [.large()]
         navigation.sheetPresentationController?.prefersScrollingExpandsWhenScrolledToEdge = false
         presenter.present(navigation, animated: true)
+    }
+}
+
+/// Horizontal swipeable gallery hosting `ChatImagePreviewController` pages so
+/// tapping one image in a message with several lets the user swipe through all
+/// of them without closing and reopening the sheet.
+@MainActor
+final class ChatImageGalleryController: UIViewController, UIPageViewControllerDataSource,
+    UIPageViewControllerDelegate
+{
+    struct Item: Equatable, Sendable {
+        let path: String
+        let title: String?
+    }
+
+    let items: [Item]
+    private(set) var currentIndex: Int
+    private let loadImage: ChatImagePreviewController.Loader
+    private let decodeImage: ChatImagePreviewController.Decoder
+    private let placeholderProvider: (String) -> UIImage?
+    private let onDone: (() -> Void)?
+    private let pager: UIPageViewController
+    private var pages: [Int: ChatImagePreviewController] = [:]
+    private let titleLabel = UILabel()
+    private let counterLabel = UILabel()
+    private let pageControl = UIPageControl()
+    private var shareBarButton: UIBarButtonItem?
+    private var saveBarButton: UIBarButtonItem?
+
+    /// Filters a message's media references down to deduplicated still images,
+    /// preserving order, and resolves the initial index for `tappedPath`.
+    static func galleryItems(
+        from references: [ChatImageLink.Reference],
+        tappedPath: String
+    ) -> (items: [Item], initialIndex: Int)? {
+        var seen: Set<String> = []
+        var items: [Item] = []
+        for ref in references where ref.mediaKind == .image && seen.insert(ref.path).inserted {
+            items.append(Item(path: ref.path, title: ref.title))
+        }
+        guard items.count > 1, let index = items.firstIndex(where: { $0.path == tappedPath }) else {
+            return nil
+        }
+        return (items, index)
+    }
+
+    init(
+        items: [Item],
+        initialIndex: Int,
+        placeholderProvider: @escaping (String) -> UIImage? = { _ in nil },
+        onDone: (() -> Void)? = nil,
+        decodeImage: @escaping ChatImagePreviewController.Decoder = ChatImagePreviewController.stillImage,
+        loadImage: @escaping ChatImagePreviewController.Loader
+    ) {
+        self.items = items
+        self.currentIndex = max(0, min(items.count - 1, initialIndex))
+        self.placeholderProvider = placeholderProvider
+        self.onDone = onDone
+        self.decodeImage = decodeImage
+        self.loadImage = loadImage
+        self.pager = UIPageViewController(
+            transitionStyle: .scroll,
+            navigationOrientation: .horizontal,
+            options: [.interPageSpacing: CGFloat(16)])
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        view.accessibilityIdentifier = "chat.image-gallery"
+
+        pager.dataSource = self
+        pager.delegate = self
+        addChild(pager)
+        pager.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pager.view)
+        NSLayoutConstraint.activate([
+            pager.view.topAnchor.constraint(equalTo: view.topAnchor),
+            pager.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pager.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            pager.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        pager.didMove(toParent: self)
+
+        pageControl.numberOfPages = items.count
+        pageControl.currentPage = currentIndex
+        pageControl.hidesForSinglePage = true
+        pageControl.isHidden = items.count > 12
+        pageControl.backgroundStyle = .prominent
+        pageControl.accessibilityIdentifier = "chat.image-gallery.page-control"
+        pageControl.addTarget(self, action: #selector(pageControlChanged), for: .valueChanged)
+        pageControl.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pageControl)
+        NSLayoutConstraint.activate([
+            pageControl.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pageControl.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+        ])
+
+        titleLabel.font = .preferredFont(forTextStyle: .subheadline).withTraits(.traitBold)
+        titleLabel.textAlignment = .center
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.textColor = .label
+        counterLabel.font = .preferredFont(forTextStyle: .caption2).monospacedDigit()
+        counterLabel.textAlignment = .center
+        counterLabel.textColor = .secondaryLabel
+        counterLabel.accessibilityIdentifier = "chat.image-gallery.counter"
+        let titleStack = UIStackView(arrangedSubviews: [titleLabel, counterLabel])
+        titleStack.axis = .vertical
+        titleStack.alignment = .center
+        titleStack.spacing = 1
+        navigationItem.titleView = titleStack
+
+        let shareItem = UIBarButtonItem(
+            image: UIImage(systemName: "square.and.arrow.up"),
+            primaryAction: UIAction { [weak self] _ in
+                guard let self else { return }
+                self.page(at: self.currentIndex)?.performShare(from: self.shareBarButton)
+            })
+        shareItem.accessibilityLabel = String(localized: "Share Image")
+        shareItem.accessibilityIdentifier = "chat.image-preview.share"
+        shareItem.isEnabled = false
+        shareBarButton = shareItem
+
+        let saveItem = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.down.to.line"),
+            primaryAction: UIAction { [weak self] _ in
+                guard let self else { return }
+                self.page(at: self.currentIndex)?.performSave()
+            })
+        saveItem.accessibilityLabel = String(localized: "Save Image")
+        saveItem.accessibilityIdentifier = "chat.image-preview.save"
+        saveItem.isEnabled = false
+        saveBarButton = saveItem
+
+        navigationItem.leftBarButtonItems = [shareItem, saveItem]
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            systemItem: .done,
+            primaryAction: UIAction { [weak self] _ in
+                if let onDone = self?.onDone {
+                    onDone()
+                } else {
+                    self?.dismiss(animated: true)
+                }
+            })
+
+        if let initial = page(at: currentIndex) {
+            pager.setViewControllers([initial], direction: .forward, animated: false)
+        }
+        updateChrome()
+    }
+
+    func page(at index: Int) -> ChatImagePreviewController? {
+        guard items.indices.contains(index) else { return nil }
+        if let existing = pages[index] { return existing }
+        let item = items[index]
+        let controller = ChatImagePreviewController(
+            path: item.path,
+            displayTitle: item.title,
+            placeholder: placeholderProvider(item.path),
+            onDone: onDone,
+            decodeImage: decodeImage,
+            loadImage: loadImage)
+        controller.onLoadStateChange = { [weak self] _ in
+            guard let self, self.currentIndex == index else { return }
+            self.updateChrome()
+        }
+        controller.onZoomStateChange = { [weak self] zoomed in
+            guard let self, self.currentIndex == index else { return }
+            self.setPagingLocked(zoomed)
+        }
+        controller.onSaveFeedbackChange = { [weak self] showingCheckmark in
+            guard let self, self.currentIndex == index else { return }
+            self.saveBarButton?.image = UIImage(
+                systemName: showingCheckmark ? "checkmark" : "arrow.down.to.line")
+        }
+        pages[index] = controller
+        return controller
+    }
+
+    private func setPagingLocked(_ locked: Bool) {
+        isModalInPresentation = locked
+        navigationController?.isModalInPresentation = locked
+        for subview in pager.view.subviews {
+            if let scroll = subview as? UIScrollView {
+                scroll.isScrollEnabled = !locked
+            }
+        }
+    }
+
+    private func updateChrome() {
+        guard items.indices.contains(currentIndex) else { return }
+        let item = items[currentIndex]
+        titleLabel.text = item.title ?? (item.path as NSString).lastPathComponent
+        counterLabel.text = Self.counterText(index: currentIndex, count: items.count)
+        title = titleLabel.text
+        let loaded = pages[currentIndex]?.isLoaded ?? false
+        shareBarButton?.isEnabled = loaded
+        saveBarButton?.isEnabled = loaded
+        saveBarButton?.image = UIImage(systemName: "arrow.down.to.line")
+        pageControl.currentPage = currentIndex
+        setPagingLocked(false)
+    }
+
+    static func counterText(index: Int, count: Int) -> String {
+        String(localized: "\(index + 1) of \(count)")
+    }
+
+    @objc private func pageControlChanged() {
+        let target = pageControl.currentPage
+        guard target != currentIndex, let controller = page(at: target) else { return }
+        let direction: UIPageViewController.NavigationDirection = target > currentIndex ? .forward : .reverse
+        currentIndex = target
+        pager.setViewControllers([controller], direction: direction, animated: true)
+        updateChrome()
+    }
+
+    func pageViewController(
+        _ pageViewController: UIPageViewController,
+        viewControllerBefore viewController: UIViewController
+    ) -> UIViewController? {
+        guard let index = pages.first(where: { $0.value === viewController })?.key else { return nil }
+        return page(at: index - 1)
+    }
+
+    func pageViewController(
+        _ pageViewController: UIPageViewController,
+        viewControllerAfter viewController: UIViewController
+    ) -> UIViewController? {
+        guard let index = pages.first(where: { $0.value === viewController })?.key else { return nil }
+        return page(at: index + 1)
+    }
+
+    func pageViewController(
+        _ pageViewController: UIPageViewController,
+        didFinishAnimating finished: Bool,
+        previousViewControllers: [UIViewController],
+        transitionCompleted completed: Bool
+    ) {
+        guard completed,
+            let current = pageViewController.viewControllers?.first,
+            let index = pages.first(where: { $0.value === current })?.key
+        else { return }
+        currentIndex = index
+        updateChrome()
+    }
+
+    func present(from presenter: UIViewController) {
+        let navigation = UINavigationController(rootViewController: self)
+        navigation.modalPresentationStyle = .pageSheet
+        navigation.sheetPresentationController?.detents = [.large()]
+        navigation.sheetPresentationController?.prefersScrollingExpandsWhenScrolledToEdge = false
+        presenter.present(navigation, animated: true)
+    }
+}
+
+private extension UIFont {
+    func withTraits(_ traits: UIFontDescriptor.SymbolicTraits) -> UIFont {
+        guard let descriptor = fontDescriptor.withSymbolicTraits(traits) else { return self }
+        return UIFont(descriptor: descriptor, size: 0)
+    }
+
+    func monospacedDigit() -> UIFont {
+        let descriptor = fontDescriptor.addingAttributes([
+            .featureSettings: [
+                [
+                    UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                    UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+                ]
+            ]
+        ])
+        return UIFont(descriptor: descriptor, size: 0)
     }
 }

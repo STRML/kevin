@@ -785,6 +785,24 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             actions.previewFile?(path, title)
             return
         }
+        for id in shownIDs.reversed() {
+            guard let row = rowsByID[id],
+                let gallery = ChatImageGalleryController.galleryItems(
+                    from: row.messageImages, tappedPath: path)
+            else { continue }
+            let thumbnails = actions.thumbnails
+            ChatImageGalleryController(
+                items: gallery.items,
+                initialIndex: gallery.initialIndex,
+                placeholderProvider: { itemPath in
+                    if itemPath == path, let thumbnail { return thumbnail }
+                    return thumbnails?.image(of: itemPath)
+                },
+                loadImage: actions.loadImage
+            )
+            .present(from: self)
+            return
+        }
         ChatImagePreviewController(
             path: path, displayTitle: title, placeholder: thumbnail, loadImage: actions.loadImage)
             .present(from: self)
