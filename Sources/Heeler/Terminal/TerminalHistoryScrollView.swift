@@ -45,6 +45,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private(set) var store = TerminalRowStore()
     let scrollView = NativeTerminalScrollView()
     private let tileContainer = UIView()
+    private let cursorView = UIView()
     private let pinnedTopView = UIImageView()
     private let pinnedBottomView = UIImageView()
 
@@ -107,6 +108,27 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private var upwardBatchCap: Int?
     private var observedUpwardRowsPerLine: Double?
     private var needsHiddenGeometrySync = false
+    /// When true, this view is the primary live renderer for a `cmux` pane:
+    /// frames are never deferred, the view stays visible at the live bottom
+    /// edge, and a lightweight cursor subview tracks `CmuxGrid.cursor`.
+    var isDirectMode = false {
+        didSet {
+            guard isDirectMode != oldValue else { return }
+            if isDirectMode {
+                flushPendingLiveGridIfNeeded()
+                if !store.isEmpty {
+                    showOverlay()
+                }
+            } else {
+                stopCursorBlink()
+                cursorView.isHidden = true
+                updateVisibility()
+            }
+        }
+    }
+    private var lastCursor: CmuxGrid.Cursor?
+    private var lastCursorTopRow: Int = 0
+    private var lastCursorGridRows: Int = 0
     private nonisolated(unsafe) var memoryWarningObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var backgroundObserver: (any NSObjectProtocol)?
 
@@ -155,6 +177,22 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     var activeTileCountForTesting: Int { activeTiles.count }
+
+    /// Plain text of the currently visible viewport rows (pinned top, bottom
+    /// body viewport rows, and pinned bottom). Used when `isDirectMode` is the
+    /// primary renderer instead of reading back from `libghostty`.
+    func liveViewportText() -> String? {
+        guard !store.isEmpty else { return nil }
+        var lines: [String] = []
+        lines.reserveCapacity(store.viewportRows > 0 ? store.viewportRows : store.bodyRows.count)
+        for row in store.pinnedTopRows { lines.append(row.plainText) }
+        let bodyCount = store.bodyRows.count
+        let visibleBody = max(0, min(bodyCount, store.visibleBodyRowCount))
+        let start = max(0, bodyCount - visibleBody)
+        for row in store.bodyRows[start..<bodyCount] { lines.append(row.plainText) }
+        for row in store.pinnedBottomRows { lines.append(row.plainText) }
+        return lines.joined(separator: "\n")
+    }
 
     /// Maps a point in this view's coordinate space to the visible history rows
     /// and 0-based cell indices, including surrounding body rows so wrapped URLs
@@ -222,6 +260,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         tileContainer.backgroundColor = .clear
         scrollView.addSubview(tileContainer)
 
+        cursorView.isUserInteractionEnabled = false
+        cursorView.isHidden = true
+        cursorView.layer.zPosition = 10
+        tileContainer.addSubview(cursorView)
+
         for strip in [pinnedTopView, pinnedBottomView] {
             strip.isUserInteractionEnabled = false
             strip.contentMode = .topLeft
@@ -283,6 +326,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             if !isHidden {
                 renderVisibleTiles()
                 renderPinnedStripsIfNeeded(force: true)
+                layoutCursorView()
             }
         }
     }
@@ -293,6 +337,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         if !isHidden {
             renderVisibleTiles()
             renderPinnedStripsIfNeeded(force: false)
+            layoutCursorView()
         }
     }
 
@@ -335,6 +380,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             if !isHidden {
                 renderVisibleTiles()
                 renderPinnedStripsIfNeeded(force: true)
+                layoutCursorView()
             }
         }
     }
@@ -345,7 +391,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     /// For primary-screen panes, still absorbs deep opening backfills and periodic
     /// scrollback advances so history past the live poll window is never lost.
     func ingestLive(_ grid: CmuxGrid) {
-        if isHidden, !wantsLiveBottom, !awaitingUpwardResponse,
+        if !isDirectMode,
+           isHidden, !wantsLiveBottom, !awaitingUpwardResponse,
            !isUserDragging, !scrollView.isDragging, !scrollView.isDecelerating
         {
             if grid.activeScreen == .primary, shouldCheckpointPrimaryHistory(for: grid) {
@@ -434,6 +481,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             && !(wantsLiveBottom && wasAtPhoneBottom)
             && !(wasAtPhoneBottom && !isUserDragging && !scrollView.isDragging && !scrollView.isDecelerating)
         let oldTheme = store.theme
+        let targetRows = max(1, localGridSize.rows)
+        lastCursor = grid.cursor
+        lastCursorGridRows = grid.rows
+        lastCursorTopRow = CmuxGridEncoder.firstRow(
+            gridRows: grid.rows, localRows: targetRows, cursorRow: grid.cursor?.row)
         let update = store.ingest(
             grid,
             localColumns: localGridSize.columns,
@@ -442,6 +494,13 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
         if store.theme != oldTheme {
             cachedPalette = nil
+            let palette = resolvedPalette()
+            if backgroundColor != palette.background {
+                backgroundColor = palette.background
+            }
+            if scrollView.backgroundColor != palette.background {
+                scrollView.backgroundColor = palette.background
+            }
         }
 
         let rowHeight = cellSize.height
@@ -555,10 +614,14 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             wantsLiveBottom = false
         }
 
+        if isDirectMode && isHidden && !store.isEmpty {
+            showOverlay()
+        }
         updateVisibility()
         if !isHidden {
             renderVisibleTiles()
             renderPinnedStripsIfNeeded(force: update.pinnedBandsChanged || update.reset)
+            layoutCursorView()
             syncRemoteScrollIfNeeded()
         } else if wantsLiveBottom && (store.distanceFromLiveBottom > 0 || store.remoteScrollBackLines != nil) {
             syncRemoteScrollIfNeeded()
@@ -614,6 +677,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         pinnedBottomView.isHidden = true
         pinnedTopContext = nil
         pinnedBottomContext = nil
+        lastCursor = nil
+        lastCursorTopRow = 0
+        lastCursorGridRows = 0
+        stopCursorBlink()
+        cursorView.isHidden = true
         isHidden = true
         setContentOffsetSilently(.zero)
         notifyViewingHistoryIfChanged()
@@ -816,6 +884,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             isHidden = false
             renderVisibleTiles()
             renderPinnedStripsIfNeeded(force: true)
+            layoutCursorView()
         }
         notifyViewingHistoryIfChanged()
     }
@@ -832,12 +901,100 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             && scrollView.contentOffset.y >= maxOffsetY - 1.0
         if atLiveBottom {
             cancelRemoteSync()
-            if !isHidden {
+            if !isDirectMode && !isHidden {
                 isHidden = true
                 purgeTiles()
             }
         }
         notifyViewingHistoryIfChanged()
+    }
+
+    // MARK: - Direct-Mode Cursor Overlay
+
+    private func layoutCursorView() {
+        guard isDirectMode,
+              !isHidden,
+              !store.isEmpty,
+              let cursor = lastCursor,
+              cursor.visible,
+              store.distanceFromLiveBottom == 0,
+              cellSize.width > 0,
+              cellSize.height > 0
+        else {
+            stopCursorBlink()
+            cursorView.isHidden = true
+            return
+        }
+        let targetCols = max(1, localGridSize.columns)
+        let targetRows = max(1, localGridSize.rows)
+        let localRow = cursor.row - lastCursorTopRow
+        guard (0..<targetCols).contains(cursor.column),
+              (0..<targetRows).contains(localRow),
+              cursor.row < lastCursorGridRows
+        else {
+            stopCursorBlink()
+            cursorView.isHidden = true
+            return
+        }
+        let bodyLocalRow = localRow - store.pinnedTopRows.count
+        guard bodyLocalRow >= 0, bodyLocalRow < store.visibleBodyRowCount else {
+            stopCursorBlink()
+            cursorView.isHidden = true
+            return
+        }
+        let liveStartInBody = max(0, store.bodyRows.count - store.visibleBodyRowCount)
+        let rowY = CGFloat(liveStartInBody + bodyLocalRow) * cellSize.height
+        let cellX = gridOrigin.x + CGFloat(cursor.column) * cellSize.width
+        let palette = resolvedPalette()
+        let tint = UIColor(cgColor: palette.foregroundCG).withAlphaComponent(cursor.shape == .block ? 0.55 : 0.9)
+
+        switch cursor.shape {
+        case .block:
+            cursorView.frame = CGRect(x: cellX, y: rowY, width: cellSize.width, height: cellSize.height)
+            cursorView.backgroundColor = tint
+            cursorView.layer.borderWidth = 0
+            cursorView.layer.borderColor = nil
+        case .blockHollow:
+            cursorView.frame = CGRect(x: cellX, y: rowY, width: cellSize.width, height: cellSize.height)
+            cursorView.backgroundColor = .clear
+            cursorView.layer.borderWidth = 1.0
+            cursorView.layer.borderColor = tint.cgColor
+        case .bar:
+            let barW = max(1.5, min(2.5, cellSize.width * 0.2))
+            cursorView.frame = CGRect(x: cellX, y: rowY, width: barW, height: cellSize.height)
+            cursorView.backgroundColor = tint
+            cursorView.layer.borderWidth = 0
+            cursorView.layer.borderColor = nil
+        case .underline:
+            let lineH = max(1.5, min(3.0, cellSize.height * 0.15))
+            cursorView.frame = CGRect(
+                x: cellX, y: rowY + cellSize.height - lineH, width: cellSize.width, height: lineH)
+            cursorView.backgroundColor = tint
+            cursorView.layer.borderWidth = 0
+            cursorView.layer.borderColor = nil
+        }
+        cursorView.isHidden = false
+        tileContainer.bringSubviewToFront(cursorView)
+
+        if cursor.blinking {
+            if cursorView.layer.animation(forKey: "cmuxCursorBlink") == nil {
+                let blink = CABasicAnimation(keyPath: "opacity")
+                blink.fromValue = 1.0
+                blink.toValue = 0.15
+                blink.duration = 0.55
+                blink.autoreverses = true
+                blink.repeatCount = .infinity
+                blink.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                cursorView.layer.add(blink, forKey: "cmuxCursorBlink")
+            }
+        } else {
+            stopCursorBlink()
+        }
+    }
+
+    private func stopCursorBlink() {
+        cursorView.layer.removeAnimation(forKey: "cmuxCursorBlink")
+        cursorView.layer.opacity = 1.0
     }
 
     private func notifyViewingHistoryIfChanged() {

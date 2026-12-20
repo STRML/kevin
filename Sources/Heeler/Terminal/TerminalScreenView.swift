@@ -1808,6 +1808,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     private var atLiveEdge: Bool {
         if historyScrollView.isViewingHistory { return false }
+        if historyScrollView.isDirectMode { return true }
         if dialogUsesAlternateScreen { return true }
         guard let bar = dialogScrollbar, bar.len == UInt64(gridPointMapper.rows), bar.total >= bar.len else { return false }
         return bar.offset == bar.total - bar.len
@@ -1819,8 +1820,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                                                                    height: CGFloat(mapper.rows) * mapper.cellSize.height))
         guard window?.windowScene?.activationState == .foregroundActive, dialogMetricsReady,
               isRemoteScrollEnabled, pane.usesAlternateScreen == dialogUsesAlternateScreen,
-              atLiveEdge, cells.contains(point), let cell = mapper.cell(at: point),
-              let text = terminalSession.readViewportText() else { return nil }
+              atLiveEdge, cells.contains(point), let cell = mapper.cell(at: point) else { return nil }
+        if historyScrollView.isDirectMode {
+            return pane.directMouseTarget(
+                column: cell.column - 1, row: cell.row - 1,
+                size: .init(columns: mapper.columns, rows: mapper.rows))
+        }
+        guard let text = terminalSession.readViewportText() else { return nil }
         return pane.mouseTarget(column: cell.column - 1, row: cell.row - 1,
                                 size: .init(columns: mapper.columns, rows: mapper.rows),
                                 viewport: text.components(separatedBy: "\n"))
@@ -2547,7 +2553,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     func receiveTracked(_ data: Data) {
-        terminalSession.receive(data)
+        if !historyScrollView.isDirectMode {
+            terminalSession.receive(data)
+        }
         scheduleViewportSnapshot()
     }
 
@@ -2588,9 +2596,16 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// Viewport reads are supplemental to raw-stream discovery. Ghostty
     /// parses host output off-main, so coalescing briefly lets redraw bursts
     /// settle without making terminal rendering wait on link collection.
+    private func readCurrentViewportText() -> String? {
+        if historyScrollView.isDirectMode, let direct = historyScrollView.liveViewportText() {
+            return direct
+        }
+        return terminalSession.readViewportText()
+    }
+
     func reportViewportText() {
         guard callbackBridge.onViewportTextChanged != nil else { return }
-        guard let text = terminalSession.readViewportText() else { return }
+        guard let text = readCurrentViewportText() else { return }
         dialogInteraction?.refresh(text)
         callbackBridge.viewportTextDidChange(text)
     }
@@ -4404,14 +4419,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         observedCmuxPane?.onGridReceived = nil
         observedCmuxPane?.onFullRepaint = nil
         observedCmuxPane = pane
+        historyScrollView.isDirectMode = (pane != nil)
         historyScrollView.reset()
         guard let pane else { return }
         syncHistoryScrollMetrics()
         if let existing = pane.currentGrid {
             historyScrollView.ingestLive(existing)
             historyScrollView.scrollToLiveBottom(animated: false)
-            _ = performBindingAction("scroll_to_bottom")
-            didPerformBindingAction?("scroll_to_bottom")
         }
         pane.onGridReceived = { [weak self] grid in
             self?.ingestCmuxGridForNativeScroll(grid)
@@ -4419,13 +4433,15 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         pane.onFullRepaint = { [weak self] in
             guard let self, !self.historyScrollView.isViewingHistory else { return }
             self.historyScrollView.scrollToLiveBottom(animated: false)
-            _ = self.performBindingAction("scroll_to_bottom")
-            self.didPerformBindingAction?("scroll_to_bottom")
+            if !self.historyScrollView.isDirectMode {
+                _ = self.performBindingAction("scroll_to_bottom")
+                self.didPerformBindingAction?("scroll_to_bottom")
+            }
         }
     }
 
     private func ingestCmuxGridForNativeScroll(_ grid: CmuxGrid) {
-        if !historyScrollView.isHidden {
+        if historyScrollView.isDirectMode || !historyScrollView.isHidden {
             syncHistoryScrollMetrics()
         }
         historyScrollView.ingestLive(grid)
@@ -4449,6 +4465,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         observedCmuxPane?.onGridReceived = nil
         observedCmuxPane?.onFullRepaint = nil
         observedCmuxPane = nil
+        historyScrollView.isDirectMode = false
         historyScrollView.reset()
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
@@ -4483,7 +4500,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     func captureBoundedViewportFallbackText(maxUTF8Bytes: Int = 8_192) -> String? {
-        guard let raw = terminalSession.readViewportText(), !raw.isEmpty else { return nil }
+        guard let raw = readCurrentViewportText(), !raw.isEmpty else { return nil }
         let trimmed = raw.replacingOccurrences(of: "\n+$", with: "", options: .regularExpression)
         guard !trimmed.isEmpty else { return nil }
         guard trimmed.utf8.count > maxUTF8Bytes else { return trimmed }

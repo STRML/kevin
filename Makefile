@@ -168,9 +168,9 @@ build-device: check-device generate
 
 install: build-device ## Build Debug, install on the iPhone, and relaunch it
 	xcrun devicectl device install app --device $(DEVICE) \
-		$(DERIVED)/Build/Products/Debug-iphoneos/Heeler.app
+		$(DERIVED)/Build/Products/Debug-iphoneos/Kevin.app
 	xcrun devicectl device process launch --terminate-existing --device $(DEVICE) $(APP_ID) \
-		|| echo "Installed, but the launch was refused (device locked?). Unlock it and open Heeler."
+		|| echo "Installed, but the launch was refused (device locked?). Unlock it and open Kevin."
 
 check-device-ipad:
 	@test -n "$(DEVICE_IPAD)" || { echo "No physical iPad found; pass DEVICE_IPAD=<device identifier>"; exit 1; }

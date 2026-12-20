@@ -236,6 +236,21 @@ final class CmuxPaneAttach {
         return MouseTarget(grid: shown.grid, size: local, column: column, row: row + shown.top, acceptedInput: tally.count, epoch: inputEpoch)
     }
 
+    /// Direct-mode mouse target validated directly against `lastGrid` without
+    /// requiring a Ghostty viewport readback or `CmuxGridEncoder` comparison.
+    func directMouseTarget(column: Int, row: Int, size local: CmuxGrid.Size) -> MouseTarget? {
+        guard !closed, !paneHasPendingInput(), let grid = lastGrid, grid.showsLiveRows,
+              grid.tracksMouse,
+              size?.columns == local.columns, size?.rows == local.rows
+        else { return nil }
+        let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: local.rows, cursorRow: grid.cursor?.row)
+        guard (0..<min(local.columns, grid.columns)).contains(column),
+              (0..<local.rows).contains(row),
+              row + top < grid.rows
+        else { return nil }
+        return MouseTarget(grid: grid, size: local, column: column, row: row + top, acceptedInput: tally.count, epoch: inputEpoch)
+    }
+
     func click(_ target: MouseTarget) {
         guard !closed, !paintedGuess, target.grid == lastGrid, target.acceptedInput == tally.count else { return }
         let sendBy = now() + .milliseconds(200)
@@ -499,6 +514,15 @@ final class CmuxPaneAttach {
         }
         report.local = grid
         reports.continuation.yield(report)
+        if changed || serverMismatch {
+            AppLog.event(.info, .cmux, "cmux pane size", fields: [
+                "local": "\(grid.columns)x\(grid.rows)",
+                "server": report.server.map { "\($0.columns)x\($0.rows)" } ?? "nil",
+                "asked": asked.map { "\($0.columns)x\($0.rows)" } ?? "nil",
+                "holdsSize": "\(holdsSize)",
+                "retries": "\(convergenceRetries)",
+            ])
+        }
         if (changed || (serverMismatch && settling == nil)), holdsSize {
             settle(after: sizeSettle, fatalOnError: changed)
         }
