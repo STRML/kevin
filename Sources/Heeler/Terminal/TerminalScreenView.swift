@@ -1738,6 +1738,22 @@ private final class TerminalPointerScrollGestureRecognizer: UIPanGestureRecogniz
 /// host-managed session lifecycle out of the SwiftUI screen.
 final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private let callbackBridge: TerminalSessionCallbackBridge
+    private static weak var sharedController: TerminalController?
+
+    private static func acquireController(
+        theme: TerminalTheme, fontSize: Float, fontFamily: String?
+    ) -> TerminalController {
+        let config = terminalConfiguration(size: fontSize, family: fontFamily)
+        if let existing = sharedController {
+            existing.setTheme(theme)
+            existing.setTerminalConfiguration(config)
+            return existing
+        }
+        let created = TerminalController(theme: theme, terminalConfiguration: config)
+        sharedController = created
+        return created
+    }
+
     private let terminalController: TerminalController
     private let clipboard: TerminalClipboard
     private var dialogInteraction: TerminalDialogInteraction?
@@ -2269,10 +2285,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         // than the surface's one-shot option, so later changes reach the live
         // surface through the same path the initial value took.
         let clampedFontSize = TerminalZoomSettings.clamped(fontSize)
-        terminalController = TerminalController(
+        terminalController = Self.acquireController(
             theme: theme,
-            terminalConfiguration: Self.terminalConfiguration(
-                size: clampedFontSize, family: fontFamily))
+            fontSize: clampedFontSize,
+            fontFamily: fontFamily)
         appliedTheme = theme
         appliedFontSize = clampedFontSize
         appliedFontFamily = fontFamily
@@ -2651,7 +2667,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
     }
 
-    private func scheduleViewportSnapshot(after delay: Duration = .milliseconds(50)) {
+    private func scheduleViewportSnapshot(after delay: Duration = .milliseconds(250)) {
         guard callbackBridge.onViewportTextChanged != nil else {
             viewportSnapshotTask?.cancel()
             viewportSnapshotTask = nil

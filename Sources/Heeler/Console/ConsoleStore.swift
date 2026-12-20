@@ -6010,8 +6010,8 @@ final class ConsoleStore {
             let actionQueueOrder = Dictionary(
                 uniqueKeysWithValues: actionQueue.items.enumerated().map { ($0.element.id, $0.offset) })
             let pinnedIDs = Set(rawCandidates.filter { pins.isPinned(hostID: $0.hostID, paneID: $0.agent.paneID) }.map(\.id))
-            let candidates = Self.prioritizedChatPrefetchCandidates(
-                rawCandidates, actionQueueOrder: actionQueueOrder, pinnedIDs: pinnedIDs)
+            let candidates = Array(Self.prioritizedChatPrefetchCandidates(
+                rawCandidates, actionQueueOrder: actionQueueOrder, pinnedIDs: pinnedIDs).prefix(3))
             chatPrefetchTasks[host.id] = Task { [weak self, weak projection] in
                 guard let self, let projection else { return }
                 var needsRetry = false

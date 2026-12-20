@@ -612,8 +612,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             let next = terminals[pane]?.summary?.listPreview(for: agentsByPane[pane]?.agent.kind)
             let outputAt = terminals[pane]?.outputAt ?? workspaceActivityByPane[pane]
             let previous = summaryCells[pane]?.value
+            let previousOutputAt = summaryCells[pane]?.outputAt
+            let outputBucketChanged = (previousOutputAt.map { $0 / 15_000 } != outputAt.map { $0 / 15_000 })
             if previous?.at != next?.at || (previous?.kind == .ask) != (next?.kind == .ask)
-                || summaryCells[pane]?.outputAt != outputAt {
+                || outputBucketChanged {
                 activityChanged = true
             }
             if let cell = summaryCells[pane] {
