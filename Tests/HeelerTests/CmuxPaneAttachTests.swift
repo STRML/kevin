@@ -506,6 +506,33 @@ struct CmuxPaneAttachTests {
         #expect(padded.last?.hasPrefix("short-32") == true)
     }
 
+    @Test(.timeLimit(.minutes(1))) func autoResyncSendsClearThenTakeWhenServerGridStaysMismatched() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(15), write: { writes.append($0) }, release: {})
+        attach.autoResyncDelay = .milliseconds(40)
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        writes.removeAll()
+
+        // Server stays stuck at 81x33 while local viewport is 81x39.
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: 1)
+        try await settles {
+            writes.contains(.clearViewport) && writes.contains(.viewport(81, 39, take: true))
+        }
+        let clearIndex = try #require(writes.firstIndex(of: .clearViewport))
+        let retakeIndex = try #require(writes.lastIndex(of: .viewport(81, 39, take: true)))
+        #expect(clearIndex < retakeIndex)
+
+        // Manual tap resync can fire again immediately.
+        writes.removeAll()
+        attach.forceResyncSize(reason: "tap")
+        try await settles {
+            writes.contains(.clearViewport) && writes.contains(.viewport(81, 39, take: true))
+        }
+        await session.end()
+    }
+
     /// cmux presses Escape for an escape sequence given as input and types the
     /// rest as text, so none of these may go as its bytes.
     @Test(.timeLimit(.minutes(1)), arguments: [

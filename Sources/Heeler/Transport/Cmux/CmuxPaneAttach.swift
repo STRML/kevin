@@ -109,6 +109,9 @@ final class CmuxPaneAttach {
     private var holdsSize = false
     private var asked: TerminalSizeReport.Grid?
     private var settling: Task<Void, Never>?
+    private var autoResyncTask: Task<Void, Never>?
+    private var autoResyncedForSize: TerminalSizeReport.Grid?
+    var autoResyncDelay: Duration = .seconds(2)
     private var convergenceRetries = 0
     private static let maxConvergenceRetries = 8
     private var openingOutcome: TerminalSizeTake?
@@ -519,6 +522,8 @@ final class CmuxPaneAttach {
         size = grid
         if changed {
             convergenceRetries = 0
+            autoResyncedForSize = nil
+            cancelAutoResync()
             wheel.rebase()
             prediction?.reset()
             receive(lastGrid, sequence: lastSequence)
@@ -538,9 +543,11 @@ final class CmuxPaneAttach {
         }
         if (changed || (serverMismatch && settling == nil)), holdsSize, rows >= 2 {
             settle(after: sizeSettle, fatalOnError: changed)
+            if serverMismatch { scheduleAutoResyncIfNeeded(for: grid) }
         } else if rows < 2 {
             settling?.cancel()
             settling = nil
+            cancelAutoResync()
         }
     }
 
@@ -550,6 +557,63 @@ final class CmuxPaneAttach {
             guard (try? await Task.sleep(for: delay)) != nil, let self else { return }
             self.settling = nil
             input.perform { await self.askSettled(after: delay, fatalOnError: fatalOnError) }
+        }
+    }
+
+    private func cancelAutoResync() {
+        autoResyncTask?.cancel()
+        autoResyncTask = nil
+    }
+
+    private func scheduleAutoResyncIfNeeded(for target: TerminalSizeReport.Grid) {
+        guard !closed, holdsSize, target.rows >= 2,
+              autoResyncedForSize != target,
+              let server = report.server, server != target,
+              autoResyncTask == nil
+        else { return }
+        autoResyncTask = Task { [weak self] in
+            guard let self else { return }
+            let delay = self.autoResyncDelay
+            guard (try? await Task.sleep(for: delay)) != nil else { return }
+            self.autoResyncTask = nil
+            guard !self.closed, self.holdsSize, self.size == target,
+                  self.autoResyncedForSize != target,
+                  let currentServer = self.report.server, currentServer != target
+            else { return }
+            self.autoResyncedForSize = target
+            self.forceResyncSize(reason: "auto")
+        }
+    }
+
+    /// Breaks cmux's stale `mobileViewportCellLimit` / `MobileViewportApplyGovernor`
+    /// short-circuit by issuing `.clearViewport` followed immediately by a fresh
+    /// `.viewport(..., take: true)` cold-attach claim.
+    func forceResyncSize(reason: String = "tap") {
+        guard !closed, holdsSize, let target = size, target.rows >= 2 else { return }
+        settling?.cancel()
+        settling = nil
+        cancelAutoResync()
+        convergenceRetries = 0
+        if reason != "auto" {
+            autoResyncedForSize = nil
+        }
+        AppLog.event(.info, .cmux, "cmux pane force-resync", fields: [
+            "local": "\(target.columns)x\(target.rows)",
+            "server": report.server.map { "\($0.columns)x\($0.rows)" } ?? "nil",
+            "reason": reason,
+        ])
+        input.perform { await self.performForceResync(target) }
+    }
+
+    private func performForceResync(_ target: TerminalSizeReport.Grid) async {
+        guard !closed, holdsSize, size == target else { return }
+        let cleared = await clearsSize()
+        guard !closed, holdsSize, size == target else { return }
+        _ = cleared
+        do {
+            _ = try await ask(target, take: true)
+        } catch {
+            // Non-fatal: keep the live session running; the next resize or tap can retry.
         }
     }
 
@@ -654,6 +718,8 @@ final class CmuxPaneAttach {
     private func releaseSizeClaim() {
         settling?.cancel()
         settling = nil
+        cancelAutoResync()
+        autoResyncedForSize = nil
         convergenceRetries = 0
         holdsSize = false
         asked = nil
@@ -720,6 +786,8 @@ final class CmuxPaneAttach {
         if holdsSize, let size {
             if dimensions == size {
                 convergenceRetries = 0
+                autoResyncedForSize = nil
+                cancelAutoResync()
                 if asked == size {
                     settling?.cancel()
                     settling = nil
@@ -732,6 +800,7 @@ final class CmuxPaneAttach {
                     convergenceRetries += 1
                     settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
                 }
+                scheduleAutoResyncIfNeeded(for: size)
             }
         }
         lastGrid = grid

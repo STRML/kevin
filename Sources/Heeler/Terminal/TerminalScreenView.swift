@@ -2040,6 +2040,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var touchScrollMomentum: TerminalTouchMomentum?
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
     let historyScrollView = TerminalHistoryScrollView()
+    private let cmuxSizeBadge = UIButton(type: .system)
+    private var cmuxSizeBadgeTask: Task<Void, Never>?
+    private var lastCmuxServerSize: (columns: Int, rows: Int)?
     private weak var observedCmuxPane: CmuxPaneAttach?
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
@@ -3304,6 +3307,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         super.layoutSubviews()
         historyScrollView.frame = bounds
         bringSubviewToFront(historyScrollView)
+        layoutCmuxSizeBadge()
         reloadInputViewsAfterWindowResize()
         settleSurfaceScaleAfterResize()
     }
@@ -4421,11 +4425,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         observedCmuxPane = pane
         historyScrollView.isDirectMode = (pane != nil)
         historyScrollView.reset()
+        hideCmuxSizeBadge()
         guard let pane else { return }
         syncHistoryScrollMetrics()
         if let existing = pane.currentGrid {
             historyScrollView.ingestLive(existing)
             historyScrollView.scrollToLiveBottom(animated: false)
+            updateCmuxSizeBadge(server: (existing.columns, existing.rows))
         }
         pane.onGridReceived = { [weak self] grid in
             self?.ingestCmuxGridForNativeScroll(grid)
@@ -4445,6 +4451,74 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             syncHistoryScrollMetrics()
         }
         historyScrollView.ingestLive(grid)
+        updateCmuxSizeBadge(server: (grid.columns, grid.rows))
+    }
+
+    private func layoutCmuxSizeBadge() {
+        if cmuxSizeBadge.superview == nil {
+            var config = UIButton.Configuration.filled()
+            config.cornerStyle = .capsule
+            config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.68)
+            config.baseForegroundColor = UIColor.white.withAlphaComponent(0.9)
+            config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 9, bottom: 4, trailing: 9)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+                return out
+            }
+            cmuxSizeBadge.configuration = config
+            cmuxSizeBadge.isHidden = true
+            cmuxSizeBadge.addTarget(self, action: #selector(cmuxSizeBadgeTapped), for: .touchUpInside)
+            addSubview(cmuxSizeBadge)
+        }
+        let size = cmuxSizeBadge.intrinsicContentSize
+        let x = max(8, bounds.width - size.width - 10)
+        let y: CGFloat = 6
+        cmuxSizeBadge.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+        bringSubviewToFront(cmuxSizeBadge)
+    }
+
+    private func updateCmuxSizeBadge(server: (columns: Int, rows: Int)) {
+        lastCmuxServerSize = server
+        guard historyScrollView.isDirectMode, hasTerminalGridMetrics else {
+            hideCmuxSizeBadge()
+            return
+        }
+        let local = terminalGridSize
+        if server.columns == local.columns && server.rows == local.rows {
+            hideCmuxSizeBadge()
+            return
+        }
+        let title = "\(server.columns)×\(server.rows) → \(local.columns)×\(local.rows) ↻"
+        if !cmuxSizeBadge.isHidden {
+            cmuxSizeBadge.configuration?.title = title
+            layoutCmuxSizeBadge()
+            return
+        }
+        cmuxSizeBadgeTask?.cancel()
+        cmuxSizeBadgeTask = Task { @MainActor [weak self] in
+            guard (try? await Task.sleep(for: .milliseconds(1500))) != nil, let self else { return }
+            guard self.historyScrollView.isDirectMode,
+                  self.hasTerminalGridMetrics,
+                  let currentServer = self.lastCmuxServerSize
+            else { return }
+            let currentLocal = self.terminalGridSize
+            guard currentServer.columns != currentLocal.columns || currentServer.rows != currentLocal.rows else { return }
+            self.cmuxSizeBadge.configuration?.title = "\(currentServer.columns)×\(currentServer.rows) → \(currentLocal.columns)×\(currentLocal.rows) ↻"
+            self.cmuxSizeBadge.isHidden = false
+            self.layoutCmuxSizeBadge()
+        }
+    }
+
+    private func hideCmuxSizeBadge() {
+        cmuxSizeBadgeTask?.cancel()
+        cmuxSizeBadgeTask = nil
+        cmuxSizeBadge.isHidden = true
+    }
+
+    @objc private func cmuxSizeBadgeTapped() {
+        observedCmuxPane?.forceResyncSize(reason: "tap")
+        hideCmuxSizeBadge()
     }
 
     private func syncHistoryScrollMetrics() {
@@ -4467,6 +4541,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         observedCmuxPane = nil
         historyScrollView.isDirectMode = false
         historyScrollView.reset()
+        hideCmuxSizeBadge()
+        lastCmuxServerSize = nil
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
         viewportSnapshotTask?.cancel()
@@ -4630,6 +4706,9 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
             width: CGFloat(size.cellWidthPixels) / scale,
             height: CGFloat(size.cellHeightPixels) / scale)
         syncHistoryScrollMetrics()
+        if let server = lastCmuxServerSize {
+            updateCmuxSizeBadge(server: server)
+        }
         finishFitMetrics()
         if callbackBridge.gridReportPhase != .live {
             callbackBridge.provideAuthoritativeDeferredSize(
