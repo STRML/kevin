@@ -57,7 +57,7 @@ final class ConsoleStore {
     @ObservationIgnored private var agentViewers: [UUID: AgentViewer] = [:]
     @ObservationIgnored private var backgroundAgentsRefreshTask: Task<Void, Never>?
     @ObservationIgnored var backgroundAgentsRefreshIntervalForTesting: Duration?
-    nonisolated static let backgroundAgentsRefreshInterval: Duration = .seconds(25)
+    nonisolated static let backgroundAgentsRefreshInterval: Duration = .seconds(90)
     /// Agents whose Composer input box should be revealed when their detail
     /// screen opens (e.g. GitHub Send to Agent staging a draft).
     @ObservationIgnored private var pendingComposerRevealAgentIDs: Set<ConsoleAgent.ID> = []

@@ -289,7 +289,7 @@ struct SolvingOrbView: View {
 
     /// The orb is a 10–12 pt glyph: 12 Hz reads smoothly at badge scale while
     /// keeping shared CoreGraphics rasterization under 0.05 ms per tick.
-    static let frameInterval: TimeInterval = 1.0 / 12
+    static let frameInterval: TimeInterval = 1.0 / 8
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -427,8 +427,24 @@ private final class SolvingOrbClock: NSObject {
     private var lastTickMediaTime: CFTimeInterval = 0
     private var latestFrames: [FrameKey: CGImage] = [:]
     private var staticFrames: [FrameKey: CGImage] = [:]
+    private var memoryWarningObserver: NSObjectProtocol?
+
+    private func ensureMemoryWarningObserver() {
+        guard memoryWarningObserver == nil else { return }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.latestFrames.removeAll()
+                self?.staticFrames.removeAll()
+            }
+        }
+    }
 
     func register(_ view: SolvingOrbLayerView.OrbView) {
+        ensureMemoryWarningObserver()
         views[ObjectIdentifier(view)] = WeakView(value: view)
         startIfNeeded()
     }
@@ -458,7 +474,7 @@ private final class SolvingOrbClock: NSObject {
     private func startIfNeeded() {
         guard displayLink == nil, !views.isEmpty else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 12, preferred: 12)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 6, maximum: 8, preferred: 8)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }

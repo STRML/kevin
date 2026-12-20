@@ -1,4 +1,4 @@
-import FluidAudio
+import HeelerVoice
 import Foundation
 
 /// On-device Kokoro-82M CoreML/ANE text-to-speech provider.

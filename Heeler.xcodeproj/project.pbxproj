@@ -1527,7 +1527,7 @@
 		F026663C7CE25CC2D3D09170 /* OpenCodeFileChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20A277881B2B40C1C029BA71 /* OpenCodeFileChanges.swift */; };
 		F0A24E42E4C6010BB5A483C1 /* ChatImagePreviewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9B02C82B59FFA986258EBA9 /* ChatImagePreviewController.swift */; };
 		F0A8E77693C3508A42EBF75F /* HostLiveActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3C7B94577B96CE8B76F3BB /* HostLiveActivityCoordinator.swift */; };
-		F0D3BF79EA150F23B9CCF9A6 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = 06941316A1092BAE0677F8B5 /* FluidAudio */; };
+		F0D3BF79EA150F23B9CCF9A6 /* HeelerVoice in Frameworks */ = {isa = PBXBuildFile; productRef = A0A3FA4E56619FBDE72ED826 /* HeelerVoice */; };
 		F130B74432F6DE906764E586 /* CoordinatorSpeechPronunciationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E56E901C0524F13AE639AB4 /* CoordinatorSpeechPronunciationTests.swift */; };
 		F13FEAFA65C75F4341F54D20 /* ConsoleSheetPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13300392C48361465F32D1C9 /* ConsoleSheetPresentation.swift */; };
 		F179667CF0A3DAD2F3F796E6 /* live-activity-content-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 9ED544C5E701A1ACD12C6F79 /* live-activity-content-v1.json */; };
@@ -2132,6 +2132,7 @@
 		442A5127B47FF6FF8840B0B9 /* WorktreeDetailStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreeDetailStoreTests.swift; sourceTree = "<group>"; };
 		443200EE85ADB91172DCFA90 /* ConsoleAgentSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleAgentSearchTests.swift; sourceTree = "<group>"; };
 		444F11A4450A3CA904B26658 /* SkillsPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillsPickerView.swift; sourceTree = "<group>"; };
+		44D83A0AEF2DBC07816772AC /* HeelerVoice */ = {isa = PBXFileReference; lastKnownFileType = folder; name = HeelerVoice; path = Packages/HeelerVoice; sourceTree = SOURCE_ROOT; };
 		44F865C890D7FA5EDB929036 /* RexTerminalStreamTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexTerminalStreamTests.swift; sourceTree = "<group>"; };
 		4502F9D84E99D59E93A81E9B /* ThemeAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeAppearance.swift; sourceTree = "<group>"; };
 		45260CCC4E565AC4EE78E961 /* ChatBackgroundWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatBackgroundWork.swift; sourceTree = "<group>"; };
@@ -3299,7 +3300,7 @@
 				1706E607DD6100E20479457C /* HeelerOverlay in Frameworks */,
 				3684BDED2C234F399A6758C9 /* GhosttyTerminal in Frameworks */,
 				D6B61CDF8C3B0EFE3E269415 /* GhosttyTheme in Frameworks */,
-				F0D3BF79EA150F23B9CCF9A6 /* FluidAudio in Frameworks */,
+				F0D3BF79EA150F23B9CCF9A6 /* HeelerVoice in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -4885,6 +4886,7 @@
 			children = (
 				21707122EFC011914FB65D7A /* HeelerOverlay */,
 				4582B5EA42CFA9C8878E6207 /* HeelerSSH */,
+				44D83A0AEF2DBC07816772AC /* HeelerVoice */,
 			);
 			path = Packages;
 			sourceTree = "<group>";
@@ -5630,7 +5632,7 @@
 				91A9C5576393F944C6406F2C /* HeelerOverlay */,
 				19D717C20DA226346335AFF6 /* GhosttyTerminal */,
 				E086C559FC229264CF662993 /* GhosttyTheme */,
-				06941316A1092BAE0677F8B5 /* FluidAudio */,
+				A0A3FA4E56619FBDE72ED826 /* HeelerVoice */,
 			);
 			productName = Heeler;
 			productReference = 7780BE78D868DB0A8275E6FB /* Heeler.app */;
@@ -5784,10 +5786,10 @@
 			mainGroup = CA64F2E56275EA06F4C854E0;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				FA9735CDCF731475D7E391A5 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 				C24992F3A9C17BAA1883EEBB /* XCRemoteSwiftPackageReference "libghostty-spm" */,
 				3347C017100588BC75661471 /* XCLocalSwiftPackageReference "Packages/HeelerOverlay" */,
 				056B9BE67ABA0AE15160C8D8 /* XCLocalSwiftPackageReference "Packages/HeelerSSH" */,
+				FC92193A9EA198BF1255CF76 /* XCLocalSwiftPackageReference "Packages/HeelerVoice" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 615BBEAAA95BF5A909D55F8B /* Products */;
@@ -8186,6 +8188,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/HeelerOverlay;
 		};
+		FC92193A9EA198BF1255CF76 /* XCLocalSwiftPackageReference "Packages/HeelerVoice" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/HeelerVoice;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -8197,25 +8203,12 @@
 				revision = acf74c66c945c029ccd3bc3901742a9a32329828;
 			};
 		};
-		FA9735CDCF731475D7E391A5 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
-			requirement = {
-				kind = revision;
-				revision = a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		057E741CFFBFB6743BF488D5 /* HeelerOverlay */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = HeelerOverlay;
-		};
-		06941316A1092BAE0677F8B5 /* FluidAudio */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = FA9735CDCF731475D7E391A5 /* XCRemoteSwiftPackageReference "FluidAudio" */;
-			productName = FluidAudio;
 		};
 		13CFA5F5C15E83F411CC03BA /* HeelerSSH */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -8233,6 +8226,10 @@
 		91A9C5576393F944C6406F2C /* HeelerOverlay */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = HeelerOverlay;
+		};
+		A0A3FA4E56619FBDE72ED826 /* HeelerVoice */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HeelerVoice;
 		};
 		AA935DB3E0C8656A6B4C33B2 /* HeelerSSH */ = {
 			isa = XCSwiftPackageProductDependency;

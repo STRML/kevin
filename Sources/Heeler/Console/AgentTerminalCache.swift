@@ -57,7 +57,7 @@ final class AgentTerminalCache {
 
     init(
         budget: TerminalRetentionBudget = TerminalRetentionBudget(),
-        idleTimeout: Duration = .seconds(300)
+        idleTimeout: Duration = .seconds(45)
     ) {
         self.budget = budget
         self.idleTimeout = idleTimeout

@@ -88,7 +88,7 @@ final class DiagnosticsStore {
     static let shared = DiagnosticsStore(folder: .standard)
 
     /// The most reports kept; the oldest go first.
-    static let limit = 100
+    static let limit = 25
 
     private(set) var reports: [DiagnosticReport] = []
     @ObservationIgnored let folder: DiagnosticsFolder

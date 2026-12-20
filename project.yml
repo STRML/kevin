@@ -55,12 +55,10 @@ packages:
   GhosttyTerminal:
     url: https://github.com/Lakr233/libghostty-spm.git
     revision: "acf74c66c945c029ccd3bc3901742a9a32329828"
-  # Pin FluidAudio v0.18.7 (Apache-2.0) for on-device CoreML/ANE Kokoro-82M
-  # speech synthesis; model weights are downloaded separately on user request
-  # and never bundled in the IPA.
-  FluidAudio:
-    url: https://github.com/FluidInference/FluidAudio.git
-    revision: "a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb"
+  # Local wrapper pinning FluidAudio v0.18.7 with only the TTS trait enabled
+  # (drops NemoTextProcessing ~8 MB FST tables + Diarizer).
+  HeelerVoice:
+    path: Packages/HeelerVoice
 
 targets:
   Heeler:
@@ -230,7 +228,7 @@ targets:
       - package: GhosttyTerminal
       - package: GhosttyTerminal
         product: GhosttyTheme
-      - package: FluidAudio
+      - package: HeelerVoice
       - target: HeelerNotificationService
       - target: HeelerWidgets
 

@@ -36,7 +36,9 @@ final class RemoteLogStreamer {
     @ObservationIgnored private var scheduledFlush: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var consecutiveFailures = 0
+    @ObservationIgnored private var lastOSLogHarvestAt: Date?
     @ObservationIgnored private var resolvedCrashFolderByKey: [String: String] = [:]
+    private static let osLogHarvestInterval: TimeInterval = 60
 
     /// Resolves `HostServices` for a currently connected target host and runs
     /// `operation`, returning `nil` if the host is not connected right now.
@@ -98,7 +100,11 @@ final class RemoteLogStreamer {
     func flush(hostID: Host.ID, services: any HostServices) async -> Bool {
         let hostKey = "remote-logs:\(hostID.uuidString)"
         if settings.includeOSLog {
-            await osLogHarvester.harvest(into: spool)
+            let now = Date()
+            if lastOSLogHarvestAt.map({ now.timeIntervalSince($0) >= Self.osLogHarvestInterval }) ?? true {
+                lastOSLogHarvestAt = now
+                await osLogHarvester.harvest(into: spool)
+            }
         }
         await spool.flushToDisk()
 
