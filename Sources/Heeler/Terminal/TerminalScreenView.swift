@@ -1230,10 +1230,6 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
             onSizeChanged: onSizeChanged, onViewportTextChanged: onViewportTextChanged,
             onSend: onSend, onScroll: onScroll, onPaste: onPaste,
             canDeliverSizeReport: canDeliverSizeReport)
-        let repaired = heelerRepairEnvironForGhostty()
-        if repaired > 0 {
-            AppLog.event(.warn, .app, "Repaired NULL environ slots before Ghostty theme update", fields: ["repaired": "\(repaired)"])
-        }
         view.applyTheme(theme)
         view.applyFontSize(fontSize)
         view.applyHostColumnCap(hostColumnCap)
