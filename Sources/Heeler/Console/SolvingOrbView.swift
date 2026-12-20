@@ -422,9 +422,12 @@ private final class SolvingOrbClock: NSObject {
 
     static let shared = SolvingOrbClock()
 
+    private static let loopFrameCount = 12
     private var views: [ObjectIdentifier: WeakView] = [:]
     private var displayLink: CADisplayLink?
     private var lastTickMediaTime: CFTimeInterval = 0
+    private var frameIndex = 0
+    private var loopFrames: [FrameKey: [CGImage]] = [:]
     private var latestFrames: [FrameKey: CGImage] = [:]
     private var staticFrames: [FrameKey: CGImage] = [:]
     private var memoryWarningObserver: NSObjectProtocol?
@@ -437,6 +440,7 @@ private final class SolvingOrbClock: NSObject {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.loopFrames.removeAll()
                 self?.latestFrames.removeAll()
                 self?.staticFrames.removeAll()
             }
@@ -479,6 +483,22 @@ private final class SolvingOrbClock: NSObject {
         displayLink = link
     }
 
+    private func frames(for key: FrameKey) -> [CGImage] {
+        if let cached = loopFrames[key] { return cached }
+        let renderer = SolvingOrbRenderer(size: key.size)
+        var baked: [CGImage] = []
+        baked.reserveCapacity(Self.loopFrameCount)
+        let loopDuration = 1.6
+        for i in 0..<Self.loopFrameCount {
+            let phase = (Double(i) / Double(Self.loopFrameCount)) * loopDuration * renderer.preset.speed
+            if let image = renderer.renderCGImage(at: phase, dark: key.dark, scale: key.scale) {
+                baked.append(image)
+            }
+        }
+        loopFrames[key] = baked
+        return baked
+    }
+
     private func stopIfIdle() {
         views = views.filter { $0.value.value != nil }
         guard views.isEmpty else { return }
@@ -509,13 +529,13 @@ private final class SolvingOrbClock: NSObject {
             return
         }
 
-        let referenceTime = Date().timeIntervalSinceReferenceDate
+        frameIndex &+= 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (key, group) in liveByKey {
-            let renderer = SolvingOrbRenderer(size: key.size)
-            let t = referenceTime * renderer.preset.speed
-            guard let image = renderer.renderCGImage(at: t, dark: key.dark, scale: key.scale) else { continue }
+            let baked = frames(for: key)
+            guard !baked.isEmpty else { continue }
+            let image = baked[frameIndex % baked.count]
             latestFrames[key] = image
             for view in group {
                 view.apply(image: image, scale: key.scale)

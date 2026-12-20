@@ -259,7 +259,9 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - Sources/HeelerOverlayRuntime
+      - path: Sources/HeelerOverlayRuntime
+        excludes:
+          - exported_symbols.exp
     dependencies:
       - package: HeelerOverlayNative
         product: HeelerOverlayNative
