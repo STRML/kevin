@@ -150,6 +150,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         if scrollView.isDragging || scrollView.isDecelerating { return true }
         if store.distanceFromLiveBottom > 0 { return true }
         if wantsLiveBottom && store.remoteScrollBackLines != nil { return true }
+        if isHidden && needsHiddenGeometrySync { return false }
         return scrollView.contentOffset.y < maxOffsetY - 1.0
     }
 
@@ -419,12 +420,16 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func ingest(_ grid: CmuxGrid) {
+        let hadPendingHiddenGeometrySync = needsHiddenGeometrySync
         pendingLiveGrid = nil
         needsHiddenGeometrySync = false
         let previousOffsetY = scrollView.contentOffset.y
         let previousMaxOffsetY = maxOffsetY
         let wasAtPhoneBottom = previousOffsetY >= previousMaxOffsetY - 1.0
         let wasAtBottom = !isViewingHistory
+            || (isHidden && hadPendingHiddenGeometrySync
+                && !isUserDragging && !scrollView.isDragging && !scrollView.isDecelerating
+                && store.distanceFromLiveBottom == 0)
         let preserveHistory = !wasAtBottom
             && !(wantsLiveBottom && wasAtPhoneBottom)
             && !(wasAtPhoneBottom && !isUserDragging && !scrollView.isDragging && !scrollView.isDecelerating)

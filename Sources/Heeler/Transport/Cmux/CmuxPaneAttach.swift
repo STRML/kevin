@@ -85,6 +85,7 @@ final class CmuxPaneAttach {
     private var pendingGrid: CmuxGrid?
     private var lastGrid: CmuxGrid?
     var onGridReceived: (@MainActor (CmuxGrid) -> Void)?
+    var onFullRepaint: (@MainActor () -> Void)?
     var currentGrid: CmuxGrid? { lastGrid }
     /// The screen the renderer last read, and the pane row at its top.
     private var shown: (grid: CmuxGrid, top: Int)?
@@ -95,6 +96,7 @@ final class CmuxPaneAttach {
     private var paintNumber = 0
     /// What the last paint that carried or dropped a guess says, until the store has fed its bytes.
     private var paintMark: String?
+    private var pendingFullRepaintCallback = false
     private var reader: CheckedContinuation<Void, Never>?
     private var readID: UUID?
     private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -725,6 +727,7 @@ final class CmuxPaneAttach {
         shown = nil
         paintedGuess = false
         paintMark = nil
+        pendingFullRepaintCallback = true
         guard !closed, let lastGrid else { return }
         pendingGrid = lastGrid
         deliverPending()
@@ -779,6 +782,10 @@ final class CmuxPaneAttach {
             let top = CmuxGridEncoder.firstRow(
                 gridRows: drawn.rows, localRows: local?.rows ?? drawn.rows, cursorRow: drawn.cursor?.row)
             shown = (grid, top)
+            if !viewportOnly && pendingFullRepaintCallback {
+                pendingFullRepaintCallback = false
+                onFullRepaint?()
+            }
             if let prediction, drewGuess || paintedGuess, !painted.bytes.isEmpty {
                 paintNumber += 1
                 paintMark = prediction.paintMark(number: paintNumber, drawn: drawnIDs)

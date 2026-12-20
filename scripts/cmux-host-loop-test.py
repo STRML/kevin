@@ -2516,6 +2516,15 @@ class ReplacedExecTests(unittest.TestCase):
                 self.assertEqual(attachment.size, (80, 33))
                 self.assertIsNone(attachment.nudge_target)
                 self.assertEqual(attachment.mismatch_nudges, 0)
+        # Genuine width mismatch after >=2.0s triggers ONE row-only nudge (never cols-1).
+        attachment.policy_set = True
+        attachment.size_changed_at = time.monotonic() - 5.0
+        loop.promote_mobile_size_policy(
+            ONE, attachment, priority_state, {"active_screen": "primary", "columns": 60, "rows": 33}, time.monotonic()
+        )
+        self.assertEqual(attachment.size, (80, 32))
+        self.assertEqual(attachment.nudge_target, (80, 33))
+        self.assertEqual(attachment.mismatch_nudges, 1)
 
     def test_vertical_only_alternate_growth_applies_target_directly_and_recovers_on_stall(self):
         loop = self.start()

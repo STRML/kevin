@@ -2132,13 +2132,16 @@ class Loop:
             attachment.renew_at = min(attachment.renew_at, now + 0.25)
         size_state = result.get("size_state")
         if not isinstance(size_state, dict):
-            if (not self.is_omp_surface(surface)
-                    and attachment.nudge_target is None
-                    and attachment.mismatch_nudges < 4
-                    and now - attachment.size_changed_at >= 1.2
-                    and want_cols > 20):
+            is_omp = self.is_omp_surface(surface)
+            stall_threshold = 2.0 if is_omp else 1.2
+            max_nudges = 1 if is_omp else 4
+            if (attachment.nudge_target is None
+                    and attachment.mismatch_nudges < max_nudges
+                    and now - attachment.size_changed_at >= stall_threshold
+                    and (want_rows > 10 if is_omp else want_cols > 20)
+                    and (got_cols != want_cols if is_omp else True)):
                 attachment.mismatch_nudges += 1
-                attachment.size = (want_cols - 1, want_rows)
+                attachment.size = (want_cols, want_rows - 1) if is_omp else (want_cols - 1, want_rows)
                 attachment.nudge_target = (want_cols, want_rows)
                 attachment.nudge_restore_at = None
                 attachment.nudge_deadline = now + 2.0
@@ -2180,23 +2183,27 @@ class Loop:
                 attachment.forced = True
                 attachment.poll_at = 0.0
                 attachment.renew_at = 0.0
-            elif (not self.is_omp_surface(surface)
-                  and attachment.nudge_target is None
-                  and attachment.mismatch_nudges < 4
-                  and now - attachment.size_changed_at >= 1.2
-                  and want_cols > 20):
-                # Priority is already held, yet cmux kept returning an older grid size
-                # (e.g. after a viewport_transition or governor drop). Briefly nudging
-                # columns by -1 forces cmux and the PTY to apply and emit SIGWINCH.
-                attachment.mismatch_nudges += 1
-                attachment.size = (want_cols - 1, want_rows)
-                attachment.nudge_target = (want_cols, want_rows)
-                attachment.nudge_restore_at = None
-                attachment.nudge_deadline = now + 2.0
-                attachment.size_changed_at = now
-                attachment.renew_at = attachment.poll_at = 0.0
-                attachment.forced = True
-                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            elif attachment.nudge_target is None:
+                is_omp = self.is_omp_surface(surface)
+                stall_threshold = 2.0 if is_omp else 1.2
+                max_nudges = 1 if is_omp else 4
+                if (attachment.mismatch_nudges < max_nudges
+                        and now - attachment.size_changed_at >= stall_threshold
+                        and (want_rows > 10 if is_omp else want_cols > 20)
+                        and (got_cols != want_cols if is_omp else True)):
+                    # Priority is already held, yet cmux kept returning an older grid size
+                    # (e.g. after a viewport_transition or governor drop). On OMP, use a single
+                    # row-only nudge (want_cols, want_rows - 1) when width is wrong so cmux
+                    # applies the exact width without triggering horizontal column re-wrap.
+                    attachment.mismatch_nudges += 1
+                    attachment.size = (want_cols, want_rows - 1) if is_omp else (want_cols - 1, want_rows)
+                    attachment.nudge_target = (want_cols, want_rows)
+                    attachment.nudge_restore_at = None
+                    attachment.nudge_deadline = now + 2.0
+                    attachment.size_changed_at = now
+                    attachment.renew_at = attachment.poll_at = 0.0
+                    attachment.forced = True
+                    attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return
         if self.superseded() or self.leaving():
             self.stopping = True

@@ -4403,15 +4403,25 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let pane = inputController?.liveCmuxPane
         guard pane !== observedCmuxPane else { return }
         observedCmuxPane?.onGridReceived = nil
+        observedCmuxPane?.onFullRepaint = nil
         observedCmuxPane = pane
         historyScrollView.reset()
         guard let pane else { return }
         syncHistoryScrollMetrics()
         if let existing = pane.currentGrid {
             historyScrollView.ingestLive(existing)
+            historyScrollView.scrollToLiveBottom(animated: false)
+            _ = performBindingAction("scroll_to_bottom")
+            didPerformBindingAction?("scroll_to_bottom")
         }
         pane.onGridReceived = { [weak self] grid in
             self?.ingestCmuxGridForNativeScroll(grid)
+        }
+        pane.onFullRepaint = { [weak self] in
+            guard let self, !self.historyScrollView.isViewingHistory else { return }
+            self.historyScrollView.scrollToLiveBottom(animated: false)
+            _ = self.performBindingAction("scroll_to_bottom")
+            self.didPerformBindingAction?("scroll_to_bottom")
         }
     }
 
@@ -4438,6 +4448,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// a retained surface moves offscreen.
     func pauseOffscreenResources() {
         observedCmuxPane?.onGridReceived = nil
+        observedCmuxPane?.onFullRepaint = nil
         observedCmuxPane = nil
         historyScrollView.reset()
         stopTouchScrollMomentum()
