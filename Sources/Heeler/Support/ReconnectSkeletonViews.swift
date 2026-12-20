@@ -163,7 +163,7 @@ struct ReconnectShimmerHairline: View {
     private static let period: TimeInterval = 1.6
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
             let progress = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)
@@ -237,7 +237,7 @@ struct TerminalReconnectSkeleton: View {
     private static let lineWidths: [CGFloat] = [0.42, 0.78, 0.64, 0.86, 0.51, 0.72, 0.34]
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
             let raw = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)
@@ -305,7 +305,7 @@ struct ChatConversationSkeleton: View {
     private static let period: TimeInterval = 1.8
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
             let raw = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)
@@ -376,7 +376,7 @@ struct ConsoleListSkeleton: View {
     private static let subtitleFractions: [CGFloat] = [0.76, 0.68, 0.82, 0.61]
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
             let raw = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)

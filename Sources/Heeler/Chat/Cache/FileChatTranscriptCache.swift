@@ -305,7 +305,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
 
         do {
             if baseline.deltaLineCount == 0 {
-                try lineData.write(to: sidecarURL, options: [.atomic, .completeFileProtection])
+                try lineData.write(to: sidecarURL, options: [.atomic, .completeFileProtectionUnlessOpen])
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
                 var mutableURL = sidecarURL
@@ -477,7 +477,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         let previousSidecarSize = sidecarURL.map(fileSize) ?? 0
         do {
             try ensureDirectory(hostDirectory(hostID))
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var mutableURL = url

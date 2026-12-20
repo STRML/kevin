@@ -48,9 +48,11 @@ struct DiagnosticsSettingsView: View {
                     Text("Add a host first to stream logs to ~/.kevin/logs.")
                         .foregroundStyle(.secondary)
                 } else {
+                    let uniqueHosts = Self.deduplicatedHosts(
+                        hosts, connectedHostIDs: connectedHostIDs, selectedID: settings.targetHostID)
                     Picker("Host", selection: $settings.targetHostID) {
                         Text("Select a Host").tag(Host.ID?.none)
-                        ForEach(hosts) { host in
+                        ForEach(uniqueHosts) { host in
                             let connected = connectedHostIDs.contains(host.id)
                             Text(connected ? "\(host.hostName) (Connected)" : host.hostName)
                                 .tag(Optional(host.id))
@@ -140,6 +142,33 @@ struct DiagnosticsSettingsView: View {
                 .foregroundStyle(.red)
                 .multilineTextAlignment(.trailing)
         }
+    }
+
+    /// Deduplicates multiple server records on the same machine (e.g. cmux + herdr
+    /// sharing `hostName`) so each machine appears once in the log-stream picker.
+    /// Prefers the currently selected record, then a connected record, then first seen.
+    private static func deduplicatedHosts(
+        _ hosts: [Host], connectedHostIDs: Set<Host.ID>, selectedID: Host.ID?
+    ) -> [Host] {
+        var byName: [String: Host] = [:]
+        var order: [String] = []
+        for host in hosts {
+            let key = host.hostName.lowercased()
+            guard let existing = byName[key] else {
+                byName[key] = host
+                order.append(key)
+                continue
+            }
+            if existing.id == selectedID { continue }
+            if host.id == selectedID {
+                byName[key] = host
+                continue
+            }
+            if !connectedHostIDs.contains(existing.id), connectedHostIDs.contains(host.id) {
+                byName[key] = host
+            }
+        }
+        return order.compactMap { byName[$0] }
     }
 }
 

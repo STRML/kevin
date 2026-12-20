@@ -93,7 +93,7 @@ actor FileGitHubListCache: GitHubListCache {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
             var file = url
             try file.setResourceValues(values)
         } catch {
