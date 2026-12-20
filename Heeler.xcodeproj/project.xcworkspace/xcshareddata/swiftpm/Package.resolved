@@ -32,7 +32,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Lakr233/libghostty-spm.git",
       "state" : {
-        "revision" : "3404c8a2e6403d0a5e730eb08abdaa1c865a83e9"
+        "revision" : "acf74c66c945c029ccd3bc3901742a9a32329828"
       }
     }
   ],

@@ -46,12 +46,12 @@ packages:
   # release of heeler-overlay-natives, pinned in its own Package.swift.
   HeelerOverlay:
     path: Packages/HeelerOverlay
-  # Pin the reviewed 2.2.2026103001 source commit. Its prebuilt libghostty is
-  # Ghostty 1e9e14af5df1, asset revision 3, with SwiftPM checksum
-  # 0bf7e5e13f8e42ffca040a6cef7e985fc30bcaa81ff513bd2a93eb097398c6d8.
+  # Pin the reviewed 2.2.2026121401 source commit. Its prebuilt libghostty is
+  # upstream.e92100b9874c with SwiftPM checksum
+  # a80aeef0fe520f19d394a0cb692ec02070e7a63987d6fc3305d7bb1ca6dc97aa.
   GhosttyTerminal:
     url: https://github.com/Lakr233/libghostty-spm.git
-    revision: "3404c8a2e6403d0a5e730eb08abdaa1c865a83e9"
+    revision: "acf74c66c945c029ccd3bc3901742a9a32329828"
   # Pin FluidAudio v0.18.7 (Apache-2.0) for on-device CoreML/ANE Kokoro-82M
   # speech synthesis; model weights are downloaded separately on user request
   # and never bundled in the IPA.
