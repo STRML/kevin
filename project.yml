@@ -205,6 +205,7 @@ targets:
         # lossless and saves ~0.46 MB per device. Decoding is the system's,
         # at icon render time.
         ASSETCATALOG_COMPILER_OPTIMIZATION: space
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) KEVIN_LOCATION_KEEPALIVE"

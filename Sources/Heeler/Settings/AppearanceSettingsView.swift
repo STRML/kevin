@@ -11,6 +11,7 @@ struct AppearanceSettingsView: View {
     var body: some View {
         Form {
             ThemeSection(terminal: terminal, appearance: appearance)
+            AppIconSection()
             TerminalAppearanceSection(terminal: terminal)
             ChatAppearanceSection()
         }
@@ -70,6 +71,125 @@ private struct ThemeSection: View {
             }
         }
         .accessibilityValue(terminal.themes.selection(for: scheme).title)
+    }
+}
+
+/// User-selectable Home Screen app icons. `nil` selects the primary
+/// `AppIcon.icon` (Obsidian); alternate names match `.appiconset` bundles
+/// in `AppIcons.xcassets`.
+enum AppIconOption: String, CaseIterable, Identifiable, Sendable {
+    case obsidian
+    case crt
+    case k
+    case legacy
+
+    var id: String { rawValue }
+
+    var alternateIconName: String? {
+        switch self {
+        case .obsidian: nil
+        case .crt: "AppIconCRT"
+        case .k: "AppIconK"
+        case .legacy: "AppIconLegacy"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .obsidian: String(localized: "Obsidian")
+        case .crt: String(localized: "Sage CRT")
+        case .k: String(localized: "Hidden K")
+        case .legacy: String(localized: "Legacy")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .obsidian: String(localized: "Liquid glass terminal")
+        case .crt: String(localized: "Retro pocket CRT")
+        case .k: String(localized: "Electric blue monogram")
+        case .legacy: String(localized: "Original Kevin dog")
+        }
+    }
+
+    var previewImageName: String {
+        switch self {
+        case .obsidian: "AppIconPreviewObsidian"
+        case .crt: "AppIconPreviewCRT"
+        case .k: "AppIconPreviewK"
+        case .legacy: "AppIconPreviewLegacy"
+        }
+    }
+
+    static func current(for alternateIconName: String?) -> AppIconOption {
+        allCases.first { $0.alternateIconName == alternateIconName } ?? .obsidian
+    }
+}
+
+private struct AppIconSection: View {
+    @State private var selected: AppIconOption = .current(for: UIApplication.shared.alternateIconName)
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Section {
+            ForEach(AppIconOption.allCases) { option in
+                Button {
+                    select(option)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(option.previewImageName)
+                            .resizable()
+                            .aspectRatio(1, contentMode: .fill)
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                            )
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(option.title)
+                                .foregroundStyle(.primary)
+                            Text(option.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 12)
+                        if selected == option {
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.appearance.appIcon.\(option.rawValue)")
+                .accessibilityAddTraits(selected == option ? .isSelected : [])
+            }
+        } header: {
+            Text("App Icon")
+        } footer: {
+            if let errorMessage {
+                Text(errorMessage)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func select(_ option: AppIconOption) {
+        guard option != selected else { return }
+        guard UIApplication.shared.supportsAlternateIcons else { return }
+        errorMessage = nil
+        UIApplication.shared.setAlternateIconName(option.alternateIconName) { error in
+            Task { @MainActor in
+                if let error {
+                    errorMessage = error.localizedDescription
+                } else {
+                    selected = option
+                }
+            }
+        }
     }
 }
 
