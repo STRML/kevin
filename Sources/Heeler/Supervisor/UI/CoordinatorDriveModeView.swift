@@ -280,10 +280,11 @@ struct CoordinatorDriveModeView: View {
     // MARK: - Bottom Voice Controls
 
     private func bottomControls(store: CoordinatorStore) -> some View {
-        HStack(spacing: 20) {
+        let isMicLive = store.isHandsFreeActive || store.voiceState == .listening
+        return HStack(spacing: 20) {
             Button {
                 Task {
-                    if store.isHandsFreeActive {
+                    if isMicLive {
                         await store.stopHandsFree()
                     } else {
                         await store.startHandsFree()
@@ -291,23 +292,24 @@ struct CoordinatorDriveModeView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: store.isHandsFreeActive ? "mic.fill" : "mic.slash.fill")
+                    Image(systemName: isMicLive ? "mic.fill" : "mic.slash.fill")
                         .font(.headline)
-                    Text(store.isHandsFreeActive ? "Hands-Free On" : "Hands-Free Off")
+                    Text(isMicLive ? "Mute" : "Unmute")
                         .font(.subheadline.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity, minHeight: 54)
                 .background(
-                    store.isHandsFreeActive ? Color.green.opacity(0.24) : Color.white.opacity(0.12),
+                    isMicLive ? Color.white.opacity(0.14) : Color.orange.opacity(0.28),
                     in: Capsule())
                 .overlay(
                     Capsule()
                         .strokeBorder(
-                            store.isHandsFreeActive ? Color.green.opacity(0.55) : Color.white.opacity(0.14),
+                            isMicLive ? Color.white.opacity(0.22) : Color.orange.opacity(0.65),
                             lineWidth: 1))
                 .foregroundStyle(.white)
             }
-            .accessibilityIdentifier("coordinator.driveMode.handsFree")
+            .accessibilityLabel(isMicLive ? "Mute Microphone" : "Unmute Microphone")
+            .accessibilityIdentifier("coordinator.driveMode.mute")
 
             if store.voiceState == .speaking || store.activeSpokenSegmentIndex != nil {
                 Button {
@@ -328,7 +330,7 @@ struct CoordinatorDriveModeView: View {
             }
 
             Button {
-                Task { await store.bargeIn() }
+                Task { await store.stopAll() }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "stop.fill")
@@ -343,6 +345,7 @@ struct CoordinatorDriveModeView: View {
                         .strokeBorder(.red.opacity(0.55), lineWidth: 1))
                 .foregroundStyle(.white)
             }
+            .accessibilityLabel("Stop Everything")
             .accessibilityIdentifier("coordinator.driveMode.stop")
         }
         .frame(maxWidth: 460)
@@ -840,7 +843,7 @@ private struct CoordinatorDriveModeTranscriptView: View {
                                 .textSelection(.enabled)
                                 .transition(.opacity)
                         } else if liveSpeech.isEmpty && store.errorMessage == nil {
-                            Text(store.isHandsFreeActive ? "Start talking anytime." : "Tap the orb or turn Hands-Free on.")
+                            Text(store.isHandsFreeActive ? "Start talking anytime." : "Mic muted. Tap Unmute to talk.")
                                 .font(.body)
                                 .foregroundStyle(.white.opacity(0.45))
                                 .frame(maxWidth: .infinity, alignment: .center)

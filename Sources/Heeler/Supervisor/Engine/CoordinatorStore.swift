@@ -620,6 +620,26 @@ final class CoordinatorStore {
         }
     }
 
+    /// Stops everything: mutes the microphone, disables hands-free listening,
+    /// cancels any active turn or in-flight request, and silences all speech
+    /// without restarting the microphone.
+    func stopAll() async {
+        isHandsFreeActive = false
+        currentTurnSpeaks = false
+        audio.setVoiceBargeInEnabled(false)
+        inputAudioLevel = 0
+        outputAudioLevel = 0
+        stopAcceptingUtterances()
+        _ = cancelActiveTasksAndResetFlags(cancelPending: false)
+        clearActiveSpokenSegment()
+        toolActivity = nil
+        liveCaption = ""
+        await backend.cancelCurrentTurn()
+        await transport.cancelInFlightRequests()
+        await cancelAllAudioFromStore()
+        voiceState = pendingAction != nil ? .awaitingConfirmation : .idle
+    }
+
     func startListening() async {
         let granted = await audio.requestPermission()
         guard granted else {

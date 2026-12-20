@@ -3222,6 +3222,29 @@ struct CoordinatorEngineTests {
         #expect(!audio.isListening)
     }
 
+    @Test func storeStopAllStopsMicTurnAndSpeechWithoutRelistening() async throws {
+        let harness = EngineHarness()
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        await store.startHandsFree()
+        #expect(store.isHandsFreeActive)
+        #expect(audio.isListening)
+        let cancelsBefore = audio.cancelAllCalls
+        await store.stopAll()
+        #expect(!store.isHandsFreeActive)
+        #expect(!audio.isListening)
+        #expect(store.voiceState == .idle)
+        #expect(audio.cancelAllCalls > cancelsBefore)
+        #expect(backend.cancelCalls > 0)
+    }
+
     @Test func storeStudioASRErrorRecoversHandsFree() async throws {
         let harness = EngineHarness()
         let audio = FakeCoordinatorAudio()
