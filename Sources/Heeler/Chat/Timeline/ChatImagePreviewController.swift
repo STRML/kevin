@@ -137,7 +137,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
                     self?.dismiss(animated: true)
                 }
             })
-        startLoading()
+        if !isLoaded, loadTask == nil { startLoading() }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -280,6 +280,14 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
         scroll.zoom(to: CGRect(origin: origin, size: size), animated: true)
     }
 
+    /// Begins fetching and decoding this image before its view is shown (used
+    /// by `ChatImageGalleryController` so swiping to the next image is instant
+    /// over high-latency cellular links). No-op if already loaded or in flight.
+    func prefetch() {
+        guard !isLoaded, loadTask == nil else { return }
+        startLoading()
+    }
+
     private func startLoading() {
         loadTask?.cancel()
         message.text = nil
@@ -304,7 +312,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
                 updateActionButtons(enabled: true)
                 spinner.stopAnimating()
                 loadTask = nil
-                view.setNeedsLayout()
+                if isViewLoaded { view.setNeedsLayout() }
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 spinner.stopAnimating()
@@ -314,7 +322,7 @@ final class ChatImagePreviewController: UIViewController, UIScrollViewDelegate {
                 message.text = error.localizedDescription
                 retry.isHidden = false
                 loadTask = nil
-                view.setNeedsLayout()
+                if isViewLoaded { view.setNeedsLayout() }
             }
         }
     }
@@ -666,6 +674,7 @@ final class ChatImageGalleryController: UIViewController, UIPageViewControllerDa
             pager.setViewControllers([initial], direction: .forward, animated: false)
         }
         updateChrome()
+        prefetchNeighbors()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -764,6 +773,12 @@ final class ChatImageGalleryController: UIViewController, UIPageViewControllerDa
         String(localized: "\(index + 1) of \(count)")
     }
 
+    private func prefetchNeighbors() {
+        for target in [currentIndex + 1, currentIndex - 1] {
+            page(at: target)?.prefetch()
+        }
+    }
+
     func navigate(to target: Int, animated: Bool = true) {
         guard items.indices.contains(target), target != currentIndex,
             let controller = page(at: target)
@@ -773,6 +788,7 @@ final class ChatImageGalleryController: UIViewController, UIPageViewControllerDa
         pager.setViewControllers([controller], direction: direction, animated: animated)
         evictDistantPages()
         updateChrome()
+        prefetchNeighbors()
     }
 
     @objc private func pageControlChanged() {
@@ -846,6 +862,7 @@ final class ChatImageGalleryController: UIViewController, UIPageViewControllerDa
         currentIndex = index
         evictDistantPages()
         updateChrome()
+        prefetchNeighbors()
     }
 
     func present(from presenter: UIViewController) {

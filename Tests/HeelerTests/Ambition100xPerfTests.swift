@@ -601,6 +601,44 @@ struct Ambition100xPerfTests {
         #expect(gallery.isModalInPresentation)
     }
 
+    @Test func chatImageGalleryEagerlyPrefetchesNextAndPreviousPages() async throws {
+        let items = (0..<4).map {
+            ChatImageGalleryController.Item(path: "/tmp/prefetch-\($0).png", title: "\($0).png")
+        }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+        let png = renderer.pngData { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        var requested: [String] = []
+        let gallery = ChatImageGalleryController(items: items, initialIndex: 0) { path in
+            requested.append(path)
+            return png
+        }
+        gallery.loadViewIfNeeded()
+
+        let next = try #require(gallery.page(at: 1))
+        for _ in 0..<50 where !next.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(next.isLoaded)
+        #expect(requested.contains("/tmp/prefetch-0.png"))
+        #expect(requested.contains("/tmp/prefetch-1.png"))
+        #expect(!requested.contains("/tmp/prefetch-2.png"))
+
+        // Navigating to the prefetched page must reuse the loaded image without re-fetching.
+        let loadsBefore = requested.filter { $0 == "/tmp/prefetch-1.png" }.count
+        gallery.navigate(to: 1, animated: false)
+        next.loadViewIfNeeded()
+        let page2 = try #require(gallery.page(at: 2))
+        for _ in 0..<50 where !page2.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(requested.filter { $0 == "/tmp/prefetch-1.png" }.count == loadsBefore)
+        #expect(page2.isLoaded)
+        #expect(!requested.contains("/tmp/prefetch-3.png"))
+    }
+
     @Test func chatImagePreviewPreservesZoomAcrossSafeAreaAndLayoutUpdates() async throws {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 800, height: 400))
         let png = renderer.pngData { ctx in
