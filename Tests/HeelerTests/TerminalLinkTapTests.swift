@@ -325,6 +325,22 @@ struct TerminalLinkTapTests {
         #expect(adjacentResolved == URL(string: "https://github.com/beamivalice/sushi/pull/1277"))
     }
 
+    @Test("Does not join a wrapped URL into a following parenthetical or bracket line")
+    func doesNotJoinURLIntoFollowingOpenerLine() {
+        for nextLine in [
+            "  (feat/solver-core -> main, HEAD 20045bf).",
+            "  [details] more text",
+            "  {json: true}",
+        ] {
+            let lines = [
+                "  PR #42 is open: https://github.com/CommunityServe/mlx-router/pull/42",
+                nextLine,
+            ]
+            let resolved = TerminalLinkPolicy.url(inViewportLines: lines, atRow: 0, column: 40, gridColumns: 72)
+            #expect(resolved == URL(string: "https://github.com/CommunityServe/mlx-router/pull/42"))
+        }
+    }
+
     @Test("OSC 8 delegate routes local media links to onOpenHostMedia without prompting web open")
     func terminalDelegateRoutesOSC8MediaLinks() {
         let view = TerminalScreenView.makeConfiguredTerminal()

@@ -326,8 +326,9 @@ enum TerminalLinkPolicy {
             return nil
         }
 
-        // Never glue a new list bullet item (e.g. "• mlx-router #39...") onto the end of a URL line.
-        if startsNewBulletItem(lowerContent) {
+        // Never glue a new list bullet item (e.g. "• mlx-router #39...") or a
+        // parenthetical prose clause (e.g. "(feat/solver-core → main)") onto the end of a URL line.
+        if startsNewBulletItem(lowerContent) || lowerFirst == "(" || lowerFirst == "[" || lowerFirst == "{" {
             return nil
         }
 
