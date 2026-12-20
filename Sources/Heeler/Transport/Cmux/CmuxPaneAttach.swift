@@ -523,8 +523,11 @@ final class CmuxPaneAttach {
                 "retries": "\(convergenceRetries)",
             ])
         }
-        if (changed || (serverMismatch && settling == nil)), holdsSize {
+        if (changed || (serverMismatch && settling == nil)), holdsSize, rows >= 2 {
             settle(after: sizeSettle, fatalOnError: changed)
+        } else if rows < 2 {
+            settling?.cancel()
+            settling = nil
         }
     }
 
@@ -539,7 +542,7 @@ final class CmuxPaneAttach {
 
     private func askSettled(after delay: Duration, fatalOnError: Bool) async {
         let serverMatches = report.server == nil || report.server == size
-        guard !closed, holdsSize, let size, size != asked || !serverMatches else { return }
+        guard !closed, holdsSize, let size, size.rows >= 2, size != asked || !serverMatches else { return }
         do {
             let accepted = try await ask(size, take: false)
             if !accepted, holdsSize {
