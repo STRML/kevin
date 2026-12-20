@@ -1819,7 +1819,7 @@ class Loop:
         return info
 
     def is_omp_surface(self, surface):
-        return surface in self.omp_surfaces
+        return isinstance(surface, str) and surface.upper() in self.omp_surfaces
 
     def publish(self, listing):
         inventory = inventory_of(listing)
@@ -1838,7 +1838,7 @@ class Loop:
                 src_low = (terminal.get("agent_source") or "").lower()
                 exe_low = os.path.basename(command or "").lower()
                 if src_low in OMP_PROGRAMS or exe_low in OMP_PROGRAMS or is_omp_title(raw_title):
-                    omp_surfaces.add(terminal["id"])
+                    omp_surfaces.add(terminal["id"].upper())
                 has_title_spinner = title_has_spinner(raw_title)
                 if raw_title:
                     stripped_title = strip_title_spinners(raw_title)
@@ -2132,9 +2132,10 @@ class Loop:
             attachment.renew_at = min(attachment.renew_at, now + 0.25)
         size_state = result.get("size_state")
         if not isinstance(size_state, dict):
-            if (attachment.nudge_target is None
+            if (not self.is_omp_surface(surface)
+                    and attachment.nudge_target is None
                     and attachment.mismatch_nudges < 4
-                    and now - attachment.size_changed_at >= 0.55
+                    and now - attachment.size_changed_at >= 1.2
                     and want_cols > 20):
                 attachment.mismatch_nudges += 1
                 attachment.size = (want_cols - 1, want_rows)
@@ -2179,9 +2180,10 @@ class Loop:
                 attachment.forced = True
                 attachment.poll_at = 0.0
                 attachment.renew_at = 0.0
-            elif (attachment.nudge_target is None
+            elif (not self.is_omp_surface(surface)
+                  and attachment.nudge_target is None
                   and attachment.mismatch_nudges < 4
-                  and now - attachment.size_changed_at >= 0.55
+                  and now - attachment.size_changed_at >= 1.2
                   and want_cols > 20):
                 # Priority is already held, yet cmux kept returning an older grid size
                 # (e.g. after a viewport_transition or governor drop). Briefly nudging

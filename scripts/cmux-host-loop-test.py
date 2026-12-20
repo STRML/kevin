@@ -2487,6 +2487,36 @@ class ReplacedExecTests(unittest.TestCase):
         self.due(first)
         self.assertEqual((self.renewals() - before, first.stopping), (0, True))
 
+    def test_omp_surface_never_receives_synthetic_width_nudge(self):
+        loop = self.start()
+        hex_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        loop.omp_surfaces.add(hex_id.upper())
+        self.assertTrue(loop.is_omp_surface(hex_id))
+        self.assertTrue(loop.is_omp_surface(hex_id.upper()))
+        loop.omp_surfaces.add(ONE)
+        self.fake.active_screen = "primary"
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        attachment = loop.attached[ONE]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": True})
+        target_id = "mobile:" + attachment.participant
+        priority_state = {
+            "size_state": {
+                "participants": [{"id": target_id, "priority_key": target_id, "counts": True, "effective_counts": True}],
+                "policy": {"mode": "priority", "priority": [target_id]},
+            }
+        }
+        # Branch A (no size_state) and Branch B (priority already held) on primary and alternate.
+        for screen in ("primary", "alternate"):
+            for result in ({}, priority_state):
+                attachment.policy_set = (result is priority_state)
+                attachment.size_changed_at = time.monotonic() - 5.0
+                loop.promote_mobile_size_policy(
+                    ONE, attachment, result, {"active_screen": screen, "columns": 80, "rows": 11}, time.monotonic()
+                )
+                self.assertEqual(attachment.size, (80, 33))
+                self.assertIsNone(attachment.nudge_target)
+                self.assertEqual(attachment.mismatch_nudges, 0)
+
     def test_vertical_only_alternate_growth_applies_target_directly_and_recovers_on_stall(self):
         loop = self.start()
         self.fake.active_screen = "alternate"

@@ -118,7 +118,7 @@ struct TerminalRowStoreUpdate: Equatable, Sendable {
 /// real scrollback (loaded from cmux `max_scrollback_rows` + incremented by `history_rows`)
 /// and alternate-screen TUIs (stitched from streaming frames and upward wheel prefetch).
 struct TerminalRowStore: Sendable {
-    static let defaultMaxRows = 1_500
+    static let defaultMaxRows = 5_000
 
     enum Mode: Equatable, Sendable {
         case primary
