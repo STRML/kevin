@@ -34,7 +34,7 @@ final class ThermalPerfMonitor {
         lastCPUTime = Self.totalCPUTimeSeconds()
         lastMainCPUTime = Self.threadCPUTimeSeconds(mainThreadPort)
         lastBaselineLogTime = now
-        _ = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: 1.0)
+        _ = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: 1.0, mainThreadPort: mainThreadPort)
 
         thermalObserver = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
@@ -63,7 +63,7 @@ final class ThermalPerfMonitor {
             lastCPUTime = Self.totalCPUTimeSeconds()
             lastMainCPUTime = Self.threadCPUTimeSeconds(mainThreadPort)
             lastThreadCPUTimes.removeAll(keepingCapacity: true)
-            _ = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: 1.0)
+            _ = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: 1.0, mainThreadPort: mainThreadPort)
         }
     }
 
@@ -79,7 +79,7 @@ final class ThermalPerfMonitor {
         lastCPUTime = cpuNow
         lastMainCPUTime = mainNow
 
-        let threadStats = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: dt)
+        let threadStats = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: dt, mainThreadPort: mainThreadPort)
         let thermal = ProcessInfo.processInfo.thermalState
         let shouldLog = force
             || thermal != .nominal
@@ -136,7 +136,7 @@ final class ThermalPerfMonitor {
     }
 
     private static func snapshotThreads(
-        previous: inout [mach_port_t: TimeInterval], dt: TimeInterval
+        previous: inout [mach_port_t: TimeInterval], dt: TimeInterval, mainThreadPort: mach_port_t
     ) -> ThreadSnapshot {
         var threadList: thread_act_array_t?
         var threadCount: mach_msg_type_number_t = 0
@@ -164,21 +164,22 @@ final class ThermalPerfMonitor {
             guard let prev = previous[port] else { continue }
             let pct = (max(0, cpu - prev) / dt) * 100.0
             if pct >= 1.0, (best == nil || pct > (best?.cpuPercent ?? 0)) {
-                best = (threadName(for: port), pct)
+                best = (threadName(for: port, mainThreadPort: mainThreadPort), pct)
             }
         }
         previous = next
         return ThreadSnapshot(count: Int(threadCount), top: best)
     }
 
-    private static func threadName(for port: mach_port_t) -> String {
+    private static func threadName(for port: mach_port_t, mainThreadPort: mach_port_t) -> String {
+        if port == mainThreadPort { return "main" }
         guard let pthread = pthread_from_mach_thread_np(port) else { return "mach:\(port)" }
         var buffer = [CChar](repeating: 0, count: 64)
         if pthread_getname_np(pthread, &buffer, buffer.count) == 0, buffer[0] != 0 {
             let name = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
             return name
         }
-        return pthread_main_np() != 0 ? "main" : "tid:\(port)"
+        return "tid:\(port)"
     }
 
     private static func threadCPUTimeSeconds(_ port: mach_port_t) -> TimeInterval {

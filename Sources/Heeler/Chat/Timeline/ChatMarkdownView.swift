@@ -9,8 +9,8 @@ import UIKit
 @MainActor
 final class ChatMarkdownRenderCache {
     static let shared = ChatMarkdownRenderCache()
-    static let defaultMaximumEntries = 1_000
-    static let maximumCachedCharacters = 48 * 1_024
+    static let defaultMaximumEntries = 200
+    static let maximumCachedCharacters = 24 * 1_024
 
     enum Mode: Hashable {
         case text(inlineCode: Font?, tint: Color, opensImages: Bool, enablesFileLinks: Bool)
@@ -86,7 +86,7 @@ final class ChatMarkdownRenderCache {
         builder: () -> ChatMarkdownNativePreparedBlock
     ) -> ChatMarkdownNativePreparedBlock {
         if let hit = nativeBlockEntries[key] { return hit }
-        let limit = max(256, maximumEntries * 4)
+        let limit = max(128, maximumEntries * 2)
         if nativeBlockEntries.count >= limit {
             nativeBlockEntries.removeAll(keepingCapacity: true)
         }

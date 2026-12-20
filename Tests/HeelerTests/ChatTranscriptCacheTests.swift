@@ -249,18 +249,18 @@ struct ChatTranscriptCacheTests {
         #expect(await fixture.cache.load(Self.key()) == .miss)
     }
 
-    @Test func documentsExpireAfterThirtyDays() async throws {
+    @Test func documentsExpireAfterFourteenDays() async throws {
         let fixture = Fixture()
         defer { fixture.cleanUp() }
         await fixture.cache.save(Self.document(Self.key()))
         try fixture.setModified(Self.key(), fixture.clock.now)
 
-        fixture.clock.now = fixture.clock.now.addingTimeInterval(29 * 86_400)
+        fixture.clock.now = fixture.clock.now.addingTimeInterval(13 * 86_400)
         await fixture.cache.prune()
         #expect(await fixture.cache.load(Self.key()) != .miss)
 
-        // Loading refreshed the date; thirty days on from that, it expires.
-        fixture.clock.now = fixture.clock.now.addingTimeInterval(31 * 86_400)
+        // Loading refreshed the date; fourteen days on from that, it expires.
+        fixture.clock.now = fixture.clock.now.addingTimeInterval(15 * 86_400)
         await fixture.cache.prune()
         #expect(await fixture.cache.load(Self.key()) == .miss)
     }

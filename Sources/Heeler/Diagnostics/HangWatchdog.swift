@@ -168,6 +168,7 @@ final class HangWatchdog: Sendable {
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.schedule(deadline: .now() + Self.interval, repeating: Self.interval)
         timer.setEventHandler { [self] in
+            guard state.withLock({ $0.active }) else { return }
             let ask = tickPending.withLock { pending in
                 defer { pending = true }
                 return !pending

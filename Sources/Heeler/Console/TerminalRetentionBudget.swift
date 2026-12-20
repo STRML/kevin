@@ -36,7 +36,7 @@ final class TerminalRetentionBudget {
     private var sequence: UInt64 = 0
     private var admissionTail: Task<Void, Never>?
 
-    init(maximumPerHost: Int = 5, maximumTotal: Int = 8) {
+    init(maximumPerHost: Int = 2, maximumTotal: Int = 3) {
         self.maximumPerHost = max(1, min(maximumPerHost, 5))
         self.maximumTotal = max(self.maximumPerHost, maximumTotal)
     }

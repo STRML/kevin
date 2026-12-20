@@ -829,7 +829,7 @@ enum TerminalKeyboardHandoffOutcome: Equatable {
 /// `HeelerTerminalView` Metal/scrollback backing while keeping the attach alive.
 @MainActor
 final class TerminalSurfaceRetention {
-    static let defaultMaximumWarmOffscreenSurfaces = 2
+    static let defaultMaximumWarmOffscreenSurfaces = 0
 
     private struct WeakRetention {
         weak var value: TerminalSurfaceRetention?
@@ -2475,9 +2475,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         return true
     }
 
-    /// Caps Ghostty's per-surface scrollback allocation (1 MB vs Ghostty's 10 MB default)
+    /// Caps Ghostty's per-surface scrollback allocation (256 KB vs Ghostty's 10 MB default)
     /// so retained terminals stay well within iOS Jetsam limits.
-    private static let scrollbackLimitBytes = 1 * 1024 * 1024
+    private static let scrollbackLimitBytes = 256 * 1024
 
     /// ghostty treats `font-family` as a set that repeated values append to,
     /// so switching fonts has to clear it with an empty value first or the

@@ -62,10 +62,33 @@ final class GitHubMediaLoader {
         return URLSession(configuration: configuration)
     }()
 
+    nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
+
     init() {
-        images.totalCostLimit = 96 << 20
-        bodies.totalCostLimit = 48 << 20
-        posters.totalCostLimit = 24 << 20
+        images.totalCostLimit = 24 << 20
+        bodies.totalCostLimit = 12 << 20
+        posters.totalCostLimit = 8 << 20
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.removeAllCachedMedia()
+            }
+        }
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
+
+    func removeAllCachedMedia() {
+        images.removeAllObjects()
+        bodies.removeAllObjects()
+        posters.removeAllObjects()
     }
 
     func cachedImage(_ id: String) -> GitHubLoadedImage? {

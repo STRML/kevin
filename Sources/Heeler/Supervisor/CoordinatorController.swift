@@ -847,14 +847,8 @@ final class CoordinatorController {
                 await self?.localTTS?.unloadFromMemory()
             }
         }
-        // Eagerly pre-warm Kokoro off the main actor when Coordinator is enabled so
-        // entering Drive Mode hits a 0ms in-memory model instead of a 20s cold load.
-        if settings.isEnabled {
-            let storeRef = self.store
-            Task(priority: .utility) { @MainActor in
-                storeRef.prewarmTTS()
-            }
-        }
+        // Kokoro CoreML loads lazily on Drive Mode entry or first speech request
+        // instead of pinning ~150-250 MB and 6 ANE threads at every cold launch.
     }
 
     /// Hosts eligible for Studio SSH tunnel port forwarding.
@@ -1323,10 +1317,7 @@ final class CoordinatorController {
         proactiveWatcher.setForeground(false)
         await store.didEnterBackground()
         await transportRouter.teardown()
-        // Keep Kokoro CoreML warm across background switches (Maps/CarPlay/lock screen)
-        // so returning to Drive Mode is instant (<1ms) instead of a 20s ANE reload.
-        // Memory is still reclaimed immediately on UIApplication.didReceiveMemoryWarningNotification,
-        // explicit Coordinator disable, or model removal.
+        await localTTS?.unloadFromMemory()
     }
 
     func coordinatorDidDisappear() async {

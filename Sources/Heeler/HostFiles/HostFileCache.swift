@@ -44,11 +44,11 @@ actor HostFileCache: DeviceCache {
 
     struct Policy: Equatable, Sendable {
         /// Decimal bytes, as Settings formats them.
-        var totalBudget: Int64 = 500_000_000
+        var totalBudget: Int64 = 64_000_000
         /// Pruning stops once usage falls to this.
-        var lowWater: Int64 = 450_000_000
+        var lowWater: Int64 = 48_000_000
         /// A copy not opened for this long goes.
-        var maxAge: TimeInterval = 7 * 86_400
+        var maxAge: TimeInterval = 3 * 86_400
     }
 
     static let defaultRoot = URL.cachesDirectory.appending(path: "HostFiles", directoryHint: .isDirectory)

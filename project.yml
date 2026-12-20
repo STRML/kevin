@@ -23,6 +23,8 @@ settings:
     CODE_SIGN_STYLE: Automatic
   configs:
     Release:
+      # Optimize Swift for size (-Osize) to shrink the Mach-O binary and improve i-cache pressure.
+      SWIFT_OPTIMIZATION_LEVEL: "-Osize"
       # Strip unreachable code/data across static dependencies while keeping
       # dSYM generation (`dwarf-with-dsym`) and all overlay/SSH features intact.
       DEAD_CODE_STRIPPING: YES
@@ -31,6 +33,7 @@ settings:
       STRIP_INSTALLED_PRODUCT: YES
       STRIP_SWIFT_SYMBOLS: YES
     AppStore:
+      SWIFT_OPTIMIZATION_LEVEL: "-Osize"
       DEAD_CODE_STRIPPING: YES
       STRIP_INSTALLED_PRODUCT: YES
       STRIP_SWIFT_SYMBOLS: YES

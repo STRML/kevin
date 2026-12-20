@@ -181,12 +181,12 @@ enum ChatCacheLoadResult: Equatable, Sendable {
 
 struct ChatCachePolicy: Equatable, Sendable {
     /// Decimal bytes, as Settings formats them.
-    var totalBudget: Int64 = 300_000_000
+    var totalBudget: Int64 = 40_000_000
     /// Pruning stops once usage falls to this.
-    var lowWater: Int64 = 270_000_000
-    var maxAge: TimeInterval = 30 * 86_400
+    var lowWater: Int64 = 30_000_000
+    var maxAge: TimeInterval = 14 * 86_400
     /// A larger document keeps only its newest entries that fit.
-    var maxDocumentBytes = 16_000_000
+    var maxDocumentBytes = 2_000_000
 }
 
 /// Where Chat keeps conversations between visits, so a Chat opens instantly

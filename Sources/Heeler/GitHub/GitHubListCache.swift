@@ -33,6 +33,7 @@ actor VolatileGitHubListCache: GitHubListCache {
 actor FileGitHubListCache: GitHubListCache {
     static let defaultRoot = URL.cachesDirectory.appending(path: "HeelerGitHubCache", directoryHint: .isDirectory)
     static let defaultMaxAge: TimeInterval = 30 * 24 * 60 * 60
+    static let defaultMaxBytes: Int64 = 10_000_000
 
     private static let log = Logger(subsystem: AppIdentity.bundleID, category: "GitHubCache")
     /// v2 holds each segment's one list and its searches' cursors; v1's
@@ -126,10 +127,23 @@ actor FileGitHubListCache: GitHubListCache {
             removeFile(url)
         }
         let expiry = now().addingTimeInterval(-maxAge)
+        var kept: [(url: URL, modified: Date, size: Int64)] = []
+        var totalBytes: Int64 = 0
         for url in contents(of: versionRoot) {
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if url.pathExtension != "json" || (modified ?? .distantPast) < expiry {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let modified = values?.contentModificationDate ?? .distantPast
+            if url.pathExtension != "json" || modified < expiry {
                 removeFile(url)
+                continue
+            }
+            let size = Int64(values?.fileSize ?? 0)
+            kept.append((url: url, modified: modified, size: size))
+            totalBytes += size
+        }
+        if totalBytes > Self.defaultMaxBytes {
+            for item in kept.sorted(by: { $0.modified < $1.modified }) where totalBytes > Self.defaultMaxBytes {
+                removeFile(item.url)
+                totalBytes -= item.size
             }
         }
     }

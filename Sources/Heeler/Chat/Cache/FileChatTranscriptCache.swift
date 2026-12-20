@@ -22,7 +22,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     private static let maxDeltaLines = 200
     private static let maxDeltaReplacedEntries = 32
     private static let maxDeltaAppendedEntries = 128
-    private static let maxCachedBaselines = 8
+    private static let maxCachedBaselines = 1
 
     private struct FileIdentity: Equatable, Sendable {
         let inode: UInt64

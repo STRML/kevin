@@ -368,7 +368,7 @@ final class ConsoleStore {
     @ObservationIgnored private var agyDialogObservationTokens: [ConsoleAgent.ID: UUID] = [:]
     @ObservationIgnored private var chatStoreRecency: [ConsoleAgent.ID: UInt64] = [:]
     @ObservationIgnored private var chatStoreAccessSequence: UInt64 = 0
-    static let defaultMaximumHiddenChatStores = 12
+    static let defaultMaximumHiddenChatStores = 2
     @ObservationIgnored private let maximumHiddenChatStores: Int
     @ObservationIgnored private var prioritizedColdOpenAgentID: ConsoleAgent.ID?
     @ObservationIgnored private var projectedTranscriptClients: [Host.ID: ProjectedTranscriptClient] = [:]
@@ -376,7 +376,7 @@ final class ConsoleStore {
     @ObservationIgnored private let makeProjectedTranscriptClient: (@Sendable (Host) -> ProjectedTranscriptClient?)?
     @ObservationIgnored private var fastOpenTailCache: [ConsoleAgent.ID: ProjectedTailResponse] = [:]
     @ObservationIgnored private var fastOpenTailOrder: [ConsoleAgent.ID] = []
-    private static let maximumFastOpenTailEntries = 16
+    private static let maximumFastOpenTailEntries = 6
     #if DEBUG
     var liveChatStoreCountForTesting: Int { chatStores.count }
     var liveChatStoreIDsForTesting: Set<ConsoleAgent.ID> { Set(chatStores.keys) }
@@ -6039,7 +6039,7 @@ final class ConsoleStore {
                     let key = chatPrefetchKey(agent, generation: generation, scope: scope)
                     chatPrefetched[agent.id] = key
                     chatPrefetchActiveAgent[host.id] = agent.id
-                    let shouldWarmTimeline = actionQueueOrder[agent.id] != nil || index < 6
+                    let shouldWarmTimeline = false
                     let read = PerfTrace.beginInterval("chat.prefetch", "pane=\(agent.agent.paneID)")
                     let outcome: AgentChatStore.BindingPrefetch =
                         if chat.isFollowingLiveTranscript {

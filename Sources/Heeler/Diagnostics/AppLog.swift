@@ -449,9 +449,8 @@ final class AppLogSpool: @unchecked Sendable {
     }
 
     private func pruneOldFilesIfNeeded() {
-        let files = logFileURLs()
-        guard files.count > 1 else { return }
         let fm = FileManager.default
+        let files = logFileURLs()
         if files.count > Self.maxRetainedDays {
             for old in files.prefix(files.count - Self.maxRetainedDays) {
                 try? fm.removeItem(at: old)
@@ -467,6 +466,19 @@ final class AppLogSpool: @unchecked Sendable {
             let size = ((try? fm.attributesOfItem(atPath: oldest.path))?[.size] as? NSNumber)?.uint64Value ?? 0
             try? fm.removeItem(at: oldest)
             total = total >= size ? total - size : 0
+        }
+        // Cap a single active day's file so it cannot grow unbounded before midnight rotation.
+        if total > Self.maxLocalBytes, let active = current.last,
+           let handle = try? FileHandle(forReadingFrom: active) {
+            let keepBytes = Self.maxLocalBytes / 2
+            let offset = total > keepBytes ? total - keepBytes : 0
+            try? handle.seek(toOffset: offset)
+            let tail = (try? handle.readToEnd()) ?? Data()
+            try? handle.close()
+            if let newline = tail.firstIndex(of: 0x0A) {
+                let trimmed = tail[tail.index(after: newline)...]
+                try? Data(trimmed).write(to: active, options: .atomic)
+            }
         }
     }
 

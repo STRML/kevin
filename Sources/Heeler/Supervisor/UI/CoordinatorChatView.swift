@@ -1457,7 +1457,8 @@ struct KevAvatarView: View {
             // Soft outer halo / sonar ring
             Circle()
                 .fill(activeTint.opacity(pulsePhase ? 0.24 : 0.10))
-                .frame(width: size * (pulsePhase ? 1.18 : 1.0), height: size * (pulsePhase ? 1.18 : 1.0))
+                .frame(width: size, height: size)
+                .scaleEffect(pulsePhase ? 1.18 : 1.0)
 
             // Thinking / executing orbiting arc
             if voiceState == .thinking || voiceState == .executingTools || voiceState == .transcribing {
@@ -1491,9 +1492,13 @@ struct KevAvatarView: View {
         .frame(width: size, height: size)
         .accessibilityHidden(true)
         .onAppear { startAnimations() }
+        .onDisappear { stopAnimations() }
         .onChange(of: voiceState) { _, _ in startAnimations() }
-        .task(id: reduceMotion) {
-            guard !reduceMotion else { return }
+        .task(id: reduceMotion || voiceState == .idle) {
+            guard !reduceMotion, voiceState != .idle else {
+                isBlinking = false
+                return
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(Int.random(in: 2800...5200)))
                 guard !Task.isCancelled else { break }
@@ -1586,11 +1591,20 @@ struct KevAvatarView: View {
         }
     }
 
-    private func startAnimations() {
-        guard !reduceMotion else {
+    private func stopAnimations() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
             pulsePhase = false
             orbitAngle = 0
             glanceOffset = 0
+            isBlinking = false
+        }
+    }
+
+    private func startAnimations() {
+        guard !reduceMotion, voiceState != .idle else {
+            stopAnimations()
             return
         }
         let pulseDuration: Double
@@ -1598,7 +1612,7 @@ struct KevAvatarView: View {
         case .listening, .speaking: pulseDuration = 0.45
         case .thinking, .executingTools, .transcribing: pulseDuration = 0.85
         case .awaitingConfirmation, .error: pulseDuration = 0.70
-        case .idle: pulseDuration = 2.2
+        case .idle: return
         }
         pulsePhase = false
         withAnimation(.easeInOut(duration: pulseDuration).repeatForever(autoreverses: true)) {
@@ -1614,6 +1628,7 @@ struct KevAvatarView: View {
                 glanceOffset = size * 0.08
             }
         } else {
+            orbitAngle = 0
             withAnimation(.easeOut(duration: 0.2)) {
                 glanceOffset = 0
             }

@@ -57,7 +57,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let bitmapKey: TerminalBitmapContextKey
     }
 
-    private static let maxReusableContextsPerSize = 3
+    private static let maxReusableContextsPerSize = 1
 
     private var activeTiles: [Int: ActiveTile] = [:]
     private var tilePool: [UIImageView] = []
