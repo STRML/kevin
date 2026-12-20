@@ -1262,11 +1262,10 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         // The feed holds the surface weakly so a replaced UIKit view cannot be
         // kept alive by an obsolete terminal pipeline.
         feed.attach(view)
-        // A kept surface comes back showing what it showed, and what it
-        // received while away reached no screen. This one hears it now, not
-        // at the next output, which a quiet terminal may never send.
+        // Always reconcile the Host's view of the grid on mount/remount so a
+        // kept or replaced surface never stays stuck at a stale pre-leave size.
+        view.reportCurrentGridIfNeeded()
         if isKept {
-            view.reportCurrentGridIfNeeded()
             view.reportViewportTextSoon()
         }
         debugSurfaceAttached?()

@@ -595,8 +595,9 @@ final class CmuxPaneAttach {
         var accepted = false
         defer { if !accepted { releaseSizeClaim() } }
         accepted = try await ask(size, take: true)
-        if accepted, let server = report.server, server != size, settling == nil,
-           convergenceRetries < Self.maxConvergenceRetries
+        if accepted, settling == nil,
+           convergenceRetries < Self.maxConvergenceRetries,
+           (report.server == nil || report.server != size)
         {
             convergenceRetries += 1
             settle(after: sizeSettle * (3 * convergenceRetries), fatalOnError: false)
@@ -720,7 +721,9 @@ final class CmuxPaneAttach {
     }
 
     /// Clears the encoder's view of what the terminal shows and schedules a
-    /// full repaint of `lastGrid` (if one has been received).
+    /// full repaint of `lastGrid` (if one has been received). Also clears
+    /// `asked` and schedules a settle check so a remounted cmux pane always
+    /// re-asserts its current grid size.
     func forgetEncoderAndRepaint() {
         encoderGeneration &+= 1
         encoder.forget()
@@ -728,6 +731,11 @@ final class CmuxPaneAttach {
         paintedGuess = false
         paintMark = nil
         pendingFullRepaintCallback = true
+        asked = nil
+        convergenceRetries = 0
+        if holdsSize, size != nil {
+            settle(after: sizeSettle, fatalOnError: false)
+        }
         guard !closed, let lastGrid else { return }
         pendingGrid = lastGrid
         deliverPending()
