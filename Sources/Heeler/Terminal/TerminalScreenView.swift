@@ -1203,6 +1203,10 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
     let debugSurfaceAttached: (() -> Void)?
 
     func makeUIView(context: Context) -> HeelerTerminalView {
+        let repaired = heelerRepairEnvironForGhostty()
+        if repaired > 0 {
+            AppLog.event(.warn, .app, "Repaired NULL environ slots before Ghostty init", fields: ["repaired": "\(repaired)"])
+        }
         let onPromptOpenLink = onPromptOpenLink
         let onKeyboardHandoffEnded = onKeyboardHandoffEnded
         let make = { TerminalScreenView.makeConfiguredTerminal(
@@ -1226,6 +1230,10 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
             onSizeChanged: onSizeChanged, onViewportTextChanged: onViewportTextChanged,
             onSend: onSend, onScroll: onScroll, onPaste: onPaste,
             canDeliverSizeReport: canDeliverSizeReport)
+        let repaired = heelerRepairEnvironForGhostty()
+        if repaired > 0 {
+            AppLog.event(.warn, .app, "Repaired NULL environ slots before Ghostty theme update", fields: ["repaired": "\(repaired)"])
+        }
         view.applyTheme(theme)
         view.applyFontSize(fontSize)
         view.applyHostColumnCap(hostColumnCap)
@@ -1322,6 +1330,10 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
                     keyboardHandoffID,
                     view.requestKeyboardHandoff(id: keyboardHandoffID))
             }
+        }
+        let repaired = heelerRepairEnvironForGhostty()
+        if repaired > 0 {
+            AppLog.event(.warn, .app, "Repaired NULL environ slots before Ghostty theme update", fields: ["repaired": "\(repaired)"])
         }
         view.applyTheme(theme)
         view.applyFontSize(fontSize)

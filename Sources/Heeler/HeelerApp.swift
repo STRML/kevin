@@ -1,6 +1,9 @@
 import Darwin
 import SwiftUI
 
+@_silgen_name("heeler_repair_environ_for_ghostty")
+func heelerRepairEnvironForGhostty() -> Int
+
 /// App entry point. M0 ships only the buildable skeleton; the Console UI
 /// arrives in M1 once the Transport underneath it exists.
 @main
@@ -36,6 +39,7 @@ struct HeelerApp: App {
         }
         PerfTrace.startIfEnabled()
         DiagnosticsRuntime.start()
+        _ = heelerRepairEnvironForGhostty()
         AppLog.event(.info, .app, "Configured libc locale before Ghostty init", fields: ["locale": workingLocale])
         Task.detached(priority: .utility) {
             try? ImagePreparer.cleanupRemnants()
