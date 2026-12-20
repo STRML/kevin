@@ -96,7 +96,8 @@ enum DiagnosticsRuntime {
         collector.start()
         Self.collector = collector
 
-        let monitor = ThermalPerfMonitor()
+        let sampler = StallStackSampler()
+        let monitor = ThermalPerfMonitor(stackSampler: sampler)
         monitor.start()
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { monitor.setActive(true) }

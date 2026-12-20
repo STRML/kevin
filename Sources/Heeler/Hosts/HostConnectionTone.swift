@@ -85,7 +85,7 @@ struct HostToneBadge: View {
             // Driven by the clock rather than a repeating animation, which
             // leaks into a List's row insertions and removals.
             TimelineView(.animation(
-                minimumInterval: 1.0 / 30,
+                minimumInterval: 1.0 / 15,
                 paused: reduceMotion || !isOnScreen || scenePhase != .active
             )) { context in
                 // Inset by half the line so the arc stays inside the badge.
