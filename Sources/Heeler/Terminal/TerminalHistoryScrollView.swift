@@ -2179,8 +2179,9 @@ private enum TerminalTileRasterizer {
                     cg.fill(CGRect(x: runX, y: rowY, width: runW, height: cellH))
                 }
 
+                let sanitizedText = CmuxGridEncoder.strippingKittyPlaceholders(run.text, width: run.width)
                 let hasDecoration = flags.contains(.underline) || flags.contains(.strikethrough)
-                if !hasDecoration, run.text.isEmpty || run.text.utf8.allSatisfy({ $0 == 0x20 }) {
+                if !hasDecoration, sanitizedText.isEmpty || sanitizedText.utf8.allSatisfy({ $0 == 0x20 }) {
                     continue
                 }
 
@@ -2191,9 +2192,9 @@ private enum TerminalTileRasterizer {
                 }
 
                 let baselineY = rowY + baselineOffset + table.ascent
-                if !run.text.isEmpty {
+                if !sanitizedText.isEmpty {
                     drawTextRun(
-                        run.text,
+                        sanitizedText,
                         runColumn: run.column,
                         rowY: rowY,
                         baselineY: baselineY,

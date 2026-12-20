@@ -157,6 +157,7 @@ enum CmuxHostLoop {
         private var needsScriptPayload = false
         private var lastInventory: CmuxInventory?
         private var lastGridByAttachment: [CmuxAttachment: any Sendable] = [:]
+        private var gridResyncAttachments: [CmuxAttachment] = []
         private let gridDecoder: GridDecoder?
 
         init(gridDecoder: GridDecoder? = nil) {
@@ -181,6 +182,12 @@ enum CmuxHostLoop {
         mutating func takeNeedsScriptPayload() -> Bool {
             defer { needsScriptPayload = false }
             return needsScriptPayload
+        }
+
+        /// Attachments whose grid decode failed since the last call and need a full-frame resync.
+        mutating func takeGridResyncAttachments() -> [CmuxAttachment] {
+            defer { gridResyncAttachments.removeAll() }
+            return gridResyncAttachments
         }
 
         mutating func read(_ bytes: Data) -> [CmuxEvent] {
@@ -211,16 +218,22 @@ enum CmuxHostLoop {
                         case .connected:
                             lastInventory = nil
                             lastGridByAttachment.removeAll()
+                            gridResyncAttachments.removeAll()
                         case .inventory(_, let inventory):
                             lastInventory = inventory
                         case .grid(let frame):
                             if let decoded = frame.decodedGrid {
                                 lastGridByAttachment[frame.attachment] = decoded
+                                gridResyncAttachments.removeAll { $0 == frame.attachment }
                             } else if decoder != nil {
                                 lastGridByAttachment.removeValue(forKey: frame.attachment)
+                                if !gridResyncAttachments.contains(frame.attachment) {
+                                    gridResyncAttachments.append(frame.attachment)
+                                }
                             }
                         case .detached(_, let attachment, _):
                             lastGridByAttachment.removeValue(forKey: attachment)
+                            gridResyncAttachments.removeAll { $0 == attachment }
                         default:
                             break
                         }

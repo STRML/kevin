@@ -105,6 +105,8 @@ actor CmuxHostLoopSession {
         var hostClock: HostClock?
         /// The attachment that stands for each surface.
         var attached: [String: CmuxAttachment] = [:]
+        /// Attachments with a full-frame `settle` requested after a wire-delta decode failure.
+        var gridResyncPending: Set<CmuxAttachment> = []
         var pending: [Int: Pending] = [:]
         /// Sent, and given up on before their answers: what one did still counts.
         var abandoned: [Int: CmuxCommand] = [:]
@@ -457,6 +459,25 @@ actor CmuxHostLoopSession {
             to: current)
     }
 
+    private func requestGridResync(for attachments: [CmuxAttachment], of session: UUID) {
+        guard let current = live, current.id == session,
+              let generation = current.generation,
+              current.hostClock != nil
+        else { return }
+        for attachment in attachments {
+            guard current.attached[attachment.surfaceID] == attachment else { continue }
+            guard current.gridResyncPending.insert(attachment).inserted else { continue }
+            guard current.pending.count < Self.pendingLimit else {
+                current.gridResyncPending.remove(attachment)
+                continue
+            }
+            AppLog.event(
+                .warn, .cmux, "cmux grid decode failed; requesting full-frame settle",
+                fields: ["surface": attachment.surfaceID])
+            enqueue(.settle(attachment), id: current.nextID(), on: current, generation: generation)
+        }
+    }
+
     private func ping(_ session: UUID) {
         guard let current = live, current.id == session,
             !current.unwritten.contains(where: { $0.id == nil })
@@ -471,7 +492,14 @@ actor CmuxHostLoopSession {
         let queue = CmuxEventQueue()
         Task { [weak self, silenceLimit] in
             var reader = CmuxHostLoop.Reader(gridDecoder: { line, previous in
-                try? CmuxGrid.decodeWireEnvelope(from: line, previous: previous as? CmuxGrid)
+                do {
+                    return try CmuxGrid.decodeWireEnvelope(from: line, previous: previous as? CmuxGrid)
+                } catch {
+                    AppLog.event(
+                        .warn, .cmux, "cmux grid wire envelope decode failed",
+                        fields: ["error": AppLog.describeError(error)])
+                    return nil
+                }
             })
             var failure: (any Error)?
             do {
@@ -484,6 +512,10 @@ actor CmuxHostLoopSession {
                     let events = reader.read(bytes)
                     if reader.takeNeedsScriptPayload() {
                         await self?.supplyScriptPayload(of: id)
+                    }
+                    let resyncAttachments = reader.takeGridResyncAttachments()
+                    if !resyncAttachments.isEmpty {
+                        await self?.requestGridResync(for: resyncAttachments, of: id)
                     }
                     if let time = reader.takeHostTime() { await self?.observe(hostTime: time, of: id) }
                     for event in events {
@@ -626,6 +658,7 @@ actor CmuxHostLoopSession {
         case .connected(let generation, _):
             current.generation = generation
             current.attached = [:]
+            current.gridResyncPending.removeAll()
             for attachment in viewports.attachments {
                 enqueue(.clearViewport(attachment), id: current.nextID(), on: current, generation: generation)
             }
@@ -633,8 +666,10 @@ actor CmuxHostLoopSession {
             AppLog.event(.warn, .cmux, "cmux host loop reported unavailable")
             current.generation = nil
             current.attached = [:]
+            current.gridResyncPending.removeAll()
         case .detached(_, let attachment, let reason):
             current.forget(attachment)
+            current.gridResyncPending.remove(attachment)
             // The pane, or the Mac, has dropped its size with it.
             if reason != .disconnected { viewports.remove(attachment) }
         case .result(let id, let result):
@@ -667,7 +702,11 @@ actor CmuxHostLoopSession {
             break
         case .inventory(let generation, _):
             guard generation == current.generation else { return nil }
-        case .grid, .viewportLost:
+        case .grid(let frame):
+            if frame.decodedGrid != nil {
+                current.gridResyncPending.remove(frame.attachment)
+            }
+        case .viewportLost:
             break
         }
         return event
@@ -711,7 +750,11 @@ actor CmuxHostLoopSession {
             guard reply != nil else { return }
             current.forget(attachment)
             viewports.remove(attachment)
-        case .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .createWorkspace, .closeWorkspace:
+        case .settle(let attachment):
+            if case .failure = result {
+                current.gridResyncPending.remove(attachment)
+            }
+        case .refresh, .input, .key, .viewport, .scroll, .click, .wheel, .createTerminal, .createWorkspace, .closeWorkspace:
             break
         }
     }

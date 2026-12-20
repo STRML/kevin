@@ -39,6 +39,31 @@ struct CmuxGridEncoder: Sendable {
         self.applyTheme = applyTheme
     }
 
+    /// Replaces Kitty graphics Unicode placeholder clusters (`U+10EEEE` plus any
+    /// trailing combining diacritics in the same grapheme cluster) with spaces,
+    /// preserving column alignment. Returns `text` unchanged with zero allocations
+    /// when it does not contain `U+10EEEE`.
+    static func strippingKittyPlaceholders(_ text: String, width: Int? = nil) -> String {
+        guard text.utf8.contains(0xF4),
+              text.unicodeScalars.contains(where: { $0.value == 0x10EEEE })
+        else {
+            return text
+        }
+        if let width, width > 0, text.allSatisfy({ $0.unicodeScalars.contains(where: { $0.value == 0x10EEEE }) }) {
+            return String(repeating: " ", count: width)
+        }
+        var result = ""
+        result.reserveCapacity(text.count)
+        for cluster in text {
+            if cluster.unicodeScalars.contains(where: { $0.value == 0x10EEEE }) {
+                result.append(String(repeating: " ", count: max(1, CmuxCellWidth.of(cluster))))
+            } else {
+                result.append(cluster)
+            }
+        }
+        return result
+    }
+
     /// The first grid row a terminal of `localRows` shows: the bottom rows,
     /// moved up when the cursor sits above them.
     static func firstRow(gridRows: Int, localRows: Int, cursorRow: Int?) -> Int {
@@ -285,14 +310,21 @@ extension CmuxGridEncoder {
                     kept.append(run)
                     continue
                 }
-                guard run.text.reduce(0, { $0 + CmuxCellWidth.of($1) }) == run.width else { continue }
+                let availableWidth = columns - run.column
                 var edge = run.column
                 var text = ""
-                for cluster in run.text {
-                    let width = CmuxCellWidth.of(cluster)
-                    guard edge + width <= columns else { break }
-                    text.append(cluster)
-                    edge += width
+                if run.text.reduce(0, { $0 + CmuxCellWidth.of($1) }) == run.width {
+                    for cluster in run.text {
+                        let width = CmuxCellWidth.of(cluster)
+                        guard edge + width <= columns else { break }
+                        text.append(cluster)
+                        edge += width
+                    }
+                } else {
+                    for cluster in run.text.prefix(availableWidth) {
+                        text.append(cluster)
+                        edge += 1
+                    }
                 }
                 if !text.isEmpty {
                     kept.append(Run(column: run.column, width: edge - run.column, text: text, style: run.style))
@@ -427,8 +459,12 @@ extension CmuxGridEncoder {
                     }
                     guard width > 0, width <= columns - col else { continue }
                     var text = spanText
-                    if text.utf8.count > width, isPrintableASCII {
-                        text = String(text.prefix(width))
+                    if isPrintableASCII {
+                        if text.utf8.count > width {
+                            text = String(text.prefix(width))
+                        }
+                    } else {
+                        text = CmuxGridEncoder.strippingKittyPlaceholders(text, width: width)
                     }
                     lines[row - lower].append(Run(column: col, width: width, text: text, style: buf[idx].style))
                 }

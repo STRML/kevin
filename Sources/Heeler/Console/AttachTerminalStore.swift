@@ -629,6 +629,10 @@ final class AttachTerminalStore {
             session.setPresence(.viewed(feed.displayFacts))
             return
         }
+        if let cmuxPane = session.cmuxPane {
+            cmuxPane.forgetEncoderAndRepaint()
+            return
+        }
         guard session.sizeOwnership == nil, let cols, let rows, cols > 1 else { return }
         session.resize(cols: cols - 1, rows: rows)
         session.resize(cols: cols, rows: rows)

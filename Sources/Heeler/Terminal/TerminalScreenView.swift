@@ -830,7 +830,7 @@ enum TerminalKeyboardHandoffOutcome: Equatable {
 /// `HeelerTerminalView` Metal/scrollback backing while keeping the attach alive.
 @MainActor
 final class TerminalSurfaceRetention {
-    static let defaultMaximumWarmOffscreenSurfaces = 0
+    static let defaultMaximumWarmOffscreenSurfaces = 1
 
     private struct WeakRetention {
         weak var value: TerminalSurfaceRetention?
@@ -1740,18 +1740,26 @@ private final class TerminalPointerScrollGestureRecognizer: UIPanGestureRecogniz
 final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private let callbackBridge: TerminalSessionCallbackBridge
     private static weak var sharedController: TerminalController?
+    private static var sharedControllerTheme: TerminalTheme?
+    private static var sharedControllerFont: (size: Float, family: String?)?
 
     private static func acquireController(
         theme: TerminalTheme, fontSize: Float, fontFamily: String?
     ) -> TerminalController {
         let config = terminalConfiguration(size: fontSize, family: fontFamily)
         if let existing = sharedController {
-            existing.setTheme(theme)
-            existing.setTerminalConfiguration(config)
+            if existing.setTheme(theme) {
+                sharedControllerTheme = theme
+            }
+            if existing.setTerminalConfiguration(config) {
+                sharedControllerFont = (fontSize, fontFamily)
+            }
             return existing
         }
         let created = TerminalController(theme: theme, terminalConfiguration: config)
         sharedController = created
+        sharedControllerTheme = theme
+        sharedControllerFont = (fontSize, fontFamily)
         return created
     }
 
@@ -2352,8 +2360,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     @discardableResult
     func applyTheme(_ theme: TerminalTheme) -> Bool {
-        guard theme != appliedTheme, terminalController.setTheme(theme) else {
-            return false
+        guard theme != appliedTheme else { return false }
+        let accepted = terminalController.setTheme(theme)
+        let matchesShared = terminalController === Self.sharedController && Self.sharedControllerTheme == theme
+        guard accepted || matchesShared else { return false }
+        if accepted, terminalController === Self.sharedController {
+            Self.sharedControllerTheme = theme
         }
         appliedTheme = theme
         syncHistoryScrollMetrics()
@@ -2365,8 +2377,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let clamped = TerminalZoomSettings.clamped(fontSize)
         guard !isApplyingFont, clamped != appliedFontSize else { return false }
         let current = fittedFontSize ?? appliedFontSize
-        if abs(clamped - current) >= Self.fontTolerance, !setFont(size: clamped, family: appliedFontFamily) {
-            return false
+        if abs(clamped - current) >= Self.fontTolerance {
+            let accepted = setFont(size: clamped, family: appliedFontFamily)
+            let matchesShared = terminalController === Self.sharedController
+                && Self.sharedControllerFont?.size == clamped
+                && Self.sharedControllerFont?.family == appliedFontFamily
+            guard accepted || matchesShared else { return false }
         }
         appliedFontSize = clamped
         fittedFontSize = nil
@@ -2392,6 +2408,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let accepted = writeTerminalFont(size, family)
         isApplyingFont = false
         guard accepted else { return false }
+        if terminalController === Self.sharedController {
+            Self.sharedControllerFont = (size, family)
+        }
         widthBeforeFontChange = oldWidth
         if cellPixels?.width == oldWidth {
             // A resize action during update_config can still describe the old cell.
@@ -2492,9 +2511,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         return true
     }
 
-    /// Caps Ghostty's per-surface scrollback allocation (256 KB vs Ghostty's 10 MB default)
+    /// Caps Ghostty's per-surface scrollback allocation (1 MB vs Ghostty's 10 MB default)
     /// so retained terminals stay well within iOS Jetsam limits.
-    private static let scrollbackLimitBytes = 256 * 1024
+    private static let scrollbackLimitBytes = 1 * 1024 * 1024
 
     /// ghostty treats `font-family` as a set that repeated values append to,
     /// so switching fonts has to clear it with an empty value first or the

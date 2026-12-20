@@ -1658,4 +1658,46 @@ extension CmuxPaneAttachTests {
         #expect(wheel.moves == [.scroll(lines: 6, column: 40, row: 12)])
         await session.end()
     }
+
+    @Test func kittyPlaceholderEncodesWithoutPlaceholderScalarAndPreservesFollowingText() {
+        var encoder = CmuxGridEncoder(applyTheme: false)
+        let placeholder = "\u{10EEEE}\u{0305}\u{030d}"
+        let grid = CmuxGrid(
+            surfaceID: "kitty-surface",
+            columns: 20,
+            rows: 4,
+            rowSpans: [
+                .init(row: 0, column: 0, text: placeholder, cellWidth: 1),
+                .init(row: 0, column: 1, text: "ok", cellWidth: 2),
+            ]
+        )
+        let paint = encoder.encode(grid)
+        #expect(paint.kind == .full)
+        let decoded = String(decoding: paint.bytes, as: UTF8.self)
+        #expect(!decoded.unicodeScalars.contains("\u{10EEEE}"))
+        #expect(decoded.contains("ok"))
+    }
+
+    @Test func readerRequestsGridResyncOnDecodeFailureAndClearsOnValidFrame() {
+        let attachment = CmuxAttachment(surfaceID: "S1", id: "A1")
+        let failLine = Data("{\"t\":\"grid\",\"gen\":1,\"surface_id\":\"S1\",\"attachment\":\"A1\",\"seq\":1,\"grid\":{}}\n".utf8)
+        let okLine = Data("{\"t\":\"grid\",\"gen\":1,\"surface_id\":\"S1\",\"attachment\":\"A1\",\"seq\":2,\"grid\":{}}\n".utf8)
+
+        var reader = CmuxHostLoop.Reader(gridDecoder: { line, _ in
+            if line.contains(Data("\"seq\":2".utf8)) {
+                return CmuxGrid(surfaceID: "S1", columns: 10, rows: 2)
+            }
+            return nil
+        })
+
+        let firstEvents = reader.read(failLine)
+        #expect(firstEvents.count == 1)
+        #expect(reader.takeGridResyncAttachments() == [attachment])
+        #expect(reader.takeGridResyncAttachments().isEmpty)
+
+        // Fail followed immediately by valid frame in the same chunk should clear resync.
+        let bothEvents = reader.read(failLine + okLine)
+        #expect(bothEvents.count == 2)
+        #expect(reader.takeGridResyncAttachments().isEmpty)
+    }
 }

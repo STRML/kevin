@@ -81,6 +81,7 @@ final class CmuxPaneAttach {
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
     private var encoder = CmuxGridEncoder()
+    private var encoderGeneration: UInt64 = 0
     private var pendingGrid: CmuxGrid?
     private var lastGrid: CmuxGrid?
     var onGridReceived: (@MainActor (CmuxGrid) -> Void)?
@@ -716,6 +717,19 @@ final class CmuxPaneAttach {
         return paintMark
     }
 
+    /// Clears the encoder's view of what the terminal shows and schedules a
+    /// full repaint of `lastGrid` (if one has been received).
+    func forgetEncoderAndRepaint() {
+        encoderGeneration &+= 1
+        encoder.forget()
+        shown = nil
+        paintedGuess = false
+        paintMark = nil
+        guard !closed, let lastGrid else { return }
+        pendingGrid = lastGrid
+        deliverPending()
+    }
+
     /// Paints `lastGrid` again, for a guess the engine drew or took away.
     private func repaint() {
         guard !closed, let lastGrid else { return }
@@ -742,6 +756,7 @@ final class CmuxPaneAttach {
         let drawnIDs = prediction?.renderedIDs ?? []
         let drewGuess = !drawnIDs.isEmpty
         let local = size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) }
+        let generation = encoderGeneration
         let (updated, painted) = await Task.detached(priority: .userInitiated) { [encoder, drawn] in
             var updated = encoder
             let paint = updated.encode(drawn, local: local)
@@ -752,6 +767,12 @@ final class CmuxPaneAttach {
             throw CancellationError()
         }
         guard !closed else { return nil }
+        if generation != encoderGeneration {
+            // A reset arrived while this detached encode was running; discard
+            // the stale encode so the next pass paints cleanly from scratch.
+            if pendingGrid == nil { pendingGrid = lastGrid ?? grid }
+            return nil
+        }
         encoder = updated
         if painted.kind != .skipped {
             if viewportOnly && pendingGrid == nil { pendingGrid = grid }
