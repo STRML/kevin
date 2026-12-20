@@ -128,6 +128,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
     private var lastCursor: CmuxGrid.Cursor?
     private var lastCursorTopRow: Int = 0
+    private var lastCursorTopPadding: Int = 0
     private var lastCursorGridRows: Int = 0
     private nonisolated(unsafe) var memoryWarningObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var backgroundObserver: (any NSObjectProtocol)?
@@ -486,6 +487,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         lastCursorGridRows = grid.rows
         lastCursorTopRow = CmuxGrid.firstRow(
             gridRows: grid.rows, localRows: targetRows, cursorRow: grid.cursor?.row)
+        lastCursorTopPadding = (grid.activeScreen == .alternate && targetRows > grid.rows) ? (targetRows - grid.rows) : 0
         let update = store.ingest(
             grid,
             localColumns: localGridSize.columns,
@@ -679,6 +681,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         pinnedBottomContext = nil
         lastCursor = nil
         lastCursorTopRow = 0
+        lastCursorTopPadding = 0
         lastCursorGridRows = 0
         stopCursorBlink()
         cursorView.isHidden = true
@@ -927,7 +930,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
         let targetCols = max(1, localGridSize.columns)
         let targetRows = max(1, localGridSize.rows)
-        let localRow = cursor.row - lastCursorTopRow
+        let localRow = cursor.row - lastCursorTopRow + lastCursorTopPadding
         guard (0..<targetCols).contains(cursor.column),
               (0..<targetRows).contains(localRow),
               cursor.row < lastCursorGridRows

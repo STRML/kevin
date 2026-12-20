@@ -279,9 +279,16 @@ struct TerminalRowStore: Sendable {
             gridRows: grid.rows, localRows: targetRows, cursorRow: grid.cursor?.row)
 
         let rawLive = Self.buildRows(from: grid.rowSpans, count: grid.rows, columns: grid.columns)
-        let clippedLive: [TerminalStyledRow] = (top..<min(grid.rows, top + targetRows)).map {
+        let padCount = max(0, targetRows - grid.rows)
+        let renderedRows: [TerminalStyledRow] = (top..<min(grid.rows, top + targetRows)).map {
             Self.clip(rawLive[$0], to: targetCols)
-        } + Array(repeating: .empty, count: max(0, targetRows - grid.rows))
+        }
+        let clippedLive: [TerminalStyledRow]
+        if targetMode == .alternate, padCount > 0 {
+            clippedLive = Array(repeating: .empty, count: padCount) + renderedRows
+        } else {
+            clippedLive = renderedRows + Array(repeating: .empty, count: padCount)
+        }
 
         let geometryChanged = surfaceID != grid.surfaceID
             || renderEpoch != grid.renderEpoch

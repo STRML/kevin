@@ -488,6 +488,22 @@ struct CmuxPaneAttachTests {
         #expect(rotated.count == 13)
         #expect(rotated.first?.hasPrefix("row-26 ok") == true)
         #expect(rotated.last?.hasPrefix("row-38 ok") == true)
+
+        // Exact live case: server render_grid is shorter (81x33) than local viewport (81x39).
+        // Alternate-screen TUI must bottom-align so the statusline sits flush at row 38.
+        let shorter = CmuxGrid(
+            surfaceID: "S1", renderEpoch: "e1", columns: 81, rows: 33, isFull: true,
+            activeScreen: .alternate,
+            cursor: .init(row: 32, column: 9, visible: true, shape: .block, blinking: false),
+            modes: [], rowSpans: (0..<33).map { .init(row: $0, column: 0, text: String(format: "short-%02d", $0)) })
+        scrollView.updateMetrics(
+            gridOrigin: .zero, cellSize: CGSize(width: 8, height: 16),
+            columns: 81, rows: 39, fontSize: 12, fontFamily: nil, theme: .default)
+        scrollView.ingestLive(shorter)
+        let padded = (scrollView.liveViewportText() ?? "").components(separatedBy: "\n")
+        #expect(padded.count == 39)
+        #expect(padded.prefix(6).allSatisfy { $0.isEmpty })
+        #expect(padded.last?.hasPrefix("short-32") == true)
     }
 
     /// cmux presses Escape for an escape sequence given as input and types the
