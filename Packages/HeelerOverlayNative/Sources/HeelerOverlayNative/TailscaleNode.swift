@@ -1,4 +1,5 @@
 import CTailscale
+import HeelerOverlay
 import Darwin
 import Foundation
 

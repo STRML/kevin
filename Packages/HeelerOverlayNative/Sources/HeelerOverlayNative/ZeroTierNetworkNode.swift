@@ -1,5 +1,6 @@
 import CHeelerOverlaySupport
 import CZeroTier
+import HeelerOverlay
 import Foundation
 
 /// One joined ZeroTier network on the process-wide libzt node.

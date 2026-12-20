@@ -3,6 +3,7 @@ import Synchronization
 
 #if canImport(CEasyTier)
 import CEasyTier
+import HeelerOverlay
 #endif
 
 /// One EasyTier network joined in-process through `CEasyTier`: no TUN, no

@@ -1,4 +1,5 @@
 import CZeroTier
+import HeelerOverlay
 import Foundation
 
 /// The most recent libzt node, network, and peer events, for diagnostics.

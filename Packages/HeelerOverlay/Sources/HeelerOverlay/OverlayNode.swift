@@ -252,7 +252,7 @@ public enum ZeroTierIdentity {
     /// Blocks while libzt derives the key (deliberately expensive, up to a
     /// second); call it off the main actor.
     public static func generate() throws -> Data {
-        try ZeroTierRuntime.generateIdentity()
+        try OverlayRuntimeLoader.factory().get().generateZeroTierIdentity()
     }
 
     /// The 10-hex-digit node ID an identity's address field carries, or nil
@@ -381,7 +381,8 @@ public enum TailcatAddress {
     /// Describes `address`, or nil when it is not a tailcat address a
     /// client can use. Never touches the network.
     public static func info(_ address: String) -> TailcatAddressInfo? {
-        LiveTailcatNative.addressInfo(address)
+        guard case .success(let factory) = OverlayRuntimeLoader.factory() else { return nil }
+        return factory.tailcatAddressInfo(address)
     }
 }
 
@@ -389,7 +390,12 @@ public enum TailcatAddress {
 /// overlay network and reuses it across Hosts and reconnects.
 public enum OverlayNodes {
     public static func tailscale(_ configuration: TailscaleConfiguration) -> any OverlayNode {
-        TailscaleNode(configuration: configuration)
+        switch OverlayRuntimeLoader.factory() {
+        case .success(let factory):
+            factory.tailscale(configuration)
+        case .failure(let error):
+            UnavailableOverlayNode(kind: .tailscale, message: error.localizedDescription)
+        }
     }
 
     /// libzt runs one node per process: every ZeroTier network shares it and
@@ -399,18 +405,33 @@ public enum OverlayNodes {
         _ configuration: ZeroTierConfiguration,
         identityGenerated: @escaping @Sendable (Data) -> Void
     ) -> any OverlayNode {
-        ZeroTierNetworkNode(configuration: configuration, identityGenerated: identityGenerated)
+        switch OverlayRuntimeLoader.factory() {
+        case .success(let factory):
+            factory.zerotier(configuration, identityGenerated: identityGenerated)
+        case .failure(let error):
+            UnavailableOverlayNode(kind: .zerotier, message: error.localizedDescription)
+        }
     }
 
     /// Each configuration's `instanceKey` is an EasyTier instance of its
     /// own: networks under different keys run side by side.
     public static func easytier(_ configuration: EasyTierConfiguration) -> any OverlayNode {
-        EasyTierNode(configuration: configuration)
+        switch OverlayRuntimeLoader.factory() {
+        case .success(let factory):
+            factory.easytier(configuration)
+        case .failure(let error):
+            UnavailableOverlayNode(kind: .easytier, message: error.localizedDescription)
+        }
     }
 
     /// One client of one tailcat server. Clients are independent: tunnels
     /// to different servers run side by side.
     public static func tailcat(_ configuration: TailcatConfiguration) -> any OverlayNode {
-        TailcatNode(configuration: configuration)
+        switch OverlayRuntimeLoader.factory() {
+        case .success(let factory):
+            factory.tailcat(configuration)
+        case .failure(let error):
+            UnavailableOverlayNode(kind: .tailcat, message: error.localizedDescription)
+        }
     }
 }

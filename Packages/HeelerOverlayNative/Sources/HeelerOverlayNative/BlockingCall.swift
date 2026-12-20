@@ -1,4 +1,5 @@
 import Foundation
+import HeelerOverlay
 
 /// Runs a blocking native call on its own thread, never on the cooperative
 /// pool, and lets the awaiting task give up on it.

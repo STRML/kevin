@@ -3,9 +3,9 @@ import Foundation
 /// Normalizes what a user types as an EasyTier config server: a bare user
 /// name for the official server, or a full URL. Mirrors the native check
 /// (heeler-easytier `check_url`), so anything accepted here connects.
-enum EasyTierConfigServerURL {
-    static let officialHost = "config-server.easytier.cn"
-    static let officialPort = 22020
+public enum EasyTierConfigServerURL {
+    public static let officialHost = "config-server.easytier.cn"
+    public static let officialPort = 22020
 
     /// Characters a user name keeps verbatim in the URL path; everything else
     /// (including `/`, `%`, `?` and `#`) is percent-encoded.
@@ -15,7 +15,7 @@ enum EasyTierConfigServerURL {
         return set
     }()
 
-    static func normalize(_ text: String) -> String? {
+    public static func normalize(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !trimmed.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.value < 0x20 || $0.value == 0x7F })
@@ -27,7 +27,7 @@ enum EasyTierConfigServerURL {
     /// `scheme://host[:port]/…` for what a user typed, without the token (the
     /// path), user info, query or fragment, for messages and logs; nil when it
     /// has no scheme and host (a bare user name is a token too).
-    static func redacted(_ text: String) -> String? {
+    public static func redacted(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains("://"),
               let components = URLComponents(string: trimmed),

@@ -1,4 +1,5 @@
 import Foundation
+import HeelerOverlay
 
 /// The part of tsnet's `ipnstate.Status` JSON (`tailscale_status_json`) the
 /// node acts on. Unknown fields are ignored.

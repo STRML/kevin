@@ -576,6 +576,7 @@
 		5871584C71B9001F276C59BC /* AgentDetailHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0CF924A5A56449015AB3AAE /* AgentDetailHeader.swift */; };
 		588797172030EABC6DC02808 /* HerdrCoreLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A5133D53C01C516C97A3C61 /* HerdrCoreLaunch.swift */; };
 		589933927DB998C0BC5BF18D /* ChatRowBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE31FD98C71EC0A9939EE0AB /* ChatRowBuilder.swift */; };
+		58A04F9839B1D371179ADE73 /* HeelerOverlayRuntime.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 4C3DE707D711AF4330A450F6 /* HeelerOverlayRuntime.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		58B9BC0A3E2F053AA3F19BD3 /* GrokDialogParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5128A4CB1086B4B250744B8B /* GrokDialogParserTests.swift */; };
 		58D1F69AF9167C13A9E0EAB9 /* NotificationEnvelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = F61A04DBA56C56925B594FF1 /* NotificationEnvelope.swift */; };
 		58D44A1941153988E0278EE7 /* HostRoutesPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4F95CE922878A5F9382EC34 /* HostRoutesPresentationTests.swift */; };
@@ -754,6 +755,7 @@
 		75CA2DECD2258053DA17C92D /* DiffLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90A2EE01217CF818AEDED7DD /* DiffLayout.swift */; };
 		75EDA1F338F8D8B218449189 /* FileDiffSideBySideRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 368590C90A04F41084291B8C /* FileDiffSideBySideRow.swift */; };
 		761A11569D6D899D509F575F /* HostMachineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F15A8A565446169978F2743 /* HostMachineTests.swift */; };
+		7642A66A4AF84077A0C75B16 /* Exports.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA34981CA48697D319D20ED8 /* Exports.swift */; };
 		766A815EDF6EBA2BCDCCF8EE /* HerdrCoreWindowsConsoleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7D4F3E5E8EE189EE116551F /* HerdrCoreWindowsConsoleTests.swift */; };
 		76B30599CBE1494F955C9F77 /* CmuxPaneAttach.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6377E3DF5EB1CD6FCB93E119 /* CmuxPaneAttach.swift */; };
 		76B9105012CFC90972589B87 /* TerminalThemePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9469465EF16322DDC174CD5E /* TerminalThemePickerView.swift */; };
@@ -879,6 +881,7 @@
 		8893F7C54FA49133EF850EB2 /* SidebarLayoutVectorFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88DA44F3EA811A40E96E06F2 /* SidebarLayoutVectorFile.swift */; };
 		88B077F195BA4B6B46FD330C /* notification-session-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = CC9851A5A6E65C7F52290A20 /* notification-session-v1.json */; };
 		88C55182255106627222F533 /* HostKeyFingerprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4EA32065B4A00D219B301CF /* HostKeyFingerprint.swift */; };
+		88E9ED4B704506D66BB3A8BB /* HeelerOverlay in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 91A9C5576393F944C6406F2C /* HeelerOverlay */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		890ED35F99F3D6C09C4663C2 /* SwarmBoardKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972754049A1C63CFAE7AEC7F /* SwarmBoardKeyboard.swift */; };
 		8911EB7CDDCA09EDE76C721E /* AgentNotificationIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401F5B396F9F00568A4FFF88 /* AgentNotificationIdentity.swift */; };
 		892E94C336C9989BE6D8C17B /* HerdrCoreOrganizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B610239B6A2761DE0BDBD94A /* HerdrCoreOrganizationTests.swift */; };
@@ -1517,6 +1520,7 @@
 		EDEC23E35AC2482C41154F5E /* Build84PerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42C318F1F85471BC71AEDCF8 /* Build84PerfTests.swift */; };
 		EE4C4556B4E0C0756197ACB4 /* OpenCodeStopGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D805E9B00D2AD2F488D8686 /* OpenCodeStopGuard.swift */; };
 		EE7B32B6B28FC299AF4E6780 /* HostHelperStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6F76BD3446176C286DADD49 /* HostHelperStoreTests.swift */; };
+		EEBB62FF3D4A30F73C0F0F7D /* OverlayRuntimeLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8380074BF8A3F7EAF639CDC7 /* OverlayRuntimeLoaderTests.swift */; };
 		EF35E377AB6581F87CB8B3C7 /* HarnessConfigEditViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7111A42C63E70C891B72315A /* HarnessConfigEditViews.swift */; };
 		EF663876192D96DA70D28A97 /* TerminalListPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0EAAEDF57252FEA74A93C6A /* TerminalListPresentationTests.swift */; };
 		EF9F191FC6E1DF150EFAFC7A /* GrokTranscriptReducerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4846F87A8E2B076D6F1F78F /* GrokTranscriptReducerTests.swift */; };
@@ -1591,6 +1595,7 @@
 		F96B2A54E2C6FF38CF5407BA /* DemoScreenshotModeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEFE51A74497E9691DBD8D7D /* DemoScreenshotModeTests.swift */; };
 		F98059129AB3AF333768B504 /* AgentDetailHeaderTitleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 637613ADA3E5EB5C720CE63E /* AgentDetailHeaderTitleTests.swift */; };
 		F9BEC8A6ADB662BA10AD8A4D /* TmuxLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78EE88FAFD4C2E6E5EC74F9 /* TmuxLaunchTests.swift */; };
+		F9DADBF164EBBC8452A256A2 /* HeelerOverlayNative in Frameworks */ = {isa = PBXBuildFile; productRef = 947E7193C7177355EEF061D9 /* HeelerOverlayNative */; };
 		FA148C1487D302C2BB7CFD21 /* UntrackedDirectoryExpansions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8C3B1F51F6106B2D243B545 /* UntrackedDirectoryExpansions.swift */; };
 		FA19EF5420E1D4FFFEF78155 /* TerminalStatusDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DAC3DCDEF81B14A2019DDBE /* TerminalStatusDialog.swift */; };
 		FA1A71E87EE0F77DD04C3CDD /* AgentComposerStopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AA9E0582AD5D75FE5B4DE1A /* AgentComposerStopTests.swift */; };
@@ -1661,6 +1666,13 @@
 			remoteGlobalIDString = 081A3B29EFF2C7B2FCAA3248;
 			remoteInfo = Heeler;
 		};
+		887EFB1A2EEFCCB8B07D8FAF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 7FF105579DBE63944F1D14F9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0F48884D52F32304A3BC4498;
+			remoteInfo = HeelerOverlayRuntime;
+		};
 		A74B2C2F551B71BBD490EF6C /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 7FF105579DBE63944F1D14F9 /* Project object */;
@@ -1688,6 +1700,18 @@
 				CA857FDF64629FD0B3C4D8ED /* HeelerWidgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6104FBD1C134F4478491B7D3 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				88E9ED4B704506D66BB3A8BB /* HeelerOverlay in Embed Frameworks */,
+				58A04F9839B1D371179ADE73 /* HeelerOverlayRuntime.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -2177,6 +2201,7 @@
 		4B3B1B79E0C4F33D37197FF1 /* DevinDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevinDialog.swift; sourceTree = "<group>"; };
 		4B75295653AD211D61BE4EE6 /* MissingAgentProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MissingAgentProgressView.swift; sourceTree = "<group>"; };
 		4C07BE449E30F431C247AF01 /* TerminalFullKeyboardLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalFullKeyboardLayoutTests.swift; sourceTree = "<group>"; };
+		4C3DE707D711AF4330A450F6 /* HeelerOverlayRuntime.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = HeelerOverlayRuntime.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		4C6B18C2C848652A89A8DEB0 /* LaunchPresetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchPresetViews.swift; sourceTree = "<group>"; };
 		4C6D00C5E1D095E6FD02BD1F /* HerdrCoreEventCursorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreEventCursorTests.swift; sourceTree = "<group>"; };
 		4D0218973C687D6D07E82963 /* ConsoleListPresentationStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleListPresentationStoreTests.swift; sourceTree = "<group>"; };
@@ -2527,6 +2552,7 @@
 		83445AAEA6753854D5B6B221 /* NewHostWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewHostWizardView.swift; sourceTree = "<group>"; };
 		8351C76E39718F8E22210B8F /* AgentSessionUsageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSessionUsageStore.swift; sourceTree = "<group>"; };
 		835BED40CD72D62D135906B3 /* claude-39-c8-phone-question-titled-rule.ansi */ = {isa = PBXFileReference; path = "claude-39-c8-phone-question-titled-rule.ansi"; sourceTree = "<group>"; };
+		8380074BF8A3F7EAF639CDC7 /* OverlayRuntimeLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayRuntimeLoaderTests.swift; sourceTree = "<group>"; };
 		8399E09EC4328F711D84E66B /* DroidInputBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DroidInputBox.swift; sourceTree = "<group>"; };
 		83B421AF1D58CF1B60168BC8 /* CodexRolloutRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexRolloutRecord.swift; sourceTree = "<group>"; };
 		8447BDA9562A3E257F7D166F /* RexHostUpdatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexHostUpdatesTests.swift; sourceTree = "<group>"; };
@@ -2773,6 +2799,7 @@
 		A9E42F5E7C21A3E65AC22271 /* HerdrCoreChatPickBinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreChatPickBinderTests.swift; sourceTree = "<group>"; };
 		AA104875D677B0AD19A225AF /* DevinChatLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevinChatLiveTests.swift; sourceTree = "<group>"; };
 		AA204E7F2EAAF1E7401BBD4A /* TmuxSessionBinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxSessionBinderTests.swift; sourceTree = "<group>"; };
+		AA34981CA48697D319D20ED8 /* Exports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Exports.swift; sourceTree = "<group>"; };
 		AA80DBA659DB2302431E8058 /* RexInventoryBookTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexInventoryBookTests.swift; sourceTree = "<group>"; };
 		AA974E3A91C6A5A79CA1833F /* ClaudeWorkflowJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeWorkflowJournal.swift; sourceTree = "<group>"; };
 		AA9EF910E24AEB70905B5BFA /* RexInventoryBook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexInventoryBook.swift; sourceTree = "<group>"; };
@@ -2805,6 +2832,7 @@
 		AF3756F9860317B60E0D573A /* RemoteFilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFilesTests.swift; sourceTree = "<group>"; };
 		AFC887ED860706DA171E43E9 /* SwarmHiveStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwarmHiveStore.swift; sourceTree = "<group>"; };
 		AFD631568D2A021F6DF490B8 /* CancellablePhaseGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CancellablePhaseGate.swift; sourceTree = "<group>"; };
+		B0C9C2B163B8CB7F49C79635 /* HeelerOverlayNative */ = {isa = PBXFileReference; lastKnownFileType = folder; name = HeelerOverlayNative; path = Packages/HeelerOverlayNative; sourceTree = SOURCE_ROOT; };
 		B14EF9D241785D2CE379E01A /* DroidDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DroidDialog.swift; sourceTree = "<group>"; };
 		B156B1E015D9241895BF0798 /* ChatTimelineGeometryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelineGeometryTests.swift; sourceTree = "<group>"; };
 		B15A2FF4D71931D46CB1568E /* herdr-core-seen-mark-v1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "herdr-core-seen-mark-v1.json"; sourceTree = "<group>"; };
@@ -3323,6 +3351,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		6CBFD9BD30C003BE5CD22180 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F9DADBF164EBBC8452A256A2 /* HeelerOverlayNative in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -3365,6 +3401,14 @@
 				76526FD34FB92FB46F5C6AD5 /* ChatVisualStyle.swift */,
 			);
 			path = Timeline;
+			sourceTree = "<group>";
+		};
+		0AB68EE51AFB49A92B638C55 /* HeelerOverlayRuntime */ = {
+			isa = PBXGroup;
+			children = (
+				AA34981CA48697D319D20ED8 /* Exports.swift */,
+			);
+			path = HeelerOverlayRuntime;
 			sourceTree = "<group>";
 		};
 		1117AF0E9DC0BF23A48DE62D /* HostFiles */ = {
@@ -3787,6 +3831,7 @@
 				B9898546AB48801973E93EA3 /* OpenCodeTranscriptReducerTests.swift */,
 				15EAF40A8B838FF2D02D3E4E /* OverlayNetworkTests.swift */,
 				2853DC5E61CF2FC065B82335 /* OverlayPeerChoiceTests.swift */,
+				8380074BF8A3F7EAF639CDC7 /* OverlayRuntimeLoaderTests.swift */,
 				702DF66CBA3DE023470DBA1F /* PairingCeremonyE2ETests.swift */,
 				1F0763484EE05424146492C1 /* PairingCeremonyTests.swift */,
 				D419158B027AF5F38B73AD8B /* PairingCodeTests.swift */,
@@ -4679,6 +4724,7 @@
 				A1CC2B3F9A8134047218A26C /* HeelerLayoutUITests.xctest */,
 				C8FBCA93BDB6CF12041AAC9D /* HeelerLiveTests.xctest */,
 				59A749D2AF2390BCACBADED3 /* HeelerNotificationService.appex */,
+				4C3DE707D711AF4330A450F6 /* HeelerOverlayRuntime.framework */,
 				FBA937EDF831047EA33892F9 /* HeelerTests.xctest */,
 				AD69BB4579A415BE96578319 /* HeelerWidgets.appex */,
 			);
@@ -4856,6 +4902,7 @@
 				74B0A9E23DA07292CAF15564 /* HeelerActivityCore */,
 				D0614D2FA211CC05C8E69C17 /* HeelerNotificationCore */,
 				D7AC1312A0A68CFD079EA03F /* HeelerNotificationService */,
+				0AB68EE51AFB49A92B638C55 /* HeelerOverlayRuntime */,
 				6FFD92C960E90CDE315E2C7C /* HeelerUsageCore */,
 				05DC6D554803BA85DEE09121 /* HeelerWidgets */,
 			);
@@ -4885,6 +4932,7 @@
 			isa = PBXGroup;
 			children = (
 				21707122EFC011914FB65D7A /* HeelerOverlay */,
+				B0C9C2B163B8CB7F49C79635 /* HeelerOverlayNative */,
 				4582B5EA42CFA9C8878E6207 /* HeelerSSH */,
 				44D83A0AEF2DBC07816772AC /* HeelerVoice */,
 			);
@@ -5619,10 +5667,12 @@
 				66DF9372C9951F452C5E6758 /* Resources */,
 				1A44D1AA25BCA2D644ACD1C2 /* Frameworks */,
 				016E5E98606224FAD253E8AB /* Embed Foundation Extensions */,
+				6104FBD1C134F4478491B7D3 /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				F5A6CD8A4E0B8F7797BCEEC0 /* PBXTargetDependency */,
 				CA23C9A5FFABB2B79240686D /* PBXTargetDependency */,
 				AC78FEF2FB2581C7F289E693 /* PBXTargetDependency */,
 			);
@@ -5637,6 +5687,25 @@
 			productName = Heeler;
 			productReference = 7780BE78D868DB0A8275E6FB /* Heeler.app */;
 			productType = "com.apple.product-type.application";
+		};
+		0F48884D52F32304A3BC4498 /* HeelerOverlayRuntime */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B7EE4A0408A649CB19DC5448 /* Build configuration list for PBXNativeTarget "HeelerOverlayRuntime" */;
+			buildPhases = (
+				13598B3379B449D139C41F63 /* Sources */,
+				6CBFD9BD30C003BE5CD22180 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HeelerOverlayRuntime;
+			packageProductDependencies = (
+				947E7193C7177355EEF061D9 /* HeelerOverlayNative */,
+			);
+			productName = HeelerOverlayRuntime;
+			productReference = 4C3DE707D711AF4330A450F6 /* HeelerOverlayRuntime.framework */;
+			productType = "com.apple.product-type.framework";
 		};
 		134E6CD1AC1396155DAB93E2 /* HeelerWidgets */ = {
 			isa = PBXNativeTarget;
@@ -5750,6 +5819,10 @@
 						DevelopmentTeam = HYBSCYDCMB;
 						ProvisioningStyle = Automatic;
 					};
+					0F48884D52F32304A3BC4498 = {
+						DevelopmentTeam = HYBSCYDCMB;
+						ProvisioningStyle = Automatic;
+					};
 					134E6CD1AC1396155DAB93E2 = {
 						DevelopmentTeam = HYBSCYDCMB;
 						ProvisioningStyle = Automatic;
@@ -5788,6 +5861,7 @@
 			packageReferences = (
 				C24992F3A9C17BAA1883EEBB /* XCRemoteSwiftPackageReference "libghostty-spm" */,
 				3347C017100588BC75661471 /* XCLocalSwiftPackageReference "Packages/HeelerOverlay" */,
+				FD734183521B09355040EDE7 /* XCLocalSwiftPackageReference "Packages/HeelerOverlayNative" */,
 				056B9BE67ABA0AE15160C8D8 /* XCLocalSwiftPackageReference "Packages/HeelerSSH" */,
 				FC92193A9EA198BF1255CF76 /* XCLocalSwiftPackageReference "Packages/HeelerVoice" */,
 			);
@@ -5797,6 +5871,7 @@
 			projectRoot = "";
 			targets = (
 				081A3B29EFF2C7B2FCAA3248 /* Heeler */,
+				0F48884D52F32304A3BC4498 /* HeelerOverlayRuntime */,
 				DFFB82C74B73FA5CBCE6D5D2 /* HeelerNotificationService */,
 				134E6CD1AC1396155DAB93E2 /* HeelerWidgets */,
 				9806EA6C63028F1217417282 /* HeelerTests */,
@@ -5892,6 +5967,14 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		13598B3379B449D139C41F63 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7642A66A4AF84077A0C75B16 /* Exports.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		18F32FC70231C841EB198E73 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -7308,6 +7391,7 @@
 				DCDE7B1DDF3BA67C915EB3B9 /* OpenCodeTranscriptReducerTests.swift in Sources */,
 				53813B2EF94C66A4B3FBE440 /* OverlayNetworkTests.swift in Sources */,
 				C20F68B0734D7CD413EBB70E /* OverlayPeerChoiceTests.swift in Sources */,
+				EEBB62FF3D4A30F73C0F0F7D /* OverlayRuntimeLoaderTests.swift in Sources */,
 				7FD7DF4CAB9F62BC5014F563 /* PairingCeremonyE2ETests.swift in Sources */,
 				CBAEF7D1E91053F0B15E2F31 /* PairingCeremonyTests.swift in Sources */,
 				82600FB64A99ADAD1C60D451 /* PairingCodeTests.swift in Sources */,
@@ -7532,6 +7616,11 @@
 			isa = PBXTargetDependency;
 			target = 081A3B29EFF2C7B2FCAA3248 /* Heeler */;
 			targetProxy = A74B2C2F551B71BBD490EF6C /* PBXContainerItemProxy */;
+		};
+		F5A6CD8A4E0B8F7797BCEEC0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0F48884D52F32304A3BC4498 /* HeelerOverlayRuntime */;
+			targetProxy = 887EFB1A2EEFCCB8B07D8FAF /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -7766,6 +7855,32 @@
 			};
 			name = Debug;
 		};
+		3E1CAE5398ED0A481FE7EFDD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 43;
+				DEAD_CODE_STRIPPING = YES;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_EXPORT_SYMBOLS = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.samuelreed.kevin.OverlayRuntime;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
 		695280A562542F7F6A66CD3A /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -7874,6 +7989,32 @@
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) KEVIN_APP_STORE";
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = AppStore;
+		};
+		AA77DC8D514EEE8F8F3AC16B /* AppStore */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 43;
+				DEAD_CODE_STRIPPING = YES;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_EXPORT_SYMBOLS = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.samuelreed.kevin.OverlayRuntime;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = AppStore;
 		};
@@ -8104,6 +8245,32 @@
 			};
 			name = AppStore;
 		};
+		FC21D1A4CAA4EED8FF85CE2D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 43;
+				DEAD_CODE_STRIPPING = YES;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_EXPORT_SYMBOLS = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.samuelreed.kevin.OverlayRuntime;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -8157,6 +8324,16 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;
 		};
+		B7EE4A0408A649CB19DC5448 /* Build configuration list for PBXNativeTarget "HeelerOverlayRuntime" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA77DC8D514EEE8F8F3AC16B /* AppStore */,
+				3E1CAE5398ED0A481FE7EFDD /* Debug */,
+				FC21D1A4CAA4EED8FF85CE2D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = AppStore;
+		};
 		C023E1F4B74519BCF4125942 /* Build configuration list for PBXNativeTarget "HeelerWidgets" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -8192,6 +8369,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/HeelerVoice;
 		};
+		FD734183521B09355040EDE7 /* XCLocalSwiftPackageReference "Packages/HeelerOverlayNative" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/HeelerOverlayNative;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -8226,6 +8407,10 @@
 		91A9C5576393F944C6406F2C /* HeelerOverlay */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = HeelerOverlay;
+		};
+		947E7193C7177355EEF061D9 /* HeelerOverlayNative */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HeelerOverlayNative;
 		};
 		A0A3FA4E56619FBDE72ED826 /* HeelerVoice */ = {
 			isa = XCSwiftPackageProductDependency;

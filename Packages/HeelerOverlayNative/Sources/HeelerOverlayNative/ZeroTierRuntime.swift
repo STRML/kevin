@@ -1,5 +1,6 @@
 import CHeelerOverlaySupport
 import CZeroTier
+import HeelerOverlay
 import Foundation
 
 /// What a `ZeroTierNetworkNode` needs from the process's node; a seam so

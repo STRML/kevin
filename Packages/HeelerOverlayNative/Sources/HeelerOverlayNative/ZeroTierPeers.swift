@@ -1,4 +1,5 @@
 import CZeroTier
+import HeelerOverlay
 import Foundation
 
 /// ZeroTier node IDs: 40-bit addresses shown as 10 lowercase hex digits.

@@ -1,4 +1,5 @@
 import CZeroTier
+import HeelerOverlay
 import Foundation
 
 /// A network's self-hosted planet file (as ZeroTier's `mkworld` writes it).
