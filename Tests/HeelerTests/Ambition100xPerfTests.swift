@@ -677,7 +677,6 @@ struct AmbitionV2PerfTests {
         }
 
         var store = TerminalRowStore(maxRows: 5_000)
-        var encoder = CmuxGridEncoder()
 
         let base = CmuxGrid(
             surfaceID: "surf-perf",
@@ -696,12 +695,10 @@ struct AmbitionV2PerfTests {
             rowSpaceRevision: 1,
             anchor: "screen")
 
-        _ = encoder.encode(base)
         _ = store.ingest(base, localColumns: cols, localRows: viewportRows)
 
         // Stream 100 incremental 1-line pushes over a 3,000-row scrollback.
         var rolling = scrollbackSpans
-        var encodeMs = 0.0
         var ingestMs = 0.0
         for tick in 1...100 {
             // Shift scrollback by 1 row (modeling a full resolved CmuxGrid frame after a 1-line push).
@@ -730,19 +727,14 @@ struct AmbitionV2PerfTests {
                 rowSpaceRevision: 1,
                 anchor: "screen")
 
-            let t0 = ContinuousClock.now
-            _ = encoder.encode(frame)
-            encodeMs += Self.elapsedMs(t0)
-
             let t1 = ContinuousClock.now
             _ = store.ingest(frame, localColumns: cols, localRows: viewportRows)
             ingestMs += Self.elapsedMs(t1)
         }
 
-        let totalMs = encodeMs + ingestMs
-        print("TIMING ambition2.terminal3000x100 encodeMs=\(String(format: "%.2f", encodeMs)) ingestMs=\(String(format: "%.2f", ingestMs)) totalMs=\(String(format: "%.2f", totalMs))")
+        print("TIMING ambition2.terminal3000x100 ingestMs=\(String(format: "%.2f", ingestMs))")
         #expect(store.bodyRows.count >= scrollbackCount)
-        #expect(totalMs < 600, "Regression: 3,000-row scrollback encode+ingest exceeded 600 ms (\(totalMs) ms)")
+        #expect(ingestMs < 600, "Regression: 3,000-row scrollback ingest exceeded 600 ms (\(ingestMs) ms)")
     }
 
     // MARK: - Bucket 2: TerminalHistoryScrollView Alt-Screen Prepend + Unicode Rasterize

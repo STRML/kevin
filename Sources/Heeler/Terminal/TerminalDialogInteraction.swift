@@ -398,7 +398,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             readsConclusively = parsed.excerpt == nil
         }
         frame = next
-        let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: mapper.rows, cursorRow: grid.cursor?.row)
+        let top = CmuxGrid.firstRow(gridRows: grid.rows, localRows: mapper.rows, cursorRow: grid.cursor?.row)
         let viewport = text.components(separatedBy: "\n")
         if let headsUp, let screen, viewport.count == mapper.rows {
             noticeTargets = headsUp.targets(screen: screen, viewport: viewport, columns: mapper.columns, firstRow: top)

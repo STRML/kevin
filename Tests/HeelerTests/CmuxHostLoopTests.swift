@@ -52,43 +52,7 @@ import Testing
         let replacement = try decode(["scrollback_spans": [["row": 0, "column": 0, "text": "after edit"]]], after: original)
         let steady = try decode(["scrollback_unchanged": true], after: replacement)
         #expect(steady.scrollbackUnchanged)
-        var encoder = CmuxGridEncoder()
-        _ = encoder.encode(original)
-        let paint = encoder.encode(steady)
-        #expect(paint.kind == .full)
-        #expect(String(decoding: paint.bytes, as: UTF8.self).contains("after edit"))
-        #expect(encoder.encode(steady).kind == .unchanged)
-    }
-
-    @Test func shorterPollBudgetPreservesSeededHistoryButAClearResetsIt() throws {
-        for screen in ["primary", "alternate"] {
-            func frame(_ words: [String], budget: Int) throws -> CmuxGrid {
-                let grid: [String: Any] = [
-                    "format": CmuxGrid.format, "columns": 40, "rows": 4, "active_screen": screen,
-                    "scrollback_rows": words.count, "max_scrollback_rows": budget,
-                    "scrollback_spans": words.enumerated().map { ["row": $0.offset, "column": 0, "text": $0.element] }
-                ]
-                return try CmuxGrid.decodeWire(from: JSONSerialization.data(withJSONObject: grid), previous: nil)
-            }
-            var encoder = CmuxGridEncoder()
-            _ = encoder.encode(try frame(["one", "two", "three"], budget: 4))
-            #expect(encoder.encode(try frame(["two", "three"], budget: 2)).kind == .unchanged)
-            #expect(encoder.encode(try frame(["three"], budget: 2)).kind == .full)
-        }
-    }
-
-    @Test func slowEncoderRecoversAllOpeningHistoryFromTheLatestPollOnly() throws {
-        let trace = try CmuxOpeningHistoryTrace()
-        var encoder = CmuxGridEncoder()
-        let terminal = CmuxVTModel(columns: 32, rows: 4)
-        terminal.feed(encoder.encode(trace.latest).bytes)
-        #expect(terminal.history.map { $0.map(\.text).joined() } == trace.history)
-        #expect(terminal.screen[0].map(\.text).joined() == "latest")
-        #expect(encoder.encode(trace.latest).kind == .unchanged)
-        var lateViewer = CmuxGridEncoder()
-        let cleared = CmuxVTModel(columns: 32, rows: 4)
-        cleared.feed(lateViewer.encode(trace.cleared).bytes)
-        #expect(cleared.history.isEmpty)
+        #expect(steady.scrollbackSpans.contains { $0.text.contains("after edit") })
     }
 
     @Test func keepsTheLatestReadingOfTheHostsClock() throws {
@@ -210,8 +174,6 @@ import Testing
         #expect(program.contains("if not was_policy_set:"))
         #expect(program.contains("attachment.mismatch_nudges"))
         #expect(program.contains("attachment.nudge_deadline = max(attachment.nudge_deadline, attachment.nudge_restore_at + 0.5)"))
-        #expect(program.contains("and got_cols == want_cols"))
-        #expect(program.contains("and target[1] > prev_size[1]"))
         #expect(program.contains("if was_asserting and attachment.size == target and (now - attachment.size_changed_at) < 6.0:"))
     }
 

@@ -80,8 +80,9 @@ final class CmuxPaneAttach {
     private let writeTyped: @MainActor (Input) async throws -> CmuxReply?
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
-    private var encoder = CmuxGridEncoder()
-    private var encoderGeneration: UInt64 = 0
+    private var lastModes: Set<CmuxGrid.Mode> = []
+    private var lastActiveScreen: CmuxGrid.Screen?
+    private var hasEmittedInitialModeState = false
     private var pendingGrid: CmuxGrid?
     private var lastGrid: CmuxGrid?
     var onGridReceived: (@MainActor (CmuxGrid) -> Void)?
@@ -91,11 +92,8 @@ final class CmuxPaneAttach {
     private var shown: (grid: CmuxGrid, top: Int)?
     /// Predicted echo, where the Host fences typed input and a locator reads the program's editor.
     private var prediction: CmuxPrediction?
-    /// Whether the last paint carried a guess, so what is on screen is not what `lastGrid` says.
+    /// Whether the last frame carried a prediction guess.
     private var paintedGuess = false
-    private var paintNumber = 0
-    /// What the last paint that carried or dropped a guess says, until the store has fed its bytes.
-    private var paintMark: String?
     private var pendingFullRepaintCallback = false
     private var reader: CheckedContinuation<Void, Never>?
     private var readID: UUID?
@@ -231,24 +229,39 @@ final class CmuxPaneAttach {
               size?.columns == local.columns, size?.rows == local.rows, viewport.count == local.rows,
               (0..<min(local.columns, shown.grid.columns)).contains(column), (0..<local.rows).contains(row),
               row + shown.top < shown.grid.rows,
-              encoder.matchesViewport(viewport)
+              Self.matchesViewport(shown.grid, top: shown.top, size: local, viewport: viewport)
         else { return nil }
         return MouseTarget(grid: shown.grid, size: local, column: column, row: row + shown.top, acceptedInput: tally.count, epoch: inputEpoch)
     }
 
     /// Direct-mode mouse target validated directly against `lastGrid` without
-    /// requiring a Ghostty viewport readback or `CmuxGridEncoder` comparison.
+    /// requiring a Ghostty viewport readback.
     func directMouseTarget(column: Int, row: Int, size local: CmuxGrid.Size) -> MouseTarget? {
         guard !closed, !paneHasPendingInput(), let grid = lastGrid, grid.showsLiveRows,
               grid.tracksMouse,
               size?.columns == local.columns, size?.rows == local.rows
         else { return nil }
-        let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: local.rows, cursorRow: grid.cursor?.row)
+        let top = CmuxGrid.firstRow(gridRows: grid.rows, localRows: local.rows, cursorRow: grid.cursor?.row)
         guard (0..<min(local.columns, grid.columns)).contains(column),
               (0..<local.rows).contains(row),
               row + top < grid.rows
         else { return nil }
         return MouseTarget(grid: grid, size: local, column: column, row: row + top, acceptedInput: tally.count, epoch: inputEpoch)
+    }
+
+    private static func matchesViewport(_ grid: CmuxGrid, top: Int, size local: CmuxGrid.Size, viewport: [String]) -> Bool {
+        let rows = grid.rowTexts
+        guard rows.count == grid.rows, viewport.count == local.rows else { return false }
+        for i in 0..<local.rows {
+            let gridRow = i + top
+            let rawExpected = gridRow < rows.count ? rows[gridRow] : ""
+            let expected = rawExpected.prefix(local.columns)
+            let visible = viewport[i].prefix(local.columns)
+            let trimmedExpected = expected.dropLast(expected.reversed().prefix(while: { $0 == " " }).count)
+            let trimmedVisible = visible.dropLast(visible.reversed().prefix(while: { $0 == " " }).count)
+            guard trimmedExpected == trimmedVisible else { return false }
+        }
+        return true
     }
 
     func click(_ target: MouseTarget) {
@@ -741,22 +754,17 @@ final class CmuxPaneAttach {
         deliverPending()
     }
 
-    /// The trace mark of the paint whose bytes the view has just taken, once.
-    func takePaintMark() -> String? {
-        defer { paintMark = nil }
-        return paintMark
-    }
+    /// Kept as a no-op hook for `AttachTerminalStore`.
+    func takePaintMark() -> String? { nil }
 
-    /// Clears the encoder's view of what the terminal shows and schedules a
-    /// full repaint of `lastGrid` (if one has been received). Also clears
-    /// `asked` and schedules a settle check so a remounted cmux pane always
-    /// re-asserts its current grid size.
+    /// Resets cached mode state and re-arms size convergence + direct repaint
+    /// callback after a retained view remounts.
     func forgetEncoderAndRepaint() {
-        encoderGeneration &+= 1
-        encoder.forget()
+        lastModes = []
+        lastActiveScreen = nil
+        hasEmittedInitialModeState = false
         shown = nil
         paintedGuess = false
-        paintMark = nil
         pendingFullRepaintCallback = true
         asked = nil
         convergenceRetries = 0
@@ -768,7 +776,7 @@ final class CmuxPaneAttach {
         deliverPending()
     }
 
-    /// Paints `lastGrid` again, for a guess the engine drew or took away.
+    /// Re-delivers `lastGrid` for mode/prediction updates.
     private func repaint() {
         guard !closed, let lastGrid else { return }
         pendingGrid = lastGrid
@@ -780,55 +788,38 @@ final class CmuxPaneAttach {
         reader = nil
     }
 
-    // One output reader owns the encoder. While it works, incoming frames and
-    // prediction updates replace pendingGrid for its next pass.
-    private func paint(_ grid: CmuxGrid) async throws -> Data? {
-        var drawn = prediction?.render(on: grid) ?? grid
-        // A slow reader can receive the backfill before it takes its first
-        // screen. Paint the viewport now, then diff the full grid on its next read.
-        let viewportOnly = shown == nil && grid.maxScrollbackRows != nil && drawn.scrollbackRows > 0
-        if viewportOnly {
-            drawn.scrollbackRows = 0
-            drawn.scrollbackSpans = []
+    /// Emits only terminal mode-delta VT escapes (direct CoreText rendering
+    /// owns all rows, styles, scrollback, and cursor).
+    private func paint(_ grid: CmuxGrid) -> Data? {
+        guard grid.isFull, grid.isPaintable else { return nil }
+        let localRows = size?.rows ?? grid.rows
+        let top = CmuxGrid.firstRow(gridRows: grid.rows, localRows: localRows, cursorRow: grid.cursor?.row)
+        shown = (grid, top)
+        paintedGuess = false
+        if pendingFullRepaintCallback {
+            pendingFullRepaintCallback = false
+            onFullRepaint?()
         }
-        let drawnIDs = prediction?.renderedIDs ?? []
-        let drewGuess = !drawnIDs.isEmpty
-        let local = size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) }
-        let generation = encoderGeneration
-        let (updated, painted) = await Task.detached(priority: .userInitiated) { [encoder, drawn] in
-            var updated = encoder
-            let paint = updated.encode(drawn, local: local)
-            return (updated, paint)
-        }.value
-        if Task.isCancelled {
-            if !closed, pendingGrid == nil { pendingGrid = grid }
-            throw CancellationError()
+        var out = ""
+        let screenChanged = lastActiveScreen != grid.activeScreen
+        let nextModes = Set(grid.modes)
+        let firstEmit = !hasEmittedInitialModeState
+        if firstEmit || screenChanged {
+            out += grid.activeScreen == .alternate ? "\u{1B}[?1049h" : "\u{1B}[?1049l"
+            lastActiveScreen = grid.activeScreen
         }
-        guard !closed else { return nil }
-        if generation != encoderGeneration {
-            // A reset arrived while this detached encode was running; discard
-            // the stale encode so the next pass paints cleanly from scratch.
-            if pendingGrid == nil { pendingGrid = lastGrid ?? grid }
-            return nil
+        for mode in lastModes where !nextModes.contains(mode) && mode.on {
+            out += "\u{1B}[\(mode.ansi ? "" : "?")\(mode.code)l"
         }
-        encoder = updated
-        if painted.kind != .skipped {
-            if viewportOnly && pendingGrid == nil { pendingGrid = grid }
-            let top = CmuxGridEncoder.firstRow(
-                gridRows: drawn.rows, localRows: local?.rows ?? drawn.rows, cursorRow: drawn.cursor?.row)
-            shown = (grid, top)
-            if !viewportOnly && pendingFullRepaintCallback {
-                pendingFullRepaintCallback = false
-                onFullRepaint?()
-            }
-            if let prediction, drewGuess || paintedGuess, !painted.bytes.isEmpty {
-                paintNumber += 1
-                paintMark = prediction.paintMark(number: paintNumber, drawn: drawnIDs)
-                PerfTrace.event("predict.encoded", paintMark ?? "")
-            }
-            paintedGuess = drewGuess
+        for mode in nextModes where firstEmit || !lastModes.contains(mode) {
+            out += "\u{1B}[\(mode.ansi ? "" : "?")\(mode.code)\(mode.on ? "h" : "l")"
         }
-        return painted.bytes.isEmpty ? nil : painted.bytes
+        lastModes = nextModes
+        if firstEmit {
+            hasEmittedInitialModeState = true
+            return Data(out.utf8)
+        }
+        return out.isEmpty ? nil : Data(out.utf8)
     }
 
     private func next() async throws -> Data? {
@@ -843,7 +834,7 @@ final class CmuxPaneAttach {
                 if closed { return nil }
                 if let grid = pendingGrid {
                     pendingGrid = nil
-                    if let bytes = try await paint(grid) { return bytes }
+                    if let bytes = paint(grid) { return bytes }
                 } else {
                     await withCheckedContinuation { reader = $0 }
                 }

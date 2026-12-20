@@ -374,12 +374,13 @@ struct CmuxPaneAttachTests {
         #expect(writes.isEmpty)
     }
 
-    @Test func anAttachPaintsItsSurfaceAndStopsWritingWhenThePaneCloses() async throws {
+    @Test func anAttachDeliversItsGridEmitsInitialModesAndStopsWritingWhenThePaneCloses() async throws {
         let pane = UUID().uuidString
-        let tally = TerminalInputTally()
         var writes: [CmuxPaneAttach.Input] = []
+        var received: [CmuxGrid] = []
         var releases = 0
         let attach = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: { releases += 1 })
+        attach.onGridReceived = { received.append($0) }
         let session = attach.open()
         var output = session.output.makeAsyncIterator()
         attach.receive(nil)
@@ -387,8 +388,10 @@ struct CmuxPaneAttachTests {
                                 rowSpans: [.init(row: 0, column: 0, text: "wrong")]))
         attach.receive(CmuxGrid(surfaceID: pane, columns: 10, rows: 3,
                                 rowSpans: [.init(row: 0, column: 0, text: "right")]))
-        let paint = try #require(try await output.next())
-        #expect(String(decoding: paint, as: UTF8.self).contains("right"))
+        let modeBytes = try #require(try await output.next())
+        #expect(String(decoding: modeBytes, as: UTF8.self).contains("\u{1B}[?1049l"))
+        #expect(received.count == 1)
+        #expect(received[0].rowTexts.first?.trimmingCharacters(in: .whitespaces) == "right")
         attach.receive(nil)
         try await session.sendAcknowledged(Data("hello\r".utf8))
         #expect(writes == [.text("hello"), .key("enter")])
@@ -406,25 +409,85 @@ struct CmuxPaneAttachTests {
 
     @Test(.timeLimit(.minutes(1))) func aViewNotBeingViewedClipsLocallyAndRepaintsOnRotationWithoutTakingThePane() async throws {
         let pane = UUID().uuidString
-        let tally = TerminalInputTally()
         var writes: [CmuxPaneAttach.Input] = []
         let viewer = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
         let session = viewer.open(columns: 4, rows: 2)
         var output = session.output.makeAsyncIterator()
-        viewer.receive(CmuxGrid(surfaceID: pane, columns: 10, rows: 2,
-                                rowSpans: [.init(row: 0, column: 0, text: "abc"),
-                                           .init(row: 0, column: 4, text: "hidden")]))
-        let first = try #require(try await output.next())
-        #expect(!String(decoding: first, as: UTF8.self).contains("hid"))
+        let grid = CmuxGrid(surfaceID: pane, columns: 10, rows: 2,
+                            rowSpans: [.init(row: 0, column: 0, text: "abc"),
+                                       .init(row: 0, column: 4, text: "hidden")])
+        viewer.receive(grid)
+        _ = try #require(try await output.next())
+        var store = TerminalRowStore()
+        _ = store.ingest(grid, localColumns: 4, localRows: 2)
+        #expect(!store.bodyRows[0].plainText.contains("hid"))
         let reports = try #require(session.sizeReports)
         var sizes = reports.makeAsyncIterator()
         let initial = try #require(await sizes.next())
         #expect(initial.isSetElsewhere && initial.offersSizeTakeOver)
         session.resize(cols: 12, rows: 2)
-        let expanded = try #require(try await output.next())
-        #expect(String(decoding: expanded, as: UTF8.self).contains("hid"))
+        _ = store.ingest(grid, localColumns: 12, localRows: 2)
+        #expect(store.bodyRows[0].plainText.contains("hidden"))
         await session.end()
         #expect(writes.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func resizeNeverAsksCmuxForSingleRowSliverDuringRotation() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(15), write: { writes.append($0) }, release: {})
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { !writes.isEmpty }
+        // Exact sequence observed during Duo Fold rotation/keyboard transitions.
+        session.resize(cols: 118, rows: 1)
+        try await Task.sleep(for: .milliseconds(60))
+        session.resize(cols: 118, rows: 16)
+        try await settles { writes.contains(.viewport(118, 16, take: false)) }
+        session.resize(cols: 81, rows: 1)
+        try await Task.sleep(for: .milliseconds(60))
+        let requestedRows = writes.compactMap { input -> Int? in
+            if case .viewport(_, let rows, _) = input { return rows }
+            return nil
+        }
+        #expect(!requestedRows.isEmpty)
+        #expect(requestedRows.allSatisfy { $0 >= 2 })
+        await session.end()
+    }
+
+    @Test func directModeRendersLaggingServerGridWithoutHidingOrGarbling() {
+        let scrollView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 678, height: 300))
+        scrollView.isDirectMode = true
+        scrollView.updateMetrics(
+            gridOrigin: .zero, cellSize: CGSize(width: 8, height: 16),
+            columns: 81, rows: 17, fontSize: 12, fontFamily: nil, theme: .default)
+
+        // Server render_grid is stuck at 81x39 while local viewport is 81x17.
+        var spans: [CmuxGrid.Span] = []
+        for r in 0..<39 {
+            spans.append(.init(row: r, column: 0, text: String(format: "row-%02d ok", r)))
+        }
+        let lagging = CmuxGrid(
+            surfaceID: "S1", renderEpoch: "e1", columns: 81, rows: 39, isFull: true,
+            activeScreen: .alternate,
+            cursor: .init(row: 38, column: 9, visible: true, shape: .block, blinking: false),
+            modes: [], rowSpans: spans)
+        scrollView.ingestLive(lagging)
+        #expect(!scrollView.isHidden)
+        let lines = (scrollView.liveViewportText() ?? "").components(separatedBy: "\n")
+        #expect(lines.count == 17)
+        #expect(lines.first?.hasPrefix("row-22 ok") == true)
+        #expect(lines.last?.hasPrefix("row-38 ok") == true)
+
+        // Rotate to wider landscape viewport while server is still stuck at 81x39.
+        scrollView.updateMetrics(
+            gridOrigin: .zero, cellSize: CGSize(width: 8, height: 16),
+            columns: 118, rows: 13, fontSize: 12, fontFamily: nil, theme: .default)
+        scrollView.ingestLive(lagging)
+        #expect(!scrollView.isHidden)
+        let rotated = (scrollView.liveViewportText() ?? "").components(separatedBy: "\n")
+        #expect(rotated.count == 13)
+        #expect(rotated.first?.hasPrefix("row-26 ok") == true)
+        #expect(rotated.last?.hasPrefix("row-38 ok") == true)
     }
 
     /// cmux presses Escape for an escape sequence given as input and types the
@@ -1659,23 +1722,12 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    @Test func kittyPlaceholderEncodesWithoutPlaceholderScalarAndPreservesFollowingText() {
-        var encoder = CmuxGridEncoder(applyTheme: false)
+    @Test func kittyPlaceholderStripsPlaceholderScalarAndPreservesColumnWidth() {
         let placeholder = "\u{10EEEE}\u{0305}\u{030d}"
-        let grid = CmuxGrid(
-            surfaceID: "kitty-surface",
-            columns: 20,
-            rows: 4,
-            rowSpans: [
-                .init(row: 0, column: 0, text: placeholder, cellWidth: 1),
-                .init(row: 0, column: 1, text: "ok", cellWidth: 2),
-            ]
-        )
-        let paint = encoder.encode(grid)
-        #expect(paint.kind == .full)
-        let decoded = String(decoding: paint.bytes, as: UTF8.self)
-        #expect(!decoded.unicodeScalars.contains("\u{10EEEE}"))
-        #expect(decoded.contains("ok"))
+        let stripped = CmuxGrid.strippingKittyPlaceholders(placeholder + "ok", width: nil)
+        #expect(!stripped.unicodeScalars.contains("\u{10EEEE}"))
+        #expect(stripped == " ok")
+        #expect(CmuxGrid.strippingKittyPlaceholders("plain text", width: nil) == "plain text")
     }
 
     @Test func readerRequestsGridResyncOnDecodeFailureAndClearsOnValidFrame() {

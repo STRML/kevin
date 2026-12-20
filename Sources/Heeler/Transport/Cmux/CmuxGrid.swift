@@ -196,6 +196,40 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
     /// A viewport-anchored primary frame can contain the Mac's scrollback.
     var showsLiveRows: Bool { isFull && isPaintable && (activeScreen == .alternate || anchor == "screen") }
 
+    /// The first grid row a terminal of `localRows` shows: the bottom rows,
+    /// moved up when the cursor sits above them.
+    static func firstRow(gridRows: Int, localRows: Int, cursorRow: Int?) -> Int {
+        guard localRows < gridRows else { return 0 }
+        let bottom = gridRows - localRows
+        guard let cursorRow else { return bottom }
+        return min(bottom, max(0, cursorRow))
+    }
+
+    /// Replaces Kitty graphics Unicode placeholder clusters (`U+10EEEE` plus any
+    /// trailing combining diacritics in the same grapheme cluster) with spaces,
+    /// preserving column alignment. Returns `text` unchanged with zero allocations
+    /// when it does not contain `U+10EEEE`.
+    static func strippingKittyPlaceholders(_ text: String, width: Int? = nil) -> String {
+        guard text.utf8.contains(0xF4),
+              text.unicodeScalars.contains(where: { $0.value == 0x10EEEE })
+        else {
+            return text
+        }
+        if let width, width > 0, text.allSatisfy({ $0.unicodeScalars.contains(where: { $0.value == 0x10EEEE }) }) {
+            return String(repeating: " ", count: width)
+        }
+        var result = ""
+        result.reserveCapacity(text.count)
+        for cluster in text {
+            if cluster.unicodeScalars.contains(where: { $0.value == 0x10EEEE }) {
+                result.append(String(repeating: " ", count: max(1, CmuxCellWidth.of(cluster))))
+            } else {
+                result.append(cluster)
+            }
+        }
+        return result
+    }
+
     enum Screen: String, Sendable, Equatable, Decodable {
         case primary
         case alternate

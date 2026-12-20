@@ -484,7 +484,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let targetRows = max(1, localGridSize.rows)
         lastCursor = grid.cursor
         lastCursorGridRows = grid.rows
-        lastCursorTopRow = CmuxGridEncoder.firstRow(
+        lastCursorTopRow = CmuxGrid.firstRow(
             gridRows: grid.rows, localRows: targetRows, cursorRow: grid.cursor?.row)
         let update = store.ingest(
             grid,
@@ -2341,7 +2341,7 @@ private enum TerminalTileRasterizer {
                     cg.fill(CGRect(x: runX, y: rowY, width: runW, height: cellH))
                 }
 
-                let sanitizedText = CmuxGridEncoder.strippingKittyPlaceholders(run.text, width: run.width)
+                let sanitizedText = CmuxGrid.strippingKittyPlaceholders(run.text, width: run.width)
                 let hasDecoration = flags.contains(.underline) || flags.contains(.strikethrough)
                 if !hasDecoration, sanitizedText.isEmpty || sanitizedText.utf8.allSatisfy({ $0 == 0x20 }) {
                     continue

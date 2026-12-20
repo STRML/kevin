@@ -275,7 +275,7 @@ struct TerminalRowStore: Sendable {
         let targetCols = max(1, localColumns ?? grid.columns)
         let targetRows = max(1, localRows ?? grid.rows)
         let targetMode: Mode = grid.activeScreen == .alternate ? .alternate : .primary
-        let top = CmuxGridEncoder.firstRow(
+        let top = CmuxGrid.firstRow(
             gridRows: grid.rows, localRows: targetRows, cursorRow: grid.cursor?.row)
 
         let rawLive = Self.buildRows(from: grid.rowSpans, count: grid.rows, columns: grid.columns)
