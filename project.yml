@@ -239,6 +239,17 @@ targets:
       - package: HeelerVoice
       - target: HeelerNotificationService
       - target: HeelerWidgets
+    postBuildScripts:
+      # FluidAudio's TTS trait bundles LuxTTS G2P data (~1.0 MB), which is
+      # unused because Kevin only calls KokoroAneManager. Runs in postBuild
+      # (after Copy Bundle Resources, before automatic CodeSign).
+      - name: Strip unused LuxTTS G2P resources
+        basedOnDependencyAnalysis: false
+        script: |
+          BUNDLE="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/FluidAudio_LuxTtsG2pResources.bundle"
+          if [ -d "$BUNDLE" ]; then
+            rm -rf "$BUNDLE"
+          fi
 
   # Embedded dynamic framework hosting CTailscale (Go + tailcat), CEasyTier
   # (Rust), and CZeroTier (C++). Kevin.app embeds it with link: false and
@@ -262,6 +273,19 @@ targets:
         LD_EXPORT_SYMBOLS: YES
         GENERATE_INFOPLIST_FILE: YES
         DEAD_CODE_STRIPPING: YES
+      configs:
+        Release:
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_SWIFT_SYMBOLS: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          DEAD_CODE_STRIPPING: YES
+          EXPORTED_SYMBOLS_FILE: Sources/HeelerOverlayRuntime/exported_symbols.exp
+        AppStore:
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_SWIFT_SYMBOLS: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          DEAD_CODE_STRIPPING: YES
+          EXPORTED_SYMBOLS_FILE: Sources/HeelerOverlayRuntime/exported_symbols.exp
 
   # Decrypts Agent Notifications before display (ADR 0008, #71). A thin
   # shell: the logic lives in HeelerNotificationCore, tested from the app

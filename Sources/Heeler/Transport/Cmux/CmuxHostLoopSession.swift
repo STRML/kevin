@@ -499,8 +499,12 @@ actor CmuxHostLoopSession {
                 failure = TransportError.timedOut
             }
             if let failure, !(failure is CancellationError) {
+                let level: AppLog.Level =
+                    !outboundExpired && Self.isExpectedSuspensionDrop(failure)
+                    ? .info
+                    : .error
                 AppLog.event(
-                    .error, .cmux, "cmux host loop stream ended with error",
+                    level, .cmux, "cmux host loop stream ended with error",
                     fields: [
                         "outboundExpired": "\(outboundExpired)",
                         "error": AppLog.describeError(failure),
@@ -525,6 +529,18 @@ actor CmuxHostLoopSession {
                 lease.release()
             }
         })
+    }
+
+    private static func isExpectedSuspensionDrop(_ error: any Error) -> Bool {
+        if let transportError = error as? TransportError,
+            case .channelFailed = transportError
+        {
+            return true
+        }
+        let described = String(describing: error)
+        return described == "connectionInvalidated"
+            || described == "channelFailed"
+            || described.hasPrefix("channelFailed(")
     }
 
     private func noteBytesReceived(of session: UUID) {

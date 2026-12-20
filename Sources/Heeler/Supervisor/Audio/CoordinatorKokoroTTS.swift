@@ -43,7 +43,9 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         VoiceOption(id: "bm_george", label: "George (UK Male)"),
     ]
 
+    static let defaultUnusedMaxAge: TimeInterval = 14 * 24 * 60 * 60
     private static let readyMarkerFilename = ".kokoro-ane-v3-ready"
+    private static let lastUsedMarkerFilename = ".last-used"
     private let rootDirectoryURL: URL?
     private var manager: KokoroAneManager?
     private var warmedManagerLoaded = false
@@ -120,6 +122,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
                 try await created.initialize()
                 try Task.checkCancellation()
                 try Self.writeReadyMarker(at: root)
+                Self.touchLastUsedMarker(at: root)
                 let bytes = Self.directoryByteCount(at: root)
                 await self.installPreparedManager(created, root: root, byteCount: bytes)
                 return bytes
@@ -149,6 +152,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             let elapsed = start.duration(to: clock.now)
             lastLoadDurationMs = Self.milliseconds(from: elapsed)
             lastLoadSource = "memory-hit"
+            Self.touchLastUsedMarker(at: root)
             return
         }
 
@@ -193,6 +197,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         guard !wav.isEmpty else { throw KokoroError.emptyOutput }
         warmedManagerLoaded = true
         warmedVoices.insert(chosenVoice)
+        Self.touchLastUsedMarker(at: root)
         return wav
     }
 
@@ -218,6 +223,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             let created = try await task.value
             activePrepareTask = nil
             manager = created
+            Self.touchLastUsedMarker(at: root)
             return created
         } catch {
             activePrepareTask = nil
@@ -246,6 +252,35 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         guard let root = resolvedRootURL() else { return }
         if FileManager.default.fileExists(atPath: root.path) {
             try FileManager.default.removeItem(at: root)
+        }
+    }
+
+    @discardableResult
+    func pruneIfUnused(
+        maxAge: TimeInterval = KokoroCoreMLTTSProvider.defaultUnusedMaxAge,
+        now: Date = Date()
+    ) async -> Bool {
+        guard maxAge > 0, activeDownloadTask == nil, manager == nil, activePrepareTask == nil else {
+            return false
+        }
+        guard let root = resolvedRootURL() else { return false }
+        let fm = FileManager.default
+        let readyMarker = root.appendingPathComponent(Self.readyMarkerFilename)
+        guard fm.fileExists(atPath: readyMarker.path) else { return false }
+
+        let lastUsedMarker = root.appendingPathComponent(Self.lastUsedMarkerFilename)
+        guard let lastUsed = Self.readLastUsedDate(from: lastUsedMarker) else {
+            Self.touchLastUsedMarker(at: root, now: now)
+            return false
+        }
+        guard now.timeIntervalSince(lastUsed) >= maxAge else { return false }
+        cachedInstalledRoot = nil
+        cachedInstalledBytes = nil
+        do {
+            try fm.removeItem(at: root)
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -296,6 +331,23 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     private static func writeReadyMarker(at root: URL) throws {
         let marker = root.appendingPathComponent(readyMarkerFilename)
         try Data("v3\n".utf8).write(to: marker, options: [.atomic])
+    }
+
+    private static func touchLastUsedMarker(at root: URL, now: Date = Date()) {
+        guard FileManager.default.fileExists(atPath: root.path) else { return }
+        let marker = root.appendingPathComponent(lastUsedMarkerFilename)
+        try? Data("\(now.timeIntervalSince1970)\n".utf8).write(to: marker, options: [.atomic])
+    }
+
+    private static func readLastUsedDate(from url: URL) -> Date? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        if let text = try? String(contentsOf: url, encoding: .utf8),
+            let seconds = TimeInterval(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+            seconds.isFinite, seconds > 0
+        {
+            return Date(timeIntervalSince1970: seconds)
+        }
+        return try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     static func directoryByteCount(at root: URL) -> Int64 {

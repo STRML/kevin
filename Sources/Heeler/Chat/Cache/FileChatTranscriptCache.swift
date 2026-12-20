@@ -1,6 +1,9 @@
 import Darwin
 import Foundation
 import OSLog
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Chat's on-device cache: one JSON document per conversation (plus an optional
 /// append-only `.delta.ndjson` sidecar for incremental saves) under
@@ -94,6 +97,9 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     private var pruneScheduled = false
     private var savedBaselines: [ChatCacheKey: SavedBaseline] = [:]
     private var baselineGeneration: UInt64 = 0
+    #if canImport(UIKit)
+    nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
+    #endif
 
     init(
         root: URL = FileChatTranscriptCache.defaultRoot,
@@ -105,6 +111,28 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         self.policy = policy
         self.now = now
         self.knownHosts = knownHosts
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task { await self.clearSavedBaselines() }
+        }
+        #endif
+    }
+
+    #if canImport(UIKit)
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
+    #endif
+
+    func clearSavedBaselines() {
+        savedBaselines.removeAll()
     }
 
     private var fileManager: FileManager { .default }

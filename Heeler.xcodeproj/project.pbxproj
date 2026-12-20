@@ -1155,6 +1155,7 @@
 		B92B65E584DB19D068C41180 /* ConsoleAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D83F0739372AE699009E238 /* ConsoleAgent.swift */; };
 		B944E9951726E99A9E64C5C1 /* TmuxComposerSendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80A20EF3C132BD85029F687 /* TmuxComposerSendTests.swift */; };
 		B959B4AF76F40F07239DACA0 /* cmux-wire-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = BC2C8A70F297BEFF11C63537 /* cmux-wire-v1.json */; };
+		B96C69608D633D555214BCFB /* exported_symbols.exp in Resources */ = {isa = PBXBuildFile; fileRef = 54443C6B1F696E1DA1BBEA54 /* exported_symbols.exp */; };
 		B981BF8668A18818189FC8D4 /* NotificationPrivacyCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2627DBEB9BFBDC600F211A1 /* NotificationPrivacyCopy.swift */; };
 		B99A426654D2AE26BA793283 /* TmuxTurnState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 113164E72CAE29FC58226FB5 /* TmuxTurnState.swift */; };
 		B9D342B773630112E8C051F7 /* HerdrCoreSSHTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD3FC2163F1974AD6C789A5 /* HerdrCoreSSHTransportTests.swift */; };
@@ -2261,6 +2262,7 @@
 		541B6BD9F48CB41007DC16A6 /* ClaudeImagePasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeImagePasteTests.swift; sourceTree = "<group>"; };
 		542093DE9363FAF4AB36B24A /* RexControlWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexControlWire.swift; sourceTree = "<group>"; };
 		5433C446084E3B43749C61B7 /* ChipWrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChipWrap.swift; sourceTree = "<group>"; };
+		54443C6B1F696E1DA1BBEA54 /* exported_symbols.exp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.exports; path = exported_symbols.exp; sourceTree = "<group>"; };
 		54B6A3DF0F7CCF7FD5A14805 /* ChatTimelineGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelineGeometry.swift; sourceTree = "<group>"; };
 		54CA05313C83AD867A520169 /* GrokUpdateRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokUpdateRecord.swift; sourceTree = "<group>"; };
 		54EB5885A695C75F1F062C1E /* HeelerSSHTransportBehaviorE2ETests+HostTextFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HeelerSSHTransportBehaviorE2ETests+HostTextFile.swift"; sourceTree = "<group>"; };
@@ -3406,6 +3408,7 @@
 		0AB68EE51AFB49A92B638C55 /* HeelerOverlayRuntime */ = {
 			isa = PBXGroup;
 			children = (
+				54443C6B1F696E1DA1BBEA54 /* exported_symbols.exp */,
 				AA34981CA48697D319D20ED8 /* Exports.swift */,
 			);
 			path = HeelerOverlayRuntime;
@@ -5668,6 +5671,7 @@
 				1A44D1AA25BCA2D644ACD1C2 /* Frameworks */,
 				016E5E98606224FAD253E8AB /* Embed Foundation Extensions */,
 				6104FBD1C134F4478491B7D3 /* Embed Frameworks */,
+				BFD9F5C8BCD9E3720E175BCF /* Strip unused LuxTTS G2P resources */,
 			);
 			buildRules = (
 			);
@@ -5693,6 +5697,7 @@
 			buildConfigurationList = B7EE4A0408A649CB19DC5448 /* Build configuration list for PBXNativeTarget "HeelerOverlayRuntime" */;
 			buildPhases = (
 				13598B3379B449D139C41F63 /* Sources */,
+				6A5497560413CAA25F92898A /* Resources */,
 				6CBFD9BD30C003BE5CD22180 /* Frameworks */,
 			);
 			buildRules = (
@@ -5947,6 +5952,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		6A5497560413CAA25F92898A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B96C69608D633D555214BCFB /* exported_symbols.exp in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		716693DCB4AAE3C02C2B4F35 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -5965,6 +5978,28 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		BFD9F5C8BCD9E3720E175BCF /* Strip unused LuxTTS G2P resources */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Strip unused LuxTTS G2P resources";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "BUNDLE=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/FluidAudio_LuxTtsG2pResources.bundle\"\nif [ -d \"$BUNDLE\" ]; then\n  rm -rf \"$BUNDLE\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		13598B3379B449D139C41F63 /* Sources */ = {
@@ -7999,9 +8034,11 @@
 				CURRENT_PROJECT_VERSION = 43;
 				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
+				DEPLOYMENT_POSTPROCESSING = YES;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXPORTED_SYMBOLS_FILE = Sources/HeelerOverlayRuntime/exported_symbols.exp;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_EXPORT_SYMBOLS = YES;
@@ -8013,6 +8050,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.samuelreed.kevin.OverlayRuntime;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_SWIFT_SYMBOLS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -8252,9 +8291,11 @@
 				CURRENT_PROJECT_VERSION = 43;
 				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
+				DEPLOYMENT_POSTPROCESSING = YES;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXPORTED_SYMBOLS_FILE = Sources/HeelerOverlayRuntime/exported_symbols.exp;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_EXPORT_SYMBOLS = YES;
@@ -8266,6 +8307,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.samuelreed.kevin.OverlayRuntime;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_SWIFT_SYMBOLS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VERSIONING_SYSTEM = "apple-generic";
 			};

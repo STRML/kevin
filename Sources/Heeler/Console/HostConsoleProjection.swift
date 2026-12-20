@@ -1182,8 +1182,7 @@ final class HostConsoleProjection: ConsoleHostProjection {
     private func applyPaneChange(_ data: JSONValue) {
         guard status == .connected,
             let value = data["pane"],
-            let encoded = try? JSONEncoder().encode(value),
-            let pane = try? JSONDecoder().decode(PaneInfo.self, from: encoded)
+            let pane = Self.decodePaneInfo(from: value)
         else { return }
         paneChangeRevision &+= 1
         if resyncTask != nil {
@@ -1209,6 +1208,125 @@ final class HostConsoleProjection: ConsoleHostProjection {
             }
         }
         if changed { publish() }
+    }
+
+    private static func decodePaneInfo(from value: JSONValue) -> PaneInfo? {
+        guard case .object(let fields) = value,
+            let rawStatus = fields["agent_status"]?.stringValue,
+            case .bool(let focused) = fields["focused"],
+            let paneID = fields["pane_id"]?.stringValue,
+            let revision = decodeInt(fields["revision"]),
+            let tabID = fields["tab_id"]?.stringValue,
+            let terminalID = fields["terminal_id"]?.stringValue,
+            let workspaceID = fields["workspace_id"]?.stringValue
+        else { return nil }
+
+        guard let agent = decodeOptionalString(fields["agent"]),
+            let agentSession = decodeOptionalAgentSession(fields["agent_session"]),
+            let cwd = decodeOptionalString(fields["cwd"]),
+            let displayAgent = decodeOptionalString(fields["display_agent"]),
+            let foregroundCwd = decodeOptionalString(fields["foreground_cwd"]),
+            let label = decodeOptionalString(fields["label"]),
+            let restoreError = decodeOptionalString(fields["restore_error"]),
+            let scroll = decodeOptionalScroll(fields["scroll"]),
+            let stateLabels = decodeOptionalStringMap(fields["state_labels"]),
+            let terminalTitle = decodeOptionalString(fields["terminal_title"]),
+            let terminalTitleStripped = decodeOptionalString(fields["terminal_title_stripped"]),
+            let title = decodeOptionalString(fields["title"]),
+            let tokens = decodeOptionalStringMap(fields["tokens"])
+        else { return nil }
+
+        return PaneInfo(
+            agentStatus: AgentStatus(rawValue: rawStatus),
+            focused: focused,
+            paneID: paneID,
+            revision: revision,
+            tabID: tabID,
+            terminalID: terminalID,
+            workspaceID: workspaceID,
+            agent: agent,
+            agentSession: agentSession,
+            cwd: cwd,
+            displayAgent: displayAgent,
+            foregroundCwd: foregroundCwd,
+            label: label,
+            restoreError: restoreError,
+            scroll: scroll,
+            stateLabels: stateLabels,
+            terminalTitle: terminalTitle,
+            terminalTitleStripped: terminalTitleStripped,
+            title: title,
+            tokens: tokens)
+    }
+
+    private static func decodeInt(_ value: JSONValue?) -> Int? {
+        guard case .number(let number) = value else { return nil }
+        return Int(exactly: number)
+    }
+
+    private static func decodeOptionalString(_ value: JSONValue?) -> String?? {
+        switch value {
+        case nil, .null: return .some(nil)
+        case .string(let string): return .some(string)
+        default: return nil
+        }
+    }
+
+    private static func decodeOptionalStringMap(_ value: JSONValue?) -> [String: String]?? {
+        switch value {
+        case nil, .null:
+            return .some(nil)
+        case .object(let fields):
+            var result: [String: String] = [:]
+            result.reserveCapacity(fields.count)
+            for (key, entry) in fields {
+                guard case .string(let string) = entry else { return nil }
+                result[key] = string
+            }
+            return .some(result)
+        default:
+            return nil
+        }
+    }
+
+    private static func decodeOptionalAgentSession(_ value: JSONValue?) -> AgentSessionInfo?? {
+        switch value {
+        case nil, .null:
+            return .some(nil)
+        case .object(let fields):
+            guard let agent = fields["agent"]?.stringValue,
+                let rawKind = fields["kind"]?.stringValue,
+                let source = fields["source"]?.stringValue,
+                let sessionValue = fields["value"]?.stringValue
+            else { return nil }
+            return .some(
+                AgentSessionInfo(
+                    agent: agent,
+                    kind: AgentSessionRefKind(rawValue: rawKind),
+                    source: source,
+                    value: sessionValue))
+        default:
+            return nil
+        }
+    }
+
+    private static func decodeOptionalScroll(_ value: JSONValue?) -> PaneScrollInfo?? {
+        switch value {
+        case nil, .null:
+            return .some(nil)
+        case .object(let fields):
+            guard let maxOffset = decodeInt(fields["max_offset_from_bottom"]),
+                let offset = decodeInt(fields["offset_from_bottom"]),
+                let viewportRows = decodeInt(fields["viewport_rows"])
+            else { return nil }
+            return .some(
+                PaneScrollInfo(
+                    maxOffsetFromBottom: maxOffset,
+                    offsetFromBottom: offset,
+                    viewportRows: viewportRows))
+        default:
+            return nil
+        }
     }
 
     private func applyStatusChange(_ data: JSONValue) -> AgentStatus? {

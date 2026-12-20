@@ -493,6 +493,7 @@ private struct ConsoleHostIssueBottomBar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isSidebarListShown) private var isSidebarListShown
     @State private var isOnScreen = false
 
     private static let height: CGFloat = 2.5
@@ -510,7 +511,7 @@ private struct ConsoleHostIssueBottomBar: View {
         if animates && !reduceMotion {
             TimelineView(.animation(
                 minimumInterval: 1.0 / 15,
-                paused: !isOnScreen || scenePhase != .active
+                paused: !isOnScreen || scenePhase != .active || !isSidebarListShown
             )) { context in
                 GeometryReader { proxy in
                     let width = proxy.size.width
