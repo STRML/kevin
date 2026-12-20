@@ -111,7 +111,7 @@ final class CmuxPaneAttach {
     private var settling: Task<Void, Never>?
     private var autoResyncTask: Task<Void, Never>?
     private var autoResyncedForSize: TerminalSizeReport.Grid?
-    var autoResyncDelay: Duration = .seconds(2)
+    var autoResyncDelay: Duration = .milliseconds(350)
     private var convergenceRetries = 0
     private static let maxConvergenceRetries = 8
     private var openingOutcome: TerminalSizeTake?
