@@ -100,8 +100,21 @@ struct CoordinatorDriveModeView: View {
 
     // MARK: - Main Layout
 
+    private func hasLongInputText(store: CoordinatorStore) -> Bool {
+        let liveLen = store.liveCaption.trimmingCharacters(in: .whitespacesAndNewlines).count
+        if liveLen >= 40 { return true }
+        if store.voiceState == .thinking || store.voiceState == .executingTools || store.voiceState == .transcribing,
+            let lastUserLen = store.messages.last(where: { $0.role == .user })?.text.count,
+            lastUserLen >= 80
+        {
+            return true
+        }
+        return false
+    }
+
     private func mainColumn(store: CoordinatorStore, includeTopControls: Bool) -> some View {
-        VStack(spacing: 12) {
+        let hideCards = hasLongInputText(store: store) || store.pendingAction != nil
+        return VStack(spacing: 12) {
             if includeTopControls {
                 topStrip(store: store)
             } else {
@@ -113,7 +126,7 @@ struct CoordinatorDriveModeView: View {
                     .environment(\.colorScheme, .dark)
             }
 
-            if isShowingCarousel && !controller.carouselAgents.isEmpty {
+            if !hideCards && isShowingCarousel && !controller.carouselAgents.isEmpty {
                 if scope == nil && store.voiceState != .speaking && store.activeSpokenSegmentIndex == nil {
                     CoordinatorDriveModeRecapCard(
                         controller: controller,
@@ -172,16 +185,18 @@ struct CoordinatorDriveModeView: View {
                 reduceMotion: reduceMotion
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .layoutPriority(1)
 
             if let pending = store.pendingAction {
                 pendingBanner(pending, store: store)
             }
 
             CoordinatorDriveModeLiveCaptionPill(store: store, reduceMotion: reduceMotion)
+                .layoutPriority(2)
 
             bottomControls(store: store)
+                .layoutPriority(3)
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: hideCards)
     }
 
     private var compactStatusHeader: some View {
@@ -553,6 +568,8 @@ private struct CoordinatorDriveModeLiveCaptionPill: View {
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
                     .frame(maxWidth: 520)
+                    .frame(maxHeight: 96)
+                    .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
