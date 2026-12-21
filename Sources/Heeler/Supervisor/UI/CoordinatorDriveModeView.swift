@@ -1387,8 +1387,8 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                                 Task { _ = await controller.performActionQueueChoice(agentID: agent.id, choice: choice) }
                             },
                             onAskKev: {
-                                let title = agent.agent.displayName
-                                Task { await store.sendUserText("Brief me on \(title)", fromVoice: false) }
+                                let prompt = briefMePrompt(for: agent)
+                                Task { await store.sendUserText(prompt, fromVoice: false) }
                             },
                             onOpen: {
                                 onOpenAgent(agent.id)
@@ -1512,6 +1512,26 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                 isProgrammaticScroll = false
             }
         }
+    }
+
+    private func briefMePrompt(for agent: ConsoleAgent) -> String {
+        let title = agent.agent.displayName
+        var context: [String] = []
+        if let repo = agent.repositoryCheckout?.repoName, !repo.isEmpty {
+            context.append(repo)
+        }
+        if let workspace = agent.workspaceLabel, !workspace.isEmpty,
+            workspace != agent.repositoryCheckout?.repoName
+        {
+            context.append(workspace)
+        }
+        context.append(controller.hostName(for: agent.hostID))
+        if let sessionID = agent.agent.agentSession?.value, !sessionID.isEmpty {
+            context.append("session \(sessionID)")
+        } else if !agent.id.paneID.isEmpty {
+            context.append("pane \(agent.id.paneID)")
+        }
+        return "Brief me on \(title) (\(context.joined(separator: " · ")))"
     }
 
     private func resolveCarouselTarget(for command: CoordinatorCarouselCommand) -> ConsoleAgent.ID? {

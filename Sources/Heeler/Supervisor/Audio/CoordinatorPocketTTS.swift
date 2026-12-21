@@ -12,6 +12,7 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
         case notDownloaded
         case storageUnavailable
         case emptyOutput
+        case timedOut
 
         var errorDescription: String? {
             switch self {
@@ -21,6 +22,8 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
                 String(localized: "Could not access local storage for the PocketTTS voice model.")
             case .emptyOutput:
                 String(localized: "PocketTTS speech synthesis produced no audio.")
+            case .timedOut:
+                String(localized: "PocketTTS synthesis timed out.")
             }
         }
     }
@@ -136,7 +139,20 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
         }
         let chosenVoice = Self.resolvedVoice(voice, allowed: availableVoiceIDs)
         let activeManager = try await ensurePreparedManager(root: root, voice: chosenVoice)
-        let wav = try await activeManager.synthesize(text: trimmed, voice: chosenVoice)
+        let wav = try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask {
+                try await activeManager.synthesize(text: trimmed, voice: chosenVoice)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(10))
+                throw PocketError.timedOut
+            }
+            guard let first = try await group.next() else {
+                throw PocketError.emptyOutput
+            }
+            group.cancelAll()
+            return first
+        }
         guard !wav.isEmpty else { throw PocketError.emptyOutput }
         return wav
     }
