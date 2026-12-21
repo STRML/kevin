@@ -3245,6 +3245,30 @@ struct CoordinatorEngineTests {
         #expect(backend.cancelCalls > 0)
     }
 
+    @Test func storeSpokenSegmentsStayInLockstepWithDispatchAckAndEmptySentences() async throws {
+        let harness = EngineHarness()
+        harness.settings.snapshot.ttsMode = .onDeviceSpeech
+        let audio = FakeCoordinatorAudio()
+        let backend = FakeCoordinatorBackend()
+        backend.activities = ["Sending prompt"]
+        backend.sentences = ["```", "First real sentence.", "Second real sentence."]
+        backend.result = .completed(assistantText: "First real sentence. Second real sentence.")
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: backend)
+        await store.sendUserText("send it", fromVoice: true)
+        await waitUntil { store.spokenSegments.count == 2 && audio.enqueuedSentences.count == 2 }
+        #expect(store.spokenSegments.map(\.id) == [0, 1])
+        #expect(store.spokenSegments.map(\.text) == [
+            "First real sentence.",
+            "Second real sentence.",
+        ])
+    }
+
     @Test func storeStudioASRErrorRecoversHandsFree() async throws {
         let harness = EngineHarness()
         let audio = FakeCoordinatorAudio()

@@ -396,6 +396,8 @@ final class CoordinatorStore {
             }
         }
         gate.clearConfirmationPromptRecency()
+        guard currentTurnSpeaks else { return }
+        guard !CoordinatorSpeechPronunciation.normalizeForSpeech(trimmed).isEmpty else { return }
         let segmentID = spokenSegmentCounter
         spokenSegmentCounter += 1
         let paragraphIndex = Self.inferParagraphIndex(
@@ -406,7 +408,6 @@ final class CoordinatorStore {
             fallback: lastSpokenParagraphIndex)
         lastSpokenParagraphIndex = max(lastSpokenParagraphIndex, paragraphIndex)
         spokenSegments.append(SpokenSegment(id: segmentID, text: trimmed, paragraphIndex: paragraphIndex))
-        guard currentTurnSpeaks else { return }
         if turnFirstSentenceAt == nil {
             turnFirstSentenceAt = Date()
         }
@@ -438,6 +439,10 @@ final class CoordinatorStore {
         else { return }
         dispatchAckSpokenInTurn = true
         modelSpeechEnqueuedForTurn = true
+        let segmentID = spokenSegmentCounter
+        spokenSegmentCounter += 1
+        spokenSegments.append(
+            SpokenSegment(id: segmentID, text: Self.dispatchAckText, paragraphIndex: lastSpokenParagraphIndex))
         enqueueSpeech(Self.dispatchAckText)
     }
 
