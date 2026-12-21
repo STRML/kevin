@@ -241,7 +241,7 @@ struct CoordinatorVAD: Sendable {
         context: CoordinatorEndpointingContext
     ) -> TimeInterval {
         let normalized = normalizeUtteranceText(text)
-        if !normalized.isEmpty, isFastCloseCommand(normalized, context: context) {
+        if !normalized.isEmpty, baseSilence < 2.0, isFastCloseCommand(normalized, context: context) {
             return min(baseSilence, 0.35) - baseSilence
         }
         return extraSilenceForFragment(text, baseSilence: baseSilence)
@@ -419,6 +419,7 @@ struct CoordinatorVAD: Sendable {
             appendToRingBuffer(pcm)
             if hasSpeech {
                 phase = .speech
+                listenedDuration = 0
                 trailingSilence = 0
                 utterance = ringBuffer
                 ringBuffer.removeAll(keepingCapacity: true)
