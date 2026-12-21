@@ -173,7 +173,51 @@ struct CoordinatorVAD: Sendable {
         }
     }
 
-    mutating func process(pcm: Data, at now: TimeInterval) -> Output {
+    private static let incompleteTrailingWords: Set<String> = [
+        // Conjunctions & subordinators
+        "and", "or", "but", "so", "yet", "nor", "because", "if", "when", "while",
+        "unless", "until", "although", "though", "that", "which", "who", "where",
+        // Prepositions
+        "to", "for", "of", "in", "on", "at", "with", "from", "by", "about",
+        "into", "onto", "over", "under", "between", "through", "after", "before",
+        "without", "like",
+        // Articles, determiners & possessives
+        "the", "a", "an", "this", "these", "those", "my", "your", "our", "their",
+        "his", "her", "its",
+        // Auxiliaries, copulas & modals
+        "is", "are", "was", "were", "be", "been", "being", "am",
+        "have", "has", "had", "do", "does", "did",
+        "can", "could", "will", "would", "should", "may", "might", "must",
+        // Fillers
+        "uh", "um", "er", "ah", "well",
+    ]
+
+    /// Extra trailing silence added when the live partial transcript looks like
+    /// an unfinished sentence fragment so natural mid-thought pauses are not
+    /// cut off prematurely.
+    static func extraSilenceForFragment(_ text: String, baseSilence: TimeInterval) -> TimeInterval {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let last = trimmed.last else { return 0 }
+        if last == "." || last == "?" || last == "!" {
+            return 0
+        }
+        let extensionCap = min(max(baseSilence * 0.9, 0.55), 1.4)
+        if last == "," || last == ";" || last == ":" || last == "-" || last == "—" || last == "–" || last == "…" {
+            return extensionCap
+        }
+        let rawToken = trimmed.split(whereSeparator: { $0.isWhitespace }).last.map(String.init) ?? ""
+        let word = rawToken.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if incompleteTrailingWords.contains(word) {
+            return extensionCap
+        }
+        return 0
+    }
+
+    mutating func process(
+        pcm: Data,
+        at now: TimeInterval,
+        trailingSilenceExtension: TimeInterval = 0
+    ) -> Output {
         let gated = isInputGated(at: now)
         var output = Output(
             level: 0,
@@ -264,7 +308,7 @@ struct CoordinatorVAD: Sendable {
                 trailingSilence = 0
             } else {
                 trailingSilence += duration
-                if trailingSilence >= configuration.silenceDuration {
+                if trailingSilence >= configuration.silenceDuration + max(0, trailingSilenceExtension) {
                     output.speechEnded = true
                     output.utterance = utterance
                     phase = .listening

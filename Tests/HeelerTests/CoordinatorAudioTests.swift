@@ -1665,4 +1665,31 @@ struct CoordinatorAudioTests {
         #expect(!secondLoud.isGated)
         #expect((secondLoud.utterancePCM?.isEmpty ?? true) == false)
     }
+
+    @Test func vadExtendsSilenceWhenPartialTranscriptLooksLikeFragment() {
+        #expect(CoordinatorVAD.extraSilenceForFragment("", baseSilence: 0.65) == 0)
+        #expect(CoordinatorVAD.extraSilenceForFragment("What is the status?", baseSilence: 0.65) == 0)
+        #expect(CoordinatorVAD.extraSilenceForFragment("Show me the agents", baseSilence: 0.65) == 0)
+        #expect(CoordinatorVAD.extraSilenceForFragment("Wait, and", baseSilence: 0.65) > 0.5)
+        #expect(CoordinatorVAD.extraSilenceForFragment("Can you check the", baseSilence: 0.65) > 0.5)
+        #expect(CoordinatorVAD.extraSilenceForFragment("Hold on,", baseSilence: 0.65) > 0.5)
+        #expect(CoordinatorVAD.extraSilenceForFragment("I want to um", baseSilence: 0.65) > 0.5)
+
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.2,
+            preSpeechDuration: 0.1,
+            speechThreshold: 0.02))
+        vad.beginListening()
+        let speech = pcm(samples: 1_600, value: 6_000)
+        let quiet = pcm(samples: 1_600, value: 0)
+        _ = vad.process(pcm: speech, at: 0.1)
+
+        // 0.3s of silence exceeds base 0.2s, but stays open when fragment extension is active.
+        let extra = CoordinatorVAD.extraSilenceForFragment("Can you check the", baseSilence: 0.2)
+        #expect(!vad.process(pcm: quiet, at: 0.2, trailingSilenceExtension: extra).speechEnded)
+        #expect(!vad.process(pcm: quiet, at: 0.3, trailingSilenceExtension: extra).speechEnded)
+        #expect(!vad.process(pcm: quiet, at: 0.4, trailingSilenceExtension: extra).speechEnded)
+        // Once the extension clears (user finished sentence) or enough silence passes, it ends cleanly.
+        #expect(vad.process(pcm: quiet, at: 0.5, trailingSilenceExtension: 0).speechEnded)
+    }
 }

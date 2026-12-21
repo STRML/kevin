@@ -662,7 +662,10 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     private func receivePCM(_ data: Data) {
         guard isListening, !isInterrupted else { return }
-        let output = vad.process(pcm: data, at: clock())
+        let extraSilence = sttMode == .onDevice
+            ? CoordinatorVAD.extraSilenceForFragment(latestRecognizerText, baseSilence: vad.configuration.silenceDuration)
+            : 0
+        let output = vad.process(pcm: data, at: clock(), trailingSilenceExtension: extraSilence)
         guard !output.isGated else { return }
         onEvent?(.levelChanged(output.level))
         if output.bargeInTriggered {
