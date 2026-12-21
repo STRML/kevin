@@ -43,6 +43,16 @@ struct CoordinatorDriveModeView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                .onEnded { value in
+                    guard value.startLocation.x < 36,
+                        value.translation.width > 64,
+                        abs(value.translation.height) < 80
+                    else { return }
+                    onExit()
+                }
+        )
         .onAppear {
             controller.driveModeDidAppear()
             controller.store.prewarmTTS()
@@ -560,6 +570,8 @@ private struct CoordinatorDriveModeControlPill: View {
     let reduceMotion: Bool
     let onTapStatus: () -> Void
 
+    @State private var isStopped = false
+
     var body: some View {
         let state = store.voiceState
         let isMicLive = store.isHandsFreeActive || state == .listening
@@ -646,19 +658,34 @@ private struct CoordinatorDriveModeControlPill: View {
             .accessibilityIdentifier("coordinator.driveMode.mute")
 
             Button {
-                Task { await store.stopAll() }
+                if isStopped {
+                    isStopped = false
+                    Task { await store.startHandsFree() }
+                } else {
+                    isStopped = true
+                    Task { await store.stopAll() }
+                }
             } label: {
-                Image(systemName: "stop.fill")
+                Image(systemName: isStopped ? "play.fill" : "stop.fill")
                     .font(.caption.weight(.bold))
                     .frame(width: 42, height: 42)
                     .foregroundStyle(.white)
-                    .background(Color.red.opacity(0.28), in: Circle())
+                    .background(
+                        isStopped ? Color.green.opacity(0.32) : Color.red.opacity(0.28),
+                        in: Circle())
                     .overlay(
-                        Circle().strokeBorder(Color.red.opacity(0.52), lineWidth: 1))
+                        Circle().strokeBorder(
+                            isStopped ? Color.green.opacity(0.58) : Color.red.opacity(0.52),
+                            lineWidth: 1))
                     .contentShape(Circle())
             }
-            .accessibilityLabel("Stop Everything")
+            .accessibilityLabel(isStopped ? "Resume Listening" : "Stop Everything")
             .accessibilityIdentifier("coordinator.driveMode.stop")
+        }
+        .onChange(of: isMicLive || isSpeaking || isBusy) { _, active in
+            if active, isStopped {
+                isStopped = false
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -1266,7 +1293,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
     var body: some View {
         VStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
                     ForEach(agents, id: \.id) { agent in
                         let queueItem = controller.actionQueueItem(for: agent.id)
                         let highlight = store.sessionCardHighlights[agent.id]
@@ -1316,6 +1343,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                         }
                     }
                 }
+                .padding(.vertical, 6)
                 .scrollTargetLayout()
             }
             .contentMargins(.horizontal, agents.count > 1 ? 14 : 2, for: .scrollContent)
@@ -1328,7 +1356,21 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                 }
             )
 
-            if agents.count > 1 {
+            if agents.count > 8 {
+                let activeIndex = agents.firstIndex(where: { $0.id == (scrolledID ?? agents.first?.id) }) ?? 0
+                let activeAgent = agents[activeIndex]
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(cardAccent(for: activeAgent))
+                        .frame(width: 6, height: 6)
+                    Text("\(activeIndex + 1) / \(agents.count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(Color.white.opacity(0.08), in: Capsule())
+            } else if agents.count > 1 {
                 HStack(spacing: 6) {
                     ForEach(agents, id: \.id) { agent in
                         let isSelected = (scrolledID ?? agents.first?.id) == agent.id

@@ -36,7 +36,6 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @State private var attachmentError: String?
     @State private var isShowingSettings = false
     @State private var isShowingHandOffSheet = false
-    @State private var isShowingDriveMode = false
     @State private var hasAppliedInitialDriveMode = false
     @State private var pendingOpenAgent: (id: ConsoleAgent.ID, surface: AgentDetailSurface?)?
     @State private var timelineAdapter = CoordinatorTimelineAdapter()
@@ -171,7 +170,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     .accessibilityIdentifier("coordinator.voiceRepliesToggle")
 
                     Button {
-                        isShowingDriveMode = true
+                        controller.isDriveModeRequested = true
                     } label: {
                         Label("Drive Mode", systemImage: "car.fill")
                     }
@@ -219,9 +218,9 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .onAppear {
             controller.isCoordinatorPresented = true
             controller.onFocusAgent = { agentID, surface in
-                if isShowingDriveMode {
+                if controller.isDriveModeRequested {
                     pendingOpenAgent = (agentID, surface)
-                    isShowingDriveMode = false
+                    controller.isDriveModeRequested = false
                 } else {
                     if !isEmbeddedInTab { dismiss() }
                     onOpenAgent(agentID, surface)
@@ -233,7 +232,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
             Task { await store.syncFromHostSessionIfNeeded() }
             if initialDriveMode, !hasAppliedInitialDriveMode {
                 hasAppliedInitialDriveMode = true
-                isShowingDriveMode = true
+                controller.isDriveModeRequested = true
             }
         }
         .onDisappear {
@@ -241,7 +240,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
         }
         .onChange(of: controller.settings.isEnabled) { _, enabled in
             if !enabled {
-                isShowingDriveMode = false
+                controller.isDriveModeRequested = false
                 if !isEmbeddedInTab { dismiss() }
             }
         }
@@ -274,18 +273,23 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     onOpenAgent(agentID, .chat)
                 })
         }
-        .fullScreenCover(isPresented: $isShowingDriveMode, onDismiss: {
-            if let pending = pendingOpenAgent {
-                pendingOpenAgent = nil
-                if !isEmbeddedInTab { dismiss() }
-                onOpenAgent(pending.id, pending.surface)
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { controller.isDriveModeRequested },
+                set: { controller.isDriveModeRequested = $0 }),
+            onDismiss: {
+                if let pending = pendingOpenAgent {
+                    pendingOpenAgent = nil
+                    if !isEmbeddedInTab { dismiss() }
+                    onOpenAgent(pending.id, pending.surface)
+                }
             }
-        }) {
+        ) {
             CoordinatorDriveModeView(
                 controller: controller,
                 scope: agentScope,
                 onClearScope: { scopedAgentID = nil },
-                onExit: { isShowingDriveMode = false })
+                onExit: { controller.isDriveModeRequested = false })
         }
         .photosPicker(
             isPresented: $isShowingPhotoPicker,
@@ -464,7 +468,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 onShowPhotoPicker: { isShowingPhotoPicker = true },
                 onPasteImage: { pasteClipboardImage() },
                 onShowFileImporter: { isShowingFileImporter = true },
-                onShowDriveMode: { isShowingDriveMode = true },
+                onShowDriveMode: { controller.isDriveModeRequested = true },
                 onClearChat: { clearChat(store: store) },
                 onSubmit: { text in submitDraft(text, store: store) })
         }

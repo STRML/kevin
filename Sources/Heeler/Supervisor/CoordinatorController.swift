@@ -748,6 +748,11 @@ final class CoordinatorController {
         }
     }
 
+    /// Persistent Drive Mode presentation flag owned by the controller so
+    /// adaptive layout transitions (e.g., unfolding a Duo between `.compact` and
+    /// `.regular`) never drop Drive Mode back to the Agents view.
+    var isDriveModeRequested = false
+
     var onFocusAgent: (@MainActor (ConsoleAgent.ID, AgentDetailSurface?) -> Void)? {
         get { consoleBridge?.onFocusAgent }
         set { consoleBridge?.onFocusAgent = newValue }
@@ -1318,6 +1323,7 @@ final class CoordinatorController {
         proactiveSpeechTask = nil
         isAppForeground = false
         isDriveModeActive = false
+        isDriveModeRequested = false
         proactiveWatcher.setForeground(false)
         await store.didEnterBackground()
         await transportRouter.teardown()
@@ -1344,6 +1350,7 @@ final class CoordinatorController {
             proactiveSpeechTask?.cancel()
             proactiveSpeechTask = nil
             isDriveModeActive = false
+            isDriveModeRequested = false
             proactiveWatcher.setForeground(false)
             await store.didEnterBackground()
             await transportRouter.teardown()
