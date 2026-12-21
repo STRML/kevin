@@ -1212,7 +1212,7 @@ final class CoordinatorController {
                 self.pocketTTSState = await localPocketTTS.status()
             } catch {
                 self?.pocketTTSState = .failed(
-                    String(localized: "Could not download the PocketTTS voice model. Check your connection and try again.")
+                    String(localized: "PocketTTS failed: \(error.localizedDescription)")
                 )
             }
         }

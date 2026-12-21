@@ -475,7 +475,7 @@ struct CoordinatorWorldSnapshot: Equatable, Sendable {
                 paneID: agent.agent.paneID)
             registry.agents[handle] = entry
 
-            var line = "  - \(handle): \(kindLabel) | status: \(mappedAgentStatus(agent.agent.status))"
+            var line = "  - \(handle): \(mappedKind) | status: \(mappedAgentStatus(agent.agent.status))"
             if let workspaceHandle {
                 line += " | workspace: \(workspaceHandle)"
             }

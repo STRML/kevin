@@ -710,30 +710,71 @@ enum CoordinatorEarcon {
     }
 
     private static func samples(for kind: CoordinatorEarconKind, sampleRate: Double) -> [Float] {
-        let tones: [(frequency: Double, duration: Double, amplitude: Double)]
+        struct Note {
+            let frequency: Double
+            let startOffset: Double
+            let duration: Double
+            let amplitude: Double
+            let shimmer: Double
+        }
+
+        // Gentle space-age harmonic chimes: warm fundamentals, soft fifth/octave
+        // shimmer, smooth cosine attack, and long exponential decay.
+        let notes: [Note]
+        let totalDuration: Double
         switch kind {
         case .listeningStart:
-            tones = [(660, 0.07, 0.16), (880, 0.09, 0.16)]
+            // Soft rising glass-harp interval (D5 -> A5)
+            notes = [
+                Note(frequency: 587.33, startOffset: 0.0, duration: 0.22, amplitude: 0.065, shimmer: 0.18),
+                Note(frequency: 880.00, startOffset: 0.075, duration: 0.26, amplitude: 0.055, shimmer: 0.22),
+            ]
+            totalDuration = 0.34
         case .thinkingTick:
-            tones = [(1200, 0.035, 0.12)]
+            // Whisper-quiet warm sonar pulse (E4 + subtle octave)
+            notes = [
+                Note(frequency: 329.63, startOffset: 0.0, duration: 0.20, amplitude: 0.038, shimmer: 0.14),
+                Note(frequency: 493.88, startOffset: 0.03, duration: 0.18, amplitude: 0.020, shimmer: 0.08),
+            ]
+            totalDuration = 0.22
         case .proactiveChime:
-            tones = [(523.25, 0.11, 0.15), (659.25, 0.14, 0.15)]
+            // Airy floating major-ninth chord swell (F4 -> C5 -> G5)
+            notes = [
+                Note(frequency: 349.23, startOffset: 0.0, duration: 0.36, amplitude: 0.055, shimmer: 0.12),
+                Note(frequency: 523.25, startOffset: 0.065, duration: 0.34, amplitude: 0.048, shimmer: 0.16),
+                Note(frequency: 783.99, startOffset: 0.13, duration: 0.32, amplitude: 0.034, shimmer: 0.20),
+            ]
+            totalDuration = 0.46
         case .confirmPrompt:
-            tones = [(880, 0.08, 0.16), (660, 0.12, 0.16)]
+            // Calm velvety descending fifth (G4 -> D4)
+            notes = [
+                Note(frequency: 392.00, startOffset: 0.0, duration: 0.24, amplitude: 0.060, shimmer: 0.14),
+                Note(frequency: 293.66, startOffset: 0.095, duration: 0.28, amplitude: 0.052, shimmer: 0.10),
+            ]
+            totalDuration = 0.38
         }
-        var output: [Float] = []
-        for tone in tones {
-            let frames = max(1, Int(tone.duration * sampleRate))
-            let rampFrames = min(frames / 4, max(1, Int(0.01 * sampleRate)))
-            for frame in 0..<frames {
-                let phase = 2 * Double.pi * tone.frequency * Double(frame) / sampleRate
-                var envelope = 1.0
-                if frame < rampFrames {
-                    envelope = Double(frame) / Double(rampFrames)
-                } else if frame >= frames - rampFrames {
-                    envelope = Double(frames - frame) / Double(rampFrames)
-                }
-                output.append(Float(sin(phase) * tone.amplitude * envelope))
+
+        let totalFrames = max(1, Int(totalDuration * sampleRate))
+        var output = [Float](repeating: 0, count: totalFrames)
+        let twoPi = 2.0 * Double.pi
+        for note in notes {
+            let startFrame = max(0, Int(note.startOffset * sampleRate))
+            let noteFrames = max(1, Int(note.duration * sampleRate))
+            let attackFrames = max(1, Int(0.018 * sampleRate))
+            let endFrame = min(totalFrames, startFrame + noteFrames)
+            for frame in startFrame..<endFrame {
+                let local = frame - startFrame
+                let t = Double(local) / sampleRate
+                let progress = Double(local) / Double(noteFrames)
+                let attack = local < attackFrames
+                    ? 0.5 * (1.0 - cos(Double.pi * Double(local) / Double(attackFrames)))
+                    : 1.0
+                let decay = exp(-progress * 4.2) * (1.0 - progress * progress)
+                let env = attack * decay
+                let fundamental = sin(twoPi * note.frequency * t)
+                let octave = sin(twoPi * note.frequency * 2.0 * t) * note.shimmer
+                let air = sin(twoPi * note.frequency * 3.002 * t) * (note.shimmer * 0.28)
+                output[frame] += Float((fundamental + octave + air) * note.amplitude * env)
             }
         }
         return output
