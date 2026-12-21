@@ -985,6 +985,14 @@ enum CoordinatorAudioEvent: Equatable, Sendable {
     case failed(String)
 }
 
+/// Context hint telling the audio pipeline whether a user utterance is normal
+/// conversation or a response to an active confirmation prompt.
+enum CoordinatorEndpointingContext: Equatable, Sendable {
+    case normal
+    case confirmSimple
+    case confirmWithCode
+}
+
 /// High-level voice I/O contract implemented by Track C's `CoordinatorAudioPipeline`
 /// and consumed by Track B's `CoordinatorStore`.
 @MainActor
@@ -1001,6 +1009,7 @@ protocol CoordinatorAudioIO: AnyObject {
     func playEarcon(_ kind: CoordinatorEarconKind)
     func setVoiceBargeInEnabled(_ enabled: Bool)
     func setVADSilenceDuration(_ seconds: TimeInterval)
+    func setEndpointingContext(_ context: CoordinatorEndpointingContext)
     func stopSpeakingOnly() async
     func cancelAllAudio() async
     func teardownForBackground() async
@@ -1009,6 +1018,7 @@ protocol CoordinatorAudioIO: AnyObject {
 extension CoordinatorAudioIO {
     func setVoiceBargeInEnabled(_: Bool) {}
     func setVADSilenceDuration(_: TimeInterval) {}
+    func setEndpointingContext(_: CoordinatorEndpointingContext) {}
     func stopSpeakingOnly() async {
         await cancelAllAudio()
     }
@@ -1029,8 +1039,13 @@ protocol CoordinatorAudioEngineProtocol: AnyObject {
     func startInputTap(onPCM: @escaping @Sendable (Data, Double) -> Void) throws
     func stopInputTap()
     func scheduleBuffer(_ buffer: AVAudioPCMBuffer, completion: @escaping @Sendable () -> Void) throws
+    func setPlaybackVolume(_ volume: Float)
     func stopPlayback()
     func shutdown()
+}
+
+extension CoordinatorAudioEngineProtocol {
+    func setPlaybackVolume(_: Float) {}
 }
 
 /// Hardware-free speech synthesis seam for deterministic `CoordinatorAudioTests`.

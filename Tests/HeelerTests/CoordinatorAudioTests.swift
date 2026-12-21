@@ -39,6 +39,8 @@ struct CoordinatorAudioTests {
         var autoComplete: Bool
         var stopPlaybackCalls = 0
         var shutdownCalls = 0
+        var currentVolume: Float = 1.0
+        var volumeHistory: [Float] = []
         var startTapError: Error?
         var scheduleError: Error?
 
@@ -69,6 +71,11 @@ struct CoordinatorAudioTests {
             } else {
                 pendingCompletions.append(completion)
             }
+        }
+
+        func setPlaybackVolume(_ volume: Float) {
+            currentVolume = volume
+            volumeHistory.append(volume)
         }
 
         func stopPlayback() {
@@ -1691,5 +1698,163 @@ struct CoordinatorAudioTests {
         #expect(!vad.process(pcm: quiet, at: 0.4, trailingSilenceExtension: extra).speechEnded)
         // Once the extension clears (user finished sentence) or enough silence passes, it ends cleanly.
         #expect(vad.process(pcm: quiet, at: 0.5, trailingSilenceExtension: 0).speechEnded)
+    }
+
+    @Test func vadClassifiesBackchannelsRespectingEndpointingContext() {
+        let pureContinuers = ["mm-hmm", "mhm", "uh-huh", "yeah", "yep", "okay", "ok", "got it", "right", "sure", "hmm", "hm", "Yeah."]
+        for phrase in pureContinuers {
+            #expect(
+                CoordinatorVAD.classifyBargeInTranscript(phrase, context: .normal) == .pureBackchannel,
+                "expected '\(phrase)' to be ignored as pure backchannel in .normal")
+            #expect(
+                CoordinatorVAD.classifyBargeInTranscript(phrase, context: .confirmSimple) == .overrideOrSpeech,
+                "expected '\(phrase)' to be treated as speech in .confirmSimple")
+            #expect(
+                CoordinatorVAD.classifyBargeInTranscript(phrase, context: .confirmWithCode) == .overrideOrSpeech,
+                "expected '\(phrase)' to be treated as speech in .confirmWithCode")
+        }
+
+        let overrides = ["wait", "stop", "no", "hold on", "cancel", "skip", "nevermind", "never mind", "yeah wait a second", "show me logs"]
+        for phrase in overrides {
+            #expect(
+                CoordinatorVAD.classifyBargeInTranscript(phrase, context: .normal) == .overrideOrSpeech,
+                "expected '\(phrase)' to trigger barge-in override in .normal")
+        }
+    }
+
+    @Test func vadContextAwareFastCloseEndpointing() {
+        let base = 0.65
+        let expectedFastClose = 0.35 - base
+
+        // .normal fast-closes only unambiguous standalone commands, not yes/no.
+        #expect(CoordinatorVAD.silenceAdjustment(for: "skip", baseSilence: base, context: .normal) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "next card", baseSilence: base, context: .normal) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "stop.", baseSilence: base, context: .normal) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "yes", baseSilence: base, context: .normal) == 0)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "no", baseSilence: base, context: .normal) == 0)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "approve 42", baseSilence: base, context: .normal) == 0)
+
+        // .confirmSimple also fast-closes affirmative/negative/choice responses.
+        #expect(CoordinatorVAD.silenceAdjustment(for: "yes", baseSilence: base, context: .confirmSimple) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "yeah", baseSilence: base, context: .confirmSimple) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "no", baseSilence: base, context: .confirmSimple) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "go ahead", baseSilence: base, context: .confirmSimple) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "one", baseSilence: base, context: .confirmSimple) == expectedFastClose)
+
+        // .confirmWithCode never fast-closes bare verbs, only cancel/stop/no or <verb> <2-digit code>.
+        #expect(CoordinatorVAD.silenceAdjustment(for: "approve", baseSilence: base, context: .confirmWithCode) == 0)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "confirm", baseSilence: base, context: .confirmWithCode) == 0)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "deny", baseSilence: base, context: .confirmWithCode) == 0)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "approve 42", baseSilence: base, context: .confirmWithCode) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "confirm 07", baseSilence: base, context: .confirmWithCode) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "no", baseSilence: base, context: .confirmWithCode) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "stop", baseSilence: base, context: .confirmWithCode) == expectedFastClose)
+        #expect(CoordinatorVAD.silenceAdjustment(for: "cancel", baseSilence: base, context: .confirmWithCode) == expectedFastClose)
+
+        // When user already configured <= 0.35s, fast-close adjustment is 0.
+        #expect(CoordinatorVAD.silenceAdjustment(for: "skip", baseSilence: 0.25, context: .normal) == 0)
+
+        // Negative adjustment shortens VAD trailing silence down to 0.20s floor.
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.65,
+            preSpeechDuration: 0.1,
+            speechThreshold: 0.02))
+        vad.beginListening()
+        let speech = pcm(samples: 1_600, value: 6_000)
+        let quiet = pcm(samples: 1_600, value: 0)
+        _ = vad.process(pcm: speech, at: 0.1)
+        let adj = CoordinatorVAD.silenceAdjustment(for: "skip", baseSilence: 0.65, context: .normal)
+        #expect(!vad.process(pcm: quiet, at: 0.2, trailingSilenceExtension: adj).speechEnded)
+        #expect(!vad.process(pcm: quiet, at: 0.3, trailingSilenceExtension: adj).speechEnded)
+        #expect(!vad.process(pcm: quiet, at: 0.4, trailingSilenceExtension: adj).speechEnded)
+        #expect(vad.process(pcm: quiet, at: 0.5, trailingSilenceExtension: adj).speechEnded)
+    }
+
+    @Test func pipelineDucksOnCandidateBargeInAndRestoresOnBackchannelDiscard() async throws {
+        let clock = ClockBox(now: 100)
+        let transcriber = FakeTranscriber()
+        transcriber.finishText = "mm-hmm"
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber },
+            clock: { clock.now })
+        harness.pipeline.setVoiceBargeInEnabled(true)
+        harness.pipeline.setEndpointingContext(.normal)
+
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        await harness.pipeline.enqueueSpeechSentence(
+            "Working on your request now.", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && harness.pipeline.isSpeaking })
+
+        let loud = pcm(samples: 1_600, value: 12_000)
+        let quiet = pcm(samples: 1_600, value: 0)
+        clock.now = 100.3
+        engine.emit(loud)
+        #expect(await waitUntil { transcriber.started })
+        #expect(engine.volumeHistory.contains(where: { $0 < 1.0 }), "candidate barge-in must duck playback")
+
+        var heard = VoiceHeard()
+        heard.revising = "mm-hmm"
+        transcriber.emit(heard)
+        await settle()
+        #expect(harness.pipeline.isSpeaking, "pure backchannel must not cancel speech")
+        #expect(
+            !harness.events.events.contains {
+                if case .transcriptUpdated = $0 { return true }
+                return false
+            },
+            "backchannel must not flash in liveCaption while verifying barge-in")
+
+        clock.now = 100.4
+        engine.emit(quiet)
+        clock.now = 100.5
+        engine.emit(quiet)
+        #expect(await waitUntil { transcriber.finished && engine.currentVolume == 1.0 })
+        await settle()
+        #expect(harness.pipeline.isSpeaking)
+        #expect(!harness.events.events.contains(.voiceBargeInStarted))
+        #expect(
+            !harness.events.events.contains {
+                if case .utteranceFinished = $0 { return true }
+                return false
+            })
+        await harness.pipeline.cancelAllAudio()
+    }
+
+    @Test func pipelineDucksAndConfirmsBargeInOnBackchannelDuringConfirmation() async throws {
+        let clock = ClockBox(now: 100)
+        let transcriber = FakeTranscriber()
+        transcriber.finishText = "yeah"
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber },
+            clock: { clock.now })
+        harness.pipeline.setVoiceBargeInEnabled(true)
+        harness.pipeline.setEndpointingContext(.confirmSimple)
+
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        await harness.pipeline.enqueueSpeechSentence(
+            "Should I send it?", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && harness.pipeline.isSpeaking })
+
+        let loud = pcm(samples: 1_600, value: 12_000)
+        clock.now = 100.3
+        engine.emit(loud)
+        #expect(await waitUntil { transcriber.started })
+        #expect(engine.volumeHistory.contains(where: { $0 < 1.0 }))
+
+        var heard = VoiceHeard()
+        heard.revising = "yeah"
+        transcriber.emit(heard)
+        #expect(await waitUntil { !harness.pipeline.isSpeaking })
+        #expect(engine.currentVolume == 1.0, "volume must restore after confirmed barge-in")
+        #expect(harness.events.events.contains(.voiceBargeInStarted))
+        await harness.pipeline.cancelAllAudio()
     }
 }

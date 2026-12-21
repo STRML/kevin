@@ -396,6 +396,13 @@ private final class FakeCoordinatorBackend: CoordinatorBackend {
     var resetCalls = 0
     var runUserTexts: [String] = []
     var runHandler: (@MainActor () async -> CoordinatorTurnResult)?
+    var runTurnHandler: (
+        @MainActor (
+            _ onTextDelta: (@MainActor (String) -> Void)?,
+            _ onSentence: @escaping @MainActor (String) -> Void,
+            _ onToolActivity: @escaping @MainActor (String) -> Void
+        ) async -> CoordinatorTurnResult
+    )?
 
     func resetConversation() {
         resetCalls += 1
@@ -406,8 +413,26 @@ private final class FakeCoordinatorBackend: CoordinatorBackend {
         onSentence: @escaping @MainActor (String) -> Void,
         onToolActivity: @escaping @MainActor (String) -> Void
     ) async -> CoordinatorTurnResult {
+        await runTurn(
+            userText: userText,
+            attachments: [],
+            onTextDelta: nil,
+            onSentence: onSentence,
+            onToolActivity: onToolActivity)
+    }
+
+    func runTurn(
+        userText: String,
+        attachments: [CoordinatorAttachment],
+        onTextDelta: (@MainActor (String) -> Void)?,
+        onSentence: @escaping @MainActor (String) -> Void,
+        onToolActivity: @escaping @MainActor (String) -> Void
+    ) async -> CoordinatorTurnResult {
         runCalls += 1
         runUserTexts.append(userText)
+        if let runTurnHandler {
+            return await runTurnHandler(onTextDelta, onSentence, onToolActivity)
+        }
         for sentence in sentences {
             onSentence(sentence)
         }
@@ -4455,5 +4480,68 @@ struct CoordinatorEngineTests {
         #expect(toolMsg.contains("All checks passed."))
         #expect(!toolMsg.contains("any update from Q?"))
         #expect(toolMsg.contains("(empty prompt)"))
+    }
+
+    @Test func slowToolActivityPlaysThinkingTickWithoutMutatingMessagesOrSpokenSegments() async throws {
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsOnly)
+        let audio = FakeCoordinatorAudio()
+        let fakeBackend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: fakeBackend)
+        store.slowToolFeedbackDelay = .milliseconds(40)
+
+        fakeBackend.runTurnHandler = { _, _, onToolActivity in
+            onToolActivity("Reading session")
+            try? await Task.sleep(for: .milliseconds(120))
+            return .completed(assistantText: "")
+        }
+
+        await store.sendUserText("Check the build", fromVoice: true)
+
+        #expect(audio.earcons == [.thinkingTick])
+        #expect(store.spokenSegments.isEmpty)
+        #expect(store.messages.count == 1)
+        #expect(store.messages[0].role == .user)
+        #expect(store.lastTurnTimings?.ttsFirstChunkMs == nil)
+    }
+
+    @Test func fastTextDeltaOrCompletionSuppressesThinkingTick() async throws {
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsOnly)
+        let audio = FakeCoordinatorAudio()
+        let fakeBackend = FakeCoordinatorBackend()
+        let store = CoordinatorStore(
+            bridge: harness.bridge,
+            settings: harness.settings,
+            audio: audio,
+            transport: harness.transport,
+            gate: harness.gate,
+            backend: fakeBackend)
+        store.slowToolFeedbackDelay = .milliseconds(80)
+
+        // Text delta arrives before the delay elapses.
+        fakeBackend.runTurnHandler = { onTextDelta, _, onToolActivity in
+            onToolActivity("Reading session")
+            try? await Task.sleep(for: .milliseconds(10))
+            onTextDelta?("Still reading.")
+            try? await Task.sleep(for: .milliseconds(130))
+            return .completed(assistantText: "Still reading.")
+        }
+        await store.sendUserText("Check the build", fromVoice: true)
+        #expect(audio.earcons.isEmpty)
+
+        // Turn completes before the delay elapses.
+        fakeBackend.runTurnHandler = { _, _, onToolActivity in
+            onToolActivity("Reading session")
+            try? await Task.sleep(for: .milliseconds(10))
+            return .completed(assistantText: "")
+        }
+        await store.sendUserText("Check again", fromVoice: true)
+        try? await Task.sleep(for: .milliseconds(130))
+        #expect(audio.earcons.isEmpty)
     }
 }

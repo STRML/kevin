@@ -173,6 +173,111 @@ struct CoordinatorVAD: Sendable {
         }
     }
 
+    enum BackchannelClassification: Equatable, Sendable {
+        case pureBackchannel
+        case overrideOrSpeech
+    }
+
+    private static let pureBackchannelTokens: Set<String> = [
+        "mm-hmm", "mhm", "uh-huh", "yeah", "yep", "okay", "ok", "right", "sure", "hmm", "hm",
+    ]
+
+    private static let pureBackchannelTwoWordPhrases: Set<String> = [
+        "got it", "mm hmm", "uh huh",
+    ]
+
+    private static let bargeInOverridePhrases: Set<String> = [
+        "wait", "stop", "no", "hold on", "cancel", "skip", "nevermind", "never mind",
+    ]
+
+    /// Distinguishes passive listening continuers ("mm-hmm", "yeah", "got it")
+    /// from deliberate interruptions during playback. During active confirmation
+    /// prompts, every non-empty transcript is treated as speech/override so
+    /// affirmative answers are never swallowed.
+    static func classifyBargeInTranscript(
+        _ text: String,
+        context: CoordinatorEndpointingContext
+    ) -> BackchannelClassification {
+        guard context == .normal else { return .overrideOrSpeech }
+        let normalized = normalizeUtteranceText(text)
+        guard !normalized.isEmpty else { return .overrideOrSpeech }
+        if bargeInOverridePhrases.contains(normalized) {
+            return .overrideOrSpeech
+        }
+        let words = normalized.split(separator: " ").map(String.init)
+        guard words.count <= 2 else { return .overrideOrSpeech }
+        if words.count == 2 {
+            let pair = "\(words[0]) \(words[1])"
+            if pureBackchannelTwoWordPhrases.contains(pair) {
+                return .pureBackchannel
+            }
+        }
+        if words.allSatisfy({ pureBackchannelTokens.contains($0) }) {
+            return .pureBackchannel
+        }
+        return .overrideOrSpeech
+    }
+
+    private static let normalFastClosePhrases: Set<String> = [
+        "skip", "skip paragraph", "next card", "previous card",
+        "show blocked", "show urgent", "stop", "cancel", "never mind", "nevermind",
+    ]
+
+    private static let confirmSimpleFastClosePhrases: Set<String> = normalFastClosePhrases.union([
+        "yes", "yeah", "yep", "confirm", "no", "nope", "go ahead", "send it",
+        "one", "two", "first", "second",
+    ])
+
+    private static let confirmWithCodeCancelPhrases: Set<String> = [
+        "no", "cancel", "stop",
+    ]
+
+    /// Returns a signed trailing-silence adjustment: negative for unambiguous
+    /// context-valid commands (fast-close to ~0.35s), positive for unfinished
+    /// sentence fragments, or 0 for normal endpointing.
+    static func silenceAdjustment(
+        for text: String,
+        baseSilence: TimeInterval,
+        context: CoordinatorEndpointingContext
+    ) -> TimeInterval {
+        let normalized = normalizeUtteranceText(text)
+        if !normalized.isEmpty, isFastCloseCommand(normalized, context: context) {
+            return min(baseSilence, 0.35) - baseSilence
+        }
+        return extraSilenceForFragment(text, baseSilence: baseSilence)
+    }
+
+    private static func isFastCloseCommand(
+        _ normalized: String,
+        context: CoordinatorEndpointingContext
+    ) -> Bool {
+        switch context {
+        case .normal:
+            return normalFastClosePhrases.contains(normalized)
+        case .confirmSimple:
+            return confirmSimpleFastClosePhrases.contains(normalized)
+        case .confirmWithCode:
+            if confirmWithCodeCancelPhrases.contains(normalized) {
+                return true
+            }
+            let words = normalized.split(separator: " ").map(String.init)
+            guard words.count == 2 else { return false }
+            let verb = words[0]
+            let code = words[1]
+            return verb.allSatisfy(\.isLetter)
+                && code.count == 2
+                && code.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+    }
+
+    private static func normalizeUtteranceText(_ text: String) -> String {
+        let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = lower.trimmingCharacters(in: .punctuationCharacters)
+        return stripped
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
     private static let incompleteTrailingWords: Set<String> = [
         // Conjunctions & subordinators
         "and", "or", "but", "so", "yet", "nor", "because", "if", "when", "while",
@@ -308,7 +413,8 @@ struct CoordinatorVAD: Sendable {
                 trailingSilence = 0
             } else {
                 trailingSilence += duration
-                if trailingSilence >= configuration.silenceDuration + max(0, trailingSilenceExtension) {
+                let effectiveSilence = max(0.20, configuration.silenceDuration + trailingSilenceExtension)
+                if trailingSilence >= effectiveSilence {
                     output.speechEnded = true
                     output.utterance = utterance
                     phase = .listening

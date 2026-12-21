@@ -113,6 +113,8 @@ final class CoordinatorStore {
     @ObservationIgnored private var needsParagraphBreakBeforeNextDelta = false
     @ObservationIgnored private var currentTurnSpeaks = false
     @ObservationIgnored private var dispatchAckSpokenInTurn = false
+    @ObservationIgnored private var slowToolFeedbackTask: Task<Void, Never>?
+    @ObservationIgnored var slowToolFeedbackDelay: Duration = .milliseconds(1200)
     /// Called when voice returns to idle or listening, so held report-backs can play.
     @ObservationIgnored var onVoiceSettled: (@MainActor () -> Void)?
     @ObservationIgnored private var speechChain: Task<Void, Never>?
@@ -312,6 +314,7 @@ final class CoordinatorStore {
         needsParagraphBreakBeforeNextDelta = false
         modelSpeechEnqueuedForTurn = false
         dispatchAckSpokenInTurn = false
+        cancelSlowToolFeedback()
         turnPlaybackBaseline = playbackFinishedCount
         let result = await backend.runTurn(
             userText: userText,
@@ -325,6 +328,7 @@ final class CoordinatorStore {
             onToolActivity: { [weak self] activity in
                 self?.handleToolActivity(activity)
             })
+        cancelSlowToolFeedback()
         if Task.isCancelled {
             if voiceState != .listening {
                 voiceState = .idle
@@ -358,6 +362,7 @@ final class CoordinatorStore {
 
     private func handleTextDelta(_ delta: String) {
         guard !delta.isEmpty else { return }
+        cancelSlowToolFeedback()
         if turnFirstTokenAt == nil {
             turnFirstTokenAt = Date()
             updateTurnTimings()
@@ -386,6 +391,7 @@ final class CoordinatorStore {
     private func handleModelSentence(_ sentence: String) {
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        cancelSlowToolFeedback()
         if !receivedTextDeltaInTurn {
             if let id = activeAssistantMessageID,
                 let index = messages.lastIndex(where: { $0.id == id && $0.role == .assistant })
@@ -429,6 +435,36 @@ final class CoordinatorStore {
             needsParagraphBreakBeforeNextDelta = true
         }
         speakDispatchAckIfNeeded(for: activity)
+        scheduleSlowToolFeedbackIfNeeded()
+    }
+
+    private func scheduleSlowToolFeedbackIfNeeded() {
+        guard slowToolFeedbackTask == nil,
+            currentTurnSpeaks,
+            !modelSpeechEnqueuedForTurn,
+            !receivedTextDeltaInTurn,
+            !audio.isSpeaking,
+            pendingAction == nil
+        else { return }
+        let delay = slowToolFeedbackDelay
+        slowToolFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.slowToolFeedbackTask = nil
+            guard self.voiceState == .executingTools,
+                self.currentTurnSpeaks,
+                !self.modelSpeechEnqueuedForTurn,
+                !self.receivedTextDeltaInTurn,
+                !self.audio.isSpeaking,
+                self.pendingAction == nil
+            else { return }
+            self.audio.playEarcon(.thinkingTick)
+        }
+    }
+
+    private func cancelSlowToolFeedback() {
+        slowToolFeedbackTask?.cancel()
+        slowToolFeedbackTask = nil
     }
 
     private func speakDispatchAckIfNeeded(for activity: String) {
@@ -448,6 +484,7 @@ final class CoordinatorStore {
 
     private func handlePendingConfirmation() async {
         pendingAction = gate.pendingAction
+        syncEndpointingContext()
         guard let action = pendingAction else {
             voiceState = .idle
             return
@@ -607,6 +644,7 @@ final class CoordinatorStore {
     func stopHandsFreeAndSilence() async {
         isHandsFreeActive = false
         currentTurnSpeaks = false
+        cancelSlowToolFeedback()
         audio.setVoiceBargeInEnabled(false)
         inputAudioLevel = 0
         outputAudioLevel = 0
@@ -631,6 +669,7 @@ final class CoordinatorStore {
     func stopAll() async {
         isHandsFreeActive = false
         currentTurnSpeaks = false
+        cancelSlowToolFeedback()
         audio.setVoiceBargeInEnabled(false)
         inputAudioLevel = 0
         outputAudioLevel = 0
@@ -994,6 +1033,7 @@ final class CoordinatorStore {
     /// microphone utterance intact so the user never has to repeat themselves.
     private func handleVoiceBargeInStarted() async {
         bargeInCountInSession += 1
+        cancelSlowToolFeedback()
         // `CoordinatorAudioPipeline` only emits `.voiceBargeInStarted` after
         // speech confirmation (never on raw road noise), so cancelling any
         // active turn or playback here is always a deliberate user interrupt.
@@ -1079,6 +1119,7 @@ final class CoordinatorStore {
     func viewDidDisappear() async {
         isHandsFreeActive = false
         currentTurnSpeaks = false
+        cancelSlowToolFeedback()
         audio.setVoiceBargeInEnabled(false)
         stopAcceptingUtterances()
         transcriptionTask?.cancel()
@@ -1113,6 +1154,7 @@ final class CoordinatorStore {
         transcriptionTask = nil
         speechChain?.cancel()
         speechChain = nil
+        cancelSlowToolFeedback()
         awaitingSettledTranscript = false
         confirmationToken = nil
         confirmationPlaybackCompleted = false
@@ -1451,12 +1493,26 @@ final class CoordinatorStore {
 
     private func refreshPendingAction() {
         pendingAction = gate.pendingAction
+        syncEndpointingContext()
         if pendingAction == nil {
             expiryTask?.cancel()
             expiryTask = nil
             confirmationToken = nil
             confirmationPlaybackCompleted = false
         }
+    }
+
+    private func syncEndpointingContext() {
+        let context: CoordinatorEndpointingContext
+        switch pendingAction {
+        case .blockedApproval:
+            context = .confirmWithCode
+        case .taintedWrite, .disambiguation:
+            context = .confirmSimple
+        case nil:
+            context = .normal
+        }
+        audio.setEndpointingContext(context)
     }
 
     private func scheduleExpiry(for action: CoordinatorPendingAction) {

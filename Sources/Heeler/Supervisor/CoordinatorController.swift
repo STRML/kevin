@@ -427,6 +427,10 @@ private final class CoordinatorEnabledAudioGate: CoordinatorAudioIO {
         wrapped.setVADSilenceDuration(seconds)
     }
 
+    func setEndpointingContext(_ context: CoordinatorEndpointingContext) {
+        wrapped.setEndpointingContext(context)
+    }
+
     func stopSpeakingOnly() async {
         await wrapped.stopSpeakingOnly()
     }
