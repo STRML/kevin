@@ -49,8 +49,8 @@ struct SentenceStreamSplitter {
     /// so on-device TTS never stalls on a giant paragraph.
     private static func earlyClauseBoundaryEnd(in text: String, isFirstChunk: Bool) -> String.Index? {
         guard !text.contains("```"), !text.contains("~~~") else { return nil }
-        let minimumForClause = isFirstChunk ? 14 : 96
-        let softWordLimit = isFirstChunk ? 44 : 180
+        let minimumForClause = isFirstChunk ? 14 : 64
+        let softWordLimit = isFirstChunk ? 44 : 110
         var count = 0
         var index = text.startIndex
         let end = text.endIndex
