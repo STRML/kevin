@@ -79,6 +79,7 @@ struct ConsoleView: View {
     @State var isShowingCoordinatorSheet = false
     @State var launchCoordinatorInDriveMode = false
     @State var scopedAgentID: ConsoleAgent.ID? = nil
+    @State var pendingCoordinatorOpenAgent: (id: ConsoleAgent.ID, surface: AgentDetailSurface?)? = nil
     @State private var queueSceneID = UUID()
     @State var hostIssuesLastFailures: [Host.ID: TransportError] = [:]
     @State var manualReconnectInFlightHostIDs: Set<Host.ID> = []
@@ -237,6 +238,10 @@ struct ConsoleView: View {
             .sheet(isPresented: $isShowingCoordinatorSheet, onDismiss: {
                 launchCoordinatorInDriveMode = false
                 scopedAgentID = nil
+                if let pending = pendingCoordinatorOpenAgent {
+                    pendingCoordinatorOpenAgent = nil
+                    performOpenAgentFromCoordinator(pending.id, surface: pending.surface)
+                }
             }) {
                 if let coordinator {
                     CoordinatorChatView(
@@ -923,8 +928,16 @@ struct ConsoleView: View {
     }
 
     func openAgentFromCoordinator(_ id: ConsoleAgent.ID, surface: AgentDetailSurface?) {
+        if isShowingCoordinatorSheet {
+            pendingCoordinatorOpenAgent = (id, surface)
+            isShowingCoordinatorSheet = false
+            return
+        }
+        performOpenAgentFromCoordinator(id, surface: surface)
+    }
+
+    private func performOpenAgentFromCoordinator(_ id: ConsoleAgent.ID, surface: AgentDetailSurface?) {
         isShowingSwarmsSheet = false
-        isShowingCoordinatorSheet = false
         isCoordinatorTabSelected = false
         switch surface {
         case .chat:

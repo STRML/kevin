@@ -55,7 +55,6 @@ struct CoordinatorDriveModeView: View {
                         initialFocusID: scope?.id,
                         onOpenAgent: { agentID in
                             Task { await store.stopHandsFreeAndSilence() }
-                            onExit()
                             controller.focusAgent(agentID, surface: nil)
                         },
                         onActiveAccentChanged: { accent in

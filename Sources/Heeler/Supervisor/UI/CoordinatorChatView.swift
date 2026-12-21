@@ -38,6 +38,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @State private var isShowingHandOffSheet = false
     @State private var isShowingDriveMode = false
     @State private var hasAppliedInitialDriveMode = false
+    @State private var pendingOpenAgent: (id: ConsoleAgent.ID, surface: AgentDetailSurface?)?
     @State private var timelineAdapter = CoordinatorTimelineAdapter()
     @State private var followRequest = 0
     @State private var jumpToLatestRequest = 0
@@ -218,9 +219,13 @@ struct CoordinatorChatView<TabMenu: View>: View {
         .onAppear {
             controller.isCoordinatorPresented = true
             controller.onFocusAgent = { agentID, surface in
-                isShowingDriveMode = false
-                if !isEmbeddedInTab { dismiss() }
-                onOpenAgent(agentID, surface)
+                if isShowingDriveMode {
+                    pendingOpenAgent = (agentID, surface)
+                    isShowingDriveMode = false
+                } else {
+                    if !isEmbeddedInTab { dismiss() }
+                    onOpenAgent(agentID, surface)
+                }
             }
             controller.refreshProactiveAlerts()
             timelineAdapter.reloadToBottom(for: store)
@@ -269,7 +274,13 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     onOpenAgent(agentID, .chat)
                 })
         }
-        .fullScreenCover(isPresented: $isShowingDriveMode) {
+        .fullScreenCover(isPresented: $isShowingDriveMode, onDismiss: {
+            if let pending = pendingOpenAgent {
+                pendingOpenAgent = nil
+                if !isEmbeddedInTab { dismiss() }
+                onOpenAgent(pending.id, pending.surface)
+            }
+        }) {
             CoordinatorDriveModeView(
                 controller: controller,
                 scope: agentScope,

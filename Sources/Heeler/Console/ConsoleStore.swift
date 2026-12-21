@@ -7415,7 +7415,7 @@ extension ConsoleStore {
         maxEntries: Int = 6,
         maxBytes: Int = 2048
     ) -> [CoordinatorTranscriptSnippet]? {
-        guard let chat = chatStores[agentID] else { return nil }
+        guard let chat = chatStores[agentID], !chat.conversation.isFromCache else { return nil }
         let entries = chat.conversation.transcript.entries
         guard !entries.isEmpty else { return [] }
         return Self.extractTranscriptSnippets(
@@ -7512,13 +7512,17 @@ extension ConsoleStore {
         }
 
         let sourceNote: String?
-        switch chat.conversation.phase {
-        case .following:
-            sourceNote = nil
-        case .locating:
-            sourceNote = "still locating transcript on Host"
-        case .unavailable(let reason):
-            sourceNote = "transcript unavailable (\(reason.title))"
+        if chat.conversation.isFromCache {
+            sourceNote = "cached copy — live transcript not yet verified on Host"
+        } else {
+            switch chat.conversation.phase {
+            case .following:
+                sourceNote = nil
+            case .locating:
+                sourceNote = "still locating transcript on Host"
+            case .unavailable(let reason):
+                sourceNote = "transcript unavailable (\(reason.title))"
+            }
         }
 
         let filteredEntries = Self.filteredTranscriptEntries(
