@@ -44,7 +44,7 @@ enum CoordinatorSpeechPronunciation {
             (#"\bcmux\b"#, "C mux", false),
             (#"\btmux\b"#, "T mux", false),
             (#"\bherdr\b"#, "herder", false),
-            (#"\bagy\b"#, "A G Y", false),
+            (#"\bagy\b"#, "aggie", false),
             (#"\bthebees\b"#, "the bees", false),
             (#"\bmlx\b"#, "M L X", false),
             (#"\bCoreML\b"#, "Core M L", false),

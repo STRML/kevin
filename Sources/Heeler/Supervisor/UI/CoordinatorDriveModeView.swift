@@ -172,6 +172,7 @@ struct CoordinatorDriveModeView: View {
                 reduceMotion: reduceMotion
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .layoutPriority(1)
 
             if let pending = store.pendingAction {
                 pendingBanner(pending, store: store)
@@ -1306,7 +1307,7 @@ private struct CoordinatorDriveModeRecapCard: View {
                         }
                     }
                 }
-                .frame(maxHeight: 112)
+                .frame(minHeight: 72, maxHeight: 112)
                 .scrollBounceBehavior(.basedOnSize)
                 .onAppear {
                     if let focusedAgentID {
@@ -1424,6 +1425,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $scrolledID)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxHeight: 164)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 8).onChanged { _ in
                     onUserInteracted()

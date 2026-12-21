@@ -484,7 +484,7 @@ struct HarnessCoordinatorBackendTests {
 
     @Test func pronunciationNormalizesOmpAndEngineeringTerms() {
         #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Your omp session on cmux is idle.") == "Your O M P session on C mux is idle.")
-        #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Check tmux, herdr, and agy-sigint.") == "Check T mux, herder, and A G Y sigint.")
+        #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Check tmux, herdr, and agy-sigint.") == "Check T mux, herder, and aggie sigint.")
         #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("CI/CD passed for PR #42 on SQLite FTS5.") == "C I C D passed for P R number 42 on sequel lite F T S 5.")
         #expect(CoordinatorSpeechPronunciation.normalizeForSpeech("Run `omp` over SSH using JSON.") == "Run O M P over S S H using jay-son.")
     }
