@@ -16,6 +16,8 @@ struct CoordinatorDriveModeView: View {
     @State private var isShowingSpeechSettings = false
     @State private var isShowingCarousel = true
     @State private var activeCardAccent: Color? = nil
+    @State private var focusedAgentID: ConsoleAgent.ID? = nil
+    @State private var userPausedAutoCycle = false
 
     var body: some View {
         let store = controller.store
@@ -102,16 +104,48 @@ struct CoordinatorDriveModeView: View {
             }
 
             if isShowingCarousel && !controller.carouselAgents.isEmpty {
+                if scope == nil && store.voiceState != .speaking && store.activeSpokenSegmentIndex == nil {
+                    CoordinatorDriveModeRecapCard(
+                        controller: controller,
+                        store: store,
+                        focusedAgentID: focusedAgentID,
+                        reduceMotion: reduceMotion,
+                        onSelectAgent: { agentID in
+                            userPausedAutoCycle = true
+                            controller.store.issueCarouselCommand(.focusAgent(agentID))
+                        },
+                        onBriefMe: {
+                            userPausedAutoCycle = true
+                            Task {
+                                await store.sendUserText(
+                                    "Give me a quick recap of my active sessions",
+                                    fromVoice: false)
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
                 CoordinatorDriveModeSessionCarousel(
                     controller: controller,
                     store: store,
                     reduceMotion: reduceMotion,
                     initialFocusID: scope?.id,
+                    autoCycleEnabled: scope == nil
+                        && !userPausedAutoCycle
+                        && (store.voiceState == .idle || store.voiceState == .listening),
+                    onUserInteracted: {
+                        userPausedAutoCycle = true
+                    },
                     onOpenAgent: { agentID in
+                        userPausedAutoCycle = true
                         Task { await store.stopHandsFreeAndSilence() }
                         controller.focusAgent(agentID, surface: nil)
                     },
-                    onActiveAccentChanged: { accent in
+                    onActiveAgentChanged: { agentID, accent in
+                        if focusedAgentID != agentID {
+                            focusedAgentID = agentID
+                        }
                         if activeCardAccent != accent {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                                 activeCardAccent = accent
@@ -1061,6 +1095,141 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
     }
 }
 
+// MARK: - Startup Recap Header
+
+/// Glanceable Gemini-Live-inspired overview shown at the top of Kev when no
+/// specific session is scoped. Summarizes live fleet counts and highlights the
+/// top sessions in sync with the auto-cycling carousel underneath.
+private struct CoordinatorDriveModeRecapCard: View {
+    let controller: CoordinatorController
+    let store: CoordinatorStore
+    let focusedAgentID: ConsoleAgent.ID?
+    let reduceMotion: Bool
+    let onSelectAgent: (ConsoleAgent.ID) -> Void
+    let onBriefMe: () -> Void
+
+    private var topAgents: [ConsoleAgent] {
+        Array(controller.carouselAgents.prefix(3))
+    }
+
+    private var pulseSummary: String {
+        let agents = controller.carouselAgents
+        let blocked = controller.attentionCount
+        let working = controller.workingCount
+        let idle = max(0, agents.count - blocked - working)
+
+        var parts: [String] = []
+        if blocked > 0 { parts.append("\(blocked) need you") }
+        if working > 0 { parts.append("\(working) working") }
+        if parts.isEmpty, idle > 0 {
+            parts.append(idle == 1 ? "1 idle session" : "\(idle) idle sessions")
+        } else if idle > 0 {
+            parts.append("\(idle) idle")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var headlineText: String {
+        if controller.attentionCount > 0 {
+            return String(localized: "Needs attention")
+        } else if controller.workingCount > 0 {
+            return String(localized: "Active right now")
+        } else {
+            return String(localized: "Session recap")
+        }
+    }
+
+    private func rowSnippet(for agent: ConsoleAgent) -> String {
+        if let highlight = store.sessionCardHighlights[agent.id]?.headline, !highlight.isEmpty {
+            return highlight
+        }
+        if let preview = controller.lastMessagePreview(for: agent)?.text, !preview.isEmpty {
+            return preview.replacingOccurrences(of: "\n", with: " ")
+        }
+        if let repo = agent.repositoryCheckout?.repoName, !repo.isEmpty {
+            return repo
+        }
+        return controller.hostName(for: agent.hostID)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headlineText)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                    if !pulseSummary.isEmpty {
+                        Text(pulseSummary)
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.60))
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(action: onBriefMe) {
+                    Label("Recap", systemImage: "waveform")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("coordinator.driveMode.recapButton")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(topAgents, id: \.id) { agent in
+                    let isFocused = agent.id == focusedAgentID
+                    let accent = CoordinatorDriveModeView.cardAccentColor(
+                        for: agent,
+                        highlight: store.sessionCardHighlights[agent.id],
+                        idleFallback: Color(red: 0.56, green: 0.64, blue: 0.78))
+                    Button {
+                        onSelectAgent(agent.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(accent)
+                                .frame(width: 7, height: 7)
+                            Text(agent.agent.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white.opacity(isFocused ? 1.0 : 0.80))
+                                .lineLimit(1)
+                            Text(rowSnippet(for: agent))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(isFocused ? 0.72 : 0.48))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            isFocused ? accent.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    isFocused ? accent.opacity(0.32) : Color.clear,
+                                    lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isFocused)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 580, alignment: .leading)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+    }
+}
+
 // MARK: - Car Mode Visual Session Queue Carousel
 
 private struct CoordinatorDriveModeSessionCarousel: View {
@@ -1068,13 +1237,23 @@ private struct CoordinatorDriveModeSessionCarousel: View {
     let store: CoordinatorStore
     let reduceMotion: Bool
     let initialFocusID: ConsoleAgent.ID?
+    let autoCycleEnabled: Bool
+    let onUserInteracted: () -> Void
     let onOpenAgent: (ConsoleAgent.ID) -> Void
-    let onActiveAccentChanged: (Color) -> Void
+    let onActiveAgentChanged: (ConsoleAgent.ID, Color) -> Void
 
     @State private var scrolledID: ConsoleAgent.ID?
+    @State private var isProgrammaticScroll = false
 
     private var agents: [ConsoleAgent] {
         controller.carouselAgents
+    }
+
+    private var cycleCandidates: [ConsoleAgent] {
+        let active = agents.filter {
+            $0.agent.status == .blocked || $0.agent.status == .error || $0.agent.status == .working
+        }
+        return active.count >= 2 ? active : agents
     }
 
     private func cardAccent(for agent: ConsoleAgent) -> Color {
@@ -1142,6 +1321,12 @@ private struct CoordinatorDriveModeSessionCarousel: View {
             .contentMargins(.horizontal, agents.count > 1 ? 14 : 2, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $scrolledID)
+            .fixedSize(horizontal: false, vertical: true)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8).onChanged { _ in
+                    onUserInteracted()
+                }
+            )
 
             if agents.count > 1 {
                 HStack(spacing: 6) {
@@ -1167,24 +1352,48 @@ private struct CoordinatorDriveModeSessionCarousel: View {
                 scrolledID = agents.first { $0.id == initialFocusID }?.id ?? agents.first?.id
             }
             if let active = agents.first(where: { $0.id == (scrolledID ?? agents.first?.id) }) {
-                onActiveAccentChanged(cardAccent(for: active))
+                onActiveAgentChanged(active.id, cardAccent(for: active))
             }
         }
         .onChange(of: scrolledID) { oldID, newID in
             guard let newID, newID != oldID,
                 let active = agents.first(where: { $0.id == newID })
             else { return }
-            let isUrgent = active.agent.status == .blocked || active.agent.status == .error
-            UIImpactFeedbackGenerator(style: isUrgent ? .medium : .soft).impactOccurred()
-            onActiveAccentChanged(cardAccent(for: active))
+            if !isProgrammaticScroll {
+                let isUrgent = active.agent.status == .blocked || active.agent.status == .error
+                UIImpactFeedbackGenerator(style: isUrgent ? .medium : .soft).impactOccurred()
+            }
+            onActiveAgentChanged(active.id, cardAccent(for: active))
         }
         .onChange(of: store.carouselCommand?.nonce) { _, _ in
             guard let command = store.carouselCommand,
                 let targetID = resolveCarouselTarget(for: command),
                 targetID != scrolledID
             else { return }
+            isProgrammaticScroll = true
             withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78)) {
                 scrolledID = targetID
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(500))
+                isProgrammaticScroll = false
+            }
+        }
+        .task(id: "\(autoCycleEnabled)-\(cycleCandidates.count)-\(reduceMotion)") {
+            guard autoCycleEnabled, !reduceMotion, cycleCandidates.count > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4.5))
+                guard !Task.isCancelled else { return }
+                let pool = cycleCandidates
+                guard pool.count > 1 else { return }
+                let currentIdx = pool.firstIndex(where: { $0.id == scrolledID }) ?? -1
+                let nextID = pool[(currentIdx + 1) % pool.count].id
+                isProgrammaticScroll = true
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.84)) {
+                    scrolledID = nextID
+                }
+                try? await Task.sleep(for: .milliseconds(600))
+                isProgrammaticScroll = false
             }
         }
     }

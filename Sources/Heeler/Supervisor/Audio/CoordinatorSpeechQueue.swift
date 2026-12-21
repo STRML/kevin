@@ -330,6 +330,7 @@ final class CoordinatorSpeechQueue {
     private var finishRequested = false
     private var generation = 0
     private var drainTask: Task<Void, Never>?
+    private var prefetchTask: (index: Int, task: Task<[AVAudioPCMBuffer], Never>)?
     private var meterTask: Task<Void, Never>?
     private var activeTicket: PlaybackTicket?
 
@@ -349,6 +350,7 @@ final class CoordinatorSpeechQueue {
             onSpeechStarted?()
         }
         startDrainIfNeeded()
+        maybeStartPrefetch(generation: generation)
     }
 
     func finish() {
@@ -366,6 +368,7 @@ final class CoordinatorSpeechQueue {
         generation += 1
         drainTask?.cancel()
         drainTask = nil
+        cancelPrefetch()
         stopPlaybackMetering()
         pending.removeAll()
         finishRequested = false
@@ -413,14 +416,25 @@ final class CoordinatorSpeechQueue {
     private func drain(generation gen: Int) async {
         defer {
             if gen == generation {
+                cancelPrefetch()
                 drainTask = nil
                 finishIfDrained()
             }
         }
         while gen == generation {
             guard let sentence = takeNextSentence() else { return }
-            let buffers = await prepare(sentence, generation: gen)
+            let buffers: [AVAudioPCMBuffer]
+            if let prefetched = prefetchTask, prefetched.index == sentence.index {
+                prefetchTask = nil
+                buffers = await prefetched.task.value
+            } else {
+                cancelPrefetch()
+                buffers = await prepare(sentence, generation: gen)
+            }
             guard gen == generation else { return }
+            // Overlap synthesis/conversion of the next sentence with playback of this one
+            // so AVAudioPlayerNode does not stall between sentences.
+            maybeStartPrefetch(generation: gen)
             let totalDuration = buffers.reduce(0.0) { partial, buffer in
                 let rate = buffer.format.sampleRate
                 guard rate > 0 else { return partial }
@@ -434,6 +448,33 @@ final class CoordinatorSpeechQueue {
                 if !scheduled { break }
             }
         }
+    }
+
+    private func peekNextSentence() -> Sentence? {
+        if let sentence = pending[nextIndex] {
+            return sentence
+        }
+        if finishRequested, let key = pending.keys.min() {
+            return pending[key]
+        }
+        return nil
+    }
+
+    private func maybeStartPrefetch(generation gen: Int) {
+        guard gen == generation, drainTask != nil else { return }
+        guard let next = peekNextSentence() else { return }
+        if prefetchTask?.index == next.index { return }
+        cancelPrefetch()
+        let task = Task { @MainActor [weak self] () -> [AVAudioPCMBuffer] in
+            guard let self, gen == self.generation else { return [] }
+            return await self.prepare(next, generation: gen)
+        }
+        prefetchTask = (index: next.index, task: task)
+    }
+
+    private func cancelPrefetch() {
+        prefetchTask?.task.cancel()
+        prefetchTask = nil
     }
 
     private func takeNextSentence() -> Sentence? {
