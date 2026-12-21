@@ -169,6 +169,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var isCancellingForVoiceBargeIn = false
     private var pendingBargeInVerification = false
     private var fastCloseTriggered = false
+    private var activeUtteranceStartedAt: TimeInterval?
     private var duckTask: Task<Void, Never>?
     private var isPlaybackDucked = false
     private var listenGeneration = 0
@@ -547,6 +548,11 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     private func engineConfigurationChanged() {
         guard engine != nil, !isInterrupted, isListening || isSpeaking else { return }
+        AppLog.event(.info, .app, "voice interrupt", fields: [
+            "kind": "configChange",
+            "listening": "\(isListening)",
+            "speaking": "\(isSpeaking)",
+        ])
         rebuildEngine(reactivateSession: false)
     }
 
@@ -555,6 +561,12 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         switch type {
         case .began:
             guard isListening || isSpeaking else { return }
+            AppLog.event(.info, .app, "voice interrupt", fields: [
+                "kind": "sessionBegan",
+                "listening": "\(isListening)",
+                "speaking": "\(isSpeaking)",
+                "phase": "\(vad.phase)",
+            ])
             isInterrupted = true
             if isTapInstalled {
                 engine?.stopInputTap()
@@ -567,6 +579,12 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             guard isInterrupted || isListening || isSpeaking else { return }
             isInterrupted = false
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw ?? 0)
+            AppLog.event(.info, .app, "voice interrupt", fields: [
+                "kind": "sessionEnded",
+                "shouldResume": "\(options.contains(.shouldResume))",
+                "listening": "\(isListening)",
+                "speaking": "\(isSpeaking)",
+            ])
             guard options.contains(.shouldResume) else {
                 stopInterruptedAudio()
                 return
@@ -737,7 +755,20 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             speechProbability: speechProbability)
         guard !output.isGated else { return }
         onEvent?(.levelChanged(output.level))
+        let now = clock()
+        let baseSilence = vad.configuration.silenceDuration
+        let effectiveSilence = max(0.20, baseSilence + silenceAdjustment)
         if output.bargeInTriggered {
+            activeUtteranceStartedAt = now
+            AppLog.event(.info, .app, "voice barge-in", fields: [
+                "mode": (sttMode == .onDevice && isSpeaking) ? "verify" : "hardCut",
+                "rms": String(format: "%.4f", vad.lastRMS),
+                "floor": String(format: "%.4f", vad.noiseFloorRMS),
+                "prob": speechProbability.map { String(format: "%.2f", $0) } ?? "nil",
+                "speaking": "\(isSpeaking)",
+                "sttMode": "\(sttMode)",
+                "context": "\(endpointingContext)",
+            ])
             if sttMode == .onDevice && isSpeaking {
                 // Speech-confirmed barge-in: duck Kev while our pre-warmed
                 // recognizer checks for real words; road bumps & backchannels never cut off speech.
@@ -760,6 +791,17 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 guard beginUtterance(prefix: output.utterancePCM ?? Data()) else { return }
             }
         } else if output.speechStarted {
+            activeUtteranceStartedAt = now
+            AppLog.event(.info, .app, "voice speech start", fields: [
+                "rms": String(format: "%.4f", vad.lastRMS),
+                "floor": String(format: "%.4f", vad.noiseFloorRMS),
+                "prob": speechProbability.map { String(format: "%.2f", $0) } ?? "nil",
+                "baseSilenceMs": "\(Int(baseSilence * 1000))",
+                "silenceAdjMs": "\(Int(silenceAdjustment * 1000))",
+                "effectiveSilenceMs": "\(Int(effectiveSilence * 1000))",
+                "context": "\(endpointingContext)",
+                "speaking": "\(isSpeaking)",
+            ])
             // Never kill an in-flight thinking/tool turn on raw unverified mic energy:
             // let STT transcribe first so car noise cannot cancel tool calls.
             guard beginUtterance(prefix: output.utterancePCM ?? Data()) else { return }
@@ -767,7 +809,27 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             appendUtterance(chunk)
         }
         if output.speechEnded {
+            let utteranceMs = activeUtteranceStartedAt.map { Int((now - $0) * 1000) } ?? -1
+            activeUtteranceStartedAt = nil
             fastCloseTriggered = silenceAdjustment < 0
+            let wordCount = latestRecognizerText.split(whereSeparator: { $0.isWhitespace }).count
+            AppLog.event(.info, .app, "voice speech end", fields: [
+                "reason": output.timedOut ? "timeout" : "silence",
+                "utteranceMs": "\(utteranceMs)",
+                "trailingSilenceMs": "\(Int(vad.lastTrailingSilence * 1000))",
+                "listenedMs": "\(Int(vad.lastListenedDuration * 1000))",
+                "baseSilenceMs": "\(Int(baseSilence * 1000))",
+                "silenceAdjMs": "\(Int(silenceAdjustment * 1000))",
+                "effectiveSilenceMs": "\(Int(effectiveSilence * 1000))",
+                "fastClose": "\(fastCloseTriggered)",
+                "rms": String(format: "%.4f", vad.lastRMS),
+                "floor": String(format: "%.4f", vad.noiseFloorRMS),
+                "prob": speechProbability.map { String(format: "%.2f", $0) } ?? "nil",
+                "liveChars": "\(latestRecognizerText.count)",
+                "liveWords": "\(wordCount)",
+                "pendingBargeIn": "\(pendingBargeInVerification)",
+                "context": "\(endpointingContext)",
+            ])
             if !pendingBargeInVerification {
                 onEvent?(.speechEndpointDetected)
             }
@@ -781,6 +843,15 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 releaseLeaseIfIdle()
             }
         } else if output.timedOut {
+            let utteranceMs = activeUtteranceStartedAt.map { Int((now - $0) * 1000) } ?? -1
+            activeUtteranceStartedAt = nil
+            AppLog.event(.info, .app, "voice speech end", fields: [
+                "reason": "listenTimeout",
+                "utteranceMs": "\(utteranceMs)",
+                "listenedMs": "\(Int(vad.lastListenedDuration * 1000))",
+                "pendingBargeIn": "\(pendingBargeInVerification)",
+                "speaking": "\(isSpeaking)",
+            ])
             let wasUnconfirmedBargeIn = pendingBargeInVerification
             pendingBargeInVerification = false
             fastCloseTriggered = false
@@ -1033,6 +1104,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         guard !Task.isCancelled, recognizerGeneration == generation else { return }
         let liveFallback = latestRecognizerText
         let useFastClose = fastCloseTriggered
+        let graceMs = useFastClose ? 200 : 650
+        let flushStartedAt = clock()
         fastCloseTriggered = false
         do {
             let text: String
@@ -1046,6 +1119,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                     fallback: liveFallback,
                     grace: useFastClose ? .milliseconds(200) : .milliseconds(650))
             }
+            let flushMs = Int((clock() - flushStartedAt) * 1000)
             guard !Task.isCancelled, recognizerGeneration == generation else { return }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let wasUnconfirmedBargeIn = pendingBargeInVerification
@@ -1058,6 +1132,14 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 if trimmed.isEmpty
                     || CoordinatorVAD.classifyBargeInTranscript(trimmed, context: endpointingContext) == .pureBackchannel
                 {
+                    AppLog.event(.info, .app, "voice stt finish", fields: [
+                        "outcome": "backchannelDiscard",
+                        "flushMs": "\(flushMs)",
+                        "graceMs": "\(graceMs)",
+                        "useFastClose": "\(useFastClose)",
+                        "fallbackChars": "\(liveFallback.count)",
+                        "resultChars": "\(trimmed.count)",
+                    ])
                     // Confirmed false alarm or passive continuer: restore volume and keep playback untouched.
                     restorePlaybackVolume()
                     if isSpeaking {
@@ -1076,6 +1158,15 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             } else {
                 restorePlaybackVolume()
             }
+            AppLog.event(.info, .app, "voice stt finish", fields: [
+                "outcome": trimmed.isEmpty ? "empty" : "settled",
+                "flushMs": "\(flushMs)",
+                "graceMs": "\(graceMs)",
+                "useFastClose": "\(useFastClose)",
+                "fallbackChars": "\(liveFallback.count)",
+                "resultChars": "\(trimmed.count)",
+                "pendingBargeIn": "\(wasUnconfirmedBargeIn)",
+            ])
             onEvent?(.utteranceFinished(settledText: text, wavData: nil))
         } catch {
             guard !Task.isCancelled, recognizerGeneration == generation else { return }

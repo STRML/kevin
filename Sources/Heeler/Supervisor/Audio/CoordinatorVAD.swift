@@ -71,8 +71,11 @@ struct CoordinatorVAD: Sendable {
     /// preventing steady car road noise from triggering false speech or barge-in.
     private(set) var noiseFloorRMS: Double = 0
 
-    private var listenedDuration: TimeInterval = 0
-    private var trailingSilence: TimeInterval = 0
+    private(set) var listenedDuration: TimeInterval = 0
+    private(set) var trailingSilence: TimeInterval = 0
+    private(set) var lastRMS: Double = 0
+    private(set) var lastTrailingSilence: TimeInterval = 0
+    private(set) var lastListenedDuration: TimeInterval = 0
     private var speakingStartedAt: TimeInterval = 0
     private var bargeInSpeechDuration: TimeInterval = 0
     private var bargeInQuietFrames = 0
@@ -397,6 +400,7 @@ struct CoordinatorVAD: Sendable {
         let sampleCount = pcm.count / MemoryLayout<Int16>.size
         let duration = Double(sampleCount) / configuration.sampleRate
         let rms = Self.rms(of: pcm)
+        lastRMS = rms
         if rms <= 0.045 {
             updateNoiseFloor(with: rms)
         }
@@ -435,6 +439,8 @@ struct CoordinatorVAD: Sendable {
                 trailingSilence += duration
                 let effectiveSilence = max(0.20, configuration.silenceDuration + trailingSilenceExtension)
                 if trailingSilence >= effectiveSilence {
+                    lastTrailingSilence = trailingSilence
+                    lastListenedDuration = listenedDuration
                     output.speechEnded = true
                     output.utterance = utterance
                     phase = .listening
@@ -448,6 +454,8 @@ struct CoordinatorVAD: Sendable {
         }
 
         if listenedDuration >= configuration.maxListenDuration {
+            lastTrailingSilence = trailingSilence
+            lastListenedDuration = listenedDuration
             output.timedOut = true
             if phase == .speech {
                 output.speechEnded = true
