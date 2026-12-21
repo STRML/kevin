@@ -478,16 +478,17 @@ struct CoordinatorDriveModeView: View {
         idleFallback: Color
     ) -> Color {
         if agent.agent.status == .blocked || agent.agent.status == .error || highlight?.tone == .urgent {
-            return .red
+            return Color(AgentStatusPalette.redInk)
         }
         switch highlight?.tone {
-        case .warning: return .orange
-        case .success: return .green
-        case .urgent: return .red
+        case .warning: return Color(AgentStatusPalette.yellowInk)
+        case .success: return Color(AgentStatusPalette.greenInk)
+        case .urgent: return Color(AgentStatusPalette.redInk)
         case .info, .none:
             switch agent.agent.status {
-            case .working: return Color(red: 0.28, green: 0.68, blue: 1.0)
-            case .done: return .green
+            case .working: return Color(AgentStatusPalette.yellowInk)
+            case .done: return Color(AgentStatusPalette.greenInk)
+            case .idle: return Color(AgentStatusPalette.mutedInk)
             default: return idleFallback
             }
         }
@@ -1267,14 +1268,15 @@ private struct CoordinatorDriveModeRecapCard: View {
                             let accent = CoordinatorDriveModeView.cardAccentColor(
                                 for: agent,
                                 highlight: store.sessionCardHighlights[agent.id],
-                                idleFallback: Color(red: 0.56, green: 0.64, blue: 0.78))
+                                idleFallback: Color(AgentStatusPalette.mutedInk))
                             Button {
                                 onSelectAgent(agent.id)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Circle()
-                                        .fill(accent)
-                                        .frame(width: 7, height: 7)
+                                    AgentStatusAvatar(
+                                        mark: AgentKindMark(kind: agent.agent.kind),
+                                        status: agent.agent.status,
+                                        diameter: 20)
                                     Text(agent.agent.displayName)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white.opacity(isFocused ? 1.0 : 0.80))
@@ -1359,7 +1361,7 @@ private struct CoordinatorDriveModeSessionCarousel: View {
         CoordinatorDriveModeView.cardAccentColor(
             for: agent,
             highlight: store.sessionCardHighlights[agent.id],
-            idleFallback: Color(red: 0.52, green: 0.62, blue: 0.80))
+            idleFallback: Color(AgentStatusPalette.mutedInk))
     }
 
     var body: some View {
@@ -1639,19 +1641,10 @@ private struct CoordinatorDriveModeSessionCard: View {
                 VStack(alignment: .leading, spacing: isCompactDensity ? 7 : 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            ZStack {
-                                if (isUrgent || agent.agent.status == .working) && !reduceMotion {
-                                    Circle()
-                                        .fill(cardAccent.opacity(0.45))
-                                        .frame(width: 14, height: 14)
-                                        .scaleEffect(animateBars ? 1.15 : 0.75)
-                                        .opacity(animateBars ? 0.15 : 0.75)
-                                        .animation(.easeInOut(duration: isUrgent ? 0.9 : 1.4).repeatForever(autoreverses: true), value: animateBars)
-                                }
-                                Circle()
-                                    .fill(cardAccent)
-                                    .frame(width: 8, height: 8)
-                            }
+                            AgentStatusAvatar(
+                                mark: AgentKindMark(kind: agent.agent.kind),
+                                status: agent.agent.status,
+                                diameter: 26)
                             Text(agent.agent.displayName)
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.white)
@@ -1664,13 +1657,18 @@ private struct CoordinatorDriveModeSessionCard: View {
                                 .foregroundStyle(.white.opacity(0.85))
                                 .fixedSize()
                             Spacer(minLength: 4)
-                            Text(statusLabel)
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(cardAccent.opacity(isUrgent ? 0.92 : 0.24), in: Capsule())
-                                .foregroundStyle(isUrgent ? .white : cardAccent)
-                                .fixedSize()
+                            if agent.agent.status.displayTitle != nil {
+                                AgentStatusBadge(status: agent.agent.status, isCompact: true)
+                                    .fixedSize()
+                            } else {
+                                Text(statusLabel)
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(cardAccent.opacity(isUrgent ? 0.92 : 0.24), in: Capsule())
+                                    .foregroundStyle(isUrgent ? .white : cardAccent)
+                                    .fixedSize()
+                            }
                             Image(systemName: "chevron.right")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.45))
