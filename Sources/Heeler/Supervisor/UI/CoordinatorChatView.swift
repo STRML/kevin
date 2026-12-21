@@ -1664,29 +1664,90 @@ struct KevAvatarView: View {
 }
 
 /// Leading-edge swipe strip for compact screens so swiping from the left edge
-/// inside Kev opens the Agents list just like a regular Agent conversation.
+/// inside Kev interactively previews and opens the Agents list.
 private struct CoordinatorEdgeSwipeToAgents: View {
     let onOpenAgentsList: @MainActor () -> Void
-    private static let hitWidth: CGFloat = 24
-    private static let minimumTranslation: CGFloat = 60
+    private static let hitWidth: CGFloat = 32
+    private static let edgeStartLimit: CGFloat = 44
+    private static let commitDistance: CGFloat = 72
+    private static let commitFlick: CGFloat = 120
+
+    @State private var dragWidth: CGFloat = 0
+    @State private var thresholdCrossed = false
+
+    private var progress: CGFloat {
+        min(max(dragWidth / Self.commitDistance, 0), 1)
+    }
 
     var body: some View {
-        Color.clear
-            .frame(width: Self.hitWidth)
-            .frame(maxHeight: .infinity)
-            .contentShape(.rect)
-            .gesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .onEnded { value in
-                        let horizontal = value.translation.width
-                        guard value.startLocation.x <= Self.hitWidth + 8,
-                            horizontal >= Self.minimumTranslation,
-                            abs(value.translation.height) <= horizontal * 0.75
-                        else { return }
-                        onOpenAgentsList()
+        ZStack(alignment: .leading) {
+            Color.clear
+                .frame(width: Self.hitWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
+                .gesture(
+                    DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                        .onChanged { value in
+                            guard value.startLocation.x <= Self.edgeStartLimit else { return }
+                            let horizontal = value.translation.width
+                            guard horizontal > 0, horizontal >= abs(value.translation.height) * 0.9 else { return }
+                            dragWidth = horizontal
+                            let crossed = horizontal >= Self.commitDistance
+                            if crossed != thresholdCrossed {
+                                thresholdCrossed = crossed
+                                if crossed {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                }
+                            }
+                        }
+                        .onEnded { value in
+                            let horizontal = value.translation.width
+                            let isValidEdgeDrag = value.startLocation.x <= Self.edgeStartLimit
+                                && horizontal >= 0
+                                && abs(value.translation.height) <= max(60, horizontal * 0.85)
+                            let shouldCommit = isValidEdgeDrag && (
+                                horizontal >= Self.commitDistance
+                                    || (horizontal >= 32 && value.predictedEndTranslation.width >= Self.commitFlick)
+                            )
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                dragWidth = 0
+                                thresholdCrossed = false
+                            }
+                            if shouldCommit {
+                                onOpenAgentsList()
+                            }
+                        }
+                )
+
+            if dragWidth > 8 {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .bold))
+                    if dragWidth >= 36 {
+                        Text("Agents")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
-            )
-            .accessibilityHidden(true)
+                }
+                .foregroundStyle(thresholdCrossed ? Color.black : Color.white)
+                .padding(.horizontal, dragWidth >= 36 ? 12 : 10)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule()
+                        .fill(thresholdCrossed ? Color.white : Color.white.opacity(0.22))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.5)
+                )
+                .scaleEffect(0.88 + 0.12 * progress)
+                .offset(x: min(dragWidth * 0.35, 34))
+                .opacity(Double(min(progress * 1.4, 1)))
+                .allowsHitTesting(false)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

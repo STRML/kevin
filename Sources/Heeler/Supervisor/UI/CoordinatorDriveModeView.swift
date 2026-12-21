@@ -18,39 +18,143 @@ struct CoordinatorDriveModeView: View {
     @State private var activeCardAccent: Color? = nil
     @State private var focusedAgentID: ConsoleAgent.ID? = nil
     @State private var userPausedAutoCycle = false
+    @State private var exitDragOffset: CGSize = .zero
+    @State private var exitDragAxis: ExitDragAxis? = nil
+    @State private var exitThresholdCrossed = false
+    @State private var isDismissingBySwipe = false
+
+    private enum ExitDragAxis {
+        case horizontal
+        case vertical
+    }
+
+    private static let swipeEdgeWidth: CGFloat = 44
+    private static let swipeTopZoneHeight: CGFloat = 140
+    private static let swipeCommitDistance: CGFloat = 72
+    private static let swipeCommitFlick: CGFloat = 120
 
     var body: some View {
         let store = controller.store
+        let exitProgress = currentExitProgress
         GeometryReader { geo in
             let isWide = geo.size.width > geo.size.height && geo.size.width >= 560
             ZStack {
                 Color.black
                     .ignoresSafeArea()
+                    .opacity(Double(max(0.55, 1.0 - exitProgress * 0.35)))
 
-                if isWide {
-                    HStack(alignment: .center, spacing: 14) {
-                        mainColumn(store: store, includeTopControls: false)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        trailingRail
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                } else {
-                    mainColumn(store: store, includeTopControls: true)
+                Group {
+                    if isWide {
+                        HStack(alignment: .center, spacing: 14) {
+                            mainColumn(store: store, includeTopControls: false)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            trailingRail
+                        }
                         .padding(.horizontal, 20)
                         .padding(.vertical, 12)
+                    } else {
+                        mainColumn(store: store, includeTopControls: true)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                    }
+                }
+                .offset(
+                    x: exitDragAxis == .horizontal ? max(0, exitDragOffset.width * 0.55) : 0,
+                    y: exitDragAxis == .vertical ? max(0, exitDragOffset.height * 0.55) : 0)
+                .scaleEffect(exitDragAxis == .vertical ? 1.0 - exitProgress * 0.05 : 1.0)
+                .opacity(Double(1.0 - exitProgress * 0.22))
+
+                if exitDragAxis == .horizontal, exitDragOffset.width > 8 {
+                    HStack {
+                        swipeExitIndicator(
+                            systemImage: "chevron.left",
+                            progress: exitProgress,
+                            ready: exitThresholdCrossed)
+                            .padding(.leading, 10 + min(exitDragOffset.width * 0.25, 28))
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                } else if exitDragAxis == .vertical, exitDragOffset.height > 8 {
+                    VStack {
+                        swipeExitIndicator(
+                            systemImage: "chevron.down",
+                            progress: exitProgress,
+                            ready: exitThresholdCrossed)
+                            .padding(.top, 12 + min(exitDragOffset.height * 0.22, 24))
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
         }
         .preferredColorScheme(.dark)
         .simultaneousGesture(
-            DragGesture(minimumDistance: 24, coordinateSpace: .local)
+            DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                .onChanged { value in
+                    guard !isDismissingBySwipe else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if exitDragAxis == nil {
+                        if value.startLocation.x < Self.swipeEdgeWidth,
+                            dx > 8,
+                            dx > abs(dy) * 1.15
+                        {
+                            exitDragAxis = .horizontal
+                        } else if value.startLocation.y < Self.swipeTopZoneHeight,
+                            dy > 8,
+                            dy > abs(dx) * 1.15
+                        {
+                            exitDragAxis = .vertical
+                        } else {
+                            return
+                        }
+                    }
+                    switch exitDragAxis {
+                    case .horizontal:
+                        exitDragOffset = CGSize(width: max(0, dx), height: 0)
+                    case .vertical:
+                        exitDragOffset = CGSize(width: 0, height: max(0, dy))
+                    case nil:
+                        return
+                    }
+                    let crossed = currentExitProgress >= 1.0
+                    if crossed != exitThresholdCrossed {
+                        exitThresholdCrossed = crossed
+                        if crossed {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    }
+                }
                 .onEnded { value in
-                    guard value.startLocation.x < 36,
-                        value.translation.width > 64,
-                        abs(value.translation.height) < 80
-                    else { return }
-                    onExit()
+                    guard let axis = exitDragAxis, !isDismissingBySwipe else { return }
+                    let shouldExit: Bool
+                    switch axis {
+                    case .horizontal:
+                        shouldExit = value.translation.width >= Self.swipeCommitDistance
+                            || (value.translation.width >= 32
+                                && value.predictedEndTranslation.width >= Self.swipeCommitFlick)
+                    case .vertical:
+                        shouldExit = value.translation.height >= Self.swipeCommitDistance
+                            || (value.translation.height >= 32
+                                && value.predictedEndTranslation.height >= Self.swipeCommitFlick)
+                    }
+                    if shouldExit {
+                        isDismissingBySwipe = true
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            exitDragOffset = axis == .horizontal
+                                ? CGSize(width: 260, height: 0)
+                                : CGSize(width: 0, height: 220)
+                        }
+                        onExit()
+                    } else {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
+                            exitDragOffset = .zero
+                            exitDragAxis = nil
+                            exitThresholdCrossed = false
+                        }
+                    }
                 }
         )
         .onAppear {
@@ -96,6 +200,38 @@ struct CoordinatorDriveModeView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+    }
+
+    // MARK: - Swipe Exit Helpers
+
+    private var currentExitProgress: CGFloat {
+        let distance: CGFloat
+        switch exitDragAxis {
+        case .horizontal:
+            distance = exitDragOffset.width
+        case .vertical:
+            distance = exitDragOffset.height
+        case nil:
+            distance = 0
+        }
+        return min(max(distance / Self.swipeCommitDistance, 0), 1)
+    }
+
+    private func swipeExitIndicator(systemImage: String, progress: CGFloat, ready: Bool) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(ready ? Color.black : Color.white)
+            .frame(width: 34, height: 34)
+            .background(
+                Circle()
+                    .fill(ready ? Color.white : Color.white.opacity(0.22))
+            )
+            .overlay(
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.5)
+            )
+            .scaleEffect(0.85 + 0.15 * progress)
+            .opacity(Double(min(progress * 1.4, 1)))
     }
 
     // MARK: - Main Layout
