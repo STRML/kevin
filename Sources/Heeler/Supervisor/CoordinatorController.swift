@@ -726,6 +726,7 @@ final class CoordinatorController {
     private(set) var modelsError: String?
     private(set) var lastConnectionCheckMessage: String?
     private(set) var kokoroState: CoordinatorLocalTTSState = .notDownloaded
+    private(set) var pocketTTSState: CoordinatorLocalTTSState = .notDownloaded
     private(set) var isPreviewingKokoro = false
     private(set) var hostSessionDiscovery: HerdrCoreLaunch.InstalledAgents?
     private(set) var isRefreshingHostSessionDiscovery = false
@@ -764,10 +765,12 @@ final class CoordinatorController {
     @ObservationIgnored private let transportRouter: CoordinatorTransportRouter
     @ObservationIgnored private let audioPipeline: any CoordinatorAudioIO
     @ObservationIgnored private let localTTS: (any CoordinatorLocalTTSProvider)?
+    @ObservationIgnored private let localPocketTTS: (any CoordinatorLocalTTSProvider)?
     @ObservationIgnored private let handOffDirectory: URL
     @ObservationIgnored private var isAppForeground = true
     @ObservationIgnored private var proactiveSpeechTask: Task<Void, Never>?
     @ObservationIgnored private var kokoroDownloadTask: Task<Void, Never>?
+    @ObservationIgnored private var pocketDownloadTask: Task<Void, Never>?
     @ObservationIgnored private var memoryWarningObserver: NSObjectProtocol?
     @ObservationIgnored private let autoDreamEngine: CoordinatorAutoDreamEngine
 
@@ -788,6 +791,7 @@ final class CoordinatorController {
         let audio = CoordinatorAudioPipeline(audioSession: audioCoordinator)
         let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
         let localTTS = KokoroCoreMLTTSProvider()
+        let localPocketTTS = PocketTTSCoreMLProvider()
         let memoryStore = CoordinatorMemoryStore()
         self.init(
             settings: settings,
@@ -796,6 +800,7 @@ final class CoordinatorController {
             audio: audio,
             transportRouter: router,
             localTTS: localTTS,
+            localPocketTTS: localPocketTTS,
             memoryStore: memoryStore,
             deliverHandOff: { url, message, agentID in
                 try await console.deliverHandOff(url, message: message, to: agentID)
@@ -809,6 +814,7 @@ final class CoordinatorController {
         audio: any CoordinatorAudioIO,
         transportRouter: CoordinatorTransportRouter,
         localTTS: (any CoordinatorLocalTTSProvider)? = nil,
+        localPocketTTS: (any CoordinatorLocalTTSProvider)? = nil,
         memoryStore: CoordinatorMemoryStore? = nil,
         deliverHandOff: (@MainActor (URL, String, ConsoleAgent.ID) async throws -> Void)? = nil,
         handOffDirectory: URL = HandOffRecord.directory,
@@ -823,6 +829,7 @@ final class CoordinatorController {
         self.audioPipeline = gatedAudio
         self.transportRouter = transportRouter
         self.localTTS = localTTS
+        self.localPocketTTS = localPocketTTS
         self.memoryStore = resolvedMemoryStore
         self.deliverHandOffHandler = deliverHandOff
         self.handOffDirectory = handOffDirectory
@@ -854,6 +861,7 @@ final class CoordinatorController {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.localTTS?.unloadFromMemory()
+                await self?.localPocketTTS?.unloadFromMemory()
             }
         }
         // Kokoro CoreML loads lazily on Drive Mode entry or first speech request
@@ -1175,6 +1183,64 @@ final class CoordinatorController {
         await audioPipeline.finishSpeechQueue()
     }
 
+    // MARK: - On-Device PocketTTS CoreML Lifecycle
+
+    func refreshPocketTTSStatus() async {
+        guard let localPocketTTS else {
+            pocketTTSState = .notDownloaded
+            return
+        }
+        let current = await localPocketTTS.status()
+        if case .downloading = pocketTTSState, pocketDownloadTask != nil {
+            return
+        }
+        pocketTTSState = current
+    }
+
+    func downloadPocketTTSModel() {
+        guard let localPocketTTS, pocketDownloadTask == nil else { return }
+        let voice = settings.ttsVoice
+        pocketTTSState = .downloading
+        pocketDownloadTask = Task { @MainActor [weak self] in
+            defer { self?.pocketDownloadTask = nil }
+            do {
+                let bytes = try await localPocketTTS.downloadAndPrepare(voice: voice)
+                guard !Task.isCancelled else { return }
+                self?.pocketTTSState = .ready(byteCount: bytes)
+            } catch is CancellationError {
+                guard let self else { return }
+                self.pocketTTSState = await localPocketTTS.status()
+            } catch {
+                self?.pocketTTSState = .failed(
+                    String(localized: "Could not download the PocketTTS voice model. Check your connection and try again.")
+                )
+            }
+        }
+    }
+
+    func cancelPocketTTSDownload() {
+        pocketDownloadTask?.cancel()
+        pocketDownloadTask = nil
+        Task { @MainActor [weak self] in
+            await self?.refreshPocketTTSStatus()
+        }
+    }
+
+    func removePocketTTSModel() async {
+        pocketDownloadTask?.cancel()
+        pocketDownloadTask = nil
+        guard let localPocketTTS else {
+            pocketTTSState = .notDownloaded
+            return
+        }
+        do {
+            try await localPocketTTS.removeDownloadedModel()
+            pocketTTSState = .notDownloaded
+        } catch {
+            pocketTTSState = .failed(String(localized: "Could not remove the downloaded PocketTTS model."))
+        }
+    }
+
     // MARK: - Proactive Foreground Alerts
 
     func setAppForeground(_ foreground: Bool) {
@@ -1236,6 +1302,11 @@ final class CoordinatorController {
                 await localTTS.isInstalled()
             {
                 wavData = try? await localTTS.synthesize(
+                    text: spoken, voice: snap.ttsVoice, speed: snap.ttsSpeed)
+            } else if snap.ttsMode == .onDevicePocketTTS, let localPocketTTS = self.localPocketTTS,
+                await localPocketTTS.isInstalled()
+            {
+                wavData = try? await localPocketTTS.synthesize(
                     text: spoken, voice: snap.ttsVoice, speed: snap.ttsSpeed)
             }
             guard !Task.isCancelled else { return }
@@ -1328,6 +1399,7 @@ final class CoordinatorController {
         await store.didEnterBackground()
         await transportRouter.teardown()
         await localTTS?.unloadFromMemory()
+        await localPocketTTS?.unloadFromMemory()
     }
 
     func coordinatorDidDisappear() async {
@@ -1355,6 +1427,7 @@ final class CoordinatorController {
             await store.didEnterBackground()
             await transportRouter.teardown()
             await localTTS?.unloadFromMemory()
+            await localPocketTTS?.unloadFromMemory()
         }
     }
 

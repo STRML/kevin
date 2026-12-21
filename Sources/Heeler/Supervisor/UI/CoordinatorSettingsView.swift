@@ -722,11 +722,58 @@ struct CoordinatorSettingsView: View {
             }
             Picker("Voice Replies", selection: $settings.ttsMode) {
                 Text("On-Device Kokoro (CoreML)").tag(CoordinatorTTSMode.onDeviceKokoro)
+                Text("On-Device PocketTTS (ANE)").tag(CoordinatorTTSMode.onDevicePocketTTS)
                 Text("Remote TTS Preferred").tag(CoordinatorTTSMode.studioTTSPreferred)
                 Text("On-Device System Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
             }
             if settings.ttsMode == .onDeviceKokoro {
                 kokoroModelRows
+            } else if settings.ttsMode == .onDevicePocketTTS {
+                Picker("Voice", selection: $settings.ttsVoice) {
+                    ForEach(PocketTTSCoreMLProvider.curatedVoices) { voice in
+                        Text(voice.label).tag(voice.id)
+                    }
+                }
+                switch controller.pocketTTSState {
+                case .notDownloaded:
+                    Button("Download PocketTTS Model") {
+                        controller.downloadPocketTTSModel()
+                    }
+                case .downloading:
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Downloading PocketTTS…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Cancel", role: .cancel) {
+                            controller.cancelPocketTTSDownload()
+                        }
+                        .font(.footnote)
+                    }
+                case .ready(let byteCount):
+                    HStack {
+                        Text("Ready (\(ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)))")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Remove", role: .destructive) {
+                            Task { await controller.removePocketTTSModel() }
+                        }
+                        .font(.footnote)
+                    }
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                        Button("Retry Download") {
+                            controller.downloadPocketTTSModel()
+                        }
+                        .font(.footnote)
+                    }
+                }
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {

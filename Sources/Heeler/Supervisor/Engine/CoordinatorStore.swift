@@ -93,6 +93,7 @@ final class CoordinatorStore {
     @ObservationIgnored private let audio: CoordinatorAudioIO
     @ObservationIgnored private let transport: StudioTransport
     @ObservationIgnored private let localTTS: (any CoordinatorLocalTTSProvider)?
+    @ObservationIgnored private let localPocketTTS: (any CoordinatorLocalTTSProvider)?
     @ObservationIgnored private let memoryStore: CoordinatorMemoryStore?
     @ObservationIgnored private let gate: CoordinatorSafetyGate
     @ObservationIgnored private let backend: CoordinatorBackend
@@ -143,6 +144,7 @@ final class CoordinatorStore {
         audio: CoordinatorAudioIO,
         transport: StudioTransport,
         localTTS: (any CoordinatorLocalTTSProvider)? = nil,
+        localPocketTTS: (any CoordinatorLocalTTSProvider)? = nil,
         memoryStore: CoordinatorMemoryStore? = nil,
         gate: CoordinatorSafetyGate? = nil,
         backend: CoordinatorBackend? = nil
@@ -156,6 +158,7 @@ final class CoordinatorStore {
         self.audio = audio
         self.transport = transport
         self.localTTS = localTTS
+        self.localPocketTTS = localPocketTTS
         self.memoryStore = memoryStore
         self.gate = resolvedGate
         if let backend {
@@ -590,9 +593,8 @@ final class CoordinatorStore {
     // MARK: Voice input
 
     func prewarmTTS(voice overrideVoice: String? = nil) {
-        guard let localTTS else { return }
         let snapshot = settings.snapshot
-        guard snapshot.ttsMode == .onDeviceKokoro || snapshot.ttsMode == .studioTTSPreferred else {
+        guard let activeProvider = activeLocalTTS(for: snapshot.ttsMode) else {
             isPreparingVoice = false
             return
         }
@@ -602,13 +604,24 @@ final class CoordinatorStore {
         let gen = prewarmTTSGeneration
         prewarmTTSTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let installed = await localTTS.isInstalled()
+            let installed = await activeProvider.isInstalled()
             guard installed, !Task.isCancelled, self.prewarmTTSGeneration == gen else { return }
             self.isPreparingVoice = true
-            await localTTS.prewarm(voice: voice)
+            await activeProvider.prewarm(voice: voice)
             if self.prewarmTTSGeneration == gen {
                 self.isPreparingVoice = false
             }
+        }
+    }
+
+    private func activeLocalTTS(for mode: CoordinatorTTSMode) -> (any CoordinatorLocalTTSProvider)? {
+        switch mode {
+        case .onDeviceKokoro, .studioTTSPreferred:
+            return localTTS
+        case .onDevicePocketTTS:
+            return localPocketTTS
+        case .onDeviceSpeech:
+            return nil
         }
     }
 
@@ -1574,6 +1587,10 @@ final class CoordinatorStore {
             case .onDeviceKokoro:
                 return await self.synthesizeLocalKokoro(
                     text: spokenText, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
+            case .onDevicePocketTTS:
+                return await self.synthesizeLocalTTS(
+                    provider: self.localPocketTTS,
+                    text: spokenText, voice: snapshot.ttsVoice, speed: snapshot.ttsSpeed)
             case .studioTTSPreferred:
                 var wavData: Data?
                 do {
@@ -1608,9 +1625,18 @@ final class CoordinatorStore {
     }
 
     private func synthesizeLocalKokoro(text: String, voice: String, speed: Double) async -> Data? {
-        guard let localTTS, await localTTS.isInstalled() else { return nil }
+        await synthesizeLocalTTS(provider: localTTS, text: text, voice: voice, speed: speed)
+    }
+
+    private func synthesizeLocalTTS(
+        provider: (any CoordinatorLocalTTSProvider)?,
+        text: String,
+        voice: String,
+        speed: Double
+    ) async -> Data? {
+        guard let provider, await provider.isInstalled() else { return nil }
         do {
-            let data = try await localTTS.synthesize(text: text, voice: voice, speed: speed)
+            let data = try await provider.synthesize(text: text, voice: voice, speed: speed)
             return data.isEmpty ? nil : data
         } catch {
             return nil

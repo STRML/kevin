@@ -1025,11 +1025,62 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
                 Section("Voice & Speech") {
                     Picker("Voice Replies", selection: $settings.ttsMode) {
                         Text("On-Device Kokoro").tag(CoordinatorTTSMode.onDeviceKokoro)
+                        Text("On-Device PocketTTS").tag(CoordinatorTTSMode.onDevicePocketTTS)
                         Text("Remote TTS").tag(CoordinatorTTSMode.studioTTSPreferred)
                         Text("System Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
                     }
 
-                    if settings.ttsMode == .onDeviceKokoro {
+                    if settings.ttsMode == .onDevicePocketTTS {
+                        Picker("Voice", selection: $settings.ttsVoice) {
+                            ForEach(PocketTTSCoreMLProvider.curatedVoices) { voice in
+                                Text(voice.label).tag(voice.id)
+                            }
+                        }
+                        .onChange(of: settings.ttsVoice) { _, newVoice in
+                            controller.store.prewarmTTS(voice: newVoice)
+                        }
+
+                        switch controller.pocketTTSState {
+                        case .notDownloaded:
+                            Button("Download PocketTTS Model") {
+                                controller.downloadPocketTTSModel()
+                            }
+                        case .downloading:
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Downloading PocketTTS…")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Cancel", role: .cancel) {
+                                    controller.cancelPocketTTSDownload()
+                                }
+                                .font(.footnote)
+                            }
+                        case .ready(let byteCount):
+                            HStack {
+                                Text("Ready (\(ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)))")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Remove", role: .destructive) {
+                                    Task { await controller.removePocketTTSModel() }
+                                }
+                                .font(.footnote)
+                            }
+                        case .failed(let message):
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(message)
+                                    .font(.footnote)
+                                    .foregroundStyle(.red)
+                                Button("Retry Download") {
+                                    controller.downloadPocketTTSModel()
+                                }
+                                .font(.footnote)
+                            }
+                        }
+                    } else if settings.ttsMode == .onDeviceKokoro {
                         Picker("Voice", selection: $settings.ttsVoice) {
                             ForEach(KokoroCoreMLTTSProvider.curatedVoices) { voice in
                                 Text(voice.label).tag(voice.id)
@@ -1113,6 +1164,9 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
             }
             .navigationTitle("Speech Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                await controller.refreshPocketTTSStatus()
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

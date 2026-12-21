@@ -42,6 +42,10 @@ enum CoordinatorTTSMode: String, CaseIterable, Codable, Identifiable, Sendable {
     /// user request, never bundled in the app), falling back to system speech
     /// while not downloaded or on error.
     case onDeviceKokoro
+    /// On-device CoreML/ANE PocketTTS Small (18M) streaming neural speech
+    /// (single MLState multifunction package on ANE; downloaded separately on
+    /// user request), falling back to system speech while not downloaded or on error.
+    case onDevicePocketTTS
     /// Remote `/v1/audio/speech`, falling back to on-device Kokoro when
     /// downloaded or system speech otherwise.
     case studioTTSPreferred

@@ -2255,7 +2255,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         }
         let ttsMode = args.tts_mode.flatMap { CoordinatorTTSMode(rawValue: $0) }
         if args.tts_mode != nil && ttsMode == nil {
-            return errorResult("unknown tts_mode; valid values: onDeviceKokoro, studioTTSPreferred, appleSpeech")
+            return errorResult("unknown tts_mode; valid values: onDeviceKokoro, onDevicePocketTTS, studioTTSPreferred, appleSpeech")
         }
         let sttMode = args.stt_mode.flatMap { CoordinatorSTTMode(rawValue: $0) }
         if args.stt_mode != nil && sttMode == nil {

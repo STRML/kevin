@@ -928,6 +928,7 @@
 		8F410DD737B9E3A4100274FD /* DiagnosticsHostSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E3CD276EE9EE0AD1AD65057 /* DiagnosticsHostSync.swift */; };
 		8F91EAC7F32AA058E7F23394 /* TerminalKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247FF74AD248F26A072EA263 /* TerminalKeyboard.swift */; };
 		8F9D8B11EB35747E767118CB /* TerminalTitleGlyphs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 651D511E8A282C4CB0214098 /* TerminalTitleGlyphs.swift */; };
+		8FBD5842636BFACBA930CB07 /* CoordinatorPocketTTS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 547B06695D42CF27296BEEF8 /* CoordinatorPocketTTS.swift */; };
 		8FC7B3F9BAC1C86576520AEF /* ClaudeTranscriptLocatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67915AA97A2D8B0113F65CE4 /* ClaudeTranscriptLocatorTests.swift */; };
 		8FF7B6608E88BAF756D66548 /* VoiceInputSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE30EA02E9CF206CF221AFF7 /* VoiceInputSession.swift */; };
 		9019E7748FBF71744AB4CE14 /* LocalNetworkDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E9D46A53C3C2F8710D6700F /* LocalNetworkDiscovery.swift */; };
@@ -2253,6 +2254,7 @@
 		541B6BD9F48CB41007DC16A6 /* ClaudeImagePasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeImagePasteTests.swift; sourceTree = "<group>"; };
 		542093DE9363FAF4AB36B24A /* RexControlWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexControlWire.swift; sourceTree = "<group>"; };
 		5433C446084E3B43749C61B7 /* ChipWrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChipWrap.swift; sourceTree = "<group>"; };
+		547B06695D42CF27296BEEF8 /* CoordinatorPocketTTS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinatorPocketTTS.swift; sourceTree = "<group>"; };
 		54B6A3DF0F7CCF7FD5A14805 /* ChatTimelineGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelineGeometry.swift; sourceTree = "<group>"; };
 		54CA05313C83AD867A520169 /* GrokUpdateRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokUpdateRecord.swift; sourceTree = "<group>"; };
 		54EB5885A695C75F1F062C1E /* HeelerSSHTransportBehaviorE2ETests+HostTextFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HeelerSSHTransportBehaviorE2ETests+HostTextFile.swift"; sourceTree = "<group>"; };
@@ -4683,6 +4685,7 @@
 				13F0F3DFB0206266ABFFD2A6 /* CoordinatorAudioPipeline.swift */,
 				420215D46945C73ACD04105D /* CoordinatorKokoroTTS.swift */,
 				6BE33948EE566D75F8976A53 /* CoordinatorNeuralVAD.swift */,
+				547B06695D42CF27296BEEF8 /* CoordinatorPocketTTS.swift */,
 				0294043CCAF6BAE186CFEBE5 /* CoordinatorRemoteCommands.swift */,
 				415E589706566A0CCD0AF542 /* CoordinatorSpeechPronunciation.swift */,
 				A9688B666991D6B32C856ED3 /* CoordinatorSpeechQueue.swift */,
@@ -6365,6 +6368,7 @@
 				89F040B025DBEC9CC51E8BC0 /* CoordinatorKokoroTTS.swift in Sources */,
 				DF53C1FEBE46FACC2384A5F8 /* CoordinatorMemoryStore.swift in Sources */,
 				65D7AB04B47CCC1F5E1A1EFE /* CoordinatorNeuralVAD.swift in Sources */,
+				8FBD5842636BFACBA930CB07 /* CoordinatorPocketTTS.swift in Sources */,
 				0C475F830D6E07083FED0FE6 /* CoordinatorProactiveWatcher.swift in Sources */,
 				189FEEA906780E2ED78CC94A /* CoordinatorProtocols.swift in Sources */,
 				5E483245C298A80AFA548E73 /* CoordinatorRemoteCommands.swift in Sources */,
