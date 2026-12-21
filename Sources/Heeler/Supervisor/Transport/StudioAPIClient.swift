@@ -257,6 +257,23 @@ actor StudioAPIClient: StudioTransport {
         disableReasoning: Bool,
         onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
     ) async throws {
+        try await streamChat(
+            messages: messages,
+            tools: tools,
+            model: model,
+            disableReasoning: disableReasoning,
+            cancelRelayOnCancel: true,
+            onEvent: onEvent)
+    }
+
+    func streamChat(
+        messages: [StudioChatMessage],
+        tools: [StudioToolDefinition],
+        model: String,
+        disableReasoning: Bool,
+        cancelRelayOnCancel: Bool,
+        onEvent: @escaping @Sendable (StudioChatStreamEvent) async -> Void
+    ) async throws {
         let timedOut = Mutex(false)
         let operation = Task {
             try await self.consumeChatStream(
@@ -273,7 +290,9 @@ actor StudioAPIClient: StudioTransport {
             if Task.isCancelled { return }
             timedOut.withLock { $0 = true }
             operation.cancel()
-            await relay?.cancelActiveStreams()
+            if cancelRelayOnCancel {
+                await relay?.cancelActiveStreams()
+            }
         }
         defer {
             watchdogTask.cancel()
@@ -284,7 +303,7 @@ actor StudioAPIClient: StudioTransport {
                 try await operation.value
             } onCancel: {
                 operation.cancel()
-                if let relay {
+                if cancelRelayOnCancel, let relay {
                     Task.detached { await relay.cancelActiveStreams() }
                 }
             }
@@ -292,10 +311,14 @@ actor StudioAPIClient: StudioTransport {
         } catch {
             if timedOut.withLock({ $0 }) { throw StudioAPIError.watchdogExpired }
             if Task.isCancelled {
-                await relay?.cancelActiveStreams()
+                if cancelRelayOnCancel {
+                    await relay?.cancelActiveStreams()
+                }
                 throw CancellationError()
             }
-            if error is CancellationError || (error as? StudioAPIError) == .cancelled {
+            if cancelRelayOnCancel,
+                error is CancellationError || (error as? StudioAPIError) == .cancelled
+            {
                 await relay?.cancelActiveStreams()
             }
             throw Self.mapError(error)

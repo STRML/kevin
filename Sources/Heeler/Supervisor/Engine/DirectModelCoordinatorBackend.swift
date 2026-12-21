@@ -22,6 +22,104 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     private var turnGeneration: UInt64 = 0
     private var watchdogTask: Task<Void, Never>?
 
+    @MainActor
+    final class SpeculativeRound1Handle {
+        let id = UUID()
+        let normalizedUserText: String
+        let snapshot: CoordinatorWorldSnapshot
+        let model: String
+        let disableReasoning: Bool
+        let createdHistoryCount: Int
+        var bufferedDeltas: [String] = []
+        var bufferedText = ""
+        var bufferedSentences: [String] = []
+        var bufferedToolCalls: [StudioToolCall] = []
+        var splitter = SentenceStreamSplitter()
+        var isFinished = false
+        var error: (any Error)?
+        var task: Task<Void, Never>?
+        var isCancelled = false
+
+        private var onLiveEvent: (@MainActor (StudioChatStreamEvent) -> Void)?
+        private var onLiveFinish: (@MainActor () -> Void)?
+
+        init(
+            normalizedUserText: String,
+            snapshot: CoordinatorWorldSnapshot,
+            model: String,
+            disableReasoning: Bool,
+            createdHistoryCount: Int
+        ) {
+            self.normalizedUserText = normalizedUserText
+            self.snapshot = snapshot
+            self.model = model
+            self.disableReasoning = disableReasoning
+            self.createdHistoryCount = createdHistoryCount
+        }
+
+        func append(_ event: StudioChatStreamEvent) {
+            guard !isCancelled, !isFinished else { return }
+            switch event {
+            case .textDelta(let delta):
+                guard !delta.isEmpty else { return }
+                bufferedDeltas.append(delta)
+                bufferedText += delta
+                for sentence in splitter.append(delta) {
+                    bufferedSentences.append(sentence)
+                }
+            case .toolCalls(let calls):
+                for call in calls {
+                    if let index = bufferedToolCalls.firstIndex(where: { $0.id == call.id }) {
+                        bufferedToolCalls[index] = call
+                    } else {
+                        bufferedToolCalls.append(call)
+                    }
+                }
+            case .finished:
+                bufferedSentences.append(contentsOf: splitter.finish())
+                isFinished = true
+            }
+            onLiveEvent?(event)
+        }
+
+        func markFinished(error: (any Error)? = nil) {
+            guard !isCancelled else { return }
+            if !isFinished {
+                bufferedSentences.append(contentsOf: splitter.finish())
+                isFinished = true
+            }
+            self.error = error
+            onLiveFinish?()
+        }
+
+        func cancel() {
+            guard !isCancelled else { return }
+            isCancelled = true
+            task?.cancel()
+            task = nil
+            let finish = onLiveFinish
+            onLiveEvent = nil
+            onLiveFinish = nil
+            finish?()
+        }
+
+        func attachLiveHandlers(
+            onEvent: @escaping @MainActor (StudioChatStreamEvent) -> Void,
+            onFinish: @escaping @MainActor () -> Void
+        ) {
+            onLiveEvent = onEvent
+            onLiveFinish = onFinish
+            if isFinished {
+                onFinish()
+            }
+        }
+
+        func clearLiveHandlers() {
+            onLiveEvent = nil
+            onLiveFinish = nil
+        }
+    }
+
     private var roundText = ""
     private var roundSplitter = SentenceStreamSplitter()
     private var roundToolCalls: [StudioToolCall] = []
@@ -29,6 +127,8 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     private var currentOnTextDelta: (@MainActor (String) -> Void)?
     private var currentOnSentence: (@MainActor (String) -> Void)?
     private var currentUserText = ""
+    private var speculativeHandle: SpeculativeRound1Handle?
+    private var activeAdoptedSpeculative: SpeculativeRound1Handle?
 
     init(
         transport: StudioTransport,
@@ -241,11 +341,127 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     }
 
     func resetConversation() {
+        cancelSpeculativeRound1()
         history.removeAll()
         untrustedToolCallIDs.removeAll()
         handleTable.reset()
         isCancelled = false
         stopWatchdog()
+    }
+
+    static func normalizeSpeculativeUserText(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .lowercased()
+    }
+
+    /// Starts a strictly read-only Round-1 speculative stream for `userText`.
+    /// Never mutates `history`, `gate`, UI, or TTS, and executes zero tools.
+    @discardableResult
+    func beginSpeculativeRound1(userText: String) -> SpeculativeRound1Handle? {
+        guard !isTurnRunning, gate.pendingAction == nil else { return nil }
+        let trimmed = userText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = Self.normalizeSpeculativeUserText(trimmed)
+        let model = settings.snapshot.chatModelID
+        let disableReasoning = settings.snapshot.disableReasoningForVoice
+        let currentHistoryCount = history.count
+
+        if let existing = speculativeHandle,
+            !existing.isCancelled,
+            existing.normalizedUserText == normalized,
+            existing.createdHistoryCount == currentHistoryCount,
+            existing.model == model,
+            existing.disableReasoning == disableReasoning
+        {
+            return existing
+        }
+
+        cancelSpeculativeRound1()
+
+        // Strictly read-only world snapshot and message array copy.
+        let snapshot = CoordinatorWorldSnapshot.build(from: bridge, handleTable: nil)
+        var candidateHistory = history
+        candidateHistory.append(StudioChatMessage(role: .user, content: trimmed))
+        let messages = requestMessages(history: candidateHistory, snapshot: snapshot)
+
+        let handle = SpeculativeRound1Handle(
+            normalizedUserText: normalized,
+            snapshot: snapshot,
+            model: model,
+            disableReasoning: disableReasoning,
+            createdHistoryCount: currentHistoryCount)
+        speculativeHandle = handle
+
+        let transport = self.transport
+        let tools = Self.toolDefinitions
+        handle.task = Task { @MainActor [weak self, weak handle] in
+            guard let handle, !handle.isCancelled else { return }
+            do {
+                if let studioClient = transport as? StudioAPIClient {
+                    try await studioClient.streamChat(
+                        messages: messages,
+                        tools: tools,
+                        model: model,
+                        disableReasoning: disableReasoning,
+                        cancelRelayOnCancel: false,
+                        onEvent: { event in
+                            await MainActor.run {
+                                handle.append(event)
+                            }
+                        })
+                } else {
+                    try await transport.streamChat(
+                        messages: messages,
+                        tools: tools,
+                        model: model,
+                        disableReasoning: disableReasoning,
+                        onEvent: { event in
+                            await MainActor.run {
+                                handle.append(event)
+                            }
+                        })
+                }
+                if !handle.isCancelled {
+                    handle.markFinished()
+                }
+            } catch {
+                if !handle.isCancelled {
+                    handle.markFinished(error: error)
+                }
+            }
+            if let self, self.speculativeHandle?.id == handle.id {
+                handle.task = nil
+            }
+        }
+
+        return handle
+    }
+
+    func cancelSpeculativeRound1() {
+        speculativeHandle?.cancel()
+        speculativeHandle = nil
+    }
+
+    /// Consumes and returns the active/finished speculative Round-1 handle if it
+    /// exactly matches `userText`, current `history`, and model settings.
+    /// Otherwise cancels and discards it with zero side effects.
+    func adoptSpeculativeRound1(userText: String) -> SpeculativeRound1Handle? {
+        guard let handle = speculativeHandle else { return nil }
+        speculativeHandle = nil
+        let normalized = Self.normalizeSpeculativeUserText(userText)
+        guard !handle.isCancelled,
+            handle.error == nil,
+            handle.normalizedUserText == normalized,
+            handle.createdHistoryCount == history.count,
+            handle.model == settings.snapshot.chatModelID,
+            handle.disableReasoning == settings.snapshot.disableReasoningForVoice
+        else {
+            handle.cancel()
+            return nil
+        }
+        return handle
     }
 
     func runTurn(
@@ -290,7 +506,16 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         turnGeneration &+= 1
         let generation = turnGeneration
         gate.beginTurn()
-        let snapshot = CoordinatorWorldSnapshot.build(from: bridge, handleTable: handleTable)
+        let adoptedSpeculative: SpeculativeRound1Handle?
+        if attachments.isEmpty {
+            adoptedSpeculative = adoptSpeculativeRound1(userText: userText)
+        } else {
+            cancelSpeculativeRound1()
+            adoptedSpeculative = nil
+        }
+        activeAdoptedSpeculative = adoptedSpeculative
+        let snapshot = adoptedSpeculative?.snapshot
+            ?? CoordinatorWorldSnapshot.build(from: bridge, handleTable: handleTable)
         let composedText = Self.composeUserContent(text: userText, attachments: attachments)
         let imageURLs = attachments.compactMap(\.imageDataURL)
         history.append(
@@ -306,6 +531,9 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
         startWatchdog(generation: generation)
         defer {
             stopWatchdog()
+            activeAdoptedSpeculative?.clearLiveHandlers()
+            activeAdoptedSpeculative?.cancel()
+            activeAdoptedSpeculative = nil
             currentOnTextDelta = nil
             currentOnSentence = nil
             currentUserText = ""
@@ -313,6 +541,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             isTurnRunning = false
         }
 
+        var pendingAdoptedRound1 = adoptedSpeculative
         var rounds = 0
         while rounds < Self.maximumToolRounds {
             if isCancelled || Task.isCancelled {
@@ -321,21 +550,33 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             rounds += 1
             startWatchdog(generation: generation)
             resetRoundState()
-            let messages = requestMessages(snapshot: snapshot)
-            do {
-                try await transport.streamChat(
-                    messages: messages,
-                    tools: Self.toolDefinitions,
-                    model: model,
-                    disableReasoning: disableReasoning,
-                    onEvent: { [weak self] event in
-                        await self?.handleStreamEvent(event)
-                    })
-            } catch {
-                if isCancelled || Task.isCancelled {
-                    return .cancelled
+            if let adopted = pendingAdoptedRound1 {
+                pendingAdoptedRound1 = nil
+                do {
+                    try await consumeAdoptedRound1(adopted)
+                } catch {
+                    if isCancelled || Task.isCancelled {
+                        return .cancelled
+                    }
+                    return .failed(CoordinatorSafetyGate.scrubbedError(error))
                 }
-                return .failed(CoordinatorSafetyGate.scrubbedError(error))
+            } else {
+                let messages = requestMessages(snapshot: snapshot)
+                do {
+                    try await transport.streamChat(
+                        messages: messages,
+                        tools: Self.toolDefinitions,
+                        model: model,
+                        disableReasoning: disableReasoning,
+                        onEvent: { [weak self] event in
+                            await self?.handleStreamEvent(event)
+                        })
+                } catch {
+                    if isCancelled || Task.isCancelled {
+                        return .cancelled
+                    }
+                    return .failed(CoordinatorSafetyGate.scrubbedError(error))
+                }
             }
             if isCancelled || Task.isCancelled {
                 return .cancelled
@@ -405,6 +646,8 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     }
 
     func cancelCurrentTurn() async {
+        cancelSpeculativeRound1()
+        activeAdoptedSpeculative?.cancel()
         isCancelled = true
         if cancelReason == nil {
             cancelReason =
@@ -417,6 +660,7 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     func recordExternalOutcome(_ summary: String) {
         let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        cancelSpeculativeRound1()
         history.append(
             StudioChatMessage(
                 role: .assistant,
@@ -472,6 +716,10 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     }
 
     private func handleStreamEvent(_ event: StudioChatStreamEvent) async {
+        handleStreamEventSync(event)
+    }
+
+    private func handleStreamEventSync(_ event: StudioChatStreamEvent) {
         switch event {
         case .textDelta(let delta):
             roundText += delta
@@ -504,7 +752,61 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
     /// prefix (`system` + previous `history` turns), injecting the volatile
     /// `World snapshot` at the tail right alongside the current user message so
     /// local MLX / OpenAI servers reuse their prompt cache across turns and tool rounds.
+    private func consumeAdoptedRound1(_ adopted: SpeculativeRound1Handle) async throws {
+        // Replay buffered outputs in order without duplicating or dropping text.
+        for delta in adopted.bufferedDeltas {
+            currentOnTextDelta?(delta)
+        }
+        roundText = adopted.bufferedText
+        for sentence in adopted.bufferedSentences {
+            currentOnSentence?(sentence)
+        }
+        roundToolCalls = adopted.bufferedToolCalls
+        roundSplitter = adopted.splitter
+        if adopted.isFinished {
+            roundFlushed = true
+            if let error = adopted.error {
+                throw error
+            }
+            return
+        }
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                var resumed = false
+                let resumeOnce: @MainActor () -> Void = {
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume()
+                }
+                adopted.attachLiveHandlers(
+                    onEvent: { [weak self] event in
+                        guard let self, !self.isCancelled, !Task.isCancelled else { return }
+                        self.handleStreamEventSync(event)
+                    },
+                    onFinish: {
+                        resumeOnce()
+                    })
+            }
+        } onCancel: {
+            Task { @MainActor in
+                adopted.cancel()
+            }
+        }
+        adopted.clearLiveHandlers()
+        if let error = adopted.error {
+            throw error
+        }
+    }
+
     private func requestMessages(snapshot: CoordinatorWorldSnapshot) -> [StudioChatMessage] {
+        requestMessages(history: history, snapshot: snapshot)
+    }
+
+    private func requestMessages(
+        history sourceHistory: [StudioChatMessage],
+        snapshot: CoordinatorWorldSnapshot
+    ) -> [StudioChatMessage] {
         let memoryContext = memoryStore?.promptContextBlock() ?? ""
         var messages: [StudioChatMessage] = [
             StudioChatMessage(
@@ -514,13 +816,13 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                     memoryContext: memoryContext,
                     persona: settings.snapshot))
         ]
-        if let lastUserIndex = history.lastIndex(where: { $0.role == .user }),
+        if let lastUserIndex = sourceHistory.lastIndex(where: { $0.role == .user }),
             !snapshot.text.isEmpty
         {
             if lastUserIndex > 0 {
-                messages.append(contentsOf: history[0..<lastUserIndex])
+                messages.append(contentsOf: sourceHistory[0..<lastUserIndex])
             }
-            let currentUser = history[lastUserIndex]
+            let currentUser = sourceHistory[lastUserIndex]
             let userBody = currentUser.content ?? ""
             let prefixed = "Current world snapshot:\n\(snapshot.text)\n\nUser request:\n\(userBody)"
             messages.append(
@@ -531,11 +833,11 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                     toolCalls: currentUser.toolCalls,
                     toolCallID: currentUser.toolCallID,
                     name: currentUser.name))
-            if lastUserIndex + 1 < history.count {
-                messages.append(contentsOf: history[(lastUserIndex + 1)...])
+            if lastUserIndex + 1 < sourceHistory.count {
+                messages.append(contentsOf: sourceHistory[(lastUserIndex + 1)...])
             }
         } else {
-            messages.append(contentsOf: history)
+            messages.append(contentsOf: sourceHistory)
         }
         return messages
     }

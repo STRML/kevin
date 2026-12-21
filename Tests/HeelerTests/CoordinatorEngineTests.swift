@@ -4544,4 +4544,63 @@ struct CoordinatorEngineTests {
         try? await Task.sleep(for: .milliseconds(130))
         #expect(audio.earcons.isEmpty)
     }
+
+    @Test func speculativeRound1IsReadOnlyBuffersToolCallsAndAdoptsExactMatch() async throws {
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsOnly)
+        _ = harness.addAgent(kind: "claude", title: "AERON", status: .idle, session: makeSession("s1"))
+
+        harness.transport.enqueueToolCalls([
+            toolCall("spec-call-1", name: "list_sessions", arguments: [:])
+        ])
+        harness.transport.enqueueText("One idle session.")
+
+        let handle = try #require(harness.backend.beginSpeculativeRound1(userText: "Check sessions"))
+        await waitUntil { handle.isFinished }
+
+        // Speculation must remain strictly read-only with zero tool execution and no global cancel.
+        #expect(handle.bufferedToolCalls.count == 1)
+        #expect(handle.bufferedToolCalls[0].name == "list_sessions")
+        #expect(harness.transport.recordedMessages.count == 1)
+        #expect(harness.transport.cancelCount == 0)
+        #expect(harness.bridge.deliveredPrompts.isEmpty)
+        #expect(harness.bridge.stopCalls.isEmpty)
+
+        // Exact-match commit (case/whitespace normalized) adopts Round 1 without re-streaming it.
+        var toolActivities: [String] = []
+        let result = await harness.backend.runTurn(
+            userText: "  check   sessions  ",
+            onSentence: { _ in },
+            onToolActivity: { toolActivities.append($0) })
+        #expect(result == .completed(assistantText: "One idle session."))
+        #expect(toolActivities == ["Listing sessions"])
+        #expect(harness.transport.recordedMessages.count == 2)
+
+        let round2 = harness.transport.recordedMessages[1]
+        #expect(round2.contains(where: { $0.role == .tool && $0.toolCallID == "spec-call-1" }))
+    }
+
+    @Test func speculativeRound1MismatchOrCancelDiscardsWithZeroSideEffects() async throws {
+        let harness = EngineHarness(confirmationPolicy: .confirmApprovalsOnly)
+        harness.transport.enqueueText("Cached hello.")
+        harness.transport.enqueueText("Fresh response.")
+
+        let handle = try #require(harness.backend.beginSpeculativeRound1(userText: "Hello"))
+        await waitUntil { handle.isFinished }
+        #expect(handle.bufferedText == "Cached hello.")
+        #expect(harness.transport.cancelCount == 0)
+
+        let result = await harness.backend.runTurn(
+            userText: "Different question",
+            onSentence: { _ in },
+            onToolActivity: { _ in })
+        #expect(result == .completed(assistantText: "Fresh response."))
+        #expect(handle.isCancelled)
+        #expect(harness.transport.recordedMessages.count == 2)
+        #expect(harness.transport.cancelCount == 0)
+
+        let cancelHandle = try #require(harness.backend.beginSpeculativeRound1(userText: "Will cancel"))
+        harness.backend.cancelSpeculativeRound1()
+        #expect(cancelHandle.isCancelled)
+        #expect(harness.transport.cancelCount == 0)
+    }
 }

@@ -1857,4 +1857,95 @@ struct CoordinatorAudioTests {
         #expect(harness.events.events.contains(.voiceBargeInStarted))
         await harness.pipeline.cancelAllAudio()
     }
+
+    @Test func vadNeuralProbabilityIgnoresLoudRoadNoise() {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.2,
+            preSpeechDuration: 0.1,
+            speechThreshold: 0.02,
+            allowsVoiceBargeIn: true,
+            bargeInSpeechThreshold: 0.022,
+            bargeInMinDuration: 0.10,
+            bargeInOnsetGuard: 0.12))
+        vad.beginListening()
+
+        // Loud road noise: RMS > 0.05 (10_000 / 32_768 ≈ 0.305)
+        let roadNoise = pcm(samples: 1_600, value: 10_000)
+        let listeningOutput = vad.process(pcm: roadNoise, at: 0.1, speechProbability: 0.15)
+        #expect(!listeningOutput.speechStarted)
+        #expect(vad.phase == .listening)
+        #expect(listeningOutput.level > 0, "UI metering must still reflect RMS level")
+
+        // Barge-in also ignores loud road noise when neural probability is low.
+        vad.beginSpeaking(at: 1.0)
+        let bargeInAttempt = vad.process(pcm: roadNoise, at: 1.3, speechProbability: 0.15)
+        #expect(bargeInAttempt.isGated)
+        #expect(!bargeInAttempt.bargeInTriggered)
+        #expect(!bargeInAttempt.speechStarted)
+        #expect(vad.phase == .listening)
+    }
+
+    @Test func vadNeuralProbabilityHysteresisAndBargeInAtModerateRMS() {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.2,
+            preSpeechDuration: 0.1,
+            speechThreshold: 0.02,
+            allowsVoiceBargeIn: true,
+            bargeInSpeechThreshold: 0.022,
+            bargeInMinDuration: 0.10,
+            bargeInOnsetGuard: 0.12))
+        vad.beginListening()
+
+        // Moderate RMS (~0.009), below default RMS speech threshold of 0.02.
+        let moderateSpeech = pcm(samples: 1_600, value: 300)
+
+        // Just below onset threshold (0.50) does not trigger speech.
+        #expect(!vad.process(pcm: moderateSpeech, at: 0.1, speechProbability: 0.49).speechStarted)
+        #expect(vad.phase == .listening)
+
+        // High probability (0.80) triggers onset even at moderate RMS.
+        let onset = vad.process(pcm: moderateSpeech, at: 0.2, speechProbability: 0.80)
+        #expect(onset.speechStarted)
+        #expect(vad.phase == .speech)
+        #expect(onset.level > 0)
+
+        // Stays in .speech down to 0.35 (does not accumulate trailing silence).
+        #expect(!vad.process(pcm: moderateSpeech, at: 0.3, speechProbability: 0.35).speechEnded)
+        #expect(!vad.process(pcm: moderateSpeech, at: 0.4, speechProbability: 0.35).speechEnded)
+        #expect(!vad.process(pcm: moderateSpeech, at: 0.5, speechProbability: 0.35).speechEnded)
+        #expect(vad.phase == .speech)
+
+        // Drops below 0.35 -> accumulates trailing silence and ends after 0.2s.
+        #expect(!vad.process(pcm: moderateSpeech, at: 0.6, speechProbability: 0.34).speechEnded)
+        #expect(vad.process(pcm: moderateSpeech, at: 0.7, speechProbability: 0.34).speechEnded)
+        #expect(vad.phase == .listening)
+
+        // Barge-in requires >= 0.65 when gated.
+        vad.beginSpeaking(at: 1.0)
+        #expect(!vad.process(pcm: moderateSpeech, at: 1.3, speechProbability: 0.64).bargeInTriggered)
+        #expect(vad.isInputGated(at: 1.3))
+        let bargeIn = vad.process(pcm: moderateSpeech, at: 1.4, speechProbability: 0.80)
+        #expect(bargeIn.bargeInTriggered)
+        #expect(bargeIn.speechStarted)
+        #expect(!bargeIn.isGated)
+        #expect(vad.phase == .speech)
+    }
+
+    @Test func vadNilSpeechProbabilityFallsBackToRMS() {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.2,
+            preSpeechDuration: 0.1,
+            speechThreshold: 0.02))
+        vad.beginListening()
+
+        let quiet = pcm(samples: 1_600, value: 300) // RMS ≈ 0.009 < 0.02
+        let loud = pcm(samples: 1_600, value: 6_000) // RMS ≈ 0.183 >= 0.02
+
+        #expect(!vad.process(pcm: quiet, at: 0.1, speechProbability: nil).speechStarted)
+        #expect(vad.phase == .listening)
+
+        let onset = vad.process(pcm: loud, at: 0.2, speechProbability: nil)
+        #expect(onset.speechStarted)
+        #expect(vad.phase == .speech)
+    }
 }

@@ -318,10 +318,15 @@ struct CoordinatorVAD: Sendable {
         return 0
     }
 
+    static let neuralOnsetThreshold: Float = 0.50
+    static let neuralContinuationThreshold: Float = 0.35
+    static let neuralBargeInThreshold: Float = 0.65
+
     mutating func process(
         pcm: Data,
         at now: TimeInterval,
-        trailingSilenceExtension: TimeInterval = 0
+        trailingSilenceExtension: TimeInterval = 0,
+        speechProbability: Float? = nil
     ) -> Output {
         let gated = isInputGated(at: now)
         var output = Output(
@@ -349,8 +354,14 @@ struct CoordinatorVAD: Sendable {
             let sampleCount = pcm.count / MemoryLayout<Int16>.size
             let duration = Double(sampleCount) / configuration.sampleRate
             appendToRingBuffer(pcm)
-            let bargeInThreshold = effectiveThreshold(base: configuration.bargeInSpeechThreshold)
-            if rms >= bargeInThreshold {
+            let hasBargeInSpeech: Bool
+            if let speechProbability {
+                hasBargeInSpeech = speechProbability >= Self.neuralBargeInThreshold
+            } else {
+                let bargeInThreshold = effectiveThreshold(base: configuration.bargeInSpeechThreshold)
+                hasBargeInSpeech = rms >= bargeInThreshold
+            }
+            if hasBargeInSpeech {
                 bargeInQuietFrames = 0
                 bargeInSpeechDuration += duration
                 if bargeInSpeechDuration >= configuration.bargeInMinDuration {
@@ -392,8 +403,16 @@ struct CoordinatorVAD: Sendable {
         let decibels = rms > 0 ? Float(20 * log10(rms)) : -160
         output.level = SystemVoiceRecorder.level(decibels: decibels)
         listenedDuration += duration
-        let speechThreshold = effectiveThreshold(base: configuration.speechThreshold)
-        let hasSpeech = rms >= speechThreshold
+        let hasSpeech: Bool
+        if let speechProbability {
+            let threshold = phase == .speech
+                ? Self.neuralContinuationThreshold
+                : Self.neuralOnsetThreshold
+            hasSpeech = speechProbability >= threshold
+        } else {
+            let speechThreshold = effectiveThreshold(base: configuration.speechThreshold)
+            hasSpeech = rms >= speechThreshold
+        }
 
         switch phase {
         case .listening:

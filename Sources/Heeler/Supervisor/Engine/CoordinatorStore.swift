@@ -96,6 +96,7 @@ final class CoordinatorStore {
     @ObservationIgnored private let memoryStore: CoordinatorMemoryStore?
     @ObservationIgnored private let gate: CoordinatorSafetyGate
     @ObservationIgnored private let backend: CoordinatorBackend
+    @ObservationIgnored private let directBackend: DirectModelCoordinatorBackend?
     @ObservationIgnored private let harnessBackend: HarnessCoordinatorBackend?
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var activeTurnGeneration: UInt64?
@@ -159,6 +160,7 @@ final class CoordinatorStore {
         self.gate = resolvedGate
         if let backend {
             self.backend = backend
+            self.directBackend = backend as? DirectModelCoordinatorBackend
             self.harnessBackend = backend as? HarnessCoordinatorBackend
         } else {
             let direct = DirectModelCoordinatorBackend(
@@ -168,6 +170,7 @@ final class CoordinatorStore {
                 gate: resolvedGate,
                 memoryStore: memoryStore)
             let harness = HarnessCoordinatorBackend(bridge: bridge, settings: settings)
+            self.directBackend = direct
             self.harnessBackend = harness
             self.backend = CoordinatorBackendRouter(direct: direct, harness: harness, settings: settings)
             direct.onSessionCardHighlight = { [weak self] highlight in
@@ -642,6 +645,7 @@ final class CoordinatorStore {
 
     /// Exits Hands-Free / Drive Mode and immediately silences any active or queued speech.
     func stopHandsFreeAndSilence() async {
+        cancelSpeculativeTurn()
         isHandsFreeActive = false
         currentTurnSpeaks = false
         cancelSlowToolFeedback()
@@ -667,6 +671,7 @@ final class CoordinatorStore {
     /// cancels any active turn or in-flight request, and silences all speech
     /// without restarting the microphone.
     func stopAll() async {
+        cancelSpeculativeTurn()
         isHandsFreeActive = false
         currentTurnSpeaks = false
         cancelSlowToolFeedback()
@@ -1032,6 +1037,7 @@ final class CoordinatorStore {
     /// Cancels any active LLM turn or queued speech while keeping the live
     /// microphone utterance intact so the user never has to repeat themselves.
     private func handleVoiceBargeInStarted() async {
+        cancelSpeculativeTurn()
         bargeInCountInSession += 1
         cancelSlowToolFeedback()
         // `CoordinatorAudioPipeline` only emits `.voiceBargeInStarted` after
@@ -1068,6 +1074,7 @@ final class CoordinatorStore {
     }
 
     func bargeIn() async {
+        cancelSpeculativeTurn()
         guard !isHandlingBargeIn else { return }
         isHandlingBargeIn = true
         defer { isHandlingBargeIn = false }
@@ -1117,6 +1124,7 @@ final class CoordinatorStore {
     /// turn, tool reads (such as `read_session_transcript`), and pending
     /// confirmation cards alive so work completes seamlessly in the background.
     func viewDidDisappear() async {
+        cancelSpeculativeTurn()
         isHandsFreeActive = false
         currentTurnSpeaks = false
         cancelSlowToolFeedback()
@@ -1183,6 +1191,7 @@ final class CoordinatorStore {
     // MARK: Conversation history
 
     func clearConversation() async {
+        cancelSpeculativeTurn()
         stopAcceptingUtterances()
         let activeTask = cancelActiveTasksAndResetFlags(cancelPending: true)
         await backend.cancelCurrentTurn()
@@ -1502,17 +1511,40 @@ final class CoordinatorStore {
         }
     }
 
-    private func syncEndpointingContext() {
-        let context: CoordinatorEndpointingContext
+    func beginSpeculativeTurnIfEligible(partialText: String) {
+        guard settings.snapshot.backendMode == .directModel,
+            let directBackend,
+            settings.snapshot.sttMode == .onDevicePreferred,
+            gate.pendingAction == nil,
+            activeTurnTask == nil,
+            currentTurnSpeaks,
+            currentEndpointingContext == .normal
+        else { return }
+        let trimmed = partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, Self.matchLocalVoiceCommand(trimmed) == nil else {
+            cancelSpeculativeTurn()
+            return
+        }
+        _ = directBackend.beginSpeculativeRound1(userText: trimmed)
+    }
+
+    func cancelSpeculativeTurn() {
+        directBackend?.cancelSpeculativeRound1()
+    }
+
+    private var currentEndpointingContext: CoordinatorEndpointingContext {
         switch pendingAction {
         case .blockedApproval:
-            context = .confirmWithCode
+            return .confirmWithCode
         case .taintedWrite, .disambiguation:
-            context = .confirmSimple
+            return .confirmSimple
         case nil:
-            context = .normal
+            return .normal
         }
-        audio.setEndpointingContext(context)
+    }
+
+    private func syncEndpointingContext() {
+        audio.setEndpointingContext(currentEndpointingContext)
     }
 
     private func scheduleExpiry(for action: CoordinatorPendingAction) {

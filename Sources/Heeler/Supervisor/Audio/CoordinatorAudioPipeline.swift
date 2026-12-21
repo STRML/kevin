@@ -154,10 +154,12 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private let makeTranscriber: @MainActor () -> (any VoiceStreamRecognizer)?
     private let requestPermissionProvider: @MainActor () async -> Bool
     private let speechQueue: CoordinatorSpeechQueue
+    private let neuralVAD: CoordinatorNeuralVAD
 
     private var engine: (any CoordinatorAudioEngineProtocol)?
     private var settings: CoordinatorSettingsSnapshot = .default
     private var vad = CoordinatorVAD()
+    private var neuralVADLoadTask: Task<Void, Never>?
     private var sttMode: STTMode = .studioWAV
     private var isTapInstalled = false
     private var holdsLease = false
@@ -200,7 +202,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         modelStatus: @escaping @MainActor (String) async -> VoiceInputModelStatus = CoordinatorAudioPipeline.defaultModelStatus,
         makeTranscriber: @escaping @MainActor () -> (any VoiceStreamRecognizer)? = CoordinatorAudioPipeline.defaultTranscriber,
-        requestPermission: @escaping @MainActor () async -> Bool = CoordinatorAudioPipeline.defaultRecordPermission
+        requestPermission: @escaping @MainActor () async -> Bool = CoordinatorAudioPipeline.defaultRecordPermission,
+        neuralVAD: CoordinatorNeuralVAD = CoordinatorNeuralVAD()
     ) {
         self.audioSession = audioSession
         self.engineFactory = engineFactory
@@ -209,6 +212,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         self.modelStatus = modelStatus
         self.makeTranscriber = makeTranscriber
         self.requestPermissionProvider = requestPermission
+        self.neuralVAD = neuralVAD
         let resolvedSynthesizer: any CoordinatorSpeechSynthesizerProtocol = synthesizer ?? CoordinatorSystemSpeechSynthesizer()
         let queue = CoordinatorSpeechQueue(synthesizer: resolvedSynthesizer)
         self.speechQueue = queue
@@ -275,6 +279,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         vad.configuration.silenceDuration = settings.vadSilenceSeconds > 0 ? settings.vadSilenceSeconds : 0.65
         vad.configuration.allowsVoiceBargeIn = voiceBargeInEnabled
         vad.beginListening()
+        neuralVAD.reset()
+        if neuralVADLoadTask == nil, !neuralVAD.isReady {
+            let detector = neuralVAD
+            neuralVADLoadTask = Task.detached(priority: .utility) { [weak self] in
+                _ = await detector.loadIfInstalled()
+                await MainActor.run { [weak self] in
+                    self?.neuralVADLoadTask = nil
+                }
+            }
+        }
         utterancePCM.removeAll()
         pendingBargeInVerification = false
         isInterrupted = false
@@ -388,6 +402,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     func teardownForBackground() async {
         listenGeneration += 1
+        neuralVADLoadTask?.cancel()
+        neuralVADLoadTask = nil
         pendingBargeInVerification = false
         fastCloseTriggered = false
         cancelPrewarmedRecognizer()
@@ -405,6 +421,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         isInterrupted = false
         sentenceIndex = 0
         vad.reset()
+        await neuralVAD.unloadFromMemory()
         releaseLease()
     }
 
@@ -505,6 +522,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         }
         isListening = false
         vad.stopListening()
+        neuralVAD.reset()
     }
 
     private func installInterruptionObserver() {
@@ -711,7 +729,12 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 baseSilence: vad.configuration.silenceDuration,
                 context: endpointingContext)
             : 0
-        let output = vad.process(pcm: data, at: clock(), trailingSilenceExtension: silenceAdjustment)
+        let speechProbability = neuralVAD.ingestAndLatestProbability(data)
+        let output = vad.process(
+            pcm: data,
+            at: clock(),
+            trailingSilenceExtension: silenceAdjustment,
+            speechProbability: speechProbability)
         guard !output.isGated else { return }
         onEvent?(.levelChanged(output.level))
         if output.bargeInTriggered {
