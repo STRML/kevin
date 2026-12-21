@@ -139,22 +139,63 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
         }
         let chosenVoice = Self.resolvedVoice(voice, allowed: availableVoiceIDs)
         let activeManager = try await ensurePreparedManager(root: root, voice: chosenVoice)
-        let wav = try await withThrowingTaskGroup(of: Data.self) { group in
-            group.addTask {
-                try await activeManager.synthesize(text: trimmed, voice: chosenVoice)
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                throw PocketError.timedOut
-            }
-            guard let first = try await group.next() else {
-                throw PocketError.emptyOutput
-            }
-            group.cancelAll()
-            return first
+        let wav = try await Self.runWithTimeout(seconds: 8) {
+            try await activeManager.synthesize(text: trimmed, voice: chosenVoice)
         }
         guard !wav.isEmpty else { throw PocketError.emptyOutput }
         return wav
+    }
+
+    /// True non-blocking timeout: unlike `withThrowingTaskGroup`, returns
+    /// immediately on deadline even when CoreML ignores task cancellation.
+    private static func runWithTimeout<T: Sendable>(
+        seconds: Double,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let state = TimeoutGate<T>()
+        return try await withCheckedThrowingContinuation { continuation in
+            state.install(continuation)
+            let work = Task.detached(priority: .userInitiated) {
+                do {
+                    let value = try await operation()
+                    state.resolve(.success(value))
+                } catch {
+                    state.resolve(.failure(error))
+                }
+            }
+            Task.detached(priority: .userInitiated) {
+                try? await Task.sleep(for: .seconds(seconds))
+                if state.resolve(.failure(PocketError.timedOut)) {
+                    work.cancel()
+                }
+            }
+        }
+    }
+
+    private final class TimeoutGate<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+        private var settled = false
+
+        func install(_ cont: CheckedContinuation<T, Error>) {
+            lock.lock()
+            continuation = cont
+            lock.unlock()
+        }
+
+        @discardableResult
+        func resolve(_ result: Result<T, Error>) -> Bool {
+            lock.lock()
+            guard !settled, let cont = continuation else {
+                lock.unlock()
+                return false
+            }
+            settled = true
+            continuation = nil
+            lock.unlock()
+            cont.resume(with: result)
+            return true
+        }
     }
 
     func unloadFromMemory() async {
