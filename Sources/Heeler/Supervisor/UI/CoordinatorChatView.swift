@@ -138,6 +138,16 @@ struct CoordinatorChatView<TabMenu: View>: View {
                         ToolbarItem(placement: .topBarLeading) {
                             tabMenu()
                         }
+                    } else {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                clearChat(store: store)
+                            } label: {
+                                Label("New Conversation", systemImage: "square.and.pencil")
+                            }
+                            .disabled(store.messages.isEmpty && controller.proactiveCards.isEmpty)
+                            .accessibilityIdentifier("coordinator.clearButton")
+                        }
                     }
                 } else {
                     ToolbarItem(placement: .cancellationAction) {
@@ -147,8 +157,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 ToolbarItem(placement: .principal) {
                     navigationStatusHeader(store: store)
                 }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if isEmbeddedInTab {
+                if isEmbeddedInTab && showsTabMenu {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             clearChat(store: store)
                         } label: {
@@ -157,7 +167,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
                         .disabled(store.messages.isEmpty && controller.proactiveCards.isEmpty)
                         .accessibilityIdentifier("coordinator.clearButton")
                     }
-
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task { await store.setVoiceRepliesEnabled(!store.isVoiceRepliesEnabled) }
                     } label: {
@@ -168,14 +179,16 @@ struct CoordinatorChatView<TabMenu: View>: View {
                         )
                     }
                     .accessibilityIdentifier("coordinator.voiceRepliesToggle")
-
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         controller.isDriveModeRequested = true
                     } label: {
                         Label("Drive Mode", systemImage: "car.fill")
                     }
                     .accessibilityIdentifier("coordinator.driveMode")
-
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if let linked = controller.linkedHostSession {
                             Button {
@@ -347,7 +360,6 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .layoutPriority(1)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(controller.settings.displayName), \(subtitle)")
