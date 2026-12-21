@@ -726,12 +726,27 @@ struct CoordinatorSettingsView: View {
                 Text("Remote TTS Preferred").tag(CoordinatorTTSMode.studioTTSPreferred)
                 Text("On-Device System Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
             }
+            .onChange(of: settings.ttsMode) { _, _ in
+                controller.store.prewarmTTS()
+            }
             if settings.ttsMode == .onDeviceKokoro {
                 kokoroModelRows
             } else if settings.ttsMode == .onDevicePocketTTS {
                 Picker("Voice", selection: $settings.ttsVoice) {
                     ForEach(PocketTTSCoreMLProvider.curatedVoices) { voice in
                         Text(voice.label).tag(voice.id)
+                    }
+                }
+                .onChange(of: settings.ttsVoice) { _, newVoice in
+                    controller.store.prewarmTTS(voice: newVoice)
+                }
+                if controller.store.isPreparingVoice {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Loading PocketTTS model…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 switch controller.pocketTTSState {

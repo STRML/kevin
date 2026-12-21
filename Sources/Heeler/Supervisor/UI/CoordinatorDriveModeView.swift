@@ -1031,6 +1031,9 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
                         Text("Remote TTS").tag(CoordinatorTTSMode.studioTTSPreferred)
                         Text("System Speech").tag(CoordinatorTTSMode.onDeviceSpeech)
                     }
+                    .onChange(of: settings.ttsMode) { _, _ in
+                        controller.store.prewarmTTS()
+                    }
 
                     if settings.ttsMode == .onDevicePocketTTS {
                         Picker("Voice", selection: $settings.ttsVoice) {
@@ -1040,6 +1043,16 @@ private struct CoordinatorQuickSpeechSettingsSheet: View {
                         }
                         .onChange(of: settings.ttsVoice) { _, newVoice in
                             controller.store.prewarmTTS(voice: newVoice)
+                        }
+
+                        if controller.store.isPreparingVoice {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Loading PocketTTS model…")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
 
                         switch controller.pocketTTSState {
