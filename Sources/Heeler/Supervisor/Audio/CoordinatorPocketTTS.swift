@@ -1,5 +1,6 @@
 import Foundation
 import HeelerVoice
+import os
 
 /// On-device PocketTTS Small (18M) CoreML/ANE streaming text-to-speech provider.
 ///
@@ -44,6 +45,7 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
         VoiceOption(id: "azelma", label: "Azelma"),
     ]
 
+    private static let logger = Logger(subsystem: "com.samuelreed.kevin", category: "PocketTTS")
     private static let readyMarkerFilename = ".pocket-tts-18m-ready"
     private let rootDirectoryURL: URL?
     private var manager: PocketTtsSmallManager?
@@ -124,10 +126,17 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
     func prewarm(voice: String) async {
         guard let root = resolvedRootURL(), installedByteCount(at: root) != nil else { return }
         let chosenVoice = Self.resolvedVoice(voice, allowed: availableVoiceIDs)
-        guard let activeManager = try? await ensurePreparedManager(root: root, voice: chosenVoice) else {
+        let started = ContinuousClock.now
+        guard let activeManager = try? await Self.runWithTimeout(seconds: 15, operation: {
+            try await self.ensurePreparedManager(root: root, voice: chosenVoice)
+        }) else {
+            Self.logger.error("PocketTTS prewarm timed out or failed")
             return
         }
         await activeManager.setDefaultVoice(chosenVoice)
+        let ms = started.duration(to: .now).components
+        let elapsedMs = Double(ms.seconds) * 1000.0 + Double(ms.attoseconds) / 1_000_000_000_000_000.0
+        Self.logger.info("PocketTTS prewarm ready in \(elapsedMs, format: .fixed(precision: 0))ms (voice=\(chosenVoice, privacy: .public))")
     }
 
     func synthesize(text: String, voice: String, speed: Double) async throws -> Data {
@@ -138,10 +147,20 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
             throw PocketError.notDownloaded
         }
         let chosenVoice = Self.resolvedVoice(voice, allowed: availableVoiceIDs)
-        let activeManager = try await ensurePreparedManager(root: root, voice: chosenVoice)
-        let wav = try await Self.runWithTimeout(seconds: 8) {
-            try await activeManager.synthesize(text: trimmed, voice: chosenVoice)
+        let started = ContinuousClock.now
+        let wav: Data
+        do {
+            wav = try await Self.runWithTimeout(seconds: 6) {
+                let activeManager = try await self.ensurePreparedManager(root: root, voice: chosenVoice)
+                return try await activeManager.synthesize(text: trimmed, voice: chosenVoice)
+            }
+        } catch {
+            Self.logger.error("PocketTTS synth failed (chars=\(trimmed.count)): \(error.localizedDescription, privacy: .public)")
+            throw error
         }
+        let ms = started.duration(to: .now).components
+        let elapsedMs = Double(ms.seconds) * 1000.0 + Double(ms.attoseconds) / 1_000_000_000_000_000.0
+        Self.logger.info("PocketTTS synth ok in \(elapsedMs, format: .fixed(precision: 0))ms (chars=\(trimmed.count), bytes=\(wav.count))")
         guard !wav.isEmpty else { throw PocketError.emptyOutput }
         return wav
     }

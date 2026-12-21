@@ -77,6 +77,7 @@ struct ConsoleView: View {
     @State var isShowingActionQueueTriage = false
     @State var isShowingSwarmsSheet = false
     @State var isShowingCoordinatorSheet = false
+    @State var isShowingDirectDriveMode = false
     @State var launchCoordinatorInDriveMode = false
     @State var scopedAgentID: ConsoleAgent.ID? = nil
     @State var pendingCoordinatorOpenAgent: (id: ConsoleAgent.ID, surface: AgentDetailSurface?)? = nil
@@ -254,8 +255,38 @@ struct ConsoleView: View {
                         })
                 }
             }
+            .fullScreenCover(isPresented: $isShowingDirectDriveMode, onDismiss: {
+                scopedAgentID = nil
+                if let pending = pendingCoordinatorOpenAgent {
+                    pendingCoordinatorOpenAgent = nil
+                    performOpenAgentFromCoordinator(pending.id, surface: pending.surface)
+                }
+            }) {
+                if let coordinator {
+                    let scope: CoordinatorAgentScope? = scopedAgentID.flatMap { id in
+                        guard let agent = console.agents.first(where: { $0.id == id }) else { return nil }
+                        return CoordinatorAgentScope(
+                            id: agent.id,
+                            label: agent.agent.displayName,
+                            hostName: coordinator.hostName(for: agent.hostID))
+                    }
+                    CoordinatorDriveModeView(
+                        controller: coordinator,
+                        scope: scope,
+                        onClearScope: { scopedAgentID = nil },
+                        onExit: { isShowingDirectDriveMode = false }
+                    )
+                    .onAppear {
+                        coordinator.onFocusAgent = { id, surface in
+                            pendingCoordinatorOpenAgent = (id, surface)
+                            isShowingDirectDriveMode = false
+                        }
+                    }
+                }
+            }
             .onChange(of: coordinator?.settings.isEnabled) { _, enabled in
                 if enabled == false {
+                    isShowingDirectDriveMode = false
                     isShowingSwarmsSheet = false
         isShowingCoordinatorSheet = false
                     isCoordinatorTabSelected = false
@@ -915,19 +946,33 @@ struct ConsoleView: View {
     /// A scoped Agent always opens the sheet, which carries the scope; the
     /// Coordinator tab keeps its own unscoped conversation view.
     func openCoordinator(driveMode: Bool = false, scopedAgentID: ConsoleAgent.ID? = nil) {
-        if !driveMode, scopedAgentID == nil, tabVisibility.isShown(.coordinator) {
+        if driveMode {
             isShowingSwarmsSheet = false
             isShowingCoordinatorSheet = false
+            launchCoordinatorInDriveMode = false
+            self.scopedAgentID = scopedAgentID
+            isShowingDirectDriveMode = true
+            return
+        }
+        if scopedAgentID == nil, tabVisibility.isShown(.coordinator) {
+            isShowingSwarmsSheet = false
+            isShowingCoordinatorSheet = false
+            isShowingDirectDriveMode = false
             launchCoordinatorInDriveMode = false
             selectedTab.wrappedValue = .coordinator
             return
         }
         self.scopedAgentID = scopedAgentID
-        launchCoordinatorInDriveMode = driveMode
+        launchCoordinatorInDriveMode = false
         isShowingCoordinatorSheet = true
     }
 
     func openAgentFromCoordinator(_ id: ConsoleAgent.ID, surface: AgentDetailSurface?) {
+        if isShowingDirectDriveMode {
+            pendingCoordinatorOpenAgent = (id, surface)
+            isShowingDirectDriveMode = false
+            return
+        }
         if isShowingCoordinatorSheet {
             pendingCoordinatorOpenAgent = (id, surface)
             isShowingCoordinatorSheet = false
