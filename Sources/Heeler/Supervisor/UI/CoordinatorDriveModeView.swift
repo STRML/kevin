@@ -1135,8 +1135,8 @@ private struct CoordinatorDriveModeRecapCard: View {
     let onSelectAgent: (ConsoleAgent.ID) -> Void
     let onBriefMe: () -> Void
 
-    private var topAgents: [ConsoleAgent] {
-        Array(controller.carouselAgents.prefix(3))
+    private var allAgents: [ConsoleAgent] {
+        controller.carouselAgents
     }
 
     private var pulseSummary: String {
@@ -1205,45 +1205,63 @@ private struct CoordinatorDriveModeRecapCard: View {
                 .accessibilityIdentifier("coordinator.driveMode.recapButton")
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(topAgents, id: \.id) { agent in
-                    let isFocused = agent.id == focusedAgentID
-                    let accent = CoordinatorDriveModeView.cardAccentColor(
-                        for: agent,
-                        highlight: store.sessionCardHighlights[agent.id],
-                        idleFallback: Color(red: 0.56, green: 0.64, blue: 0.78))
-                    Button {
-                        onSelectAgent(agent.id)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(accent)
-                                .frame(width: 7, height: 7)
-                            Text(agent.agent.displayName)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white.opacity(isFocused ? 1.0 : 0.80))
-                                .lineLimit(1)
-                            Text(rowSnippet(for: agent))
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(isFocused ? 0.72 : 0.48))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 0)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(allAgents, id: \.id) { agent in
+                            let isFocused = agent.id == focusedAgentID
+                            let accent = CoordinatorDriveModeView.cardAccentColor(
+                                for: agent,
+                                highlight: store.sessionCardHighlights[agent.id],
+                                idleFallback: Color(red: 0.56, green: 0.64, blue: 0.78))
+                            Button {
+                                onSelectAgent(agent.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(accent)
+                                        .frame(width: 7, height: 7)
+                                    Text(agent.agent.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(isFocused ? 1.0 : 0.80))
+                                        .lineLimit(1)
+                                    Text(rowSnippet(for: agent))
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(isFocused ? 0.72 : 0.48))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isFocused ? accent.opacity(0.14) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(
+                                            isFocused ? accent.opacity(0.32) : Color.clear,
+                                            lineWidth: 1))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .id(agent.id)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isFocused)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            isFocused ? accent.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    isFocused ? accent.opacity(0.32) : Color.clear,
-                                    lineWidth: 1))
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isFocused)
+                }
+                .frame(maxHeight: 112)
+                .scrollBounceBehavior(.basedOnSize)
+                .onAppear {
+                    if let focusedAgentID {
+                        proxy.scrollTo(focusedAgentID, anchor: .center)
+                    }
+                }
+                .onChange(of: focusedAgentID) { _, nextID in
+                    guard let nextID else { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(nextID, anchor: .center)
+                    }
                 }
             }
         }
