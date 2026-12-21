@@ -161,7 +161,9 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             return
         }
         guard !Task.isCancelled else { return }
-        await activeManager.setDefaultVoice(chosenVoice)
+        if wasWarm && !warmedVoices.contains(chosenVoice) {
+            await activeManager.setDefaultVoice(chosenVoice)
+        }
         if !warmedManagerLoaded {
             // Run a single 1-word warmup ONCE per loaded manager so CoreML compiles
             // the shared ANE graph once instead of stalling on every voice switch.

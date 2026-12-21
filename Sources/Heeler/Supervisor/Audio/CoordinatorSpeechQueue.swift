@@ -494,11 +494,13 @@ final class CoordinatorSpeechQueue {
             onError?(Self.playbackFailureMessage)
             return []
         }
-        if let wavData = sentence.wavData, !wavData.isEmpty,
-            let buffers = CoordinatorWAVDecoder.buffers(from: wavData, outputFormat: targetFormat),
-            !buffers.isEmpty
-        {
-            return buffers
+        if let wavData = sentence.wavData, !wavData.isEmpty {
+            let buffers = await Task.detached(priority: .userInitiated) {
+                CoordinatorWAVDecoder.buffers(from: wavData, outputFormat: targetFormat)
+            }.value
+            if let buffers, !buffers.isEmpty {
+                return buffers
+            }
         }
         guard gen == generation else { return [] }
         let synthesized: [AVAudioPCMBuffer]
@@ -518,24 +520,27 @@ final class CoordinatorSpeechQueue {
         }
         let nonEmpty = synthesized.filter { $0.frameLength > 0 }
         guard !nonEmpty.isEmpty else { return [] }
-        if let concatenated = CoordinatorAudioBufferConverter.concatenate(
-            nonEmpty, maximumDuration: CoordinatorWAVDecoder.maximumDuration),
-            let converted = CoordinatorAudioBufferConverter.convert(
-                concatenated, to: targetFormat, maximumOutputFrames: maximumOutputFrames)
-        {
-            return [converted]
-        }
-        let convertedBuffers = nonEmpty.compactMap {
-            CoordinatorAudioBufferConverter.convert($0, to: targetFormat, maximumOutputFrames: maximumOutputFrames)
-        }
-        guard convertedBuffers.count == nonEmpty.count,
-            let joined = CoordinatorAudioBufferConverter.concatenate(
+        let transfer = AudioBufferTransfer(buffers: nonEmpty, format: targetFormat)
+        let converted = await Task.detached(priority: .userInitiated) { () -> AVAudioPCMBuffer? in
+            if let concatenated = CoordinatorAudioBufferConverter.concatenate(
+                transfer.buffers, maximumDuration: CoordinatorWAVDecoder.maximumDuration),
+                let resampled = CoordinatorAudioBufferConverter.convert(
+                    concatenated, to: transfer.format, maximumOutputFrames: maximumOutputFrames)
+            {
+                return resampled
+            }
+            let convertedBuffers = transfer.buffers.compactMap {
+                CoordinatorAudioBufferConverter.convert($0, to: transfer.format, maximumOutputFrames: maximumOutputFrames)
+            }
+            guard convertedBuffers.count == transfer.buffers.count else { return nil }
+            return CoordinatorAudioBufferConverter.concatenate(
                 convertedBuffers, maximumDuration: CoordinatorWAVDecoder.maximumDuration)
-        else {
+        }.value
+        guard let converted else {
             onError?(Self.playbackFailureMessage)
             return []
         }
-        return [joined]
+        return [converted]
     }
 
     private func scheduleAndWait(_ buffer: AVAudioPCMBuffer) async -> Bool {
@@ -630,6 +635,13 @@ final class CoordinatorSpeechQueue {
             onSpeechFinished?()
         }
     }
+}
+
+/// One-shot ownership transfer for immutable audio buffers into a detached
+/// conversion task without blocking `@MainActor`.
+private struct AudioBufferTransfer: @unchecked Sendable {
+    let buffers: [AVAudioPCMBuffer]
+    let format: AVAudioFormat
 }
 
 /// Resumes exactly once, whether the engine completes a buffer, fails to

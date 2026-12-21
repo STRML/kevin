@@ -704,7 +704,7 @@ private struct CoordinatorDriveModePillAura: View {
     let shouldAnimate: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !shouldAnimate)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !shouldAnimate)) { context in
             let t = shouldAnimate ? context.date.timeIntervalSinceReferenceDate : 0.0
             Canvas { ctx, size in
                 ctx.fill(
@@ -1773,7 +1773,7 @@ private struct CoordinatorCardBorderSheen: View {
     var body: some View {
         let shouldSweep = !reduceMotion && isActive && (isUrgent || isWorking)
         if shouldSweep {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let degrees = (t * (isUrgent ? 72.0 : 54.0)).truncatingRemainder(dividingBy: 360.0)
                 let pulse = isUrgent ? (0.72 + 0.28 * sin(t * 2.8)) : 0.78
