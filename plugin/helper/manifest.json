@@ -1,5 +1,5 @@
 {
-  "version": "0.5.37",
+  "version": "0.5.38",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -31,7 +31,7 @@
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "587a5fe41d9e492ff31c886757b75dd74f4c3a6b3b68d64a57b0d35369136d18"
+      "sha256": "ca01901a3da2e38b33a71b754f27473e3e09d846f31a571059c193d6829e793c"
     },
     {
       "path": "cmux/socket.js",
@@ -51,7 +51,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "1ea5d2ab40b1081effe23612b32418f9fe98fa4ea8a7ef4a69cd2cc2243f8121"
+      "sha256": "9a6a73cc01f68bf6735f556ccb7e29fb2bf89041c8592c59aaab319c385a5be4"
     },
     {
       "path": "core/agent-rule.js",
@@ -443,7 +443,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "b77e1c60626b683df3beffdbec99f971edac50bcec8ac65252c5ef9d0eb0df48"
+      "sha256": "b6fdce14b4c0a83327cde10a27a3a6720159457a064bccaac3187f5e64832f70"
     }
   ]
 }
