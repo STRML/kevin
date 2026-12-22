@@ -444,20 +444,30 @@ private struct BlockedDialogCard: View {
         case .claudeQuestionReview, .ompQuestionReview:
             // Not on the answers' fill: these rows answer nothing.
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(subject.reviewAnswers.enumerated()), id: \.offset) { @Sendable index, pair in
-                    MainActorContent {
-                        if index > 0 {
-                            Divider()
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(verbatim: pair.question)
+                if subject.reviewAnswers.isEmpty {
+                    ForEach(Array(dialog.body.enumerated()), id: \.offset) { @Sendable _, line in
+                        MainActorContent {
+                            Text(verbatim: line)
                                 .font(chatFonts.footnote)
                                 .foregroundStyle(.secondary)
-                            if pair.answer.isEmpty {
-                                Text("Not answered")
+                        }
+                    }
+                } else {
+                    ForEach(Array(subject.reviewAnswers.enumerated()), id: \.offset) { @Sendable index, pair in
+                        MainActorContent {
+                            if index > 0 {
+                                Divider()
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(verbatim: pair.question)
+                                    .font(chatFonts.footnote)
                                     .foregroundStyle(.secondary)
-                            } else {
-                                Text(verbatim: pair.answer)
+                                if pair.answer.isEmpty {
+                                    Text("Not answered")
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text(verbatim: pair.answer)
+                                }
                             }
                         }
                     }
@@ -592,7 +602,7 @@ private struct BlockedDialogCard: View {
         }
         if dialog.kind == .claudeQuestion,
             dialog.subject.questionHeaders.count > 1,
-            dialog.progress != dialog.subject.questionHeaders.first
+            dialog.progress == nil || dialog.progress != dialog.subject.questionHeaders.first
         {
             return true
         }

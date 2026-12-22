@@ -1345,9 +1345,10 @@ private struct ClaudeDialogReader {
         // The text a further row may continue, with its marker's indent.
         var open: (isAnswer: Bool, indent: Int)?
         for index in range {
-            let text = rows[index].trimmedText
-            let indent = rows[index].indent ?? 0
-            if text.hasPrefix("●") {
+            let unquoted = withoutQuoteBar(rows[index])
+            let text = unquoted.trimmedText
+            let indent = unquoted.indent ?? 0
+            if text.hasPrefix("●") || text.hasPrefix("•") {
                 answers.append(.init(question: text.dropFirst().trimmingCharacters(in: .whitespaces), answer: ""))
                 open = (false, indent)
             } else if text.hasPrefix("→"), let last = answers.indices.last {
