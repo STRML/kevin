@@ -66,9 +66,7 @@ function hookActivity(payload) {
   }
   if (payload.hook_event_name === "Notification") {
     const kind = typeof payload.notification_type === "string" ? payload.notification_type.trim().toLowerCase() : "";
-    // cmux redacts extra_fields (where notification_type lives) on event stream
-    // hooks, so an untyped Notification cannot tell idle_prompt from a prompt.
-    return kind === "" || kind === "idle_prompt" ? null : "request";
+    return kind === "permission_prompt" || kind === "elicitation_dialog" ? "request" : null;
   }
   return HOOK_ACTIVITY.get(payload.hook_event_name) ?? null;
 }
@@ -83,7 +81,7 @@ const OMP_TITLE_PREFIX =
 export const isOmpTitle = (title) => typeof title === "string" && OMP_TITLE_PREFIX.test(title);
 
 const BODY_NOTICE_PATTERNS = [
-  [/\b(?:needs? your permission|permission required|requires? permission|approval required|needs? approval|approve )\b/i, "permission"],
+  [/\b(?:needs? your permission|permission required|requires? permission|approval required|needs? approval)\b/i, "permission"],
   [/\b(?:needs? your input|waiting for input|needs? input)\b/i, "waiting"],
   [/\b(?:has a question|asking a question)\b/i, "question"],
 ];

@@ -286,10 +286,9 @@ export class CmuxTurnState {
     }
 
     if (this.phase === "blocked") {
-      // cmux replaces idle_prompt bodies with the last assistant reply on "Needs input · …",
-      // while leaving claude-hook-sessions.json at lifecycle "idle" + hookEvent "Stop".
+      // cmux can leave stale waiting/permission/question notices active after a
+      // turn finishes while claude-hook-sessions.json is idle + hookEvent "Stop".
       const hookStopSettledIdle =
-        sample.notice?.class === "waiting" &&
         entryStatus === "idle" &&
         entry?.hookEvent === "Stop" &&
         latestIdleAt > strongAt &&

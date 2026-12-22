@@ -229,6 +229,13 @@ final class CoordinatorProactiveWatcher {
             return nil
         }
         let item = bridge.actionQueueItems.first(where: { $0.id == agent.id })
+        if kind == .blocked,
+           let item,
+           case .idle = item.prompt.state,
+           CoordinatorWorldSnapshot.mappedAgentKind(for: agent.agent.kind) == "claude"
+        {
+            return nil
+        }
         return CoordinatorProactiveSignature(
             agentID: agent.id,
             kind: kind,
