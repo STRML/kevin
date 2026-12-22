@@ -2754,6 +2754,13 @@ final class BlockedCardStore {
         if agyLiveComposerOpen != agyScreenProvedLiveComposer {
             agyScreenProvedLiveComposer = agyLiveComposerOpen
         }
+        let claudeLiveComposerOpen: Bool = if program == .claude, case .none = observation.result,
+            observation.screen.cmuxDialogRead?.showsLiveRows != false
+        {
+            ClaudeInputBox.locate(in: observation.screen) != nil
+        } else {
+            false
+        }
         let next: Content
         var terminalNote: String?
         switch observation.result {
@@ -2777,7 +2784,8 @@ final class BlockedCardStore {
         case .unrecognized(let excerpt):
             next = .generic(excerpt)
         case .none:
-            next = observation.activity == .blocked && !isQuiet && !answerHandedTurnBack && !agyLiveComposerOpen ? .unreadable : .none
+            next = observation.activity == .blocked && !isQuiet && !answerHandedTurnBack && !agyLiveComposerOpen
+                && !claudeLiveComposerOpen ? .unreadable : .none
         }
         let note = next == .unreadable ? terminalNote ?? whyBlocked(on: observation.screen, showsDialog: observation.result.dialog != nil) : nil
         if note != unreadableNote { unreadableNote = note }

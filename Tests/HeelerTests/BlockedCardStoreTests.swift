@@ -1567,12 +1567,13 @@ struct BlockedCardStoreTests {
         let store = Self.store(.claude, pane: pane, clock: clock)
         store.update(activity: .blocked)
 
-        // herdr reports Blocked a moment before the dialog draws.
+        // When Claude's live composer is visible, stale `blocked` status does
+        // not raise a bogus unreadable-dialog alert.
         await store.refresh()
         #expect(store.content == .none)
         clock.advance(.seconds(2))
         await store.refresh()
-        #expect(store.content == .unreadable)
+        #expect(store.content == .none)
 
         store.update(activity: .idle)
         #expect(store.content == .none)
@@ -1582,10 +1583,10 @@ struct BlockedCardStoreTests {
 
     /// Blocked with no dialog on screen, these programs' cards keep their
     /// sentence and key pad, even after a failed turn.
-    @Test(arguments: [ChatProgram.claude, .codex, .pi, .omp])
+    @Test(arguments: [ChatProgram.codex, .pi, .omp])
     func otherProgramsKeepTheKeyPad(program: ChatProgram) async throws {
         let idle: [ChatProgram: String] = [
-            .claude: "claude-01-ready", .codex: "codex-00-ready", .pi: "pi-06-empty-editor-119",
+            .codex: "codex-00-ready", .pi: "pi-06-empty-editor-119",
             .omp: "omp-08-empty-120-after-first",
         ]
         let pane = FakePane(try ScreenFixture.screen(try #require(idle[program])))

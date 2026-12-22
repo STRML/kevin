@@ -751,6 +751,58 @@ struct ClaudeDialogParserTests {
         #expect(first.rows.map(\.trimmedText).contains("block this request in 10:00, to"))
         #expect(second.rows.map(\.trimmedText).contains("block this request in 9:59, to avoid"))
     }
+
+    @Test func networkRequestOutsideSandboxParsesAsFetchPermission() throws {
+        let width = 80
+        let rule = SGR.reset + SGR.claudeAccent + String(repeating: "─", count: width) + SGR.reset
+        let dashed = SGR.reset + SGR.fg(80, 80, 80) + String(repeating: "╌", count: width) + SGR.reset
+        let rows = [
+            rule,
+            SGR.reset + " " + SGR.bold + SGR.claudeAccent + "Network request outside of sandbox" + SGR.reset
+                + "   " + SGR.claudeInactive + "ctrl+x r to report unwanted prompt" + SGR.reset,
+            "",
+            dashed,
+            " Host: pypi.org",
+            dashed,
+            "",
+            " Do you want to allow this connection?",
+            SGR.reset + " " + SGR.claudeAccent + "❯ " + SGR.claudeInactive + "1. " + SGR.claudeAccent + "Yes" + SGR.reset,
+            SGR.reset + "   " + SGR.claudeInactive + "2. " + SGR.reset + "Yes, and don't ask again for pypi.org",
+            SGR.reset + "   " + SGR.claudeInactive + "3. " + SGR.reset + "No, and tell Claude what to do differently",
+            "",
+            SGR.reset + " " + SGR.claudeInactive + "enter to confirm · esc to cancel" + SGR.reset,
+        ]
+        let dialog = try #require(ClaudeDialogParser.parse(ScreenFixture.synthetic(rows)).dialog)
+        #expect(dialog.kind == .claudeFetch)
+        #expect(dialog.title == "Network request outside of sandbox")
+        #expect(dialog.subject.host == "pypi.org")
+        #expect(dialog.options.map(\.role) == [.approve, .approvePersistent, .decline])
+    }
+
+    @Test func askDotTopicQuestionParsesAsClaudeQuestion() throws {
+        let width = 88
+        let rule = SGR.reset + SGR.claudeAccent + String(repeating: "─", count: width) + SGR.reset
+        let bar = SGR.reset + "  " + SGR.dim + "│" + SGR.reset + " "
+        let rows = [
+            rule,
+            SGR.reset + "  " + SGR.bold + SGR.claudeAccent + "Ask" + SGR.reset
+                + SGR.claudeInactive + " · Send email" + SGR.reset,
+            "",
+            bar + "Should Claude send the revised draft to Brian as a reply?",
+            SGR.reset + "  " + SGR.claudeAccent + "❯ " + SGR.claudeInactive + "1. " + SGR.claudeAccent + "Send it (Recommended)" + SGR.reset,
+            SGR.reset + "       " + SGR.claudeInactive + "Replies to Brian only, no cc." + SGR.reset,
+            SGR.reset + "    " + SGR.claudeInactive + "2. " + SGR.reset + "Hold",
+            SGR.reset + "       " + SGR.claudeInactive + "Do not send." + SGR.reset,
+            SGR.reset + "    " + SGR.claudeInactive + "3. " + SGR.claudeInactive + "Type something else" + SGR.reset,
+            "",
+            SGR.reset + "  " + SGR.claudeInactive + "↑/↓ to navigate · enter to select · esc to cancel" + SGR.reset,
+        ]
+        let dialog = try #require(ClaudeDialogParser.parse(ScreenFixture.synthetic(rows)).dialog)
+        #expect(dialog.kind == .claudeQuestion)
+        #expect(dialog.subject.questionHeaders == ["Send email"])
+        #expect(dialog.options.count == 3)
+        #expect(dialog.options.map(\.role) == [.answer, .answer, .otherText])
+    }
 }
 
 /// Synthetic Claude dialogs in the dark theme's colors, laid out like the

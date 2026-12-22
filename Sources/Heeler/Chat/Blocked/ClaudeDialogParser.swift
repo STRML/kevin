@@ -355,6 +355,11 @@ private struct QuestionTabs {
     /// The highlighted tab's label.
     var active: String?
 
+    init(headers: [String], active: String?) {
+        self.headers = headers
+        self.active = active
+    }
+
     init?(row: ScreenRow) {
         let glyphs: Set<Character> = ["☐", "☒", "✔"]
         guard row.text.contains(where: glyphs.contains) else { return nil }
@@ -391,6 +396,7 @@ private struct ClaudeDialogReader {
     private static let permissionTitles: [String: BlockedDialogKind] = [
         "Bash command": .claudeBash, "Edit file": .claudeFileEdit, "Create file": .claudeFileCreate,
         "Read file": .claudeFileRead, "Fetch": .claudeFetch,
+        "Network request outside of sandbox": .claudeFetch,
     ]
     private static let planQuestionPrefix = "Claude has written up a plan"
 
@@ -422,6 +428,20 @@ private struct ClaudeDialogReader {
             return readPlan(lowerRule: top, questionRow: headerRow, firstOption: firstRow)
         }
         let title = Self.title(of: header)
+        if title.text == "Ask", let topic = title.suffix?.trimmingCharacters(in: .whitespaces), !topic.isEmpty {
+            return readQuestion(
+                top: top, titleStart: headerRow + 1, tabs: QuestionTabs(headers: [topic], active: topic),
+                firstOption: firstRow)
+        }
+        let headerTrimmed = header.trimmedText
+        if headerTrimmed.hasPrefix("Ask · ") {
+            let topic = headerTrimmed.dropFirst("Ask · ".count).trimmingCharacters(in: .whitespaces)
+            if !topic.isEmpty {
+                return readQuestion(
+                    top: top, titleStart: headerRow + 1, tabs: QuestionTabs(headers: [topic], active: topic),
+                    firstOption: firstRow)
+            }
+        }
         guard let kind = Self.permissionTitles[title.text] else {
             guard !title.text.isEmpty else { return unrecognized(from: top, String(localized: "The dialog's title could not be read.")) }
             return unrecognized(from: top, String(localized: "Kevin does not know the dialog \u{201C}\(title.text)\u{201D}."))
@@ -480,12 +500,15 @@ private struct ClaudeDialogReader {
             subject.host = description.components(separatedBy: " from ").last.map {
                 $0.trimmingCharacters(in: .whitespaces)
             }
-            for entry in labeledEntries(sections.content, labels: ["url:", "prompt:"]) {
+            for entry in labeledEntries(sections.content, labels: ["url:", "prompt:", "host:"]) {
                 body.append(entry)
-                if entry.hasPrefix("url:") {
+                let lowered = entry.lowercased()
+                if lowered.hasPrefix("url:") {
                     subject.url = entry.dropFirst(4).trimmingCharacters(in: .whitespaces)
-                } else if entry.hasPrefix("prompt:") {
+                } else if lowered.hasPrefix("prompt:") {
                     subject.prompt = entry.dropFirst(7).trimmingCharacters(in: .whitespaces)
+                } else if lowered.hasPrefix("host:") {
+                    subject.host = entry.dropFirst(5).trimmingCharacters(in: .whitespaces)
                 }
             }
         case .claudeFileRead:
@@ -1274,7 +1297,8 @@ private struct ClaudeDialogReader {
         var entries: [(text: String, row: ScreenRow)] = []
         for row in content where !row.isBlank {
             let text = row.trimmedText
-            if labels.contains(where: text.hasPrefix) || entries.isEmpty {
+            let lowered = text.lowercased()
+            if labels.contains(where: lowered.hasPrefix) || entries.isEmpty {
                 entries.append((text, row))
             } else if let last = entries.indices.last {
                 entries[last].text = join(entries[last].text, text, after: entries[last].row, boxColumn: row.indent ?? 0)
