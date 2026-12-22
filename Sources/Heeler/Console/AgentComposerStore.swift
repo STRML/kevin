@@ -285,6 +285,7 @@ final class AgentComposerStore: ComposerDraftOperations {
     @ObservationIgnored private var queuedFileSelections: [any FileSelection] = []
     /// Maps active `ComposerStagingStore` operation ids to attachment ids.
     @ObservationIgnored private var activeImageOperations: [UInt64: UUID] = [:]
+    @ObservationIgnored private var removedImageOperations: Set<UInt64> = []
     /// Identifies the queued attachment currently entering `staging.begin(_:)`.
     @ObservationIgnored private var startingQueuedAttachmentID: UUID?
     /// Set by ``abandonDroppedImagesForTeardown()`` so leave/cancel events
@@ -591,20 +592,28 @@ final class AgentComposerStore: ComposerDraftOperations {
             let removed = imageAttachments.remove(at: index)
             releaseLocalPreviewIfUnreferenced(removed.preview)
         case .preparing, .uploading:
-            if let staging {
+            let ops = activeImageOperations.filter { $0.value == id }.map(\.key)
+            for op in ops {
+                activeImageOperations[op] = nil
+                removedImageOperations.insert(op)
+            }
+            terminalPastes[id] = nil
+            let removed = imageAttachments.remove(at: index)
+            releaseLocalPreviewIfUnreferenced(removed.preview)
+            if let staging, !ops.isEmpty {
                 staging.perform(.cancel)
-            } else {
-                activeImageOperations = activeImageOperations.filter { $0.value != id }
-                let removed = imageAttachments.remove(at: index)
-                releaseLocalPreviewIfUnreferenced(removed.preview)
             }
         case .failed:
-            if let staging {
+            let ops = activeImageOperations.filter { $0.value == id }.map(\.key)
+            for op in ops {
+                activeImageOperations[op] = nil
+                removedImageOperations.insert(op)
+            }
+            terminalPastes[id] = nil
+            let removed = imageAttachments.remove(at: index)
+            releaseLocalPreviewIfUnreferenced(removed.preview)
+            if let staging, !ops.isEmpty {
                 staging.perform(.dismiss)
-            } else {
-                activeImageOperations = activeImageOperations.filter { $0.value != id }
-                let removed = imageAttachments.remove(at: index)
-                releaseLocalPreviewIfUnreferenced(removed.preview)
             }
         case .ready(let path):
             let removed = imageAttachments.remove(at: index)
@@ -1475,6 +1484,10 @@ final class AgentComposerStore: ComposerDraftOperations {
         path: String,
         preview: ComposerImageAttachment.Preview?
     ) {
+        if removedImageOperations.remove(operationID) != nil {
+            releaseLocalPreviewIfUnreferenced(preview)
+            return
+        }
         if let attachmentID = activeImageOperations[operationID],
             let paste = terminalPastes.removeValue(forKey: attachmentID)
         {
@@ -1537,6 +1550,7 @@ final class AgentComposerStore: ComposerDraftOperations {
         failure: ComposerStagingStore.Failure,
         preview: ComposerImageAttachment.Preview?
     ) {
+        if removedImageOperations.remove(operationID) != nil { return }
         guard let attachmentID = activeImageOperations[operationID],
             let index = imageAttachments.firstIndex(where: { $0.id == attachmentID })
         else { return }
@@ -1553,6 +1567,7 @@ final class AgentComposerStore: ComposerDraftOperations {
     }
 
     func imageStagingDidCancel(operationID: UInt64) {
+        if removedImageOperations.remove(operationID) != nil { return }
         if let attachmentID = activeImageOperations.removeValue(forKey: operationID),
             let index = imageAttachments.firstIndex(where: { $0.id == attachmentID })
         {
@@ -1562,6 +1577,7 @@ final class AgentComposerStore: ComposerDraftOperations {
     }
 
     func imageStagingDidDismiss(operationID: UInt64) {
+        if removedImageOperations.remove(operationID) != nil { return }
         if let attachmentID = activeImageOperations.removeValue(forKey: operationID),
             let index = imageAttachments.firstIndex(where: { $0.id == attachmentID })
         {

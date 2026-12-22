@@ -818,6 +818,17 @@ struct AgentComposerChatRouteTests {
         #expect(store.readyImagePaths == ["/tmp/heeler/chat.png"])
     }
 
+    @Test func removingAnImageWhileStagingDoesNotResurrectItOnCompletion() {
+        let store = Self.store(ScriptedTransport())
+        store.imageStagingDidBegin(operationID: 42, kind: .image)
+        let id = store.imageAttachments[0].id
+        store.removeImageAttachment(id: id)
+        #expect(store.imageAttachments.isEmpty)
+        store.imageStagingDidComplete(operationID: 42, path: "/tmp/heeler/removed.png", preview: nil)
+        #expect(store.imageAttachments.isEmpty)
+        #expect(store.readyImagePaths.isEmpty)
+    }
+
     private func waitUntil(
         _ comment: Comment,
         timeout: Duration = .seconds(2),

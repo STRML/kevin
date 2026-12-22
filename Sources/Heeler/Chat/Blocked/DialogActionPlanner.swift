@@ -230,9 +230,23 @@ private struct ClaudeDialogPlanner {
             try focus(ordinal)
         case .expandQuestions, .skipQuestion:
             throw .unsupported(String(localized: "Only Codex queues questions."))
-        case .openNote, .previousQuestion:
+        case .previousQuestion:
+            try previousQuestion()
+        case .openNote:
             throw .unsupported(String(localized: "The question has no such action."))
         }
+    }
+
+    private func previousQuestion() throws(DialogPlanError) -> DialogActionPlan {
+        guard dialog.kind == .claudeQuestionReview
+            || (dialog.kind == .claudeQuestion && dialog.subject.questionHeaders.count > 1)
+        else {
+            throw .unsupported(String(localized: "The question has no such action."))
+        }
+        guard !dialog.answersHeld, !dialog.hasTypedText, dialog.focus.feedbackOrdinal == nil else {
+            throw .unsupported(String(localized: "Finish or clear the text field first."))
+        }
+        return DialogActionPlan(steps: [.keys(["left"])], confirmation: .fingerprintChange)
     }
 
     /// Moves the focus beside the previews to an answer, which draws that

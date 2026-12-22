@@ -235,7 +235,7 @@ private struct BlockedDialogCard: View {
             // keyboard it raises.
             textEntry
                 .disabled(!isReady)
-            if dialog.kind == .agyQuestion, let page = dialog.questionPage, page.index > 1 {
+            if canGoBackQuestion {
                 Button {
                     perform(.previousQuestion)
                 } label: {
@@ -583,6 +583,22 @@ private struct BlockedDialogCard: View {
     /// Matches the planners: Claude's page with a `Next` button, and
     /// Antigravity CLI's answers with check boxes. Oh My Pi's stay in the
     /// terminal.
+    private var canGoBackQuestion: Bool {
+        if dialog.kind == .agyQuestion, let page = dialog.questionPage, page.index > 1 {
+            return true
+        }
+        if dialog.kind == .claudeQuestionReview {
+            return true
+        }
+        if dialog.kind == .claudeQuestion,
+            dialog.subject.questionHeaders.count > 1,
+            dialog.progress != dialog.subject.questionHeaders.first
+        {
+            return true
+        }
+        return false
+    }
+
     private var isMultiSelect: Bool { dialog.isMultiSelect }
 
     /// What sends a multi-select page's answers: Claude's button, or
