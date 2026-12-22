@@ -803,6 +803,44 @@ struct ClaudeDialogParserTests {
         #expect(dialog.options.count == 3)
         #expect(dialog.options.map(\.role) == [.answer, .answer, .otherText])
     }
+
+    @Test func multiTabAskHeaderWithoutGlyphsParsesAsClaudeQuestion() throws {
+        let width = 88
+        let rule = SGR.reset + SGR.claudeAccent + String(repeating: "─", count: width) + SGR.reset
+        let bar = SGR.reset + " " + SGR.dim + "│" + SGR.reset + " "
+        let rows = [
+            rule,
+            SGR.reset + " " + SGR.bold + "Ask" + SGR.reset + "  "
+                + SGR.reverse + " Worktrees " + SGR.reset + "   "
+                + "Phone checks    Submit",
+            "",
+            bar + "Should Claude remove the two leftover worktrees?",
+            bar,
+            bar + "Both branches are merged and live:",
+            bar + "- audit-fixes: PR #781",
+            bar + "- sign-in-proof: PR #780",
+            SGR.reset + SGR.claudeAccent + "❯ " + SGR.claudeInactive + "1. " + SGR.claudeAccent + "Remove audit-fixes only (Recommended)" + SGR.reset,
+            SGR.reset + "     " + SGR.claudeInactive + "Leaves sign-in-proof alone." + SGR.reset,
+            SGR.reset + "  " + SGR.claudeInactive + "2. " + SGR.reset + "Remove both",
+            SGR.reset + "     " + SGR.claudeInactive + "Moves sign-in-proof to Trash." + SGR.reset,
+            SGR.reset + "  " + SGR.claudeInactive + "3. " + SGR.reset + "Keep both",
+            SGR.reset + "     " + SGR.claudeInactive + "Changes nothing." + SGR.reset,
+            SGR.reset + "  " + SGR.claudeInactive + "4. " + SGR.claudeInactive + "Type something else" + SGR.reset,
+            "",
+            SGR.reset + " " + SGR.claudeInactive + "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel" + SGR.reset,
+        ]
+        let dialog = try #require(ClaudeDialogParser.parse(ScreenFixture.synthetic(rows)).dialog)
+        #expect(dialog.kind == .claudeQuestion)
+        #expect(dialog.subject.questionHeaders == ["Worktrees", "Phone checks"])
+        #expect(dialog.progress == "Worktrees")
+        #expect(dialog.title == "Should Claude remove the two leftover worktrees?")
+        #expect(dialog.body.contains(where: { $0.contains("audit-fixes") }))
+        #expect(dialog.options.count == 4)
+        #expect(dialog.options.map(\.role) == [.answer, .answer, .answer, .otherText])
+        #expect(dialog.terminalChoices.contains(where: { $0.choice == .tab("Worktrees") }))
+        #expect(dialog.terminalChoices.contains(where: { $0.choice == .tab("Phone checks") }))
+        #expect(dialog.terminalChoices.contains(where: { $0.choice == .tab("Submit") }))
+    }
 }
 
 /// Synthetic Claude dialogs in the dark theme's colors, laid out like the
