@@ -375,10 +375,12 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
 }
 
 /// Fail-closed audio wrapper ensuring microphone capture never starts while
-/// Coordinator is disabled in Settings.
+/// Coordinator is disabled in Settings, and voice/earcon output never plays
+/// unless Drive Mode (Car Mode) is active.
 @MainActor
 private final class CoordinatorEnabledAudioGate: CoordinatorAudioIO {
     private let wrapped: any CoordinatorAudioIO
+    var isDriveModeActive: () -> Bool = { false }
 
     init(wrapped: any CoordinatorAudioIO) {
         self.wrapped = wrapped
@@ -408,14 +410,17 @@ private final class CoordinatorEnabledAudioGate: CoordinatorAudioIO {
     }
 
     func enqueueSpeechSentence(_ text: String, wavData: Data?) async {
+        guard isDriveModeActive() else { return }
         await wrapped.enqueueSpeechSentence(text, wavData: wavData)
     }
 
     func finishSpeechQueue() async {
+        guard isDriveModeActive() else { return }
         await wrapped.finishSpeechQueue()
     }
 
     func playEarcon(_ kind: CoordinatorEarconKind) {
+        guard isDriveModeActive() else { return }
         wrapped.playEarcon(kind)
     }
 
@@ -764,6 +769,7 @@ final class CoordinatorController {
     @ObservationIgnored private let deliverHandOffHandler: (@MainActor (URL, String, ConsoleAgent.ID) async throws -> Void)?
     @ObservationIgnored private let transportRouter: CoordinatorTransportRouter
     @ObservationIgnored private let audioPipeline: any CoordinatorAudioIO
+    @ObservationIgnored private let rawAudioPipeline: any CoordinatorAudioIO
     @ObservationIgnored private let localTTS: (any CoordinatorLocalTTSProvider)?
     @ObservationIgnored private let localPocketTTS: (any CoordinatorLocalTTSProvider)?
     @ObservationIgnored private let handOffDirectory: URL
@@ -827,6 +833,7 @@ final class CoordinatorController {
         self.bridge = bridge
         self.consoleBridge = consoleBridge
         self.audioPipeline = gatedAudio
+        self.rawAudioPipeline = audio
         self.transportRouter = transportRouter
         self.localTTS = localTTS
         self.localPocketTTS = localPocketTTS
@@ -853,6 +860,9 @@ final class CoordinatorController {
         }
         store.onVoiceSettled = { [weak self] in
             self?.refreshProactiveAlerts()
+        }
+        gatedAudio.isDriveModeActive = { [weak self] in
+            self?.isDriveModeActive ?? false
         }
         self.memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -1179,8 +1189,8 @@ final class CoordinatorController {
             wavData = try? await localTTS.synthesize(
                 text: sample, voice: snap.ttsVoice, speed: snap.ttsSpeed)
         }
-        await audioPipeline.enqueueSpeechSentence(sample, wavData: wavData)
-        await audioPipeline.finishSpeechQueue()
+        await rawAudioPipeline.enqueueSpeechSentence(sample, wavData: wavData)
+        await rawAudioPipeline.finishSpeechQueue()
     }
 
     // MARK: - On-Device PocketTTS CoreML Lifecycle
@@ -1284,7 +1294,8 @@ final class CoordinatorController {
     }
 
     private var isReportBackSpeechAllowed: Bool {
-        isAppForeground && settings.isEnabled && (store.isHandsFreeActive || store.isVoiceRepliesEnabled)
+        isAppForeground && settings.isEnabled && isDriveModeActive
+            && (store.isHandsFreeActive || store.isVoiceRepliesEnabled)
     }
 
     private func speakProactively(_ spoken: String) {

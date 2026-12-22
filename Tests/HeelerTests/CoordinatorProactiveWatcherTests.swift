@@ -183,7 +183,7 @@ struct CoordinatorProactiveWatcherTests {
         #expect(CoordinatorProactiveWatcher.speakablePreview("Bumped to v1.2 ok. Next") == "Bumped to v1.2 ok.")
     }
 
-    @Test func controllerSpeaksReportBackWithVoiceRepliesOutsideDriveMode() async {
+    @Test func controllerSuppressesReportBackOutsideDriveMode() async {
         let (settings, defaults, suite) = makeSettings()
         defer { defaults.removePersistentDomain(forName: suite) }
         let (bridge, agentID) = makeReportBackBridge(status: .working)
@@ -205,11 +205,18 @@ struct CoordinatorProactiveWatcherTests {
         try? await Task.sleep(for: .milliseconds(30))
 
         #expect(!controller.isDriveModeActive)
+        #expect(audio.enqueuedSentences.isEmpty)
+        #expect(controller.proactiveWatcher.dispatchedAgentIDs == [agentID])
+
+        controller.driveModeDidAppear()
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(controller.isDriveModeActive)
         #expect(audio.enqueuedSentences == ["claude 1 finished: Merged the fix."])
         #expect(controller.proactiveWatcher.dispatchedAgentIDs.isEmpty)
     }
 
-    @Test func dispatchAckSpeaksOncePerTurn() async {
+    @Test func dispatchAckSpeaksOnlyInDriveModeOncePerTurn() async {
         let (settings, defaults, suite) = makeSettings()
         defer { defaults.removePersistentDomain(forName: suite) }
         let (bridge, _) = makeReportBackBridge(status: .idle)
@@ -222,10 +229,11 @@ struct CoordinatorProactiveWatcherTests {
             transportRouter: CoordinatorTransportRouter(settings: settings, bridge: bridge),
             backend: backend)
 
+        await controller.store.setVoiceRepliesEnabled(true)
         await controller.store.sendUserText("send it")
         #expect(audio.enqueuedSentences.isEmpty)
 
-        await controller.store.setVoiceRepliesEnabled(true)
+        controller.driveModeDidAppear()
         await controller.store.sendUserText("send it")
         await controller.store.sendUserText("send again")
         let ack = CoordinatorSpeechPronunciation.normalizeForSpeech(CoordinatorStore.dispatchAckText)

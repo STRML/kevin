@@ -768,7 +768,9 @@ struct CoordinatorUITests {
         #expect(await fakeKokoro.synthesizedTexts.isEmpty)
         #expect(audio.enqueuedSentences.isEmpty)
 
-        // Enabling voice replies routes spoken sentences through on-device Kokoro.
+        // Enabling voice replies routes spoken sentences through on-device Kokoro
+        // once Drive Mode (Car Mode) is active.
+        controller.driveModeDidAppear()
         await controller.store.setVoiceRepliesEnabled(true)
         await controller.store.sendUserText("status")
         #expect(await fakeKokoro.synthesizedTexts == ["All agents are idle."])
