@@ -48,6 +48,21 @@ function isHookEntrySettledIdle(sample) {
   return latestIdleAtOf(sample) > (sample.strongAt ?? 0);
 }
 
+function hasFreshProgramWorking(sample, idleAt) {
+  return sample?.programState === "working" && (sample?.programAt ?? 0) > idleAt;
+}
+
+function isStopSettledIdle(sample, idleAt) {
+  if (!sample || sample.kind === "omp" || sample.kind === "agy" || sample.kind === null) return false;
+  const stopAt = sample.stopAt ?? 0;
+  return (
+    stopAt > (sample.strongAt ?? 0) &&
+    stopAt >= (sample.requestAt ?? 0) &&
+    !hasFreshProgramWorking(sample, idleAt) &&
+    !isDialog(sample.programState)
+  );
+}
+
 const NOTICE_MOVES = {
   permission: (turns) => turns.enterAttention("blocked"),
   question: (turns) => turns.enterAttention("blocked"),
@@ -61,7 +76,11 @@ const NOTICE_MOVES = {
     const isReminder =
       isIdleReminderNotice(notice) ||
       (requestAt <= Math.max(turns.since, idleAt) &&
-        (turns.phase === "done" || turns.isSettledIdle || sampleIsIdle || isHookEntrySettledIdle(sample)));
+        (turns.phase === "done" ||
+          turns.isSettledIdle ||
+          sampleIsIdle ||
+          isHookEntrySettledIdle(sample) ||
+          isStopSettledIdle(sample, idleAt)));
     if (!isReminder && !ATTENTION.has(turns.phase)) turns.enterAttention("blocked");
   },
 };
@@ -269,7 +288,9 @@ export class CmuxTurnState {
     if (this.phase === "working") {
       const hookAndProgramIdle =
         entryIsIdle && entry?.hookEvent === "Stop" && programIsIdle && latestIdleAt > strongAt;
-      if (latestIdleAt > latestWorkAt || hookAndProgramIdle) {
+      const stopBeatsWeakBounce =
+        isStopSettledIdle(sample, latestIdleAt) && weakAt <= stopAt + 2_000;
+      if (latestIdleAt > latestWorkAt || hookAndProgramIdle || stopBeatsWeakBounce) {
         // Settle to idle without synthesizing a finished turn or pushing this.since
         // past a concurrent Completed notification's whole-second timestamp.
         this.phase = null;
@@ -287,17 +308,23 @@ export class CmuxTurnState {
 
     if (this.phase === "blocked") {
       // cmux can leave stale waiting/permission/question notices active after a
-      // turn finishes while claude-hook-sessions.json is idle + hookEvent "Stop".
+      // turn finishes while claude-hook-sessions.json is idle + hookEvent "Stop"
+      // or the pane's Stop hook outdates every prompt and request (even if
+      // OSC 7501 still carries a stale "working" timestamp from before Stop).
+      const programAllowsIdle = !hasFreshProgramWorking(sample, latestIdleAt) && !isDialog(programState);
       const hookStopSettledIdle =
         entryStatus === "idle" &&
         entry?.hookEvent === "Stop" &&
         latestIdleAt > strongAt &&
-        programState !== "working" &&
-        !isDialog(programState);
+        programAllowsIdle;
+      const waitingNoticeStoppedIdle =
+        (sample.notice === null || sample.notice?.class === "waiting") &&
+        isStopSettledIdle(sample, latestIdleAt);
       if (
         (stopAt > this.since && (sample.requestAt ?? 0) <= this.since) ||
         (isIdleReminderNotice(sample.notice) && latestIdleAt > Math.max(strongAt, weakAt)) ||
-        hookStopSettledIdle
+        hookStopSettledIdle ||
+        waitingNoticeStoppedIdle
       ) {
         this.phase = null;
         this.#settledIdle = true;

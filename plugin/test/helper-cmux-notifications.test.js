@@ -1495,6 +1495,96 @@ suite("claude code working and idle status mirroring", () => {
     assert.equal(fresh.announce({ watched: false, read: false }), null);
   });
 
+  test("heals stuck Claude Needs input when OSC 7501 programState is stale working from before Stop and weakAt lands milliseconds after Stop", () => {
+    const requestAt = 1_797_960_647_326;
+    const programAt = 1_797_969_062_883;
+    const strongAt = 1_797_969_063_012;
+    const stopAt = 1_797_969_959_753;
+    const weakAt = 1_797_969_959_757; // 4 ms after Stop
+    const noticeAt = 1_797_970_020_000;
+    const notice = {
+      id: "1AB58154-00C9-40DC-9A26-896519438B1A",
+      class: "waiting",
+      subtitle: "Needs input",
+      body: "PR 179 is merged, and Hermes will load it when its current conversation ends.",
+      createdAt: noticeAt,
+      read: false,
+    };
+
+    // 1. Persisted blocked episode heals immediately even with stale programState="working" and no hook entry.
+    const stuck = CmuxTurnState.restore({
+      phase: "blocked",
+      since: noticeAt,
+      turn: 1,
+      seen: 1,
+      episode: 3,
+      announced: "blocked:3",
+      predating: "blocked:2",
+      noticeId: notice.id,
+      passedOver: 1_797_963_858_823,
+      asked: requestAt,
+    });
+    stuck.noteSample({
+      kind: "claude",
+      notice,
+      strongAt,
+      weakAt,
+      requestAt,
+      stopAt,
+      programState: "working",
+      programAt,
+      since: strongAt - 10_000,
+      watched: false,
+    });
+    assert.equal(stuck.agentStatus, "idle");
+    assert.equal(stuck.announce({ watched: false, read: false }), null);
+
+    // 2. Fresh turn ignores the post-Stop Needs input reminder despite weakAt > stopAt and stale programState="working".
+    const fresh = new CmuxTurnState();
+    fresh.noteSample({
+      kind: "claude",
+      notice: null,
+      strongAt,
+      weakAt,
+      requestAt,
+      stopAt,
+      programState: "working",
+      programAt,
+      since: strongAt - 10_000,
+      watched: false,
+    });
+    fresh.noteSample({
+      kind: "claude",
+      notice,
+      strongAt,
+      weakAt,
+      requestAt,
+      stopAt,
+      programState: "working",
+      programAt,
+      since: strongAt - 10_000,
+      watched: false,
+    });
+    assert.equal(fresh.agentStatus, "idle");
+    assert.equal(fresh.announce({ watched: false, read: false }), null);
+
+    // 3. A genuinely fresh programState="working" after Stop still prevents idle healing.
+    const active = new CmuxTurnState();
+    active.noteSample({
+      kind: "claude",
+      notice: { ...notice, id: "fresh-question", class: "question", createdAt: stopAt + 5_000 },
+      strongAt,
+      weakAt,
+      requestAt: stopAt + 4_000,
+      stopAt,
+      programState: "working",
+      programAt: stopAt + 1_000,
+      since: strongAt - 10_000,
+      watched: false,
+    });
+    assert.equal(active.agentStatus, "blocked");
+  });
+
   test("clears stale excluded state when an earlier excluded worker exited and a new agent emits OSC 7501", async () => {
     cmux.addPane("a", { source: null });
     processes[700] = "headless";

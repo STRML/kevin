@@ -1,5 +1,5 @@
 {
-  "version": "0.5.38",
+  "version": "0.5.39",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -51,7 +51,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "9a6a73cc01f68bf6735f556ccb7e29fb2bf89041c8592c59aaab319c385a5be4"
+      "sha256": "92b620f54616079a4c0e9e5d31391f45c10cd7c7fed6d4db899e1cf51c39fea8"
     },
     {
       "path": "core/agent-rule.js",
@@ -443,7 +443,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "b6fdce14b4c0a83327cde10a27a3a6720159457a064bccaac3187f5e64832f70"
+      "sha256": "c7c4d9cb432f09d755721c72bbf7d0c835c065816284d86275fa6459cab6b364"
     }
   ]
 }
