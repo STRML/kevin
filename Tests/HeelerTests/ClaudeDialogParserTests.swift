@@ -841,6 +841,49 @@ struct ClaudeDialogParserTests {
         #expect(dialog.terminalChoices.contains(where: { $0.choice == .tab("Phone checks") }))
         #expect(dialog.terminalChoices.contains(where: { $0.choice == .tab("Submit") }))
     }
+
+    @Test func answeredMultiTabAskHeaderStripsCheckmarksAndReviewKeepsSummary() throws {
+        let width = 88
+        let rule = SGR.reset + SGR.claudeAccent + String(repeating: "─", count: width) + SGR.reset
+        let bar = SGR.reset + " " + SGR.dim + "│" + SGR.reset + " "
+        let tab2Rows = [
+            rule,
+            SGR.reset + " " + SGR.bold + "Ask" + SGR.reset + "  "
+                + "Worktrees ✓   "
+                + SGR.reverse + " Phone checks ✓ " + SGR.reset + "   Submit",
+            "",
+            bar + "When will Sam run the three checks?",
+            SGR.reset + "  " + SGR.claudeInactive + "1. " + SGR.reset + "Sam runs them later",
+            SGR.reset + SGR.claudeAccent + "❯ " + SGR.claudeInactive + "2. " + SGR.claudeAccent + "Sam runs them now ✓" + SGR.reset,
+            SGR.reset + "  " + SGR.claudeInactive + "3. " + SGR.claudeInactive + "Type something else" + SGR.reset,
+            "",
+            SGR.reset + " " + SGR.claudeInactive + "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel" + SGR.reset,
+        ]
+        let tab2 = try #require(ClaudeDialogParser.parse(ScreenFixture.synthetic(tab2Rows)).dialog)
+        #expect(tab2.subject.questionHeaders == ["Worktrees", "Phone checks"])
+        #expect(tab2.progress == "Phone checks")
+
+        let reviewRows = [
+            rule,
+            SGR.reset + " " + SGR.bold + "Ask" + SGR.reset + "  "
+                + "Worktrees ✓   Phone checks ✓   "
+                + SGR.reverse + " Submit " + SGR.reset,
+            "",
+            bar + "● Should Claude remove the two leftover worktrees?",
+            bar + "  → Remove audit-fixes only",
+            bar + "● When will Sam run the three checks?",
+            bar + "  → Sam runs them now",
+            SGR.reset + SGR.claudeAccent + "❯ " + SGR.claudeInactive + "1. " + SGR.claudeAccent + "Submit answers" + SGR.reset,
+            SGR.reset + "  " + SGR.claudeInactive + "2. " + SGR.reset + "Cancel",
+            "",
+            SGR.reset + " " + SGR.claudeInactive + "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel" + SGR.reset,
+        ]
+        let review = try #require(ClaudeDialogParser.parse(ScreenFixture.synthetic(reviewRows)).dialog)
+        #expect(review.kind == .claudeQuestionReview)
+        #expect(review.subject.reviewAnswers.count == 2)
+        #expect(review.subject.reviewAnswers[0].answer == "Remove audit-fixes only")
+        #expect(review.subject.reviewAnswers[1].answer == "Sam runs them now")
+    }
 }
 
 /// Synthetic Claude dialogs in the dark theme's colors, laid out like the

@@ -410,7 +410,10 @@ private struct QuestionTabs {
         var column = TerminalCellWidth.width(of: raw[..<afterAsk.startIndex])
 
         func flush() {
-            let trimmed = current.trimmingCharacters(in: .whitespaces)
+            let trimmed = current
+                .trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: #"\s*[✓✔]$"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
             if !trimmed.isEmpty {
                 segments.append((trimmed, currentActive))
             }
@@ -720,8 +723,11 @@ private struct ClaudeDialogReader {
                         ordinal: index + 1, number: draft.number, label: draft.label, role: role,
                         isFocused: draft.isFocused))
             }
-            let bodyRows = (titleRows.last.map { $0 + 1 } ?? titleStart)..<firstOption
-            let body = bodyRows.map { rows[$0].trimmedText }.filter { !$0.isEmpty }
+            let reviewStart = title == ClaudeDialogParser.reviewPage
+                ? (titleRows.last.map { $0 + 1 } ?? titleStart)
+                : titleStart
+            let bodyRows = reviewStart..<firstOption
+            let body = bodyRows.map { withoutQuoteBar(rows[$0]).trimmedText }.filter { !$0.isEmpty }
             subject.reviewAnswers = reviewAnswers(in: bodyRows)
             // Claude's own title, which the planner's page check expects;
             // the card names the page in the user's language.
