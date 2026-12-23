@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 final class DirectModelCoordinatorBackend: CoordinatorBackend {
-    static let maximumToolRounds = 6
+    static let maximumToolRounds = 24
     static let turnWatchdogSeconds = 120
 
     private let transport: StudioTransport
@@ -594,6 +594,15 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
                 return .completed(assistantText: assistantText)
             }
 
+            AppLog.event(
+                .info, .app, "Coordinator tool round",
+                fields: [
+                    "round": "\(rounds)",
+                    "maxRounds": "\(Self.maximumToolRounds)",
+                    "count": "\(toolCalls.count)",
+                    "tools": toolCalls.map(\.name).joined(separator: ","),
+                ])
+
             var halted = false
             for (index, call) in toolCalls.enumerated() {
                 if isCancelled || Task.isCancelled {
@@ -642,6 +651,46 @@ final class DirectModelCoordinatorBackend: CoordinatorBackend {
             }
         }
 
+        // Safety fuse hit: run one final no-tools turn so the user gets a summary
+        // of what was already gathered instead of a hard Voice Error.
+        AppLog.event(
+            .warn, .app, "Coordinator tool loop safety cap reached; wrapping up without tools",
+            fields: ["rounds": "\(rounds)"])
+        startWatchdog(generation: generation)
+        resetRoundState()
+        var wrapUpMessages = requestMessages(snapshot: snapshot)
+        wrapUpMessages.append(
+            StudioChatMessage(
+                role: .user,
+                content: "You have reached the tool call safety limit for this turn. Summarize what you found so far and answer the user concisely without calling more tools."))
+        do {
+            try await transport.streamChat(
+                messages: wrapUpMessages,
+                tools: [],
+                model: model,
+                disableReasoning: disableReasoning,
+                onEvent: { [weak self] event in
+                    await self?.handleStreamEvent(event)
+                })
+        } catch {
+            if isCancelled || Task.isCancelled {
+                return .cancelled
+            }
+            return .failed(CoordinatorSafetyGate.scrubbedError(error))
+        }
+        if isCancelled || Task.isCancelled {
+            return .cancelled
+        }
+        flushRoundSentences()
+        let finalText = roundText
+        history.append(
+            StudioChatMessage(
+                role: .assistant,
+                content: finalText.isEmpty ? nil : finalText,
+                toolCalls: nil))
+        if !finalText.isEmpty {
+            return .completed(assistantText: finalText)
+        }
         return .failed("Tool loop limit reached.")
     }
 

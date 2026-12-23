@@ -2424,17 +2424,19 @@ struct CoordinatorEngineTests {
         #expect(harness.bridge.deliveredPrompts.count == 1)
     }
 
-    @Test func toolLoopCapStopsAfterSixRounds() async throws {
+    @Test func toolLoopSafetyCapWrapsUpWithoutTools() async throws {
         let harness = EngineHarness()
         _ = harness.addAgent(session: makeSession("s1"))
-        for index in 1...6 {
+        let limit = DirectModelCoordinatorBackend.maximumToolRounds
+        for index in 1...limit {
             harness.transport.enqueueToolCalls([
                 toolCall("call-focus-\(index)", name: "focus_session", arguments: ["handle": "a1"])
             ])
         }
+        harness.transport.enqueueText("Summary of what I checked.")
         let result = await harness.backend.runTurn(userText: "loop", onSentence: { _ in }, onToolActivity: { _ in })
-        #expect(result == .failed("Tool loop limit reached."))
-        #expect(harness.bridge.focusCalls.count == 6)
+        #expect(result == .completed(assistantText: "Summary of what I checked."))
+        #expect(harness.bridge.focusCalls.count == limit)
     }
 
     @Test func voiceDisambiguationSelectsCandidateByOrdinal() async throws {
