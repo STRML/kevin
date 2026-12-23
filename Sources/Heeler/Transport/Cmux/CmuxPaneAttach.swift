@@ -112,8 +112,8 @@ final class CmuxPaneAttach {
     private var autoResyncTask: Task<Void, Never>?
     private var autoResyncedForSize: TerminalSizeReport.Grid?
     private var lastAutoResyncAt: ContinuousClock.Instant?
-    var autoResyncDelay: Duration = .milliseconds(350)
-    var autoResyncCooldown: Duration = .seconds(5)
+    var autoResyncDelay: Duration = .seconds(2)
+    var autoResyncCooldown: Duration = .seconds(15)
     private var convergenceRetries = 0
     private static let maxConvergenceRetries = 8
     private var openingOutcome: TerminalSizeTake?
@@ -528,13 +528,10 @@ final class CmuxPaneAttach {
             cancelAutoResync()
             wheel.rebase()
             prediction?.reset()
-            receive(lastGrid, sequence: lastSequence)
-        } else if serverMismatch, settling == nil {
-            convergenceRetries = 0
         }
         report.local = grid
         reports.continuation.yield(report)
-        if changed || serverMismatch {
+        if changed {
             AppLog.event(.info, .cmux, "cmux pane size", fields: [
                 "local": "\(grid.columns)x\(grid.rows)",
                 "server": report.server.map { "\($0.columns)x\($0.rows)" } ?? "nil",
@@ -545,7 +542,6 @@ final class CmuxPaneAttach {
         }
         if (changed || (serverMismatch && settling == nil)), holdsSize, rows >= 2 {
             settle(after: sizeSettle, fatalOnError: changed)
-            if serverMismatch { scheduleAutoResyncIfNeeded(for: grid) }
         } else if rows < 2 {
             settling?.cancel()
             settling = nil
@@ -638,6 +634,7 @@ final class CmuxPaneAttach {
             {
                 convergenceRetries += 1
                 settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
+                scheduleAutoResyncIfNeeded(for: size)
             }
         } catch {
             if fatalOnError {
@@ -809,7 +806,9 @@ final class CmuxPaneAttach {
                     convergenceRetries += 1
                     settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
                 }
-                scheduleAutoResyncIfNeeded(for: size)
+                if asked == size {
+                    scheduleAutoResyncIfNeeded(for: size)
+                }
             }
         }
         lastGrid = grid

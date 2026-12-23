@@ -664,4 +664,34 @@ struct ChatTranscriptCacheTests {
         #expect(await cache.load(Self.key(Self.hostA)) == .miss)
         #expect(await cache.load(Self.key(Self.hostB)) != .miss)
     }
+
+    @Test func lockedProtectedDataShortCircuitsWithoutDeletingOrCorruptingCache() async {
+        final class LockBox: @unchecked Sendable { var available = true }
+        let lock = LockBox()
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "ChatCacheTests-locked-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = Clock()
+        let cache = FileChatTranscriptCache(
+            root: root, now: { clock.now }, knownHosts: InMemoryKnownHostsStore(),
+            protectedDataAvailable: { lock.available })
+        let key = Self.key()
+        let initial = Self.document(key, entries: 3, text: "initial")
+        await cache.save(initial)
+
+        // Simulate iOS locking Data Protection keys in background.
+        lock.available = false
+        #expect(await cache.load(key) == .unavailable)
+        let host = Host(id: Self.hostA, address: "host.example", username: "dev")
+        #expect(await cache.agentDirectoryBelongs(to: host) == true)
+        #expect(await cache.loadAgentDirectory(for: host).agents.isEmpty)
+        await cache.save(Self.document(key, entries: 4, text: "while-locked"))
+
+        // After unlock, the original document is intact and subsequent saves succeed.
+        lock.available = true
+        #expect(await cache.load(key) == .hit(initial))
+        let updated = Self.document(key, entries: 4, text: "after-unlock")
+        await cache.save(updated)
+        #expect(await cache.load(key) == .hit(updated))
+    }
 }

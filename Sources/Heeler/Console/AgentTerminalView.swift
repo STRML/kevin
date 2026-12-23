@@ -493,6 +493,7 @@ struct AgentTerminalView: View {
         let read = console.sessionFileReader(for: agent.hostID)
         let summarize = console.sessionUsageSummarizer(for: agent.hostID)
         let resolveContextWindow = console.modelContextWindowResolver(for: agent.hostID)
+        var catchUpDelayMs: UInt64 = 100
         while !Task.isCancelled {
             await sessionUsage.refresh(
                 path: path,
@@ -504,9 +505,11 @@ struct AgentTerminalView: View {
             }
             do {
                 if sessionUsage.isCaughtUp {
+                    catchUpDelayMs = 100
                     try await Task.sleep(for: .seconds(Self.sessionUsageInterval))
                 } else {
-                    try await Task.sleep(for: .milliseconds(100))
+                    try await Task.sleep(for: .milliseconds(catchUpDelayMs))
+                    catchUpDelayMs = min(catchUpDelayMs * 2, UInt64(Self.sessionUsageInterval * 1000))
                 }
             } catch {
                 return

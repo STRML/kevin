@@ -501,6 +501,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }, uniquingKeysWith: { first, _ in first })
             let nextWorkspaces = rows.workspaceRows { paths[$0] }
             let nextTerminals = rows.terminalRows(agents: agents, liveChange: { _ in nil })
+            let hadPendingAgents = !pendingLaunchedAgents.isEmpty
             let now = ContinuousClock.now
             for pane in Array(pendingLaunchedAgents.keys) {
                 guard var pending = pendingLaunchedAgents[pane] else { continue }
@@ -538,7 +539,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                         backend: .cmux, hostUsername: host.username)
                 }
             }
-            let nextTerminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
+            let nextTerminalsByPane = hadPendingAgents
+                ? rows.terminalRows(agents: agents, liveChange: { _ in nil })
+                : nextTerminals
             let droppedSurfaces = surfaces.keys.filter { nextTerminalsByPane[$0] == nil && !isPendingLaunch($0) }
             let sidebarChanged = terminalsByPane != nextTerminalsByPane
                 || agentsByPane != agents

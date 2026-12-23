@@ -533,6 +533,24 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    @Test(.timeLimit(.minutes(1))) func resizeDoesNotAutoResyncBeforeViewportIsAskedForNewSize() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(80), write: { writes.append($0) }, release: {})
+        attach.autoResyncDelay = .milliseconds(40)
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 39, activeScreen: .alternate), sequence: 1)
+        writes.removeAll()
+
+        // Local viewport changes before the 80ms settle fires; auto-resync (40ms) must NOT race ahead.
+        session.resize(cols: 81, rows: 33)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(!writes.contains(.clearViewport))
+        #expect(!writes.contains(.viewport(81, 33, take: false)))
+        await session.end()
+    }
+
     /// cmux presses Escape for an escape sequence given as input and types the
     /// rest as text, so none of these may go as its bytes.
     @Test(.timeLimit(.minutes(1)), arguments: [

@@ -4056,7 +4056,7 @@ final class ConsoleStore {
         }
         guard rebuildCoalesceTask == nil else { return }
         rebuildCoalesceTask = Task { @MainActor [weak self] in
-            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(80))
             guard let self, !Task.isCancelled else { return }
             self.rebuildCoalesceTask = nil
             self.rebuildFromScheduled()
