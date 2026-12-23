@@ -1746,6 +1746,43 @@ extension CmuxConsoleProjectionTests {
             try await store.pasteImagePathIntoInput("/tmp/a.png", paneID: pane, on: host.id, keepingTo: old.corePin)
         }
     }
+
+    @Test(.timeLimit(.minutes(1))) func pendingLaunchedAgentRemainsAttachableBeforeFirstInventorySnapshot() async throws {
+        let transport = RecordingCmuxTransport()
+        let host = Host(name: "MacBook", address: "MacBook", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { transport }, onChange: {})
+        defer { project.end() }
+
+        let wsID = "11111111-1111-1111-1111-111111111111"
+        let newPane = "44444444-4444-4444-4444-444444444444"
+        project.start(isActive: true)
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(#"{"t":"connected","gen":1,"socket":"test.sock"}"#.utf8))))
+        let initial = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(wsID)","title":"dev","terminals":[]}]}"#
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(initial.utf8))))
+        while project.status != .connected { try await Task.sleep(for: .milliseconds(5)) }
+
+        let launched = Agent(
+            terminalID: newPane, kind: "omp", title: "", status: .unknown,
+            workspaceID: wsID, tabID: newPane, paneID: newPane,
+            cwd: "/work", revision: 0, name: nil)
+        project.registerPendingLaunchedAgent(launched, workspaceLabel: "dev")
+
+        // Before the host loop sends an inventory snapshot containing the new surface,
+        // both paneExists and openSurface must treat it as attachable rather than throwing .finished.
+        #expect(try await project.paneExists(newPane) == true)
+        let user = UUID()
+        let surface = try await project.openSurface(newPane, user: user)
+        #expect(surface.id == newPane)
+
+        // An intermediate inventory snapshot that still lacks the new surface must not drop it.
+        let stale = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(wsID)","title":"dev","last_activity_at":1001.0,"terminals":[]}]}"#
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(stale.utf8))))
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(try await project.paneExists(newPane) == true)
+        try project.require(surface, user: user)
+
+        await project.release(surface, user: user)
+    }
 }
 
 final class AgentPromptPreviewCaptureTests: XCTestCase {
