@@ -1005,6 +1005,10 @@ extension ConsoleView {
                         .accessibilityIdentifier("console.agentGone.backToAgents")
                 }
             }
+            .task(id: presentation.cause) {
+                guard presentation.cause == .paneGone else { return }
+                clearSelection()
+            }
         }
     }
 }
