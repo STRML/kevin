@@ -706,8 +706,11 @@ class InventoryTests(unittest.TestCase):
         self.assertIs(inventory.pop("attach_viewport"), True)
         self.assertEqual(set(inventory), set(expected))
         self.assertEqual(set(inventory["workspaces"][0]), set(expected["workspaces"][0]))
+        terminal = dict(inventory["workspaces"][0]["terminals"][0])
+        if "output_at_ms" in terminal:
+            self.assertIsInstance(terminal.pop("output_at_ms"), int)
         self.assertEqual(
-            set(inventory["workspaces"][0]["terminals"][0]),
+            set(terminal),
             set(expected["workspaces"][0]["terminals"][0]))
 
     def test_every_replay_reads_the_live_screen_wherever_the_mac_has_scrolled(self):
@@ -3351,7 +3354,8 @@ class BackpressureTests(unittest.TestCase):
         loop.expect("inventory")
         loop.attach()
         loop.reading.clear()
-        total = 3000
+        # Must exceed OUTPUT_LIMIT (512 KiB) plus the OS pipe buffer (~64 KiB) to engage backpressure.
+        total = 10000
 
         def flood():
             for number in range(total):
@@ -3367,7 +3371,7 @@ class BackpressureTests(unittest.TestCase):
             before = taken
             time.sleep(0.5)
             taken = len(loop.fake.called("mobile.terminal.input"))
-        self.assertLess(taken, 2000)
+        self.assertLess(taken, 8000)
         loop.reading.set()
         until(
             lambda: sum(e["t"] == "result" and e["id"] >= 1000 for e in loop.seen) == total, timeout=30,
