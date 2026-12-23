@@ -692,6 +692,36 @@ struct TerminalNativeScrollTests {
         #expect(TerminalRowStore.stickyTopHeaderRowCount(in: wrapped) == 5)
     }
 
+    @Test func stickyTopHeaderSkipsTopPaddingOnShorterBottomAlignedAlternateGrid() {
+        let rule = String(repeating: "─", count: 40)
+        // Reproduces live insecta logs: local 81x39, server 81x37 => 2 empty top padding rows.
+        let padded = [
+            "",
+            "",
+            "> Commit and push that",
+            rule,
+            "Updated docs & photos",
+            "body line 1",
+            "body line 2",
+        ]
+        #expect(TerminalRowStore.stickyTopHeaderRowCount(in: padded) == 4)
+
+        let footer = [rule, "> ", rule, "status bar"]
+        func makePaddedGrid(offset: Int) -> CmuxGrid {
+            var rows = ["> Commit and push that", rule]
+            for i in 0..<8 { rows.append("insecta-row-\(String(format: "%02d", offset + i))") }
+            rows += footer
+            return Self.makeGrid(screen: .alternate, columns: 40, rows: rows, tracksMouse: true)
+        }
+        var store = TerminalRowStore()
+        _ = store.ingest(makePaddedGrid(offset: 20), localColumns: 40, localRows: 16)
+        _ = store.ingest(makePaddedGrid(offset: 18), localColumns: 40, localRows: 16)
+        _ = store.ingest(makePaddedGrid(offset: 16), localColumns: 40, localRows: 16)
+        #expect(store.pinnedTopRows.count == 4)
+        let leaked = store.bodyRows.filter { $0.plainText.contains("> Commit and push that") }
+        #expect(leaked.isEmpty)
+    }
+
     @Test func stickyTopHeaderSurvivesScrollDownTurnSwitchMatchingBody() {
         let rule = String(repeating: "─", count: 40)
         let footer = [rule, "> ", rule, "status bar"]

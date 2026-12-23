@@ -702,11 +702,11 @@ struct TerminalRowStore: Sendable {
                 bodyRows = Array(bodyRows[topChromeCount..<min(end, bodyRows.count)])
                 removedAtLiveStart = topChromeCount
             } else {
-                if deltaTop > 0, liveWindowStart == 0 {
-                    var cursor = 0
+                if deltaTop > 0 {
+                    var cursor = liveWindowStart
                     for r in activeBands.top..<bands.top {
                         guard cursor < bodyRows.count, r < oldKeys.count else { break }
-                        let bodyKey = Self.rowMatchKey(bodyRows[cursor], columns: columns)
+                        let bodyKey = Self.rowMatchKey(bodyRows[cursor], columns: matchColumns)
                         if bodyKey == oldKeys[r], wasTopChrome(r) {
                             bodyRows.remove(at: cursor)
                             removedAtLiveStart += 1
@@ -1542,13 +1542,20 @@ struct TerminalRowStore: Sendable {
 
     /// Detects an alt-screen TUI sticky top input prompt header (e.g. `agy`'s `> <prompt>` +
     /// horizontal rule `────` shown at rows `0...r` whenever scrolled up into a turn).
-    /// For multi-line prompts (`r >= 2`), intermediate rows must be indented continuations
+    /// Leading blank padding rows (added when bottom-aligning a shorter alternate-screen
+    /// server grid inside a taller phone viewport) are skipped so the sticky header stays
+    /// detected instead of leaking into `bodyRows`.
+    /// For multi-line prompts (`r - start >= 2`), intermediate rows must be indented continuations
     /// so unrelated transcript lines above a `────` separator are never latched as chrome.
     static func stickyTopHeaderRowCount(in rows: [String]) -> Int {
-        guard rows.count >= 4, isPromptPrefixLine(rows[0]) else { return 0 }
-        let maxRuleRow = min(5, rows.count - 3)
-        guard maxRuleRow >= 1 else { return 0 }
-        for r in 1...maxRuleRow {
+        var start = 0
+        while start < rows.count, rows[start].allSatisfy(\.isWhitespace) {
+            start += 1
+        }
+        guard rows.count - start >= 4, isPromptPrefixLine(rows[start]) else { return 0 }
+        let maxRuleRow = min(start + 5, rows.count - 3)
+        guard maxRuleRow >= start + 1 else { return 0 }
+        for r in (start + 1)...maxRuleRow {
             if isHorizontalRule(rows[r]) {
                 return r + 1
             }
