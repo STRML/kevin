@@ -207,6 +207,7 @@ class FakeCmux:
         self.refusal = None
         self.auth_required = False
         self.hang: set = set()
+        self.docks: list = []
         self.errors: dict = {}
         self.resizing = False
         self.ttys = {ONE: "ttys001", TWO: None}
@@ -258,6 +259,7 @@ class FakeCmux:
             self.screens.pop(surface, None)
             for entry in self.workspaces:
                 entry["terminals"] = [t for t in entry["terminals"] if t["id"] != surface]
+                entry["surfaces"] = [s for s in entry["surfaces"] if s["surface_id"] != surface]
 
     def serve(self, connection: socket.socket):
         self.connections.append(connection)
@@ -332,8 +334,12 @@ class FakeCmux:
     def _system_tree(self, params):
         if params != {"all_windows": True}:
             return error("invalid_params", "expected every window")
-        surfaces = [{"id": surface, "tty": tty} for surface, tty in self.ttys.items()]
-        return ok({"windows": [{"workspaces": [{"panes": [{"surfaces": surfaces}]}]}]})
+        nodes = []
+        for entry in self.workspaces:
+            surfaces = [{"id": s["surface_id"], "tty": self.ttys.get(s["surface_id"])} for s in entry["surfaces"]]
+            docks = [{"id": BROWSER, "dock_scope": scope} for scope in self.docks if entry is self.workspaces[0]]
+            nodes.append({"id": entry["id"], "panes": [{"surfaces": surfaces}, {"surfaces": docks}]})
+        return ok({"windows": [{"workspaces": nodes}]})
 
     def _mobile_terminal_replay(self, params):
         surface = self._surface(params)
@@ -448,10 +454,13 @@ class FakeCmux:
         surface = self._surface(params)
         if surface is None:
             return error("not_found", "Surface not found")
+        if any([s["surface_id"] for s in entry["surfaces"]] == [surface] for entry in self.workspaces):
+            return error("invalid_state", "Cannot close the last surface")
         self.close_surface(surface)
         return ok({"surface_id": surface})
 
     def _workspace_close(self, params):
+        self.workspaces = [entry for entry in self.workspaces if entry["id"] != params["workspace_id"]]
         return ok({"workspace_id": params["workspace_id"]})
 
 
@@ -1496,6 +1505,87 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(
             loop.fake.called("surface.close"),
             [{"surface_id": ONE, "workspace_id": WORKSPACE, "force": True}])
+
+    def alone(self, docks=(), others=True, browser=False, **options):
+        """A loop attached to the only terminal of its workspace."""
+        fake = FakeCmux()
+        fake.workspaces = [workspace(WORKSPACE, [terminal(ONE, "one")])]
+        if not browser:
+            fake.workspaces[0]["surfaces"].pop()
+        if others:
+            fake.workspaces.append(workspace(OTHER_WORKSPACE, [terminal(TWO, "two")]))
+        fake.docks = list(docks)
+        loop = Loop(self, fake=fake, **options)
+        loop.expect("inventory")
+        loop.attach()
+        return loop
+
+    def test_closes_the_workspace_with_its_last_surface(self):
+        # Another workspace keeps the window, and with it the global Dock.
+        for docks, others in (((), True), ((), False), (("global",), True)):
+            with self.subTest(docks=docks, others=others):
+                loop = self.alone(docks, others)
+                loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+                loop.expect("detached", surface_id=ONE, reason="closed")
+                loop.assert_ok(loop.result(2))
+                self.assertEqual(loop.fake.called("workspace.close"), [{"workspace_id": WORKSPACE, "force": True}])
+                self.assertNotIn(WORKSPACE, [entry["id"] for entry in loop.fake.workspaces])
+
+    def test_closes_only_the_surface_beside_a_browser(self):
+        loop = self.alone(browser=True)
+        loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+        loop.assert_ok(loop.result(2))
+        self.assertEqual(loop.fake.called("workspace.close"), [])
+
+    def test_keeps_a_workspace_whose_close_would_end_a_dock(self):
+        for docks, others in ((("workspace",), True), (("global",), False)):
+            with self.subTest(docks=docks, others=others):
+                loop = self.alone(docks, others)
+                loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+                self.assertEqual(loop.result(2)["error"]["message"], "Cannot close the last surface")
+                self.assertEqual(loop.fake.called("workspace.close"), [])
+
+    def test_keeps_the_workspace_when_a_close_fails_for_another_reason(self):
+        for refusal in (("invalid_state", "Surface is busy"), ("not_found", "Surface not found")):
+            with self.subTest(refusal=refusal):
+                loop = self.alone()
+                loop.fake.errors["surface.close"] = refusal
+                loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+                error = loop.result(2)["error"]
+                self.assertEqual((error["code"], error["message"]), refusal)
+                self.assertEqual(loop.fake.called("workspace.close"), [])
+
+    def test_keeps_the_attachment_when_the_workspace_is_refused(self):
+        loop = self.alone()
+        loop.fake.errors["workspace.close"] = ("protected", "Workspace is pinned")
+        loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+        self.assertEqual(loop.result(2)["error"]["code"], "protected")
+        loop.send(id=3, gen=1, cmd="input", surface_id=ONE, text="a")
+        loop.assert_ok(loop.result(3))
+
+    def test_does_not_close_the_workspace_once_the_command_has_expired(self):
+        loop = self.alone(timing={"poll": 30, "list": 30, "renew": 30})
+        loop.fake.slow = {"surface.close": 0.4}
+        loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True, deadline=host_now() + 0.3)
+        self.assertEqual(loop.result(2)["error"]["code"], "expired")
+        self.assertEqual(len(loop.fake.called("surface.close")), 1)
+        self.assertEqual(loop.fake.called("workspace.close"), [])
+
+    def test_a_dock_check_with_no_answer_reports_that_nothing_was_closed(self):
+        loop = self.alone(plan=("up", "up"), timing={"tree": 30, "processes": 30})
+        loop.fake.hang.add("system.tree")
+        loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+        self.assertEqual(loop.result(2)["error"]["code"], "disconnected")
+        self.assertEqual(loop.fake.called("workspace.close"), [])
+
+    def test_a_workspace_close_with_no_answer_is_never_sent_again(self):
+        loop = self.alone(plan=("up", "up"))
+        loop.fake.hang.add("workspace.close")
+        loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+        self.assertEqual(loop.result(2)["error"]["code"], "unknown_delivery")
+        loop.expect("connected", gen=2)
+        time.sleep(0.3)
+        self.assertEqual(len(loop.fake.called("workspace.close")), 1)
 
     def test_does_not_close_what_is_not_attached(self):
         loop = Loop(self)
