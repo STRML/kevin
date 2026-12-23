@@ -631,6 +631,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func scrollToLiveBottom(animated: Bool = false) {
+        cancelRemoteSync()
+        stopMomentumIfRunning()
         flushPendingLiveGridIfNeeded()
         guard !store.isEmpty else { return }
         if !scrollView.isDragging {

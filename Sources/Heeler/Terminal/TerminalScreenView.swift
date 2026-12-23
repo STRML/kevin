@@ -3829,10 +3829,14 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// Jumps straight to the live bottom of the terminal: snaps local scrollback
     /// and the native history overlay to bottom, and sends `End` (`\e[F`) to a
     /// remote alternate-screen TUI when local input is enabled.
+    private var isJumpingToBottom = false
+
     func jumpToBottom() {
         dialogInteraction?.clear()
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
+        isJumpingToBottom = true
+        defer { isJumpingToBottom = false }
         historyScrollView.scrollToLiveBottom(animated: false)
         _ = performBindingAction("scroll_to_bottom")
         didPerformBindingAction?("scroll_to_bottom")
@@ -3845,6 +3849,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// scroll-to-bottom loops can advance harnesses (such as `agy`) that ignore `End`.
     func sendPageDown() {
         guard isLocalInputEnabled else { return }
+        stopTouchScrollMomentum()
+        historyScrollView.stopMomentumIfRunning()
+        historyScrollView.cancelRemoteSync()
         callbackBridge.send(Data("\u{1B}[6~".utf8))
     }
 
@@ -4433,7 +4440,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             let targetRow = self.historyScrollView.store.preferredRemoteScrollRow
             self.inputController?.liveCmuxPane?.requestNativeScroll(
                 older: older, lines: lines, viewportRow: targetRow)
-            self.onTouchScroll?(older)
+            if !self.isJumpingToBottom {
+                self.onTouchScroll?(older)
+            }
         }
         addSubview(historyScrollView)
 
