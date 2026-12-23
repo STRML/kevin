@@ -116,6 +116,8 @@ syncBuiltinESMExports();`);
   const runtimePath = join(env.HERDR_PLUGIN_CONFIG_DIR, "runtime.json");
   const runtime = JSON.parse(readFileSync(runtimePath, "utf8"));
   runtime.node = node;
+  // The search path always includes Homebrew, where a real `agy` may be installed.
+  if (initialMode === "missing") runtime.agy = null;
   writeFileSync(runtimePath, JSON.stringify(runtime));
   writeFileSync(join(env.HERDR_PLUGIN_CONFIG_DIR, "runtime-node"), node + "\n");
 
