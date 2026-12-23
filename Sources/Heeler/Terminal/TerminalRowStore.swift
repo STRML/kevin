@@ -1297,6 +1297,30 @@ struct TerminalRowStore: Sendable {
         return false
     }
 
+    /// Returns true when the bottom portion of a terminal viewport shows a
+    /// scrolled-up badge such as `↓ 56 lines`, `↓ 51 lines · 3 turns`,
+    /// `Jump to bottom ↓`, or `123 lines · 4 turns` (`agy` / other TUIs).
+    static func hasScrollDownIndicator(in viewportText: String) -> Bool {
+        let nonEmpty = viewportText
+            .split(whereSeparator: \.isNewline)
+            .reversed()
+            .prefix(8)
+        for line in nonEmpty {
+            let text = String(line)
+            if text.contains("↓"), isTransientScrollIndicator(text) {
+                return true
+            }
+            let lower = text.lowercased()
+            if (lower.contains("line") && lower.contains("turn"))
+                || lower.contains("scroll to bottom")
+                || lower.contains("jump to bottom")
+            {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Detects ephemeral TUI scroll-position badges painted inside or right above the footer,
     /// including both standalone badges (`↓ 56 lines`, `↑ 12 lines`, `↓ Scroll to bottom`,
     /// `Jump to bottom (click) ↓`) and composite status+scroll rows

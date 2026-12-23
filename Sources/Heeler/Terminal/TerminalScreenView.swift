@@ -3841,6 +3841,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
     }
 
+    /// Sends a single `PgDn` (`\e[6~`) key sequence to the remote TUI so
+    /// scroll-to-bottom loops can advance harnesses (such as `agy`) that ignore `End`.
+    func sendPageDown() {
+        guard isLocalInputEnabled else { return }
+        callbackBridge.send(Data("\u{1B}[6~".utf8))
+    }
+
     /// Test seam observing local Ghostty binding actions from scroll paths.
     var didPerformBindingAction: ((String) -> Void)?
 

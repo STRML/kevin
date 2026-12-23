@@ -361,4 +361,21 @@ struct MessageJumpControlTests {
         // isVisible — this pins the policy the overlay relies on.
         #expect(walking.isEnabled == false)
     }
+
+    @Test func scrollDownIndicatorMatchesAgyAndOtherHarnessBadges() {
+        #expect(TerminalRowStore.hasScrollDownIndicator(in: "output\n  ↓ 56 lines\n"))
+        #expect(TerminalRowStore.hasScrollDownIndicator(in: "output\n  ↓ 51 lines · 3 turns\n"))
+        #expect(TerminalRowStore.hasScrollDownIndicator(in: "output\n123 lines · 4 turns\n"))
+        #expect(TerminalRowStore.hasScrollDownIndicator(in: "output\nJump to bottom (click) ↓\n"))
+        #expect(TerminalRowStore.hasScrollDownIndicator(in: "output\n⠏ Running…          ↓ 18 lines\n"))
+        #expect(!TerminalRowStore.hasScrollDownIndicator(in: "ls -la\nfile.swift\n> "))
+    }
+
+    @MainActor
+    @Test func deliverViewportTextWithScrollIndicatorShowsScrollToBottomButton() {
+        let wiring = AgentMessageJumpWiring()
+        #expect(!wiring.reach.canJumpNewer)
+        wiring.deliverViewportText("hello\n↓ 42 lines · 2 turns\n")
+        #expect(wiring.reach.canJumpNewer)
+    }
 }

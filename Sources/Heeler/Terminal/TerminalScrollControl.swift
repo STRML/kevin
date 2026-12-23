@@ -65,6 +65,11 @@ final class TerminalScrollControl {
         terminal?.jumpToBottom()
     }
 
+    /// Sends `PgDn` (`\e[6~`) to the attached remote TUI.
+    func sendPageDown() {
+        terminal?.sendPageDown()
+    }
+
     /// Rows the live grid shows, or nil when unknown. Bounds the jump loop's
     /// step size so no row can pass by unrendered.
     var viewportRows: Int? { terminal?.viewportRows }

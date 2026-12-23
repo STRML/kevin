@@ -298,6 +298,13 @@ final class AgentMessageJumpWiring {
     func deliverViewportText(_ text: String) {
         lastViewportFrame = text
         controller.frameDidChange(text)
+        if TerminalRowStore.hasScrollDownIndicator(in: text) {
+            var next = reach
+            next.noteTouchScroll(towardOlderContent: true)
+            if next != reach {
+                reach = next
+            }
+        }
     }
 
     /// True while `generation` is still the Attach session this wiring serves.
@@ -374,17 +381,48 @@ final class AgentMessageJumpWiring {
     }
 
     /// Immediately jumps to the live bottom: snaps local scrollback, sends
-    /// `End` (`\e[F`) to the remote TUI, and follows with full-page
-    /// `returnToLive()` steps for TUIs that ignore `End`.
+    /// `End` (`\e[F`), then spams `PgDn` (`\e[6~`) until the scrolled-up
+    /// `↓ NN lines` / `lines · turns` badge disappears (or frames stop changing).
     func jumpToBottom(
-        in session: SessionGeneration
+        in session: SessionGeneration,
+        maxPageDowns: Int = 40,
+        pageDownInterval: Duration = .milliseconds(120),
+        sleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        }
     ) async -> TerminalMessageJumpController.Outcome? {
         controller.cancel()
         scrollControl.jumpToBottom()
-        let outcome = await controller.returnToLive()
+        var previousFrame = lastViewportFrame
+        var sawIndicator = previousFrame.map { TerminalRowStore.hasScrollDownIndicator(in: $0) } ?? false
+        var unchangedFrames = 0
+        for _ in 0..<maxPageDowns {
+            guard !Task.isCancelled, isLive(session) else { return nil }
+            scrollControl.sendPageDown()
+            try? await sleep(pageDownInterval)
+            guard !Task.isCancelled, isLive(session) else { return nil }
+            let currentFrame = lastViewportFrame
+            if let currentFrame {
+                let hasIndicator = TerminalRowStore.hasScrollDownIndicator(in: currentFrame)
+                if hasIndicator {
+                    sawIndicator = true
+                } else if sawIndicator {
+                    break
+                }
+                if currentFrame == previousFrame {
+                    unchangedFrames += 1
+                    if unchangedFrames >= 3 {
+                        break
+                    }
+                } else {
+                    unchangedFrames = 0
+                    previousFrame = currentFrame
+                }
+            }
+        }
         guard isLive(session) else { return nil }
-        reach.noteNewerJump(outcome == .cancelled ? .reachedEnd : outcome, movedViewport: true)
-        return outcome
+        reach.noteNewerJump(.reachedEnd, movedViewport: true)
+        return .reachedEnd
     }
 
     /// The agent began a new turn; see ``MessageJumpReach/noteConversationGrew()``.
@@ -505,52 +543,15 @@ struct MessageJumpControlView: View {
     }
 
     var body: some View {
-        if availability.isVisible {
+        if availability.showsNewer {
             VStack(spacing: 0) {
-                if availability.showsOlder {
-                    jumpButton(
-                        .older,
-                        systemImage: "chevron.up",
-                        label: String(localized: "Earlier message"),
-                        hint: String(localized: "Scrolls the Agent to the previous message you sent"),
-                        action: onOlder)
-                        .disabled(!availability.isEnabled || isLifted)
-                }
-                if availability.showsOlder, availability.showsNewer {
-                    // Centred within the visible tab, not the wider hit area.
-                    Rectangle()
-                        .fill(palette.foreground.opacity(0.14))
-                        .frame(width: 14, height: 1)
-                        .frame(width: TerminalEdgeTabBackground.width)
-                        .frame(width: Self.buttonSize, alignment: .trailing)
-                        .allowsHitTesting(false)
-                }
-                if availability.showsNewer {
-                    jumpButton(
-                        .newer,
-                        systemImage: "chevron.down",
-                        label: String(localized: "Newer message"),
-                        hint: String(localized: "Tap for next message; double-tap or hold to jump to the bottom"),
-                        action: handleNewerTap)
-                        .disabled((!availability.isEnabled && !allowsNewerDoubleTapWhileRunning) || isLifted)
-                        .simultaneousGesture(
-                            LongPressGesture(minimumDuration: Self.holdToBottomDuration)
-                                .onEnded { _ in
-                                    guard !isLifted, let onJumpToBottom else { return }
-                                    suppressNextNewerTap = true
-                                    isSuppressingLiftFromHold = true
-                                    lastNewerTapAt = nil
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    onJumpToBottom()
-                                    Task { @MainActor in
-                                        try? await Task.sleep(for: .milliseconds(500))
-                                        isSuppressingLiftFromHold = false
-                                    }
-                                })
-                        .accessibilityAction(named: String(localized: "Jump to bottom")) {
-                            onJumpToBottom?()
-                        }
-                }
+                jumpButton(
+                    .newer,
+                    systemImage: "arrow.down.to.line",
+                    label: String(localized: "Scroll to bottom"),
+                    hint: String(localized: "Sends Page Down until the terminal reaches the bottom"),
+                    action: handleScrollToBottomTap)
+                    .disabled((!availability.isEnabled && !allowsNewerDoubleTapWhileRunning) || isLifted)
             }
             // Docked flush against the trailing edge like the Workspace
             // drawer handle: the tab is narrower than the 44-point hit area.
@@ -575,6 +576,15 @@ struct MessageJumpControlView: View {
                 onMove(Self.nudge)
                 onDrop(Self.nudge)
             }
+        }
+    }
+
+    private func handleScrollToBottomTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let onJumpToBottom {
+            onJumpToBottom()
+        } else {
+            onNewer()
         }
     }
 
