@@ -194,8 +194,10 @@ private struct HostLinkDiagram: View {
     private static let labelWidth: CGFloat = 112
     private static let dotSpacing: CGFloat = 12
 
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion || scenePhase != .active)) { context in
             let seconds = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
             HStack(spacing: 6) {
                 node(systemImage: Self.deviceSymbol, label: UIDevice.current.localizedModel)

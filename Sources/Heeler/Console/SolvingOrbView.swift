@@ -382,9 +382,21 @@ private struct SolvingOrbLayerView: UIViewRepresentable {
 
         private func syncClock() {
             if window != nil && isAnimating && !reduceMotion {
-                SolvingOrbClock.shared.register(self)
+                layer.removeAnimation(forKey: SolvingOrbClock.animationKey)
+                let key = frameKey
+                let baked = SolvingOrbClock.shared.frames(for: key)
+                guard !baked.isEmpty else { return }
+                layer.contentsScale = key.scale
+                layer.contents = baked[0]
+                let animation = CAKeyframeAnimation(keyPath: "contents")
+                animation.values = baked
+                animation.duration = SolvingOrbClock.loopDuration
+                animation.calculationMode = .discrete
+                animation.repeatCount = .infinity
+                animation.isRemovedOnCompletion = false
+                layer.add(animation, forKey: SolvingOrbClock.animationKey)
             } else {
-                SolvingOrbClock.shared.unregister(self)
+                layer.removeAnimation(forKey: SolvingOrbClock.animationKey)
             }
         }
 
@@ -394,19 +406,22 @@ private struct SolvingOrbLayerView: UIViewRepresentable {
             if reduceMotion {
                 image = SolvingOrbClock.shared.staticFrame(for: key)
             } else {
-                image = SolvingOrbClock.shared.currentFrame(for: key)
+                image = SolvingOrbClock.shared.frames(for: key).first ?? SolvingOrbClock.shared.staticFrame(for: key)
             }
             guard let image else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             apply(image: image, scale: key.scale)
             CATransaction.commit()
+            if window != nil && isAnimating && !reduceMotion {
+                syncClock()
+            }
         }
     }
 }
 
 @MainActor
-private final class SolvingOrbClock: NSObject {
+private final class SolvingOrbClock {
     struct FrameKey: Hashable {
         let sizeTenths: Int
         let dark: Bool
@@ -416,19 +431,12 @@ private final class SolvingOrbClock: NSObject {
         var scale: CGFloat { CGFloat(scaleTenths) / 10.0 }
     }
 
-    private struct WeakView {
-        weak var value: SolvingOrbLayerView.OrbView?
-    }
-
     static let shared = SolvingOrbClock()
+    static let animationKey = "solvingOrb.contents"
+    static let loopDuration: CFTimeInterval = 1.6
 
     private static let loopFrameCount = 12
-    private var views: [ObjectIdentifier: WeakView] = [:]
-    private var displayLink: CADisplayLink?
-    private var lastTickMediaTime: CFTimeInterval = 0
-    private var frameIndex = 0
     private var loopFrames: [FrameKey: [CGImage]] = [:]
-    private var latestFrames: [FrameKey: CGImage] = [:]
     private var staticFrames: [FrameKey: CGImage] = [:]
     private var memoryWarningObserver: NSObjectProtocol?
 
@@ -441,24 +449,13 @@ private final class SolvingOrbClock: NSObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.loopFrames.removeAll()
-                self?.latestFrames.removeAll()
                 self?.staticFrames.removeAll()
             }
         }
     }
 
-    func register(_ view: SolvingOrbLayerView.OrbView) {
-        ensureMemoryWarningObserver()
-        views[ObjectIdentifier(view)] = WeakView(value: view)
-        startIfNeeded()
-    }
-
-    func unregister(_ view: SolvingOrbLayerView.OrbView) {
-        views.removeValue(forKey: ObjectIdentifier(view))
-        stopIfIdle()
-    }
-
     func staticFrame(for key: FrameKey) -> CGImage? {
+        ensureMemoryWarningObserver()
         if let cached = staticFrames[key] { return cached }
         let renderer = SolvingOrbRenderer(size: key.size)
         guard let image = renderer.renderCGImage(at: 0.6, dark: key.dark, scale: key.scale) else { return nil }
@@ -466,82 +463,20 @@ private final class SolvingOrbClock: NSObject {
         return image
     }
 
-    func currentFrame(for key: FrameKey) -> CGImage? {
-        if let cached = latestFrames[key] { return cached }
-        let renderer = SolvingOrbRenderer(size: key.size)
-        let t = Date().timeIntervalSinceReferenceDate * renderer.preset.speed
-        guard let image = renderer.renderCGImage(at: t, dark: key.dark, scale: key.scale) else { return nil }
-        latestFrames[key] = image
-        return image
-    }
-
-    private func startIfNeeded() {
-        guard displayLink == nil, !views.isEmpty else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 6, maximum: 8, preferred: 8)
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-    }
-
-    private func frames(for key: FrameKey) -> [CGImage] {
+    func frames(for key: FrameKey) -> [CGImage] {
+        ensureMemoryWarningObserver()
         if let cached = loopFrames[key] { return cached }
         let renderer = SolvingOrbRenderer(size: key.size)
         var baked: [CGImage] = []
         baked.reserveCapacity(Self.loopFrameCount)
-        let loopDuration = 1.6
         for i in 0..<Self.loopFrameCount {
-            let phase = (Double(i) / Double(Self.loopFrameCount)) * loopDuration * renderer.preset.speed
+            let phase = (Double(i) / Double(Self.loopFrameCount)) * Self.loopDuration * renderer.preset.speed
             if let image = renderer.renderCGImage(at: phase, dark: key.dark, scale: key.scale) {
                 baked.append(image)
             }
         }
         loopFrames[key] = baked
         return baked
-    }
-
-    private func stopIfIdle() {
-        views = views.filter { $0.value.value != nil }
-        guard views.isEmpty else { return }
-        displayLink?.invalidate()
-        displayLink = nil
-        latestFrames.removeAll()
-    }
-
-    @objc private func tick(_ link: CADisplayLink) {
-        let nowMedia = link.timestamp
-        guard lastTickMediaTime == 0 || (nowMedia - lastTickMediaTime) >= SolvingOrbView.frameInterval * 0.85 else {
-            return
-        }
-        lastTickMediaTime = nowMedia
-
-        var liveByKey: [FrameKey: [SolvingOrbLayerView.OrbView]] = [:]
-        var staleIDs: [ObjectIdentifier] = []
-        for (id, weakView) in views {
-            guard let view = weakView.value, view.window != nil, view.isAnimating, !view.reduceMotion else {
-                staleIDs.append(id)
-                continue
-            }
-            liveByKey[view.frameKey, default: []].append(view)
-        }
-        for id in staleIDs { views.removeValue(forKey: id) }
-        guard !liveByKey.isEmpty else {
-            stopIfIdle()
-            return
-        }
-
-        frameIndex &+= 1
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (key, group) in liveByKey {
-            let baked = frames(for: key)
-            guard !baked.isEmpty else { continue }
-            let image = baked[frameIndex % baked.count]
-            latestFrames[key] = image
-            for view in group {
-                view.apply(image: image, scale: key.scale)
-            }
-        }
-        CATransaction.commit()
     }
 }
 

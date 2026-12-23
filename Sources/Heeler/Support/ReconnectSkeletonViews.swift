@@ -159,11 +159,12 @@ struct ReconnectShimmerHairline: View {
     let tint: Color
     var height: CGFloat = 2
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private static let period: TimeInterval = 1.6
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion || scenePhase != .active)) { context in
             let progress = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)
@@ -232,12 +233,13 @@ private struct SkeletonShimmerBar: View {
 struct TerminalReconnectSkeleton: View {
     let palette: TerminalThemePalette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private static let period: TimeInterval = 1.85
     private static let lineWidths: [CGFloat] = [0.42, 0.78, 0.64, 0.86, 0.51, 0.72, 0.34]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion || scenePhase != .active)) { context in
             let raw = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)
@@ -301,11 +303,12 @@ struct TerminalReconnectSkeleton: View {
 struct ChatConversationSkeleton: View {
     let caption: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private static let period: TimeInterval = 1.8
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion || scenePhase != .active)) { context in
             let raw = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)
@@ -370,13 +373,14 @@ struct ChatConversationSkeleton: View {
 struct ConsoleListSkeleton: View {
     let caption: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private static let period: TimeInterval = 1.85
     private static let titleFractions: [CGFloat] = [0.56, 0.44, 0.62, 0.49]
     private static let subtitleFractions: [CGFloat] = [0.76, 0.68, 0.82, 0.61]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion || scenePhase != .active)) { context in
             let raw = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)
