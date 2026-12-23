@@ -625,6 +625,35 @@ struct TerminalNativeScrollTests {
         #expect(TerminalRowStore.detectAlternateScrollShift(old: new, new: old, maximumShift: 6) == -2)
     }
 
+    @Test func stickyTopHeaderHandlesWrappedPromptsAndStaysPinnedAcrossScrollDownOverlap() {
+        let rule = String(repeating: "─", count: 40)
+        // 4 wrapped prompt lines + closing rule at row 4 => 5-row sticky header.
+        let wrapped = [
+            "> Fix the terminal instability and make",
+            "  sure every single text rejection logs",
+            "  clearly with the exact failing branch",
+            "  and cooldown on auto force-resync",
+            rule,
+            "body line 1",
+            "body line 2",
+            "body line 3",
+        ]
+        #expect(TerminalRowStore.stickyTopHeaderRowCount(in: wrapped) == 5)
+
+        // When scrolling down (negative shift) while a stationary sticky prompt header
+        // matches a repeated prompt line in the body below it, the header must NOT flash off.
+        let header = ["> repeated prompt", rule]
+        let footer = [rule, "> ", rule, "status bar"]
+        let frame1 = header + ["> repeated prompt", rule, "line A", "line B", "line C", "line D", "line E", "line F"] + footer
+        let frame2 = header + ["line Z", "line Y", "> repeated prompt", rule, "line A", "line B", "line C", "line D"] + footer
+        var store = TerminalRowStore()
+        _ = store.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: frame1, tracksMouse: true))
+        _ = store.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: frame2, tracksMouse: true))
+        #expect(store.pinnedTopRows.count == 2)
+        _ = store.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: frame1, tracksMouse: true))
+        #expect(store.pinnedTopRows.count == 2)
+    }
+
     @MainActor @Test func alternateScreenTwoRowShiftAndTranscriptRulesKeepPinnedBandsIntact() {
         // Exact agy footer shape from Build 61 regression: three identical horizontal rules
         // spaced 2 rows apart (N-7, N-5, N-3) with ticking Swarm (N-4) and usage (N-1) rows,
