@@ -24,6 +24,7 @@ struct PinnedPasteControl: UIViewRepresentable {
     let backgroundColor: UIColor
     var keyMetrics: TerminalKeyMetrics?
     let paste: (String) -> Void
+    var pasteImage: ((ClipboardImageSelection) -> Void)? = nil
 
     /// The Direct Input key caps' translucent `secondarySystemFill`
     /// flattened onto the row's `secondarySystemBackground`, because the
@@ -53,11 +54,16 @@ struct PinnedPasteControl: UIViewRepresentable {
         return PinnedPasteView(
             backgroundColor: backgroundColor.resolvedColor(with: traits),
             foregroundColor: UIColor.label.resolvedColor(with: traits),
-            keyMetrics: keyMetrics, paste: paste)
+            keyMetrics: keyMetrics,
+            hasPasteableImage: pasteImage != nil ? { UIPasteboard.general.hasImages } : nil,
+            paste: paste,
+            pasteImage: pasteImage)
     }
 
     func updateUIView(_ view: PinnedPasteView, context: Context) {
         view.onPaste = paste
+        view.onPasteImage = pasteImage
+        view.hasPasteableImage = pasteImage != nil ? { UIPasteboard.general.hasImages } : nil
         view.keyMetrics = keyMetrics
         view.refreshPasteAvailability()
     }
@@ -67,10 +73,14 @@ final class PinnedPasteView: UIView {
     static let disabledGlyphAlpha: CGFloat = 0.35
 
     var onPaste: (String) -> Void
+    var onPasteImage: ((ClipboardImageSelection) -> Void)? {
+        didSet { updatePasteConfiguration() }
+    }
     private let control: ObservedPasteControl
     private let disabledFaceView = UIView()
     private let disabledGlyphView = UIImageView()
     private let hasPasteableText: () -> Bool
+    var hasPasteableImage: (() -> Bool)?
     private var isManuallyEnabled = false
     var keyMetrics: TerminalKeyMetrics? {
         didSet {
@@ -86,11 +96,15 @@ final class PinnedPasteView: UIView {
     init(
         backgroundColor: UIColor, foregroundColor: UIColor, keyMetrics: TerminalKeyMetrics?,
         hasPasteableText: @escaping () -> Bool = { UIPasteboard.general.hasStrings },
-        paste: @escaping (String) -> Void
+        hasPasteableImage: (() -> Bool)? = nil,
+        paste: @escaping (String) -> Void,
+        pasteImage: ((ClipboardImageSelection) -> Void)? = nil
     ) {
         onPaste = paste
+        onPasteImage = pasteImage
         self.keyMetrics = keyMetrics
         self.hasPasteableText = hasPasteableText
+        self.hasPasteableImage = hasPasteableImage
 
         let configuration = UIPasteControl.Configuration()
         configuration.displayMode = .iconOnly
@@ -106,7 +120,7 @@ final class PinnedPasteView: UIView {
         control.expandsHitTargetToSuperview = keyMetrics != nil
         super.init(frame: .zero)
 
-        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        updatePasteConfiguration()
         control.target = self
         control.onEnabledSet = { [weak self] enabled in
             self?.handleControlEnabledSet(enabled)
@@ -160,16 +174,38 @@ final class PinnedPasteView: UIView {
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
-        guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: String.self) })
+        if let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: String.self) }) {
+            _ = provider.loadObject(ofClass: String.self) { [weak self] text, _ in
+                guard let text, !text.isEmpty else { return }
+                Task { @MainActor in self?.onPaste(text) }
+            }
+            return
+        }
+        guard onPasteImage != nil,
+              let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: UIImage.self) })
         else { return }
-        _ = provider.loadObject(ofClass: String.self) { [weak self] text, _ in
-            guard let text, !text.isEmpty else { return }
-            Task { @MainActor in self?.onPaste(text) }
+        _ = provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+            guard let image = object as? UIImage, let data = image.pngData() else { return }
+            Task { @MainActor [weak self] in
+                self?.onPasteImage?(ClipboardImageSelection(content: .image(data)))
+            }
         }
     }
 
+    private func updatePasteConfiguration() {
+        let configuration = UIPasteConfiguration(forAccepting: NSString.self)
+        if onPasteImage != nil {
+            configuration.addTypeIdentifiers(forAccepting: UIImage.self)
+        }
+        pasteConfiguration = configuration
+    }
+
+    private var hasPasteableContent: Bool {
+        hasPasteableText() || (hasPasteableImage?() ?? false)
+    }
+
     func refreshPasteAvailability() {
-        if hasPasteableText() {
+        if hasPasteableContent {
             isManuallyEnabled = false
         }
         updateVisibility()
@@ -198,7 +234,7 @@ final class PinnedPasteView: UIView {
     }
 
     private func updateVisibility() {
-        let showsPasteControl = hasPasteableText() || isManuallyEnabled
+        let showsPasteControl = hasPasteableContent || isManuallyEnabled
         control.isHidden = !showsPasteControl
         disabledFaceView.isHidden = showsPasteControl
         isAccessibilityElement = !showsPasteControl

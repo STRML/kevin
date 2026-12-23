@@ -574,7 +574,13 @@ struct AgentDetailView: View {
                     finishedMessage: console.terminalEndedMessage(keepingTo: session.corePin, on: agent.hostID),
                     hostName: hosts.first { $0.id == agent.hostID }?.displayName,
                     workspaceDrawer: workspaceDrawer,
-                    keyboardHandoff: keyboardHandoff
+                    keyboardHandoff: keyboardHandoff,
+                    onPasteMedia: console.capabilities(for: agent.hostID).uploads
+                        ? { [console, shell, hostID = agent.hostID, corePin = session.corePin] attachment in
+                            console.pasteAttachmentIntoTerminal(
+                                attachment, paneID: shell.identity.paneID, on: hostID, keepingTo: corePin,
+                                pastePath: { shell.requestPaste($0, bracketedPaste: false) })
+                        } : nil
                 ) {
                     await openTerminal.returnToAgent()
                 }

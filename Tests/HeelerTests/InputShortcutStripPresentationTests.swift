@@ -479,6 +479,20 @@ struct InputShortcutStripPresentationTests {
             #expect(shellSlot.isShowingFallbackGlyphForTesting)
             #expect(shellSlot.disabledGlyphImageForTesting != nil)
             #expect(try hasVisibleGlyph(in: shellContainer))
+
+            // When image pasting is wired, an image-only clipboard enables the paste control
+            // and registers UIImage type identifiers on pasteConfiguration.
+            let imageSlot = PinnedPasteView(
+                backgroundColor: shellBg,
+                foregroundColor: UIColor.label.resolvedColor(with: traits),
+                keyMetrics: nil,
+                hasPasteableText: { false },
+                hasPasteableImage: { true },
+                paste: { _ in },
+                pasteImage: { _ in })
+            imageSlot.refreshPasteAvailability()
+            #expect(!imageSlot.isShowingFallbackGlyphForTesting)
+            #expect(imageSlot.pasteConfiguration?.acceptableTypeIdentifiers.contains("public.png") == true)
         }
 
         #if DEBUG && targetEnvironment(simulator) && compiler(>=6.4)

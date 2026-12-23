@@ -144,6 +144,12 @@ struct WorkspaceTerminalDetailView: View {
                         opensOnChat: { opensOnChat($0) },
                         awaitingKeyboardHide: $departureAwaitingKeyboardHide),
                     keyboardInsetOverride: keyboardInset,
+                    onPasteMedia: console.capabilities(for: terminal.hostID).uploads
+                        ? { [console, entry, hostID = terminal.hostID, corePin] attachment in
+                            console.pasteAttachmentIntoTerminal(
+                                attachment, paneID: entry.store.identity.paneID, on: hostID, keepingTo: corePin,
+                                pastePath: { entry.store.requestPaste($0, bracketedPaste: false) })
+                        } : nil,
                     onBack: { onBack() })
             } else if let failure {
                 terminalSurface {

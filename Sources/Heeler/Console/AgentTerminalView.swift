@@ -563,6 +563,16 @@ struct AgentTerminalView: View {
         screen.onPaste = { text, bracketed in
             attach.requestPaste(text, bracketedPaste: bracketed)
         }
+        if console.capabilities(for: agent.hostID).uploads {
+            let hostID = agent.hostID
+            let paneID = agent.agent.paneID
+            let corePin = session.corePin
+            screen.onPasteMedia = { [console, attach] attachment in
+                console.pasteAttachmentIntoTerminal(
+                    attachment, paneID: paneID, on: hostID, keepingTo: corePin,
+                    pastePath: { attach.requestPaste($0, bracketedPaste: false) })
+            }
+        }
         screen.keyboardControl = keyboardControl
         screen.clickConfirmation = clickConfirmation
         screen.scrollControl = messageJump.scrollControl
@@ -1501,6 +1511,12 @@ struct AgentTerminalView: View {
                     switchKeyboard: directKeyboardSwitchAction,
                     keyboardControl: keyboardControl, sendQuickKey: sendAgentQuickKey,
                     paste: { text in keyboardControl.paste(text) },
+                    pasteImage: console.capabilities(for: agent.hostID).uploads
+                        ? { [console, attach, hostID = agent.hostID, paneID = agent.agent.paneID, corePin = session.corePin] selection in
+                            console.pasteAttachmentIntoTerminal(
+                                .image(selection), paneID: paneID, on: hostID, keepingTo: corePin,
+                                pastePath: { attach.requestPaste($0, bracketedPaste: false) })
+                        } : nil,
                     showComposer: { selectInputMode(.composer) },
                     restoreComposerThen: restoreComposerThen)))
             .onAppear {
@@ -1528,6 +1544,12 @@ struct AgentTerminalView: View {
                 surface: .directInput, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
                 sendKey: sendAgentQuickKey,
                 paste: { text in keyboardControl.paste(text) },
+                pasteImage: console.capabilities(for: agent.hostID).uploads
+                    ? { [console, attach, hostID = agent.hostID, paneID = agent.agent.paneID, corePin = session.corePin] selection in
+                        console.pasteAttachmentIntoTerminal(
+                            .image(selection), paneID: paneID, on: hostID, keepingTo: corePin,
+                            pastePath: { attach.requestPaste($0, bracketedPaste: false) })
+                    } : nil,
                 customKeyboard: usesDirectToolsKeyboard, restoresInParent: true, placement: .rightEdge) {
                     AgentDirectInputMoreMenu(
                         actions: composerActions(anchorsClose: true), restoreComposerThen: restoreComposerThen)

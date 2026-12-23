@@ -1798,6 +1798,48 @@ final class ConsoleStore {
         try await projection(for: hostID).pasteIntoAgent(text, paneID: paneID)
     }
 
+    /// Stages clipboard media (image or video) onto `hostID` and pastes its
+    /// remote path directly into the active terminal.
+    func pasteAttachmentIntoTerminal(
+        _ attachment: ClipboardAttachment,
+        paneID: String,
+        on hostID: Host.ID,
+        keepingTo corePin: TerminalCorePin,
+        pastePath: @escaping @MainActor (String) -> Void,
+        onFailure: (@MainActor (String) -> Void)? = nil
+    ) {
+        guard capabilities(for: hostID).uploads else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let remotePath: String
+                switch attachment {
+                case .image(let selection):
+                    let prepared = try await ImagePreparer().prepare(selection)
+                    defer { try? FileManager.default.removeItem(at: prepared.fileURL) }
+                    let stager = self.imageStager(for: hostID, beside: paneID, keepingTo: corePin)
+                    remotePath = try await stager(prepared, AttachmentStageProgressReporter { _ in }).path
+                case .file(let selection):
+                    let materialized = try await selection.materialize()
+                    defer { materialized.cleanup() }
+                    let prepared = try await FilePreparer().prepare(materialized.url)
+                    defer { try? FileManager.default.removeItem(at: prepared.fileURL) }
+                    let stager = self.fileStager(for: hostID, beside: paneID, keepingTo: corePin)
+                    remotePath = try await stager(prepared, AttachmentStageProgressReporter { _ in }).path
+                }
+                guard !self.hasLeftCore(corePin, on: hostID) else { return }
+                pastePath(remotePath)
+            } catch is CancellationError {
+                return
+            } catch {
+                AppLog.event(
+                    .warn, .app, "Terminal media paste failed",
+                    fields: ["host": hostID.uuidString, "pane": paneID, "error": error.localizedDescription])
+                onFailure?(error.localizedDescription)
+            }
+        }
+    }
+
     /// An upload can finish after a reconnect or after another agent took the
     /// pane, so `corePin` is the detail's: the path goes only into the agent it
     /// was added to, asked again through the read and the write.

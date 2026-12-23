@@ -57,6 +57,8 @@ struct ShellTerminalView: View {
     /// Where this screen hears and measures the keyboard. Nil gives it one of
     /// its own on UIKit's center; a test passes one it drives.
     var keyboardInsetOverride: TerminalKeyboardInset? = nil
+    /// Stages pasted clipboard media (images/videos) on the Host and pastes its path.
+    var onPasteMedia: (@MainActor (ClipboardAttachment) -> Void)? = nil
     let onBack: @MainActor () async -> Void
 
     /// An Agent's screen this one leaves for: one its shell started, or an
@@ -129,6 +131,7 @@ struct ShellTerminalView: View {
         screen.onPaste = { text, bracketed in
             store.requestPaste(text, bracketedPaste: bracketed)
         }
+        screen.onPasteMedia = onPasteMedia
         screen.onViewportTextChanged = { [passwordPrompts, noticeEdge = $sizeNoticeEdge] text in
             passwordPrompts.viewportDidChange(text)
             let edge = TerminalSizeNotice.edge(forViewport: text)
@@ -265,6 +268,7 @@ struct ShellTerminalView: View {
                 get: { keyboardMode },
                 set: { setKeyboardMode($0) }),
             paste: { keyboardControl.paste($0) },
+            pasteImage: onPasteMedia.map { handler in { selection in handler(.image(selection)) } },
             isKeyboardUp: isKeyboardShown,
             toggleKeyboard: toggleKeyboard,
             isShortcutRowEnabled: showsShortcutRow,
@@ -910,6 +914,7 @@ struct ShellTerminalMoreMenu: View {
 struct ShellTerminalInputRow: View {
     @Binding var mode: TerminalKeyboardMode
     let paste: (String) -> Void
+    var pasteImage: ((ClipboardImageSelection) -> Void)? = nil
     let isKeyboardUp: Bool
     let toggleKeyboard: () -> Void
     /// The shortcut row's preference; the row itself is the parent's.
@@ -978,7 +983,8 @@ struct ShellTerminalInputRow: View {
     /// Painted in the row's own background, it reads as a bare glyph like
     /// the row's other buttons.
     private var pasteButton: some View {
-        PinnedPasteControl(backgroundColor: .secondarySystemBackground, paste: paste)
+        PinnedPasteControl(
+            backgroundColor: .secondarySystemBackground, paste: paste, pasteImage: pasteImage)
             .id(colorScheme)
             .frame(
                 width: InputChromeLayout.pasteControlSide,

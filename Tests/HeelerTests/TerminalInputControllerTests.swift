@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -564,5 +565,30 @@ extension TerminalInputControllerTests {
         controller.endSession(generation)
         controller.beginScrollDrag()
         #expect(drags == 1)
+    }
+
+    @Test @MainActor func terminalViewPastesClipboardImagesWhenMediaHandlerIsInstalled() throws {
+        var pastedMedia: [ClipboardAttachment] = []
+        let sampleBytes = Data([0x89, 0x50, 0x4E, 0x47])
+        let clipboard = TerminalClipboard(
+            string: { nil },
+            hasStrings: { false },
+            hasImages: { true },
+            types: { ["public.png"] },
+            attachment: { .image(ClipboardImageSelection(content: .image(sampleBytes))) })
+
+        let view = TerminalScreenView.makeConfiguredTerminal(clipboard: clipboard)
+        view.setLocalInputEnabled(true)
+
+        // Without onPasteMedia, image-only clipboard cannot be pasted.
+        #expect(!view.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        #expect(!view.canPaste([NSItemProvider(object: UIImage())]))
+
+        view.onPasteMedia = { pastedMedia.append($0) }
+        #expect(view.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        #expect(view.canPaste([NSItemProvider(object: UIImage())]))
+
+        view.paste(nil)
+        #expect(pastedMedia.count == 1)
     }
 }

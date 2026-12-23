@@ -28,6 +28,7 @@ struct AgentDirectInputChromeContext {
         let keyboardControl: TerminalKeyboardControl
         let sendQuickKey: (AgentQuickKey) -> Void
         let paste: (String) -> Void
+        var pasteImage: ((ClipboardImageSelection) -> Void)? = nil
         let showComposer: () -> Void
         /// Routes More / Add actions that own the draft: restore Composer first.
         let restoreComposerThen: (@escaping () -> Void) -> Void
@@ -70,7 +71,8 @@ struct AgentDirectInputChrome: View {
             AgentTerminalKeyStrip(
                 surface: .directInput, percent: presentation.textPercent, keyboardControl: interactions.keyboardControl,
                 sendKey: interactions.sendQuickKey,
-                paste: interactions.paste, customKeyboard: presentation.isToolsKeyboardPresented,
+                paste: interactions.paste, pasteImage: interactions.pasteImage,
+                customKeyboard: presentation.isToolsKeyboardPresented,
                 restoresInParent: true) { moreMenu }
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
             HStack(spacing: 0) {
@@ -130,6 +132,7 @@ struct AgentTerminalKeyStrip<More: View>: View {
     let keyboardControl: TerminalKeyboardControl
     let sendKey: (AgentQuickKey) -> Void
     let paste: (String) -> Void
+    var pasteImage: ((ClipboardImageSelection) -> Void)? = nil
     var customKeyboard = false
     var restoresInParent = false
     var placement = QuickKeyPlacement.bottom
@@ -281,7 +284,9 @@ struct AgentTerminalKeyStrip<More: View>: View {
                 .contextMenu { Button(lockTitle) { keyboardControl.toggleModifierLock(modifier) } }
                 .accessibilityAction(named: Text(lockTitle)) { keyboardControl.toggleModifierLock(modifier) }
         case .paste:
-            PinnedPasteControl(backgroundColor: PinnedPasteControl.keyCapFill, keyMetrics: metrics, paste: paste)
+            PinnedPasteControl(
+                backgroundColor: PinnedPasteControl.keyCapFill, keyMetrics: metrics,
+                paste: paste, pasteImage: pasteImage)
                 .id(colorScheme)
                 .accessibilityHint(surface == .agentComposer
                     ? String(localized: "Pastes the clipboard into the draft")

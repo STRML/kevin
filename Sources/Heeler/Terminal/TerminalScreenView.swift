@@ -664,10 +664,30 @@ final class TerminalLinkPromptState {
 struct TerminalClipboard {
     let string: () -> String?
     let hasStrings: () -> Bool
+    let hasImages: () -> Bool
+    let types: () -> [String]
+    let attachment: () -> ClipboardAttachment
+
+    init(
+        string: @escaping () -> String?,
+        hasStrings: @escaping () -> Bool,
+        hasImages: @escaping () -> Bool = { false },
+        types: @escaping () -> [String] = { [] },
+        attachment: @escaping () -> ClipboardAttachment = { .image(ClipboardImageSelection(content: .noImage)) }
+    ) {
+        self.string = string
+        self.hasStrings = hasStrings
+        self.hasImages = hasImages
+        self.types = types
+        self.attachment = attachment
+    }
 
     static let system = TerminalClipboard(
         string: { UIPasteboard.general.string },
-        hasStrings: { UIPasteboard.general.hasStrings })
+        hasStrings: { UIPasteboard.general.hasStrings },
+        hasImages: { UIPasteboard.general.hasImages },
+        types: { UIPasteboard.general.types },
+        attachment: { ClipboardAttachment.current() })
 }
 
 /// A handle on the live terminal for chrome that sits outside it. The reference
@@ -1026,6 +1046,8 @@ struct TerminalScreenView: View {
     var onScroll: ((_ sequence: Data, _ rows: Int) -> Void)?
     var onScrollDragBegan: (() -> Void)?
     var onPaste: ((_ text: String, _ bracketed: Bool) -> Void)?
+    /// Stages pasted clipboard media (images/videos) on the Host and pastes its path.
+    var onPasteMedia: (@MainActor (ClipboardAttachment) -> Void)?
     /// Asked exactly once, as the surface is created: does this terminal
     /// inherit the keyboard from the one it replaced? Asking through a
     /// closure rather than a stored flag keeps the answer tied to the
@@ -1086,6 +1108,7 @@ struct TerminalScreenView: View {
             onScroll: onScroll,
             onScrollDragBegan: onScrollDragBegan,
             onPaste: onPaste,
+            onPasteMedia: onPasteMedia,
             claimsKeyboard: claimsKeyboard,
             keyboardHandoffID: keyboardHandoffID,
             isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
@@ -1176,6 +1199,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
     let onScroll: ((_ sequence: Data, _ rows: Int) -> Void)?
     let onScrollDragBegan: (() -> Void)?
     let onPaste: ((_ text: String, _ bracketed: Bool) -> Void)?
+    let onPasteMedia: (@MainActor (ClipboardAttachment) -> Void)?
     let claimsKeyboard: (@MainActor () -> Bool)?
     let keyboardHandoffID: UUID?
     let isKeyboardHandoffCurrent: (@MainActor (_ id: UUID) -> Bool)?
@@ -1237,6 +1261,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         view.applyFontFamily(fontFamily)
         view.onOpenLink = { url in onPromptOpenLink(url) }
         view.onOpenHostMedia = onOpenHostMedia
+        view.onPasteMedia = onPasteMedia
         view.onScrollDragBegan = onScrollDragBegan
         // Only here, never in updateUIView: the intent belongs to this
         // terminal's first appearance, not to every state change after it.
@@ -1293,6 +1318,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
             onPaste: onPaste,
             canDeliverSizeReport: canDeliverSizeReport)
         view.onScrollDragBegan = onScrollDragBegan
+        view.onPasteMedia = onPasteMedia
         // Ownership is established in makeUIView. An outgoing surface can
         // still update while its replacement is mounted; reclaiming these
         // observable controls here makes the two surfaces invalidate each
@@ -1923,6 +1949,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     var onFontSizeChanged: ((Float) -> Void)?
     var onOpenLink: ((URL) -> Void)?
     var onOpenHostMedia: ((String) -> Void)?
+    var onPasteMedia: (@MainActor (ClipboardAttachment) -> Void)?
     /// A finger starts or gives up a scroll.
     var onScrollDragBegan: (() -> Void)?
     /// The cell's size in device pixels changed.
@@ -3193,8 +3220,21 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         textInputSelection = NSRange(location: deletionRange.location, length: 0)
     }
 
+    private var pastesAttachment: Bool {
+        onPasteMedia != nil
+            && ClipboardAttachment.canPasteInTextView(
+                types: clipboard.types(),
+                hasImages: clipboard.hasImages(),
+                hasStrings: clipboard.hasStrings())
+    }
+
     override func paste(_ sender: Any?) {
-        guard isLocalInputEnabled, let text = clipboard.string() else { return }
+        guard isLocalInputEnabled else { return }
+        if pastesAttachment, let onPasteMedia {
+            onPasteMedia(clipboard.attachment())
+            return
+        }
+        guard let text = clipboard.string() else { return }
 
         // The keyboard's clipboard suggestion invokes this standard action
         // directly, bypassing Ghostty's text-input handler. Tell UIKit about
@@ -3264,18 +3304,29 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             return
         }
+        guard onPasteMedia != nil else { return }
+        for provider in itemProviders where provider.canLoadObject(ofClass: UIImage.self) {
+            provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+                guard let image = object as? UIImage, let data = image.pngData() else { return }
+                Task { @MainActor [weak self] in
+                    self?.onPasteMedia?(.image(ClipboardImageSelection(content: .image(data))))
+                }
+            }
+            return
+        }
     }
 
     override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
         isLocalInputEnabled
             && itemProviders.contains {
                 $0.canLoadObject(ofClass: NSString.self)
+                    || (onPasteMedia != nil && $0.canLoadObject(ofClass: UIImage.self))
             }
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)) {
-            return isLocalInputEnabled && clipboard.hasStrings()
+            return isLocalInputEnabled && (clipboard.hasStrings() || pastesAttachment)
         }
         return super.canPerformAction(action, withSender: sender)
     }
