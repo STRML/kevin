@@ -111,7 +111,9 @@ final class CmuxPaneAttach {
     private var settling: Task<Void, Never>?
     private var autoResyncTask: Task<Void, Never>?
     private var autoResyncedForSize: TerminalSizeReport.Grid?
+    private var lastAutoResyncAt: ContinuousClock.Instant?
     var autoResyncDelay: Duration = .milliseconds(350)
+    var autoResyncCooldown: Duration = .seconds(5)
     private var convergenceRetries = 0
     private static let maxConvergenceRetries = 8
     private var openingOutcome: TerminalSizeTake?
@@ -571,6 +573,9 @@ final class CmuxPaneAttach {
               let server = report.server, server != target,
               autoResyncTask == nil
         else { return }
+        if let last = lastAutoResyncAt, now() - last < autoResyncCooldown {
+            return
+        }
         autoResyncTask = Task { [weak self] in
             guard let self else { return }
             let delay = self.autoResyncDelay
@@ -580,7 +585,11 @@ final class CmuxPaneAttach {
                   self.autoResyncedForSize != target,
                   let currentServer = self.report.server, currentServer != target
             else { return }
+            if let last = self.lastAutoResyncAt, self.now() - last < self.autoResyncCooldown {
+                return
+            }
             self.autoResyncedForSize = target
+            self.lastAutoResyncAt = self.now()
             self.forceResyncSize(reason: "auto")
         }
     }

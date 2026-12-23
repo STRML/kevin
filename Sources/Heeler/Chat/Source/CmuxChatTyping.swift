@@ -282,16 +282,32 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         while true {
             do {
                 return try await withInput { lease in
-                    if let refusal = await verifying?.refusal() { return .refused(refusal) }
+                    if let refusal = await verifying?.refusal() {
+                        AppLog.event(
+                            .warn, .composer, "cmux chat send refused by verification",
+                            fields: ["route": "\(route)", "reason": refusal.message, "textLength": "\(text.count)"])
+                        return .refused(refusal)
+                    }
                     let before = try await lease.read()
                     if route == .chat, expected != before.holder || inputHolder != before.holder {
+                        logSendFailure("agentChanged", route: route, snapshot: before)
                         return .refused(.inputNotReady(Self.agentChanged))
                     }
-                    guard before.showsLiveRows else { return .refused(.inputNotReady(Self.notLive)) }
-                    guard !before.blocked else { return .refused(.agentBlocked) }
-                    guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
+                    guard before.showsLiveRows else {
+                        logSendFailure("notLive", route: route, snapshot: before)
+                        return .refused(.inputNotReady(Self.notLive))
+                    }
+                    guard !before.blocked else {
+                        logSendFailure("agentBlocked", route: route, snapshot: before)
+                        return .refused(.agentBlocked)
+                    }
+                    guard before.bracketedPaste else {
+                        logSendFailure("noBracketedPaste", route: route, snapshot: before)
+                        return .refused(.programNotAcceptingPaste)
+                    }
                     // The policy read the box a moment ago; this is the read the paste rests on.
                     if route == .chat, let hold = Self.hardHold(in: before.screen, program: before.holder.program) {
+                        logSendFailure("hardHold:\(hold)", route: route, snapshot: before)
                         return .refused(.inputNotReady(hold))
                     }
                     try Task.checkCancellation()
@@ -342,17 +358,23 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                         state.withheld = nil
                         return .submitted
                     } catch is TypedElsewhere {
+                        logSendFailure("typedAfterPasteOnImmediateEnter", route: route, snapshot: before)
                         return .refused(.notSubmitted(Self.typedAfterPaste))
                     } catch let error
                         where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
+                        logSendFailure("withheldOnImmediateEnter", route: route, snapshot: before, error: error)
                         return withholding(before, expected: nil, accepted: nil)
                     } catch {
+                        logSendFailure("outcomeUnknownOnImmediateEnter", route: route, snapshot: before, error: error)
                         return .outcomeUnknown
                     }
                 }
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = clock.now()
-                if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
+                if let refusal = await verifying?.refusal(staged: text) {
+                    logSendFailure("refusedAfterPasteVerification:\(refusal.message)", route: route, snapshot: before)
+                    return .refused(refusal)
+                }
                 guard current?() ?? true else { return withholding(before, expected: nil, accepted: nil) }
                 let awaitsAgyDraft = want == nil && Self.expectsAgyPastedDraft(text: text, route: route, before: before)
                 let beforeAgyRunning = awaitsAgyDraft && AgyScreen(before.screen).showsRunningTurn
@@ -418,11 +440,14 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     state.withheld = nil
                     return .submitted
                 } catch is TypedElsewhere {
+                    logSendFailure("typedAfterPaste", route: route, snapshot: after)
                     return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error
                     where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
+                    logSendFailure("withheldOnEnter", route: route, snapshot: after, error: error)
                     return withholding(before, expected: want, accepted: accepted(after, want))
                 } catch {
+                    logSendFailure("outcomeUnknownOnEnter", route: route, snapshot: after, error: error)
                     return .outcomeUnknown
                 }
             }
@@ -432,6 +457,9 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     fields: ["route": "\(route)", "reason": refusal.message, "textLength": "\(text.count)"])
                 return .refused(.inputNotReady(refusal.message))
             } catch is CancellationError {
+                AppLog.event(
+                    .warn, .composer, "cmux chat send cancelled",
+                    fields: ["route": "\(route)", "textLength": "\(text.count)", "didAttemptWrite": "\(didAttemptWrite)"])
                 return .failed(Self.disconnected)
             } catch {
                 // Retry transient disconnect errors only before any byte is written,
@@ -631,11 +659,17 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         ticket: UUID, verifying: ComposerWriteVerification?, current: (@MainActor @Sendable () -> Bool)?
     ) async -> CheckedSendOutcome {
         guard let held = state.withheld, held.id == ticket else {
+            AppLog.event(.warn, .composer, "cmux withheld submit refused: nothing waiting")
             return .refused(.inputNotReady(Self.nothingWaiting))
         }
         do {
             return try await withInput { lease in
-                if let refusal = await verifying?.refusal() { return .refused(refusal) }
+                if let refusal = await verifying?.refusal() {
+                    AppLog.event(
+                        .warn, .composer, "cmux withheld submit refused by verification",
+                        fields: ["reason": refusal.message])
+                    return .refused(refusal)
+                }
                 let now = try await lease.read()
                 let sameAgent = await agentHolds(
                     held.foreground, now.foreground, text: nil, verifying: verifying, current: current)
@@ -644,6 +678,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                       Self.proves(held.proof, now)
                 else {
                     state.withheld = nil
+                    logSendFailure("withheldDraftMoved", route: .chat, snapshot: now)
                     return .refused(.inputNotReady(Self.draftMoved))
                 }
                 try Task.checkCancellation()
@@ -658,12 +693,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .submitted
                 } catch is TypedElsewhere {
                     state.withheld = nil
+                    logSendFailure("withheldTypedAfterPaste", route: .chat, snapshot: now)
                     return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error
                     where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
+                    logSendFailure("withheldRetryBlocked", route: .chat, snapshot: now, error: error)
                     return .refused(.notSubmitted(Self.pastedOnly))
                 } catch {
                     state.withheld = nil
+                    logSendFailure("withheldOutcomeUnknown", route: .chat, snapshot: now, error: error)
                     return .outcomeUnknown
                 }
             }

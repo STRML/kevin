@@ -9,7 +9,23 @@ extension CmuxConsoleProjection {
     private func chatRecord(_ id: String, program: ChatProgram) throws -> HerdrCoreTerminalRecord {
         guard let agent = agentsByPane[id]?.agent, agent.kind == program.rawValue,
               let terminal = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id }),
-              let pid = terminal.foregroundPID, pid > 0 else { throw unavailable }
+              let pid = terminal.foregroundPID, pid > 0
+        else {
+            let agentKind = agentsByPane[id]?.agent.kind ?? "nil"
+            let terminal = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })
+            let pidDesc = terminal?.foregroundPID.map(String.init) ?? "nil"
+            AppLog.event(
+                .warn, .cmux, "cmux chatRecord unavailable",
+                fields: [
+                    "surface": id,
+                    "expectedProgram": program.rawValue,
+                    "agentKind": agentKind,
+                    "terminalFound": "\(terminal != nil)",
+                    "foregroundPID": pidDesc,
+                    "status": "\(status)",
+                ])
+            throw unavailable
+        }
         return HerdrCoreTerminalRecord(cmuxSurfaceID: id, foregroundPID: pid, kind: agent.kind, cwd: agent.cwd)
     }
 
@@ -208,7 +224,16 @@ extension CmuxConsoleProjection {
         try require(surface, user: user)
         try await awaitCurrentGrid(surface, user: user)
         let pane = surface.id
-        guard let agent = agentsByPane[pane]?.agent, let program = ChatProgram(rawValue: agent.kind) else { throw unavailable }
+        guard let agent = agentsByPane[pane]?.agent, let program = ChatProgram(rawValue: agent.kind) else {
+            AppLog.event(
+                .warn, .cmux, "cmux readChat unavailable: missing agent or unsupported program",
+                fields: [
+                    "surface": pane,
+                    "agentKind": agentsByPane[pane]?.agent.kind ?? "nil",
+                    "status": "\(status)",
+                ])
+            throw unavailable
+        }
         let record = try chatRecord(pane, program: program)
         let run = claudeRuns[pane]?.id
         let terminalStart = inventory?.workspaces.lazy.flatMap(\.terminals)
@@ -228,9 +253,30 @@ extension CmuxConsoleProjection {
             }
             resolvedHolder = fresh
         }
+        let freshRecord = try? chatRecord(pane, program: program)
+        let foreground = chatForeground(pane)
+        let grid = surface.grid
         guard let holder = resolvedHolder,
-              record == (try? chatRecord(pane, program: program)), let foreground = chatForeground(pane),
-              let grid = surface.grid else { throw unavailable }
+              record == freshRecord,
+              let foreground,
+              let grid
+        else {
+            AppLog.event(
+                .warn, .cmux, "cmux readChat unavailable after holder lookup",
+                fields: [
+                    "surface": pane,
+                    "program": program.rawValue,
+                    "holderNil": "\(resolvedHolder == nil)",
+                    "recordChanged": "\(record != freshRecord)",
+                    "recordPID": "\(record.foreground?.pid ?? -1)",
+                    "freshPID": "\(freshRecord?.foreground?.pid ?? -1)",
+                    "foregroundNil": "\(foreground == nil)",
+                    "gridNil": "\(grid == nil)",
+                    "usedCache": "\(holderKey.flatMap { verifiedChatHolders[$0] } != nil)",
+                    "status": "\(status)",
+                ])
+            throw unavailable
+        }
         try Task.checkCancellation()
         try require(surface, user: user)
         var screen = grid.chatScreen
