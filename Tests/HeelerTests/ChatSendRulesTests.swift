@@ -278,12 +278,30 @@ struct ChatSendRulesTests {
         #expect(rules.outgoingText(draft) == draft + " ")
     }
 
-    @Test(arguments: ["/model", "/", "/ review", "/Review"])
+    @Test(arguments: ["/nonexistent", "/", "/ review", "/Review"])
     func aCommandOutsideTheMenuIsNotSent(draft: String) {
         guard case .unknownCommand = Self.rules(.claude).validate(draft) else {
             Issue.record("\(draft) was not refused")
             return
         }
+    }
+
+    @Test func builtInCommandsAreKnownPerHarnessAndOmpSendsExitAndClearBare() {
+        let omp = Self.rules(.omp)
+        #expect(omp.validate("/exit") == nil)
+        #expect(omp.outgoingText("/exit") == "/exit")
+        #expect(omp.validate("/clear") == nil)
+        #expect(omp.outgoingText("/clear") == "/clear")
+        #expect(omp.validate("/model") == nil)
+        #expect(omp.outgoingText("/model") == "/model ")
+        #expect(omp.validate("/switch") == nil)
+        #expect(omp.outgoingText("/switch") == "/switch ")
+
+        let claude = Self.rules(.claude)
+        #expect(claude.validate("/exit") == nil)
+        #expect(claude.validate("/clear") == nil)
+        #expect(claude.validate("/model") == nil)
+        #expect(claude.validate("/switch") == .unknownCommand("switch"))
     }
 
     @Test func aSlashWordMidMessageIsText() {
@@ -343,14 +361,17 @@ struct ChatSendRulesTests {
     @Test(arguments: [ChatProgram.pi, .omp])
     func piAndOmpOfferOnlySkillCommands(program: ChatProgram) {
         let commands = Self.catalogRules(program).commands
+        let expected = program == .omp
+            ? ["compact", "clear", "model", "switch", "exit", "pdf", "deploy"]
+            : ["compact", "clear", "model", "exit", "pdf", "deploy"]
 
-        #expect(commands.map(\.name) == ["compact", "pdf", "deploy"])
+        #expect(commands.map(\.name) == expected)
         #expect(commands.first { $0.name == "pdf" }?.kind == .skill(prefix: "/skill:"))
     }
 
     @Test(arguments: [ChatProgram.claude, .codex])
     func claudeAndCodexOfferEverySkill(program: ChatProgram) {
-        #expect(Self.catalogRules(program).commands.map(\.name) == ["compact", "share", "pdf", "deploy"])
+        #expect(Self.catalogRules(program).commands.map(\.name) == ["compact", "clear", "model", "exit", "share", "pdf", "deploy"])
     }
 
     @Test(arguments: [ChatProgram.pi, .omp])
@@ -396,14 +417,16 @@ struct ChatSendRulesTests {
 
         switch program {
         case .claude, .grok:
-            #expect(names == ["compact", "review"])
+            #expect(names == ["compact", "clear", "model", "exit", "review"])
             #expect(rules.validate("/e2e-hidden") == .unknownCommand("e2e-hidden"))
-        case .codex, .pi, .omp, .agy:
-            #expect(names == ["compact", "review", "e2e-hidden"])
+        case .codex, .pi:
+            #expect(names == ["compact", "clear", "model", "exit", "review", "e2e-hidden"])
+        case .omp, .agy:
+            #expect(names == ["compact", "clear", "model", "switch", "exit", "review", "e2e-hidden"])
         case .droid, .devin, .amp:
             #expect(names.isEmpty)
         case .opencode:
-            #expect(names == ["compact"])
+            #expect(names == ["compact", "clear", "model", "exit"])
         }
     }
 
@@ -417,7 +440,7 @@ struct ChatSendRulesTests {
     @Test func theMenuOpensOnlyOnALeadingSlashBeforeASpace() {
         let commands = Self.rules(.claude).commands
 
-        #expect(ChatCommandMenu.suggestions(for: "/", in: commands)?.map(\.name) == ["compact", "review", "deploy"])
+        #expect(ChatCommandMenu.suggestions(for: "/", in: commands)?.map(\.name) == ["compact", "clear", "model", "exit", "review", "deploy"])
         #expect(ChatCommandMenu.suggestions(for: "/re", in: commands)?.map(\.name) == ["review"])
         #expect(ChatCommandMenu.suggestions(for: "/review ", in: commands) == nil)
         #expect(ChatCommandMenu.suggestions(for: " /re", in: commands) == nil)
@@ -477,7 +500,7 @@ struct ChatSendRulesTests {
     @Test func grokOffersSkillsAndCompact() {
         let commands = Self.rules(.grok).commands
 
-        #expect(commands.map(\.name) == ["compact", "review", "deploy"])
+        #expect(commands.map(\.name) == ["compact", "clear", "model", "exit", "review", "deploy"])
         #expect(commands.first { $0.name == "compact" }?.kind == .compact)
         #expect(commands.first { $0.name == "review" }?.kind == .skill(prefix: "/"))
         #expect(ChatCommandMenu.suggestions(for: "/re", in: commands)?.map(\.name) == ["review"])
@@ -495,7 +518,7 @@ struct ChatSendRulesTests {
         let rules = ChatSendRules(
             program: .grok, commands: ChatCommandMenu.commands(skills: catalog, agentIsIdle: true, program: .grok))
 
-        #expect(rules.commands.map(\.name) == ["compact", "review"])
+        #expect(rules.commands.map(\.name) == ["compact", "clear", "model", "exit", "review"])
         #expect(rules.validate("/\(name)") == .unknownCommand(name))
     }
 
@@ -542,14 +565,14 @@ struct ChatSendRulesTests {
     @Test func agyOffersSkillsAndCompact() {
         let commands = Self.rules(.agy).commands
 
-        #expect(commands.map(\.name) == ["compact", "review", "deploy"])
+        #expect(commands.map(\.name) == ["compact", "clear", "model", "switch", "exit", "review", "deploy"])
         #expect(commands.first { $0.name == "compact" }?.kind == .compact)
         #expect(commands.first { $0.name == "review" }?.kind == .skill(prefix: "/"))
     }
 
     /// Which of a skill and a built-in of the same name runs is not known,
     /// so a skill named like a built-in or its alias is left out.
-    @Test(arguments: ["model", "clear", "new", "exit", "quit", "plan", "goal", "switch", "cs", "bug"])
+    @Test(arguments: ["new", "quit", "plan", "goal", "cs", "bug"])
     func agyLeavesOutSkillsNamedLikeBuiltIns(name: String) {
         let catalog = [
             AgentSkill(scope: .project, name: name, description: nil),
@@ -559,7 +582,7 @@ struct ChatSendRulesTests {
         let rules = ChatSendRules(
             program: .agy, commands: ChatCommandMenu.commands(skills: catalog, agentIsIdle: true, program: .agy))
 
-        #expect(rules.commands.map(\.name) == ["compact", "review"])
+        #expect(rules.commands.map(\.name) == ["compact", "clear", "model", "switch", "exit", "review"])
         #expect(rules.validate("/\(name)") == .unknownCommand(name))
     }
 
@@ -582,14 +605,16 @@ struct ChatSendRulesTests {
 
         switch program {
         case .agy:
-            #expect(names == ["compact", "review"])
+            #expect(names == ["compact", "clear", "model", "switch", "exit", "review"])
             #expect(rules.validate("/swarm-monitor") == .unknownCommand("swarm-monitor"))
-        case .claude, .codex, .pi, .omp, .grok:
-            #expect(names == ["compact", "review", "swarm-monitor"])
+        case .omp:
+            #expect(names == ["compact", "clear", "model", "switch", "exit", "review", "swarm-monitor"])
+        case .claude, .codex, .pi, .grok:
+            #expect(names == ["compact", "clear", "model", "exit", "review", "swarm-monitor"])
         case .droid, .devin, .amp:
             #expect(names.isEmpty)
         case .opencode:
-            #expect(names == ["compact"])
+            #expect(names == ["compact", "clear", "model", "exit"])
         }
     }
 
@@ -627,7 +652,7 @@ struct ChatSendRulesTests {
     @Test func openCodeOffersNoSkillsOrCommands() {
         let rules = Self.rules(.opencode)
 
-        #expect(rules.commands.map(\.name) == ["compact"])
+        #expect(rules.commands.map(\.name) == ["compact", "clear", "model", "exit"])
         #expect(rules.validate("/review the diff") == .unknownCommand("review"))
         for name in ["new", "sessions", "undo", "btw", "cd", "rename"] {
             #expect(rules.validate("/\(name)") == .unknownCommand(name))

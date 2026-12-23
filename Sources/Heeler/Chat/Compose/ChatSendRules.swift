@@ -5,6 +5,8 @@ import Foundation
 struct ChatCommand: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case compact
+        /// A built-in harness command invoked with `/`.
+        case builtIn
         /// A skill, invoked with `prefix`: `/` for Claude Code, `$` for
         /// Codex, whose prompts take skills as `$name`.
         case skill(prefix: String)
@@ -56,14 +58,37 @@ enum ChatCommandMenu {
         }
     }
 
+    static func builtInCommands(for program: ChatProgram) -> [ChatCommand] {
+        let clear = ChatCommand(
+            name: "clear", summary: String(localized: "Clear the conversation"),
+            kind: .builtIn, isEnabled: true)
+        let model = ChatCommand(
+            name: "model", summary: String(localized: "Switch the model"),
+            kind: .builtIn, isEnabled: true)
+        let switchCommand = ChatCommand(
+            name: "switch", summary: String(localized: "Switch to another session or agent"),
+            kind: .builtIn, isEnabled: true)
+        let exit = ChatCommand(
+            name: "exit", summary: String(localized: "Exit this session"),
+            kind: .builtIn, isEnabled: true)
+        switch program {
+        case .omp, .agy:
+            return [clear, model, switchCommand, exit]
+        case .claude, .codex, .pi, .grok, .opencode, .droid, .devin:
+            return [clear, model, exit]
+        case .amp:
+            return []
+        }
+    }
+
     static func commands(skills: [AgentSkill], agentIsIdle: Bool, program: ChatProgram) -> [ChatCommand] {
         if program == .amp || program.pinsComposerToSession { return [] }
         var commands = [
             ChatCommand(
                 name: "compact", summary: String(localized: "Summarize the conversation to free up context"),
                 kind: .compact, isEnabled: agentIsIdle)
-        ]
-        var names: Set<String> = ["compact"]
+        ] + builtInCommands(for: program)
+        var names = Set(commands.map(\.name))
         // Filtered before the dedupe, so a template listed first cannot
         // hide the skill of the same name.
         for skill in skills where offers(skill, for: program) && names.insert(skill.name).inserted {
@@ -193,7 +218,13 @@ struct ChatSendProfile: Sendable {
             ChatSendProfile(
                 exitWords: ["exit", "quit", "q"],
                 refusal: { ChatSendRules.ompRefusal($0, trimmed: $1) },
-                submission: { $0.kind == .compact ? ompCompactSubmission : .trailingSpace })
+                submission: { command in
+                    if command.kind == .compact { return ompCompactSubmission }
+                    if command.kind == .builtIn, command.name == "exit" || command.name == "clear" {
+                        return .bare(argumentsRefusal: String(localized: "Send /\(command.name) on its own."))
+                    }
+                    return .trailingSpace
+                })
         case .opencode:
             // OpenCode exits for `exit`, `quit` and `:q` as typed; Claude
             // Code's words, compared in any case, cover them.
@@ -277,7 +308,7 @@ struct ChatSendRules: Sendable {
         case .command(let command, let arguments):
             let prefix =
                 switch command.kind {
-                case .compact: "/"
+                case .compact, .builtIn: "/"
                 case .skill(let prefix): prefix
                 }
             // `read` refuses a bare command with arguments.

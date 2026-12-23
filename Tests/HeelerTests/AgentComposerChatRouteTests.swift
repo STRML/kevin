@@ -458,24 +458,24 @@ struct AgentComposerChatRouteTests {
     @Test func sendAnywaySendsACommandOutsideTheMenuAsTyped() async {
         let transport = ScriptedTransport()
         let store = Self.store(transport)
-        store.replaceDraft(with: "/clear")
+        store.replaceDraft(with: "/restart")
         let policy = Self.claudeRulesPolicy()
 
-        #expect(await store.send(policy: policy) == .refused(.unknownCommand("clear")))
-        #expect(store.notice?.refusal == .unknownCommand("clear"))
+        #expect(await store.send(policy: policy) == .refused(.unknownCommand("restart")))
+        #expect(store.notice?.refusal == .unknownCommand("restart"))
         #expect(store.canSendAnyway)
 
         #expect(await store.sendAnyway(policy: policy) == .deliveredViaPrompt)
-        #expect(await transport.agentPromptParams.map(\.text) == ["/clear "])
+        #expect(await transport.agentPromptParams.map(\.text) == ["/restart "])
         #expect(store.draft.isEmpty)
         #expect(store.notice == nil)
     }
 
     @Test func sendAnywayAdmitsOnlyTheCommandItWasOfferedFor() {
-        let policy = Self.claudeRulesPolicy().admitting(unknownCommand: "clear")
+        let policy = Self.claudeRulesPolicy().admitting(unknownCommand: "restart")
 
-        #expect(policy.validate("/clear") == nil)
-        #expect(policy.validate("/restart") == .unknownCommand("restart"))
+        #expect(policy.validate("/restart") == nil)
+        #expect(policy.validate("/foobar") == .unknownCommand("foobar"))
         #expect(policy.validate("!ls") != nil)
         #expect(policy.validate("exit") != nil)
     }
@@ -501,13 +501,13 @@ struct AgentComposerChatRouteTests {
     @Test func sendAnywayStillWaitsForAnEmptyInputBox() async {
         let transport = ScriptedTransport()
         let store = Self.store(transport)
-        store.replaceDraft(with: "/clear")
+        store.replaceDraft(with: "/restart")
         let hold = ComposerRefusal.inputNotReady("A menu is open over the Agent's input box.")
         let policy = Self.claudeRulesPolicy(preflight: { _ in hold })
 
         _ = await store.send(policy: policy)
         #expect(await store.sendAnyway(policy: policy) == .refused(hold))
-        #expect(store.draft == "/clear")
+        #expect(store.draft == "/restart")
         #expect(store.notice?.refusal == hold)
         #expect(await transport.agentPromptParams.isEmpty)
     }
@@ -518,7 +518,7 @@ struct AgentComposerChatRouteTests {
         let transport = ScriptedTransport()
         let store = Self.store(transport)
         let policy = Self.claudeRulesPolicy()
-        store.replaceDraft(with: "/clear")
+        store.replaceDraft(with: "/restart")
         _ = await store.send(policy: policy)
         await transport.setAgentPromptFailure(TransportError.sshUnreachable(detail: "offline"))
         _ = await store.sendAnyway(policy: policy)
@@ -530,11 +530,11 @@ struct AgentComposerChatRouteTests {
         await transport.setAgentPromptFailure(nil)
         store.replaceDraft(with: "next step")
 
-        #expect(await store.retry(failed.id, policy: policy) == .refused(.unknownCommand("clear")))
+        #expect(await store.retry(failed.id, policy: policy) == .refused(.unknownCommand("restart")))
         #expect(store.canSendAnyway)
         #expect(await store.sendAnyway(policy: policy) == .deliveredViaPrompt)
 
-        #expect(await transport.agentPromptParams.map(\.text) == ["/clear ", "/clear "])
+        #expect(await transport.agentPromptParams.map(\.text) == ["/restart ", "/restart "])
         #expect(store.messages.map(\.id) == [failed.id])
         #expect(store.draft == "next step")
         #expect(store.notice == nil)
@@ -546,13 +546,13 @@ struct AgentComposerChatRouteTests {
         let transport = ScriptedTransport()
         let store = Self.store(transport)
         let policy = Self.claudeRulesPolicy()
-        store.replaceDraft(with: "/clear")
+        store.replaceDraft(with: "/restart")
         _ = await store.send(policy: policy)
 
         store.isConnectionAvailable = false
         #expect(!store.canSendAnyway)
         #expect(await store.sendAnyway(policy: policy) == .ignored)
-        #expect(store.notice?.refusal == .unknownCommand("clear"))
+        #expect(store.notice?.refusal == .unknownCommand("restart"))
         #expect(await transport.agentPromptParams.isEmpty)
 
         store.isConnectionAvailable = true
@@ -592,19 +592,19 @@ struct AgentComposerChatRouteTests {
         let hold = ComposerRefusal.unconfirmedInputBox(
             "A menu is open over the Agent's input box. Close it in the terminal first.")
         let policy = Self.claudeRulesPolicy(preflight: { _ in hold })
-        store.replaceDraft(with: "/clear")
+        store.replaceDraft(with: "/restart")
 
-        #expect(await store.send(policy: policy) == .refused(.unknownCommand("clear")))
+        #expect(await store.send(policy: policy) == .refused(.unknownCommand("restart")))
         #expect(store.canSendAnyway)
 
-        // First Send Anyway admits `/clear`, then surfaces the screen check.
+        // First Send Anyway admits `/restart`, then surfaces the screen check.
         #expect(await store.sendAnyway(policy: policy) == .refused(hold))
         #expect(store.canSendAnyway)
         #expect(await transport.agentPromptParams.isEmpty)
 
-        // Second Send Anyway overrides the screen check while keeping `/clear` admitted.
+        // Second Send Anyway overrides the screen check while keeping `/restart` admitted.
         #expect(await store.sendAnyway(policy: policy) == .deliveredViaPrompt)
-        #expect(await transport.agentPromptParams.map(\.text) == ["/clear "])
+        #expect(await transport.agentPromptParams.map(\.text) == ["/restart "])
         #expect(store.draft.isEmpty)
         #expect(store.notice == nil)
     }
