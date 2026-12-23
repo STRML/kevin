@@ -527,9 +527,7 @@ struct TerminalRowStore: Sendable {
             let newStickyTop = Self.stickyTopHeaderRowCount(in: newPlain)
             if newStickyTop != newEffectiveBands.top, newStickyTop + newEffectiveBands.bottom <= newPlain.count - 2 {
                 candidateBandList.append(TerminalPinnedBands(top: newStickyTop, bottom: newEffectiveBands.bottom))
-            } else if newEffectiveBands.top > 0, newStickyTop == 0,
-                      !Self.isPromptPrefixLine(newPlain.first ?? "")
-            {
+            } else if newEffectiveBands.top > 0, newStickyTop == 0 {
                 candidateBandList.append(TerminalPinnedBands(top: 0, bottom: newEffectiveBands.bottom))
             }
             for candidateBands in candidateBandList {
@@ -1015,13 +1013,7 @@ struct TerminalRowStore: Sendable {
             oldStickyTop = rawOldStickyTop
         }
         let newStickyTop: Int
-        let topHeaderStationary = rawNewStickyTop > 0
-            && currentBands.top == rawNewStickyTop
-            && rawNewStickyTop <= oldScrollEnd
-            && rawNewStickyTop <= newScrollEnd
-            && (0..<rawNewStickyTop).allSatisfy({ old[$0] == new[$0] })
-        if rawNewStickyTop > 0, !topHeaderStationary, candidateShift < 0,
-           rawNewStickyTop - candidateShift <= oldScrollEnd,
+        if rawNewStickyTop > 0, candidateShift < 0, rawNewStickyTop - candidateShift <= oldScrollEnd,
            (0..<rawNewStickyTop).allSatisfy({ old[$0 - candidateShift] == new[$0] })
         {
             newStickyTop = 0
@@ -1541,7 +1533,7 @@ struct TerminalRowStore: Sendable {
     /// horizontal rule `────` shown at rows `0...r` whenever scrolled up into a turn).
     static func stickyTopHeaderRowCount(in rows: [String]) -> Int {
         guard rows.count >= 4, isPromptPrefixLine(rows[0]) else { return 0 }
-        let maxRuleRow = min(5, rows.count - 3)
+        let maxRuleRow = min(3, rows.count - 3)
         guard maxRuleRow >= 1 else { return 0 }
         for r in 1...maxRuleRow {
             if isHorizontalRule(rows[r]) {

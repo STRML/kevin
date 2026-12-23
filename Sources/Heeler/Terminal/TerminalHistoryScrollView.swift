@@ -1592,6 +1592,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 let key = TerminalBitmapContextKey(
                     width: max(1, Int((snappedWidth * scale).rounded())),
                     height: max(1, Int((height * scale).rounded())))
+                pinnedTopView.image = nil
                 let reused = pinnedTopContext?.key == key ? pinnedTopContext?.context : nil
                 let rendered = TerminalTileRasterizer.rasterizeRows(
                     store.pinnedTopRows,
@@ -1604,13 +1605,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                     palette: palette,
                     fonts: fonts,
                     reusing: reused)
-                if let rendered {
-                    pinnedTopContext = (key, rendered.context)
-                    pinnedTopView.image = UIImage(cgImage: rendered.cgImage, scale: scale, orientation: .up)
-                    pinnedTopView.frame = CGRect(x: 0, y: 0, width: snappedWidth, height: height)
-                    pinnedTopView.isHidden = false
-                    renderedPinnedTop = store.pinnedTopRows
-                }
+                pinnedTopContext = rendered.map { (key, $0.context) }
+                pinnedTopView.image = rendered.map { UIImage(cgImage: $0.cgImage, scale: scale, orientation: .up) }
+                pinnedTopView.frame = CGRect(x: 0, y: 0, width: snappedWidth, height: height)
+                pinnedTopView.isHidden = false
+                renderedPinnedTop = store.pinnedTopRows
             }
         }
 
