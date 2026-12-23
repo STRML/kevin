@@ -7,7 +7,7 @@ import os
 /// The open tab, and a sheet or room shown over it, each fill a layer.
 enum HangContext {
     enum Layer: Int, CaseIterable {
-        case tab, sheet
+        case tab, detail, sheet
     }
 
     private static let layers = OSAllocatedUnfairLock(initialState: [Layer: String]())

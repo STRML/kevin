@@ -538,16 +538,28 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                         backend: .cmux, hostUsername: host.username)
                 }
             }
-            terminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
+            let nextTerminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
+            let droppedSurfaces = surfaces.keys.filter { nextTerminalsByPane[$0] == nil }
+            let sidebarChanged = terminalsByPane != nextTerminalsByPane
+                || agentsByPane != agents
+                || workspaces != nextWorkspaces
+                || status != .connected
+                || !droppedSurfaces.isEmpty
+            terminalsByPane = nextTerminalsByPane
             agentsByPane = agents
-            updateSummaryCells(inventory)
+            let activityChanged = updateSummaryCells(inventory)
             updateClaudeRuns(inventory)
             updatePaneSessionRevisions(inventory, agents: agents)
             lastKnownAgentsByPane = agents
             workspaces = nextWorkspaces
-            for id in surfaces.keys.filter({ terminalsByPane[$0] == nil }) { drop(id, reason: TerminalProgramEnd.finished) }
-            sidebarRevision &+= 1
+            for id in droppedSurfaces { drop(id, reason: TerminalProgramEnd.finished) }
             status = .connected
+            if sidebarChanged {
+                sidebarRevision &+= 1
+            } else {
+                if activityChanged { onActivityChange() }
+                return
+            }
         case .grid(let frame) where generation == frame.generation:
             guard let surface = surfaces[frame.surfaceID] else { return }
             guard var grid = try? frame.decodeGrid(CmuxGrid.self) else {

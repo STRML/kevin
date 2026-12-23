@@ -860,9 +860,17 @@ struct AgentDetailView: View {
         .onChange(of: openTerminal.shell != nil || openTerminal.isOpening, initial: true) {
             _, showsShellTerminal in
             sceneRouting?.shellTerminalDidChange(agent: showsShellTerminal ? agent.id : nil)
+            HangContext.set(.detail, showsShellTerminal ? "ShellTerminal" : (effectiveSurface == .chat ? "AgentChat" : "AgentTerminal"))
             // Access that changed while a Shell Terminal was opening applies
             // once the detail is back on the Agent.
             applyTerminalAccess()
+        }
+        .onChange(of: effectiveSurface) { _, surface in
+            guard openTerminal.shell == nil && !openTerminal.isOpening else { return }
+            HangContext.set(.detail, surface == .chat ? "AgentChat" : "AgentTerminal")
+        }
+        .onDisappear {
+            HangContext.set(.detail, nil)
         }
         .alert(
             "Couldn't Open Terminal",
