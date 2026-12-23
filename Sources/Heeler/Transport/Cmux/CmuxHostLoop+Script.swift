@@ -973,6 +973,19 @@ def ttys_of(tree):
     return found
 
 
+def lost_with(tree, target):
+    """The surfaces that closing a workspace ends. The global Dock is the window's, which closes
+    with its last workspace."""
+    for window in tree.get("windows") or []:
+        workspaces = window.get("workspaces") or []
+        for workspace in workspaces:
+            if workspace.get("id") == target:
+                return {surface.get("id") for pane in workspace.get("panes") or []
+                        for surface in pane.get("surfaces") or []
+                        if len(workspaces) == 1 or surface.get("dock_scope") != "global"}
+    return set()
+
+
 class Cmux:
     def __init__(self, connection, timeout):
         self.connection = connection
@@ -2941,7 +2954,17 @@ class Loop:
         workspace = self.listed.get(surface)
         if workspace is None:
             raise Failure("not_found", "Terminal surface not found")
-        self.call("surface.close", {"surface_id": surface, "workspace_id": workspace, "force": force})
+        try:
+            self.call("surface.close", {"surface_id": surface, "workspace_id": workspace, "force": force})
+        except Failure as error:
+            # cmux 0.65.2 keeps a workspace's last surface, so closing that one means closing the workspace.
+            if (error.code, error.message) != ("invalid_state", "Cannot close the last surface"):
+                raise
+            # Its count leaves out the Docks, whose surfaces would end too.
+            if lost_with(self.inquire("system.tree", {"all_windows": True}), workspace) != {surface}:
+                raise
+            self.still_wanted()
+            self.call("workspace.close", {"workspace_id": workspace, "force": force})
         self.drop(surface, "closed")
         self.list_at = 0.0
         return {"surface_id": surface}
