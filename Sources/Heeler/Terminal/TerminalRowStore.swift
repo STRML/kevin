@@ -131,6 +131,7 @@ struct TerminalRowStore: Sendable {
     private(set) var renderEpoch = ""
     private(set) var columns = 0
     private(set) var viewportRows = 0
+    private var sourceColumns = 0
     private(set) var theme: CmuxGrid.Theme?
 
     /// Ordered scrollable body rows (oldest at index 0, newest at `count - 1`).
@@ -431,12 +432,13 @@ struct TerminalRowStore: Sendable {
             return resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
         }
 
-        let oldPlain = lastLiveRows.map { Self.rowMatchKey($0, columns: cols) }
-        let newPlain = live.map { Self.rowMatchKey($0, columns: cols) }
+        let oldPlain = lastLiveRows.map { Self.rowMatchKey($0, columns: matchColumns) }
+        let newPlain = live.map { Self.rowMatchKey($0, columns: min(cols, grid.columns)) }
         if oldPlain == newPlain {
             // Only styles/cursor changed: patch in place without moving the canvas.
             return patchAlternateInPlace(live: live)
         }
+        sourceColumns = min(cols, grid.columns)
 
         if let detected = Self.detectShiftAndBands(
             old: oldPlain,
@@ -525,10 +527,11 @@ struct TerminalRowStore: Sendable {
             // across the jump.
             var candidateBandList: [TerminalPinnedBands] = [newEffectiveBands]
             let newStickyTop = Self.stickyTopHeaderRowCount(in: newPlain)
-            if newStickyTop != newEffectiveBands.top, newStickyTop + newEffectiveBands.bottom <= newPlain.count - 2 {
+            if newStickyTop != newEffectiveBands.top,
+               newStickyTop + newEffectiveBands.bottom <= newPlain.count - 2,
+               !(newStickyTop == 0 && newEffectiveBands.top > 0 && Self.isPromptPrefixLine(newPlain.first ?? ""))
+            {
                 candidateBandList.append(TerminalPinnedBands(top: newStickyTop, bottom: newEffectiveBands.bottom))
-            } else if newEffectiveBands.top > 0, newStickyTop == 0 {
-                candidateBandList.append(TerminalPinnedBands(top: 0, bottom: newEffectiveBands.bottom))
             }
             for candidateBands in candidateBandList {
                 let candidateBody = Self.sliceBody(newPlain, bands: candidateBands)
@@ -657,8 +660,8 @@ struct TerminalRowStore: Sendable {
         if bands != activeBands {
             let deltaTop = bands.top - activeBands.top
             var removedAtLiveStart = 0
-            let oldKeys = lastLiveRows.map { Self.rowMatchKey($0, columns: columns) }
-            let newKeys = live.map { Self.rowMatchKey($0, columns: columns) }
+            let oldKeys = lastLiveRows.map { Self.rowMatchKey($0, columns: matchColumns) }
+            let newKeys = live.map { Self.rowMatchKey($0, columns: matchColumns) }
             let oldStickyTop = Self.stickyTopHeaderRowCount(in: oldKeys)
             let oldDockRowCount = Self.bottomInputDock(in: oldKeys)?.rowCount ?? 0
             func wasTopChrome(_ r: Int) -> Bool {
@@ -1013,7 +1016,8 @@ struct TerminalRowStore: Sendable {
             oldStickyTop = rawOldStickyTop
         }
         let newStickyTop: Int
-        if rawNewStickyTop > 0, candidateShift < 0, rawNewStickyTop - candidateShift <= oldScrollEnd,
+        if rawNewStickyTop > 0, currentBands.top != rawNewStickyTop,
+           candidateShift < 0, rawNewStickyTop - candidateShift <= oldScrollEnd,
            (0..<rawNewStickyTop).allSatisfy({ old[$0 - candidateShift] == new[$0] })
         {
             newStickyTop = 0
@@ -1454,20 +1458,23 @@ struct TerminalRowStore: Sendable {
             let lastScalarIdx = scalars.index(before: end)
             let scalar = scalars[lastScalarIdx]
             if isRightEdgeScrollbarScalar(scalar.value) {
-                let precededBySpace: Bool
+                let precededBySpaceOrRule: Bool
                 if lastScalarIdx == start {
-                    precededBySpace = true
+                    precededBySpaceOrRule = true
                 } else {
                     let prevByte = utf8[utf8.index(before: lastScalarIdx)]
                     if prevByte == 0x20 || prevByte == 0x09 || prevByte == 0x0A || prevByte == 0x0D || prevByte == 0x0B || prevByte == 0x0C {
-                        precededBySpace = true
+                        precededBySpaceOrRule = true
                     } else if prevByte < 0x80 {
-                        precededBySpace = false
+                        precededBySpaceOrRule = false
                     } else {
-                        precededBySpace = text[text.index(before: lastScalarIdx)].isWhitespace
+                        let prevChar = text[text.index(before: lastScalarIdx)]
+                        precededBySpaceOrRule = prevChar.isWhitespace
+                            || prevChar == "─" || prevChar == "━" || prevChar == "═"
+                            || prevChar == "┄" || prevChar == "┅" || prevChar == "┈" || prevChar == "┉"
                     }
                 }
-                if precededBySpace, !startsWithBoxBorder(text, end: lastScalarIdx) {
+                if precededBySpaceOrRule, !startsWithBoxBorder(text, end: lastScalarIdx) {
                     end = lastScalarIdx
                     while end > start {
                         let prev = utf8.index(before: end)
@@ -1529,17 +1536,26 @@ struct TerminalRowStore: Sendable {
         }
     }
 
+    private var matchColumns: Int {
+        sourceColumns > 0 ? min(columns, sourceColumns) : columns
+    }
+
     /// Detects an alt-screen TUI sticky top input prompt header (e.g. `agy`'s `> <prompt>` +
     /// horizontal rule `────` shown at rows `0...r` whenever scrolled up into a turn).
+    /// For multi-line prompts (`r >= 2`), intermediate rows must be indented continuations
+    /// so unrelated transcript lines above a `────` separator are never latched as chrome.
     static func stickyTopHeaderRowCount(in rows: [String]) -> Int {
         guard rows.count >= 4, isPromptPrefixLine(rows[0]) else { return 0 }
-        let maxRuleRow = min(3, rows.count - 3)
+        let maxRuleRow = min(5, rows.count - 3)
         guard maxRuleRow >= 1 else { return 0 }
         for r in 1...maxRuleRow {
             if isHorizontalRule(rows[r]) {
                 return r + 1
             }
             if rows[r].allSatisfy(\.isWhitespace) {
+                return 0
+            }
+            if !rows[r].hasPrefix("  ") && !rows[r].hasPrefix("\t") {
                 return 0
             }
         }

@@ -1152,6 +1152,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                         "staleDistance": "\(staleDistance)",
                         "bodyRows": "\(store.bodyRows.count)",
                         "liveWindowStart": "\(store.liveWindowStart)",
+                        "pinnedTop": "\(store.pinnedTopRows.count)",
+                        "pinnedBottom": "\(store.pinnedBottomRows.count)",
                     ])
                 if let dirty = snap.dirtyRowRange {
                     invalidateTiles(forBodyRows: dirty)

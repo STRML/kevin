@@ -625,6 +625,87 @@ struct TerminalNativeScrollTests {
         #expect(TerminalRowStore.detectAlternateScrollShift(old: new, new: old, maximumShift: 6) == -2)
     }
 
+    @Test func stickyTopHeaderStripsFlushScrollbarOnNarrowerServerGrid() {
+        // Reproduces live device logs: localColumns 116, server grid.columns 111, flush ┃/│ at col 110.
+        let serverCols = 111
+        let localCols = 116
+        let rule = String(repeating: "─", count: serverCols - 1)
+        let headerRule = TerminalStyledRow(
+            runs: [
+                TerminalStyledRun(column: 0, width: rule.count, text: rule, style: CmuxGrid.Style()),
+                TerminalStyledRun(column: serverCols - 1, width: 1, text: "┃", style: CmuxGrid.Style()),
+            ],
+            plainText: rule + "┃")
+        let key = TerminalRowStore.rowMatchKey(headerRule, columns: serverCols)
+        #expect(!key.hasSuffix("┃"))
+        #expect(TerminalRowStore.stickyTopHeaderRowCount(in: ["> Fix bug", key, "body 1", "body 2"]) == 2)
+
+        // End-to-end ingest with narrower server grid (111 < 116) and toggling flush scrollbar thumb.
+        func makeNarrowGrid(offset: Int, thumbRow: Int) -> CmuxGrid {
+            var texts: [String] = ["> Fix bug", rule]
+            for i in 0..<10 { texts.append("transcript-row-\(String(format: "%02d", offset + i))") }
+            texts += [rule, "> ", rule, "status bar"]
+            let rows = texts.enumerated().map { idx, text in
+                let thumb = (idx == thumbRow) ? "┃" : "│"
+                let padded = text.padding(toLength: serverCols - 1, withPad: " ", startingAt: 0)
+                return padded + thumb
+            }
+            return Self.makeGrid(screen: .alternate, columns: serverCols, rows: rows, tracksMouse: true)
+        }
+
+        var store = TerminalRowStore()
+        _ = store.ingest(makeNarrowGrid(offset: 20, thumbRow: 1), localColumns: localCols, localRows: 16)
+        _ = store.ingest(makeNarrowGrid(offset: 18, thumbRow: 2), localColumns: localCols, localRows: 16)
+        #expect(store.pinnedTopRows.count == 2)
+        _ = store.ingest(makeNarrowGrid(offset: 16, thumbRow: 1), localColumns: localCols, localRows: 16)
+        #expect(store.pinnedTopRows.count == 2)
+        _ = store.ingest(makeNarrowGrid(offset: 18, thumbRow: 0), localColumns: localCols, localRows: 16)
+        #expect(store.pinnedTopRows.count == 2)
+    }
+
+    @Test func stickyTopHeaderRequiresIndentedContinuationsAndIgnoresTranscriptRules() {
+        let rule = String(repeating: "─", count: 40)
+        // Unrelated `> ` line followed by unindented reply text and a turn rule must NOT match.
+        let unindented = [
+            "> transcript prompt",
+            "unindented reply 1",
+            "unindented reply 2",
+            "unindented reply 3",
+            rule,
+            "body 1",
+            "body 2",
+            "body 3",
+        ]
+        #expect(TerminalRowStore.stickyTopHeaderRowCount(in: unindented) == 0)
+
+        // Wrapped 4-line prompt with 2-space continuation indentation and rule at row 4 DOES match.
+        let wrapped = [
+            "> Fix the terminal instability and make",
+            "  sure every single text rejection logs",
+            "  clearly with the exact failing branch",
+            "  and cooldown on auto force-resync",
+            rule,
+            "body 1",
+            "body 2",
+            "body 3",
+        ]
+        #expect(TerminalRowStore.stickyTopHeaderRowCount(in: wrapped) == 5)
+    }
+
+    @Test func stickyTopHeaderSurvivesScrollDownTurnSwitchMatchingBody() {
+        let rule = String(repeating: "─", count: 40)
+        let footer = [rule, "> ", rule, "status bar"]
+        let old = ["> promptA", rule, "line 1", "line 2", "> promptB", rule, "line 3", "line 4", "line 5", "line 6"] + footer
+        let mid = ["> promptA", rule, "line 0", "line 1", "line 2", "> promptB", rule, "line 3", "line 4", "line 5"] + footer
+        let switched = ["> promptB", rule, "line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "line 10"] + footer
+        var store = TerminalRowStore()
+        _ = store.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: old, tracksMouse: true))
+        _ = store.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: mid, tracksMouse: true))
+        #expect(store.pinnedTopRows.count == 2)
+        _ = store.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: switched, tracksMouse: true))
+        #expect(store.pinnedTopRows.count == 2)
+    }
+
     @MainActor @Test func alternateScreenTwoRowShiftAndTranscriptRulesKeepPinnedBandsIntact() {
         // Exact agy footer shape from Build 61 regression: three identical horizontal rules
         // spaced 2 rows apart (N-7, N-5, N-3) with ticking Swarm (N-4) and usage (N-1) rows,
