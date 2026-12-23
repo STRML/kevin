@@ -36,6 +36,7 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ### Fixed
 
+- Fixed Chat showing "Can't Tell the Conversation" and the Agents card showing "Could not read live screen" for a running Agent on a cmux Host after the Mac's process ids wrapped: `foreground_by_tty` now names a login-launched terminal's program by its start time, so a child it started later, such as `caffeinate`, no longer stands in for it.
 - Closing the only Agent or Terminal in a cmux workspace now closes the workspace instead of failing with "Cannot close the last surface". A workspace that still has something open in its Dock is kept. (PR #7)
 - Antigravity CLI 1.6.0+ Chat now finds the Composer when the box's bottom rule shows the ` ctx NN% ` context indicator. On cmux Hosts, Chat also finds it from the terminal cursor when agy draws the box borders in another style. (PR #2)
 - Fixed the keyboard immediately popping back up after scrolling Chat to dismiss it (`AgentComposerView` `AgentComposerTextEditor` now ignores stale unchanged SwiftUI focus values and rechecks `wantsFocus` before async `becomeFirstResponder`).

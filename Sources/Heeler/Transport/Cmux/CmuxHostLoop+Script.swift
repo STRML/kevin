@@ -942,8 +942,17 @@ def give_back_held(held, connect, timing, state, client, policy_held=None):
         cmux.close()
 
 
+def started_at(fields):
+    """A process's start as a sortable date, after every real one when it does not read as one."""
+    try:
+        return tuple(time.strptime(" ".join(fields), "%a %b %d %H:%M:%S %Y")[:6])
+    except ValueError:
+        return (float("inf"),)
+
+
 def foreground_by_tty(table):
-    """Each terminal's foreground group, named by its leader or its lowest surviving member.
+    """Each terminal's foreground group, named by its leader or its longest-running member.
+    Pids wrap, so a child started later can have a lower pid than the program that started it.
     When cmux starts a terminal with initial_command via /usr/bin/login, login stays as the
     group leader while the launched program runs as its child in the same foreground group."""
     found = {}
@@ -954,10 +963,10 @@ def foreground_by_tty(table):
         pid, group, _, tty = fields[:4]
         command = fields[9]
         is_login = os.path.basename(command.strip()) == "login"
-        candidate = (is_login, pid != group, int(pid), command, " ".join(fields[4:9]))
+        candidate = (is_login, pid != group, started_at(fields[4:9]), int(pid), command, " ".join(fields[4:9]))
         if tty not in found or candidate < found[tty]:
             found[tty] = candidate
-    return {tty: (pid, command, born) for tty, (_, _, pid, command, born) in found.items()}
+    return {tty: (pid, command, born) for tty, (_, _, _, pid, command, born) in found.items()}
 
 
 def ttys_of(tree):
