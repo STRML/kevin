@@ -98,6 +98,7 @@ struct SettingsView: View {
     /// Counts Clear Chat Cache taps, which empty Downloaded Files too.
     @State private var chatCacheClears = 0
     @AppStorage(AgentListMessagePreference.key) private var showsLastMessage = AgentListMessagePreference.defaultValue
+    @AppStorage(AgentListSwimlanePreference.key) private var showsSwimlanes = AgentListSwimlanePreference.defaultValue
 
     static let agentListDestination = SettingsAgentListDestination.fields
     static let overlayNetworksDestination = SettingsOverlayNetworksDestination.networks
@@ -260,13 +261,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section {
-                NavigationLink {
-                    AgentsAndAccountsSettingsView(console: console, hosts: hosts)
-                } label: {
-                    Label("Agents & Accounts", systemImage: "person.crop.rectangle.stack")
-                }
-                .accessibilityIdentifier("settings.agentsAndAccounts")
+            Section("Agents List") {
                 NavigationLink {
                     Self.agentListDestination.destinationView(console: console, hosts: rowLayoutHosts)
                 } label: {
@@ -274,6 +269,8 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier(Self.agentListDestination.rawValue)
                 Toggle("Show last message", isOn: $showsLastMessage)
+                Toggle("Show subagent swimlanes", isOn: $showsSwimlanes)
+                    .accessibilityIdentifier("settings.agents.swimlanes")
                 Picker("Agent switcher order", selection: Binding(
                     get: { console.switcherOrder }, set: { console.setSwitcherOrder($0) }
                 )) {
@@ -281,6 +278,15 @@ struct SettingsView: View {
                         Text(order.title).tag(order)
                     }
                 }
+            }
+
+            Section {
+                NavigationLink {
+                    AgentsAndAccountsSettingsView(console: console, hosts: hosts)
+                } label: {
+                    Label("Agents & Accounts", systemImage: "person.crop.rectangle.stack")
+                }
+                .accessibilityIdentifier("settings.agentsAndAccounts")
                 NavigationLink {
                     AgentUsageSettingsView(console: console)
                 } label: {
@@ -299,7 +305,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.github")
             } header: {
-                Text("Agents")
+                Text("Agents & Tabs")
             } footer: {
                 Text(Self.gitHubFooter)
             }

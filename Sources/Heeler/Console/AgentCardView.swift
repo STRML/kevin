@@ -880,6 +880,11 @@ enum AgentListMessagePreference {
     static let defaultValue = true
 }
 
+enum AgentListSwimlanePreference {
+    static let key = "console.show-swimlanes"
+    static let defaultValue = true
+}
+
 private struct AgentListMessageRow: View {
     let member: AgentListMessageMember
 
