@@ -567,7 +567,11 @@ struct AgentSwimlaneCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    metaRow(label: String(localized: "Handoffs"), systemImage: "arrow.left.arrow.right", tint: .secondary, value: "\(snapshot.completedHandoffCount)/\(max(1, snapshot.handoffCount))")
+                    metaRow(
+                        label: String(localized: "Handoffs"),
+                        systemImage: "arrow.left.arrow.right",
+                        tint: .secondary,
+                        value: snapshot.handoffCount == 0 ? "0" : "\(snapshot.completedHandoffCount)/\(snapshot.handoffCount)")
                     metaRow(
                         label: String(localized: "Status"),
                         systemImage: snapshot.failedCount > 0 ? "exclamationmark.circle" : (snapshot.runningCount > 0 ? "bolt.fill" : "checkmark.circle.fill"),
