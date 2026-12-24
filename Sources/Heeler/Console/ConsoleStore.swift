@@ -4112,6 +4112,7 @@ final class ConsoleStore {
     }
 
     private func rebuild(scopedHostIDs: Set<Host.ID>? = nil) {
+        PerfHotCounters.recordRebuild()
         dirtyHostIDs.removeAll()
         needsFullRebuild = false
         for (id, check) in rexAntigravityChecks where !antigravityCheckHolds(check, at: id) {

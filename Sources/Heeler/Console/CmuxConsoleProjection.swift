@@ -463,6 +463,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             standingFailure = failure
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure)
         case .inventory(let gen, let inventory) where generation == gen:
+            PerfHotCounters.recordCmuxInventory()
             staleRowsExpiry?.cancel()
             staleRowsExpiry = nil
             let previous = self.inventory

@@ -70,6 +70,7 @@ struct AgentCardView: View {
 
     var body: some View {
         let _ = PerfTrace.count("AgentCardView.body")
+        let _ = PerfHotCounters.recordCardBody()
         let presentation = presentation
         let lines = resolvedLines(for: presentation)
         // The ring says the status unless the row's capsule does.

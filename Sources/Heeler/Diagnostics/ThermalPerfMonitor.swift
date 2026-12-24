@@ -1,6 +1,31 @@
 import Darwin
 import Foundation
+import MachO
 import os
+
+/// Ultra-lightweight, lock-protected counters read and reset every 10s by
+/// ``ThermalPerfMonitor`` to pinpoint main-thread churn over wireless logs.
+enum PerfHotCounters {
+    struct Snapshot: Sendable {
+        var rebuilds = 0
+        var cardBodies = 0
+        var cmuxInv = 0
+    }
+
+    private static let lock = OSAllocatedUnfairLock(initialState: Snapshot())
+
+    static func recordRebuild() { lock.withLock { $0.rebuilds &+= 1 } }
+    static func recordCardBody() { lock.withLock { $0.cardBodies &+= 1 } }
+    static func recordCmuxInventory() { lock.withLock { $0.cmuxInv &+= 1 } }
+
+    static func take() -> Snapshot {
+        lock.withLock { state in
+            let copy = state
+            state = Snapshot()
+            return copy
+        }
+    }
+}
 
 /// Lightweight foreground thermal + per-thread CPU + memory profiler that
 /// writes structured telemetry into ``AppLog`` (and `~/.kevin/logs/` when
@@ -88,6 +113,8 @@ final class ThermalPerfMonitor {
         guard shouldLog else { return }
         lastBaselineLogTime = now
 
+        let counters = PerfHotCounters.take()
+        let loadAddr = _dyld_get_image_header(0).map { String(format: "0x%lx", UInt(bitPattern: $0)) } ?? "nil"
         var fields: [String: String] = [
             "reason": reason,
             "thermal": Self.thermalLabel(thermal),
@@ -96,6 +123,10 @@ final class ThermalPerfMonitor {
             "bgCpuPct": String(format: "%.1f", bgPercent),
             "threads": "\(threadStats.count)",
             "context": HangContext.get(),
+            "rebuilds": "\(counters.rebuilds)",
+            "cardBodies": "\(counters.cardBodies)",
+            "cmuxInv": "\(counters.cmuxInv)",
+            "loadAddr": loadAddr,
         ]
         if let top = threadStats.top {
             fields["topThread"] = top.name
@@ -114,12 +145,24 @@ final class ThermalPerfMonitor {
             || cpuPercent >= Self.warnCPUPercentThreshold
         ) ? .warn : .info
 
-        if mainPercent >= 25.0 || thermal != .nominal, let sampler = stackSampler {
+        if mainPercent >= 15.0 || thermal != .nominal, let sampler = stackSampler {
             Task.detached(priority: .utility) {
-                let topFrames = sampler.sample()?.prefix(6).map { String(format: "0x%lx", $0) } ?? []
-                if !topFrames.isEmpty {
+                var burst: [String] = []
+                var seen: Set<String> = []
+                for idx in 0..<5 {
+                    if let frames = sampler.sample()?.prefix(8), !frames.isEmpty {
+                        let sig = frames.map { String(format: "0x%lx", $0) }.joined(separator: ",")
+                        if seen.insert(sig).inserted {
+                            burst.append(sig)
+                        }
+                    }
+                    if idx < 4 {
+                        try? await Task.sleep(for: .milliseconds(60))
+                    }
+                }
+                if !burst.isEmpty {
                     var enriched = fields
-                    enriched["mainFrames"] = topFrames.joined(separator: ",")
+                    enriched["mainFrames"] = burst.joined(separator: ";")
                     AppLog.event(level, .app, "Perf sample", fields: enriched)
                 } else {
                     AppLog.event(level, .app, "Perf sample", fields: fields)
