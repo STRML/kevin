@@ -510,7 +510,7 @@ private struct ConsoleHostIssueBottomBar: View {
     var body: some View {
         if animates && !reduceMotion {
             TimelineView(.animation(
-                minimumInterval: 1.0 / 15,
+                minimumInterval: 1.0 / 8,
                 paused: !isOnScreen || scenePhase != .active || !isSidebarListShown
             )) { context in
                 GeometryReader { proxy in
