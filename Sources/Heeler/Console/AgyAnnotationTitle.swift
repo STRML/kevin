@@ -720,14 +720,16 @@ final class AgyAnnotationTitleStore {
                 uniquingKeysWith: { first, _ in first })
             let epoch = refreshEpoch[hostID, default: 0]
 
-            var prunedEntries = false
+            var prunedTitledEntries = false
             for (id, entry) in entries where id.hostID == hostID {
                 guard let row = allRows[id],
                     row.agent.kind == ChatProgram.agy.rawValue,
                     PaneIdentity(row.agent) == entry.identity
                 else {
+                    if case .titled = entry.known {
+                        prunedTitledEntries = true
+                    }
                     entries[id] = nil
-                    prunedEntries = true
                     continue
                 }
                 if entry.generation != generation {
@@ -738,7 +740,7 @@ final class AgyAnnotationTitleStore {
                     entries[id] = updated
                 }
             }
-            if prunedEntries { onChange() }
+            if prunedTitledEntries { onChange() }
 
             var candidates: [(agent: ConsoleAgent, key: String)] = []
             for row in projection.agentsByPane.values

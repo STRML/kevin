@@ -265,13 +265,27 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
             Task { [weak self] in await self?.refreshStoredPaths(paths) }
         case .inventory(let inventory):
             guard status == .connected, server != nil else { return }
+            let wasAwaitingSnapshot = isAwaitingSnapshot
+            let previousAgents = agentsByPane
+            let previousTerminals = terminalsByPane
+            let previousWorkspaces = workspaces
+            let previousSidebarRevision = sidebarRevision
+            let previousSessionEvents = sessionEventCounts
             replaceInventory(with: inventory)
+            if !wasAwaitingSnapshot
+                && agentsByPane == previousAgents
+                && terminalsByPane == previousTerminals
+                && workspaces == previousWorkspaces
+                && sidebarRevision == previousSidebarRevision
+                && sessionEventCounts == previousSessionEvents
+            {
+                return
+            }
         case .environment(let names):
             guard status == .connected, server != nil else { return }
-            if names != leakedEnvironmentNames {
-                leakedEnvironmentNames = names
-                leakAnswers &+= 1
-            }
+            guard names != leakedEnvironmentNames else { return }
+            leakedEnvironmentNames = names
+            leakAnswers &+= 1
         }
         onChange()
     }

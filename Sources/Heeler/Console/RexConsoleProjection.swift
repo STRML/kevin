@@ -255,6 +255,7 @@ final class RexConsoleProjection: ConsoleHostProjection {
 
     private func handle(_ update: RexHostSessionUpdate) {
         guard !hasEnded else { return }
+        let wasChecking = isCheckingConnection
         isCheckingConnection = session.isCheckingConnection
         switch update {
         case .inventoryRefreshFinished(let id):
@@ -262,6 +263,14 @@ final class RexConsoleProjection: ConsoleHostProjection {
             return
         case .connectionHealthChanged:
             latency = session.currentLatency
+            if isCheckingConnection == wasChecking {
+                if let onLatencyChange {
+                    onLatencyChange()
+                } else {
+                    onChange()
+                }
+                return
+            }
         case .status(let status):
             self.status = status
             latency = session.currentLatency
@@ -321,6 +330,12 @@ final class RexConsoleProjection: ConsoleHostProjection {
             learnKernel()
         case .inventory(let inventory):
             guard status == .connected, let server else { return }
+            let wasAwaitingSnapshot = isAwaitingSnapshot
+            let previousAgents = agentsByPane
+            let previousTerminals = terminalsByPane
+            let previousWorkspaces = workspaces
+            let previousSidebarRevision = sidebarRevision
+            let previousSessionEvents = sessionEventCounts
             memory.noteRexServerLineage(
                 RexServerLineage(server, sessionIDs: inventory.sessions.map(\.id)), for: host.id)
             noteSessionEvidence(in: inventory, previous: self.inventory)
@@ -330,6 +345,15 @@ final class RexConsoleProjection: ConsoleHostProjection {
             reportSeenMarks(ifChangedFrom: marksBefore)
             notePicks(in: inventory)
             rebuildRows()
+            if !wasAwaitingSnapshot
+                && agentsByPane == previousAgents
+                && terminalsByPane == previousTerminals
+                && workspaces == previousWorkspaces
+                && sidebarRevision == previousSidebarRevision
+                && sessionEventCounts == previousSessionEvents
+            {
+                return
+            }
         }
         onChange()
     }

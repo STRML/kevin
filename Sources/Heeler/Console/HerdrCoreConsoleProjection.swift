@@ -295,11 +295,18 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
 
     private func handle(_ update: HerdrCoreHostSessionUpdate) {
         guard !hasEnded else { return }
+        let wasChecking = isCheckingConnection
         isCheckingConnection = session.isCheckingConnection
         switch update {
         case .connectionHealthChanged:
             latency = session.currentLatency
-            publish()
+            if isCheckingConnection != wasChecking {
+                publish()
+            } else if let onLatencyChange {
+                onLatencyChange()
+            } else {
+                publish()
+            }
         case .status(let status):
             self.status = status
             latency = session.currentLatency
@@ -417,6 +424,8 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
     }
 
     private func apply(_ event: HerdrCoreEvent) {
+        let previousSidebarRevision = sidebarRevision
+        let previousSessionEventCounts = sessionEventCounts
         switch event {
         case .created(let record), .restarted(let record):
             memory.noteTerminal(record, for: host.id)
@@ -487,7 +496,9 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
                 sessionEventCounts[terminal, default: 0] += 1
             }
             update(terminal) { $0.labels = labels }
-            sidebarRevision &+= 1
+            if held != labels {
+                sidebarRevision &+= 1
+            }
         case .keep(let terminal, let keep):
             update(terminal) { $0.keep = keep }
         case .lost(let terminal, let end):
@@ -534,8 +545,20 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         case .heartbeat, .unknown:
             return
         }
+        let previousAgents = agentsByPane
+        let previousTerminals = terminalsByPane
+        let previousWorkspaces = workspaces
+        let previousExplanations = statusExplanations
         rebuildRows()
-        publish()
+        if agentsByPane != previousAgents
+            || terminalsByPane != previousTerminals
+            || workspaces != previousWorkspaces
+            || statusExplanations != previousExplanations
+            || previousSidebarRevision != sidebarRevision
+            || previousSessionEventCounts != sessionEventCounts
+        {
+            publish()
+        }
     }
 
     private func update(_ address: String, _ change: (inout HerdrCoreTerminalRecord) -> Void) {

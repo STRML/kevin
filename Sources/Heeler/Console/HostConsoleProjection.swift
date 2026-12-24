@@ -912,11 +912,18 @@ final class HostConsoleProjection: ConsoleHostProjection {
             if status == .connected { ChatOpenTrace.mark(.hostUsable, host: host.id) }
         case .event: PerfTrace.count("host.update.event")
         }
+        let wasChecking = isCheckingConnection
         isCheckingConnection = session.isCheckingConnection
         switch update {
         case .connectionHealthChanged:
             latency = session.currentLatency
-            publish()
+            if isCheckingConnection != wasChecking {
+                publish()
+            } else if let onLatencyChange {
+                onLatencyChange()
+            } else {
+                publish()
+            }
         case .status(let status):
             self.status = status
             // A latency belongs to the connection that measured it, and the
@@ -1100,7 +1107,7 @@ final class HostConsoleProjection: ConsoleHostProjection {
     ) {
         let span = PerfTrace.begin("host.snapshot.apply")
         defer { PerfTrace.end(span) }
-        sidebarRevision &+= 1
+        let wasAwaitingSnapshot = isAwaitingSnapshot
         if appliedLayoutEpoch != snapshotEpoch || forceNextSidebarLayoutRead {
             appliedLayoutEpoch = snapshotEpoch
             forceNextSidebarLayoutRead = false
@@ -1125,16 +1132,27 @@ final class HostConsoleProjection: ConsoleHostProjection {
             inFlight.task.cancel()
             focusTasks[paneID] = nil
         }
+        let nextTerminals = builder.terminalRows(agents: nextAgents, liveChange: liveChange)
+        let nextWorkspaces = builder.workspaceRows()
+        let rowsChanged = wasAwaitingSnapshot
+            || nextAgents != agentsByPane
+            || nextTerminals != terminalsByPane
+            || nextWorkspaces != workspaces
+        if rowsChanged {
+            sidebarRevision &+= 1
+        }
         isAwaitingSnapshot = false
         agentsByPane = nextAgents
-        terminalsByPane = builder.terminalRows(agents: nextAgents, liveChange: liveChange)
+        terminalsByPane = nextTerminals
         latestPaneChanges.removeAll(keepingCapacity: true)
         workspacesByID = builder.workspaceByID
-        workspaces = builder.workspaceRows()
+        workspaces = nextWorkspaces
         pruneReceiptsReintroducedByCurrentSnapshot(
             requestGeneration: requestGeneration)
         reconcileUnconfirmedWorktreeRemovals(requestGeneration: requestGeneration)
-        publish()
+        if rowsChanged {
+            publish()
+        }
     }
 
     /// A later snapshot is the source of truth for existence. If the exact

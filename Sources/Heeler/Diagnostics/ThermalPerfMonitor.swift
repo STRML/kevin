@@ -8,6 +8,7 @@ import os
 enum PerfHotCounters {
     struct Snapshot: Sendable {
         var rebuilds = 0
+        var rebuildsSkipped = 0
         var cardBodies = 0
         var cmuxInv = 0
     }
@@ -15,6 +16,7 @@ enum PerfHotCounters {
     private static let lock = OSAllocatedUnfairLock(initialState: Snapshot())
 
     static func recordRebuild() { lock.withLock { $0.rebuilds &+= 1 } }
+    static func recordRebuildSkipped() { lock.withLock { $0.rebuildsSkipped &+= 1 } }
     static func recordCardBody() { lock.withLock { $0.cardBodies &+= 1 } }
     static func recordCmuxInventory() { lock.withLock { $0.cmuxInv &+= 1 } }
 
@@ -44,6 +46,7 @@ final class ThermalPerfMonitor {
     private var lastCPUTime: TimeInterval = 0
     private var lastMainCPUTime: TimeInterval = 0
     private var lastBaselineLogTime: TimeInterval = 0
+    private var lastCounterResetTime: TimeInterval = 0
     private var lastThreadCPUTimes: [mach_port_t: TimeInterval] = [:]
     private var isActive = true
     private let stackSampler: StallStackSampler?
@@ -59,6 +62,8 @@ final class ThermalPerfMonitor {
         lastCPUTime = Self.totalCPUTimeSeconds()
         lastMainCPUTime = Self.threadCPUTimeSeconds(mainThreadPort)
         lastBaselineLogTime = now
+        lastCounterResetTime = now
+        _ = PerfHotCounters.take()
         _ = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: 1.0, mainThreadPort: mainThreadPort)
 
         thermalObserver = NotificationCenter.default.addObserver(
@@ -84,7 +89,10 @@ final class ThermalPerfMonitor {
     func setActive(_ active: Bool) {
         isActive = active
         if active {
-            lastSampleTime = ProcessInfo.processInfo.systemUptime
+            let now = ProcessInfo.processInfo.systemUptime
+            lastSampleTime = now
+            lastCounterResetTime = now
+            _ = PerfHotCounters.take()
             lastCPUTime = Self.totalCPUTimeSeconds()
             lastMainCPUTime = Self.threadCPUTimeSeconds(mainThreadPort)
             lastThreadCPUTimes.removeAll(keepingCapacity: true)
@@ -114,6 +122,8 @@ final class ThermalPerfMonitor {
         lastBaselineLogTime = now
 
         let counters = PerfHotCounters.take()
+        let counterWindowSec = max(0.1, now - lastCounterResetTime)
+        lastCounterResetTime = now
         let loadAddr = _dyld_get_image_header(0).map { String(format: "0x%lx", UInt(bitPattern: $0)) } ?? "nil"
         var fields: [String: String] = [
             "reason": reason,
@@ -124,8 +134,10 @@ final class ThermalPerfMonitor {
             "threads": "\(threadStats.count)",
             "context": HangContext.get(),
             "rebuilds": "\(counters.rebuilds)",
+            "rebSkip": "\(counters.rebuildsSkipped)",
             "cardBodies": "\(counters.cardBodies)",
             "cmuxInv": "\(counters.cmuxInv)",
+            "winSec": String(format: "%.0f", counterWindowSec),
             "loadAddr": loadAddr,
         ]
         if let top = threadStats.top {

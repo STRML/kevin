@@ -450,9 +450,22 @@ final class ConsoleStore {
         let recentActivity: [ConsoleAgent.ID: Int]
     }
 
+    private struct HostPlatformSyncEntry: Equatable {
+        let hostID: Host.ID
+        let hostName: String
+        let status: EventsSessionStatus?
+        let isAwaitingSnapshot: Bool
+        let transportGeneration: UInt64
+        let kernel: String?
+        let platform: HostPlatform?
+        let isNativeWindowsCore: Bool
+        let isNativeWindowsTUI: Bool
+    }
+
     @ObservationIgnored private var lastRebuildSignatures: [Host.ID: ProjectionRebuildSignature] = [:]
     @ObservationIgnored private var lastRebuildCatalogIDs: [Host.ID] = []
     @ObservationIgnored private var lastRebuildWasActive: Bool?
+    @ObservationIgnored private var lastHostPlatformSyncEntries: [HostPlatformSyncEntry] = []
     @ObservationIgnored private var lastTerminalsByHost: [Host.ID: [String: ConsoleTerminal]] = [:]
     @ObservationIgnored private var lastDepartedByHost: [Host.ID: [String: ConsoleAgent]] = [:]
     @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = [:]
@@ -465,7 +478,8 @@ final class ConsoleStore {
     @ObservationIgnored private lazy var agyTitles = AgyAnnotationTitleStore(
         retryDelay: chatPrefetchRetryDelay
     ) { [weak self] in
-        self?.rebuild()
+        guard let self, !self.isRebuilding else { return }
+        self.scheduleRebuild()
     }
     @ObservationIgnored private let pendingTitleRenames: PendingAgentTitleRenameStore
     @ObservationIgnored private var pendingTitleRenameTasks:
@@ -2224,9 +2238,10 @@ final class ConsoleStore {
             }
         }
         if program.promotesBackgroundWorkToWorking {
+            let agentHostID = agent.hostID
             source.onRunningBackgroundWorkChanged = { [weak self] _ in
                 guard let self, !self.isRebuilding else { return }
-                self.rebuild()
+                self.scheduleRebuild(hostID: agentHostID)
             }
         }
         let previousRecordAnswer = source.screen.recordAnswer
@@ -3556,6 +3571,7 @@ final class ConsoleStore {
                 self?.agyTitles.bumpRefreshEpoch(for: agent.hostID)
                 self?.reconcileAgyAnnotationTitles()
                 await origin.refreshSidebarMetadata()
+                self?.flushScheduledRebuild()
             },
             initialTitle: (program == .agy || origin is TmuxConsoleProjection) ? { [weak self] in
                 guard let self, let current = try? connection() else { return nil }
@@ -4115,7 +4131,6 @@ final class ConsoleStore {
     }
 
     private func rebuild(scopedHostIDs: Set<Host.ID>? = nil) {
-        PerfHotCounters.recordRebuild()
         dirtyHostIDs.removeAll()
         needsFullRebuild = false
         for (id, check) in rexAntigravityChecks where !antigravityCheckHolds(check, at: id) {
@@ -4149,6 +4164,7 @@ final class ConsoleStore {
                 }
             }
             if allUnchanged {
+                PerfHotCounters.recordRebuildSkipped()
                 for (hostID, signature) in scopedSignatures {
                     lastRebuildSignatures[hostID] = signature
                     if let latency = signature.latency {
@@ -4160,6 +4176,7 @@ final class ConsoleStore {
                 return
             }
         }
+        PerfHotCounters.recordRebuild()
         lastRebuildCatalogIDs = catalogIDs
         lastRebuildWasActive = isActive
         let activeHostIDs = Set(projections.keys)
@@ -4536,8 +4553,25 @@ final class ConsoleStore {
     /// usually already known to the transport, which learned it connecting.
     /// A core Host's Add needs it too, once an Agent has a Composer to show it.
     private func requestHostPlatforms(_ current: [any ConsoleHostProjection]) {
-        updateSwarmTab()
-        copyDiagnostics(to: current)
+        let nextSyncEntries = catalog.map { host -> HostPlatformSyncEntry in
+            let projection = projections[host.id]
+            let caps = capabilities(for: host.id)
+            return HostPlatformSyncEntry(
+                hostID: host.id,
+                hostName: host.hostName,
+                status: projection?.status,
+                isAwaitingSnapshot: projection?.isAwaitingSnapshot ?? true,
+                transportGeneration: projection?.transportGeneration ?? 0,
+                kernel: projection?.kernel,
+                platform: hostPlatforms[host.id],
+                isNativeWindowsCore: caps.isNativeWindowsCore,
+                isNativeWindowsTUI: caps.isNativeWindowsTUI)
+        }
+        if lastHostPlatformSyncEntries != nextSyncEntries {
+            lastHostPlatformSyncEntries = nextSyncEntries
+            updateSwarmTab()
+            copyDiagnostics(to: Array(projections.values))
+        }
         for projection in current
         where projection.status == .connected && !projection.isAwaitingSnapshot {
             let hostID = projection.host.id
@@ -5781,8 +5815,10 @@ final class ConsoleStore {
                 })
             switch outcome {
             case .titled(_, _, let title):
+                flushScheduledRebuild()
                 return fresh.applyingConversationTitle(title)
             case .untitled:
+                flushScheduledRebuild()
                 return fresh.clearingUntrackedConversationTitle()
             case .unresolved:
                 return fresh
