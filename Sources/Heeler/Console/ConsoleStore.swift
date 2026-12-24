@@ -4948,6 +4948,15 @@ final class ConsoleStore {
         return copy
     }
 
+    /// Returns a lightweight swimlane snapshot when an Agent has subagents,
+    /// teammates, workflows, or a native swarm; nil otherwise.
+    func swimlane(for agentID: ConsoleAgent.ID) -> AgentSwimlaneSnapshot? {
+        guard let store = chatStores[agentID] else { return nil }
+        return AgentSwimlaneSnapshot.build(
+            backgroundWork: store.backgroundWork.rows.map(\.item),
+            swarm: store.agySwarm)
+    }
+
     private func catalogServerOrder() -> [Host.ID: Int] {
         Dictionary(catalog.enumerated().map { ($0.element.id, $0.offset) }) { first, _ in first }
     }

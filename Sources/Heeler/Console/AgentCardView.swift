@@ -42,6 +42,8 @@ struct AgentCardView: View {
     /// Whether the Agent ended a turn since the user last opened it: a dot
     /// at the row's leading edge.
     var isUnread = false
+    /// Optional inline swimlane card for agents with subagents or a swarm.
+    var swimlane: AgentSwimlaneSnapshot? = nil
 
     var cardColumn = CardIconWidth()
 
@@ -97,14 +99,23 @@ struct AgentCardView: View {
                             if first == nil { lastMessage }
                         }
                     }
+                    if let swimlane {
+                        AgentSwimlaneCardView(snapshot: swimlane)
+                            .padding(.top, 4)
+                    }
                 }
             } else {
-                HStack(alignment: .center, spacing: lead == .card ? cardColumn.spacing : Self.rowLeadSpacing) {
-                    markView(side: leadSide, speaksStatus: speaksStatus)
-                    VStack(alignment: .leading, spacing: 4) {
-                        titleLine(presentation, trailing: lines.title)
-                        detailLineViews(lines.details)
-                        lastMessage
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: lead == .card ? cardColumn.spacing : Self.rowLeadSpacing) {
+                        markView(side: leadSide, speaksStatus: speaksStatus)
+                        VStack(alignment: .leading, spacing: 4) {
+                            titleLine(presentation, trailing: lines.title)
+                            detailLineViews(lines.details)
+                            lastMessage
+                        }
+                    }
+                    if let swimlane {
+                        AgentSwimlaneCardView(snapshot: swimlane)
                     }
                 }
             }

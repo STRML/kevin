@@ -593,7 +593,8 @@ extension ConsoleView {
             lead: .card,
             precomputedPresentation: precomputedPresentation,
             messageMember: messageMember,
-            isUnread: isUnread)
+            isUnread: isUnread,
+            swimlane: saved == nil ? console.swimlane(for: agent.id) : nil)
     }
 
     func checkoutTitle(_ section: ConsoleWorkspaceSection) -> ConsoleCheckoutTitle {
@@ -726,7 +727,8 @@ extension ConsoleView {
                 saved: key.saved,
                 precomputedPresentation: key.display.presentation,
                 messageMember: key.messageMember,
-                isUnread: key.isUnread)
+                isUnread: key.isUnread,
+                swimlane: key.saved == nil ? console.swimlane(for: key.agent.id) : nil)
         } preview: {
             AgentCardView(
                 agent: key.agent,
