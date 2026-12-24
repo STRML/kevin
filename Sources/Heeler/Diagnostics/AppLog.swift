@@ -227,14 +227,15 @@ final class AppLogSpool: @unchecked Sendable {
         fields: [String: String] = [:],
         src: String? = nil,
         timestamp: Date = Date(),
-        synchronous: Bool = false
+        synchronous: Bool = false,
+        notify: Bool = true
     ) {
         let seq: UInt64
         let callback: (@Sendable (AppLog.Level) -> Void)?
         lock.lock()
         sequence &+= 1
         seq = sequence
-        callback = onNewEntry
+        callback = notify ? onNewEntry : nil
         lock.unlock()
 
         let screen = Self.currentScreenContext()
@@ -654,7 +655,8 @@ actor AppOSLogHarvester {
                     fields: ["osCategory": entry.category],
                     src: "oslog:\(entry.category)",
                     timestamp: entry.date,
-                    synchronous: false)
+                    synchronous: false,
+                    notify: false)
                 count += 1
                 if count >= 200 { break }
             }

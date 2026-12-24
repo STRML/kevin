@@ -187,6 +187,14 @@ struct ChatBackgroundWork: Equatable, Sendable {
     func showsFinishedInStrip(
         agentStatus: AgentStatus, isHostConnected: Bool, turns: [ChatTurn]
     ) -> Bool {
+        showsFinishedInStrip(agentStatus: agentStatus, isHostConnected: isHostConnected) {
+            turns.last.map { $0.ending == nil } ?? false
+        }
+    }
+
+    func showsFinishedInStrip(
+        agentStatus: AgentStatus, isHostConnected: Bool, hasOpenLastTurn: () -> Bool
+    ) -> Bool {
         guard isHostConnected, isLive else { return false }
         switch agentStatus {
         case .working, .blocked:
@@ -194,7 +202,7 @@ struct ChatBackgroundWork: Equatable, Sendable {
         case .idle, .done, .error:
             return false
         default:
-            return turns.last.map { $0.ending == nil } ?? false
+            return hasOpenLastTurn()
         }
     }
 

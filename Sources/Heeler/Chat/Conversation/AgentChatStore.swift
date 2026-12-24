@@ -279,11 +279,25 @@ final class AgentChatStore {
             if conversationChrome != next {
                 conversationChrome = next
             }
+            let nextContextTokens = conversation.transcript.contextTokens
+            if conversationContextTokens != nextContextTokens {
+                conversationContextTokens = nextContextTokens
+            }
+            let nextHasOpenLastTurn = conversation.transcript.turns.last.map { $0.ending == nil } ?? false
+            if hasOpenLastTurn != nextHasOpenLastTurn {
+                hasOpenLastTurn = nextHasOpenLastTurn
+            }
         }
     }
     /// Slow-changing chrome summary of `conversation` so `AgentChatSurfaceView.body`
     /// never invalidates on streaming `revision` or `transcript.entries` updates.
     private(set) var conversationChrome = ChatConversationChrome()
+    /// Isolated context token count for the bottom control bar so token updates
+    /// neither subscribe the bar to `conversation` nor invalidate `AgentChatSurfaceView.body`.
+    private(set) var conversationContextTokens: Int?
+    /// Isolated open-turn flag for `BackgroundWorkInset` so it never observes
+    /// `conversation` on streaming text deltas.
+    private(set) var hasOpenLastTurn = false
     /// Whether a Chat view is showing this conversation.
     private(set) var isVisible = false
     private(set) var isReadingSavedCopy = true

@@ -497,11 +497,13 @@ extension ConsoleView {
                 .allowsHitTesting(false)
             }
         } else {
+            let isTabShown = currentTab == tab
+                || (currentTab == .coordinator && tab == .agents && horizontalSizeClass == .regular)
             let isCompactDetailOpen = horizontalSizeClass != .regular
                 && ((tab == .agents && !notificationRouter.path.isEmpty)
                     || (tab == .terminals && selectedTerminal != nil))
             sidebar(for: tab)
-                .environment(\.isSidebarListShown, currentTab == tab && !isCompactDetailOpen)
+                .environment(\.isSidebarListShown, isTabShown && !isCompactDetailOpen)
         }
     }
 

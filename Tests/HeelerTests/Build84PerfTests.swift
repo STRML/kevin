@@ -276,4 +276,38 @@ extension Build84PerfTests {
         keyA1.swimlane = keyA2.swimlane
         #expect(keyA1 == keyA2)
     }
+
+    @Test func showsFinishedInStripLazyOverloadDefersTurnCheckToUnknownStatusOnly() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let work = ChatBackgroundWork(
+            transcript: ChatTranscript(
+                backgroundWork: [
+                    ChatBackgroundWorkItem(
+                        id: "bg-1", kind: .subagent, title: "Worker",
+                        state: .completed, launchOffset: 10, endOffset: 40,
+                        launchedAt: now.addingTimeInterval(-30))
+                ],
+                latestPromptOffset: 5),
+            progress: [:], isLive: true, now: now)
+        var evaluated = 0
+        #expect(work.showsFinishedInStrip(agentStatus: .working, isHostConnected: true) {
+            evaluated += 1
+            return false
+        })
+        #expect(!work.showsFinishedInStrip(agentStatus: .idle, isHostConnected: true) {
+            evaluated += 1
+            return true
+        })
+        #expect(!work.showsFinishedInStrip(agentStatus: .unknown, isHostConnected: false) {
+            evaluated += 1
+            return true
+        })
+        #expect(evaluated == 0)
+
+        #expect(work.showsFinishedInStrip(agentStatus: .unknown, isHostConnected: true) {
+            evaluated += 1
+            return true
+        })
+        #expect(evaluated == 1)
+    }
 }

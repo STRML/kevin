@@ -334,4 +334,119 @@ struct RemoteLogStreamerTests {
         #expect(resolved?.host.id == tuiHost.id)
         await store.suspend()
     }
+
+    @Test func reconnectDuringFailingInFlightFlushImmediatelyFlushesNewGeneration() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "rec00001")
+        let diagStore = DiagnosticsStore(folder: DiagnosticsFolder(directory: temp.appending(path: "diag")))
+        let settings = RemoteLogStreamSettings(defaults: defaults)
+        let hostID = Host.ID()
+        settings.isEnabled = true
+        settings.targetHostID = hostID
+        settings.includeOSLog = false
+
+        let streamer = RemoteLogStreamer(
+            settings: settings, spool: spool, diagnostics: diagStore,
+            urgentDelay: .milliseconds(25), normalDelay: .seconds(5))
+        let host = InMemoryHostFiles(home: "/home/dev")
+        let fixedDate = Date(timeIntervalSince1970: 1_796_100_000)
+
+        var attempt = 0
+        streamer.withConnectedHostServices = { _, operation in
+            attempt += 1
+            if attempt == 1 {
+                // Simulate generation 1 hanging while generation 2 reconnects, then failing.
+                try? await Task.sleep(for: .milliseconds(40))
+                streamer.hostConnected(hostID, generation: 2)
+                throw TransportError.timedOut
+            }
+            return try await operation(host)
+        }
+
+        spool.record(level: .error, category: .app, message: "Delivered on gen 2", timestamp: fixedDate)
+        streamer.hostConnected(hostID, generation: 1)
+
+        // Generation 2 must flush promptly (~65ms), not sleep in 15s retry backoff.
+        for _ in 0..<25 {
+            if streamer.status == .streaming { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(attempt == 2)
+        #expect(streamer.status == .streaming)
+        let expectedFile = "/home/dev/.kevin/logs/\(AppLogSpool.logFileName(for: fixedDate))"
+        let content = String(decoding: try #require(await host.files[expectedFile]), as: UTF8.self)
+        #expect(content.contains("Delivered on gen 2"))
+    }
+
+    @Test func flushNowWaitsForInFlightFlushAndDrainsNewEntries() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "flnow001")
+        let diagStore = DiagnosticsStore(folder: DiagnosticsFolder(directory: temp.appending(path: "diag")))
+        let settings = RemoteLogStreamSettings(defaults: defaults)
+        let hostID = Host.ID()
+        settings.isEnabled = true
+        settings.targetHostID = hostID
+        settings.includeOSLog = false
+
+        let streamer = RemoteLogStreamer(
+            settings: settings, spool: spool, diagnostics: diagStore,
+            urgentDelay: .seconds(5), normalDelay: .seconds(5))
+        let host = InMemoryHostFiles(home: "/home/dev")
+        let fixedDate = Date(timeIntervalSince1970: 1_796_100_000)
+
+        var firstFlush = true
+        streamer.withConnectedHostServices = { _, operation in
+            if firstFlush {
+                firstFlush = false
+                let ok = try await operation(host)
+                try? await Task.sleep(for: .milliseconds(60))
+                return ok
+            }
+            return try await operation(host)
+        }
+
+        spool.record(level: .info, category: .app, message: "Before manual flush", timestamp: fixedDate)
+        let backgroundFlush = Task { await streamer.flushNow() }
+        try await Task.sleep(for: .milliseconds(15))
+
+        // Record a new entry while the first flush is still in flight, then call flushNow().
+        spool.record(level: .info, category: .app, message: "Manual test entry", timestamp: fixedDate.addingTimeInterval(1))
+        await streamer.flushNow()
+        await backgroundFlush.value
+
+        let expectedFile = "/home/dev/.kevin/logs/\(AppLogSpool.logFileName(for: fixedDate))"
+        let content = String(decoding: try #require(await host.files[expectedFile]), as: UTF8.self)
+        #expect(content.contains("Before manual flush"))
+        #expect(content.contains("Manual test entry"))
+    }
+
+    @Test func silentSpoolRecordDoesNotInvokeNotificationCallback() {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "quiet001")
+        let notified = LockedCounter()
+        spool.setOnNewEntry { _ in notified.increment() }
+
+        spool.record(level: .error, category: .oslog, message: "Harvested OSLog", notify: false)
+        #expect(notified.value == 0)
+
+        spool.record(level: .info, category: .app, message: "Normal app log")
+        #expect(notified.value == 1)
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
 }

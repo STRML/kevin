@@ -370,4 +370,27 @@ enum CmuxWireVectors {
         }
         #expect(second.hasSameRows(as: first))
     }
+
+    @Test func hasSameRowsIgnoresVerboseAgentStateTransitionsWithSameEffectiveStatus() throws {
+        func inventory(state: String) throws -> CmuxInventory {
+            let line = """
+                {"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"11111111-1111-1111-1111-111111111111","title":"dev","has_unread":false,"unread_count":0,"terminals":[{"id":"22222222-2222-2222-2222-222222222222","title":"claude","is_ready":true,"agent_source":"claude_code","agent_state":"\(state)"}]}]}
+                """
+            guard case .inventory(_, let inv) = CmuxEvent(line: Data(line.utf8)) else {
+                Issue.record("expected inventory event")
+                throw CancellationError()
+            }
+            return inv
+        }
+        let reading = try inventory(state: "Reading main.swift")
+        let editing = try inventory(state: "Editing CmuxWire.swift")
+        let running = try inventory(state: "Running swift test")
+        let idle = try inventory(state: "Idle")
+        let blocked = try inventory(state: "Claude Code needs input")
+
+        #expect(editing.hasSameRows(as: reading))
+        #expect(running.hasSameRows(as: editing))
+        #expect(!idle.hasSameRows(as: running))
+        #expect(!blocked.hasSameRows(as: running))
+    }
 }

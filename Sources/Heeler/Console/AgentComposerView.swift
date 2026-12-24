@@ -302,6 +302,11 @@ struct AgentComposerView<InputReplacement: View>: View {
     var bottomBar: AgentBottomControlBarModel? = nil
     /// Optional lazy reader isolating bottom-bar state observation to `ComposerSwitcherSlot`.
     var bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)? = nil
+    /// Optional lightweight title/files overrides for `statusChrome` so the
+    /// status bar avoids invoking `bottomBarProvider` (which reads attention
+    /// count, usage summary, and context tokens).
+    var statusTitle: AgentDetailHeaderTitle? = nil
+    var statusOnOpenFiles: (@MainActor () -> Void)? = nil
     /// Window bottom safe-area inset so the closed footer can occupy the upper
     /// band of the home-indicator area without shrinking the conversation above.
     var bottomSafeAreaInset: CGFloat = 0
@@ -520,19 +525,23 @@ struct AgentComposerView<InputReplacement: View>: View {
                 status: status,
                 hostTelemetryProvider: hostTelemetryProvider,
                 changes: changes,
+                statusTitle: statusTitle,
+                statusOnOpenFiles: statusOnOpenFiles,
                 bottomBarFallback: bottomBar,
                 bottomBarProvider: bottomBarProvider,
                 session: session,
                 sessionControls: sessionControls,
                 chromeColorScheme: chromeColorScheme)
         } else {
-            let resolvedBottomBar = bottomBarProvider?() ?? bottomBar
+            let resolvedTitle: AgentDetailHeaderTitle? = statusTitle ?? (bottomBarProvider?() ?? bottomBar)?.title
+            let resolvedOnOpenFiles: (@MainActor () -> Void)? =
+                statusTitle != nil ? statusOnOpenFiles : (bottomBarProvider?() ?? bottomBar)?.onOpenFiles
             AgentDetailStatusChrome(
                 status: status,
                 hostTelemetry: hostTelemetry,
                 changes: changes,
-                title: resolvedBottomBar?.title,
-                onOpenFiles: resolvedBottomBar?.onOpenFiles,
+                title: resolvedTitle,
+                onOpenFiles: resolvedOnOpenFiles,
                 session: session,
                 sessionControls: sessionControls,
                 chromeColorScheme: chromeColorScheme)
@@ -1076,6 +1085,8 @@ extension AgentComposerView where InputReplacement == EmptyView {
         switcherProvider: (@MainActor () -> TerminalAgentSwitcher)? = nil,
         bottomBar: AgentBottomControlBarModel? = nil,
         bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)? = nil,
+        statusTitle: AgentDetailHeaderTitle? = nil,
+        statusOnOpenFiles: (@MainActor () -> Void)? = nil,
         bottomSafeAreaInset: CGFloat = 0,
         windowHeight: CGFloat = 0,
         keyboardHandoff: TerminalKeyboardHandoff,
@@ -1117,6 +1128,8 @@ extension AgentComposerView where InputReplacement == EmptyView {
             switcherProvider: switcherProvider,
             bottomBar: bottomBar,
             bottomBarProvider: bottomBarProvider,
+            statusTitle: statusTitle,
+            statusOnOpenFiles: statusOnOpenFiles,
             bottomSafeAreaInset: bottomSafeAreaInset,
             windowHeight: windowHeight,
             keyboardHandoff: keyboardHandoff,
@@ -1321,6 +1334,8 @@ private struct ComposerStatusChromeSlot: View {
     let status: AgentStatus
     let hostTelemetryProvider: @MainActor () -> HostTelemetryPresentation?
     let changes: AgentDetailChanges?
+    let statusTitle: AgentDetailHeaderTitle?
+    let statusOnOpenFiles: (@MainActor () -> Void)?
     let bottomBarFallback: AgentBottomControlBarModel?
     let bottomBarProvider: (@MainActor () -> AgentBottomControlBarModel)?
     let session: AgentSessionSettings?
@@ -1328,13 +1343,22 @@ private struct ComposerStatusChromeSlot: View {
     let chromeColorScheme: ColorScheme
 
     var body: some View {
-        let resolvedBottomBar = bottomBarProvider?() ?? bottomBarFallback
-        AgentDetailStatusChrome(
+        let resolvedTitle: AgentDetailHeaderTitle?
+        let resolvedOnOpenFiles: (@MainActor () -> Void)?
+        if let statusTitle {
+            resolvedTitle = statusTitle
+            resolvedOnOpenFiles = statusOnOpenFiles
+        } else {
+            let resolvedBottomBar = bottomBarProvider?() ?? bottomBarFallback
+            resolvedTitle = resolvedBottomBar?.title
+            resolvedOnOpenFiles = resolvedBottomBar?.onOpenFiles
+        }
+        return AgentDetailStatusChrome(
             status: status,
             hostTelemetry: hostTelemetryProvider(),
             changes: changes,
-            title: resolvedBottomBar?.title,
-            onOpenFiles: resolvedBottomBar?.onOpenFiles,
+            title: resolvedTitle,
+            onOpenFiles: resolvedOnOpenFiles,
             session: session,
             sessionControls: sessionControls,
             chromeColorScheme: chromeColorScheme)

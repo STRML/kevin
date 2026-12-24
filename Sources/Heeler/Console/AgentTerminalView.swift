@@ -1570,6 +1570,13 @@ struct AgentTerminalView: View {
                 .chromeColorScheme(for: themeAppearance),
             switcher: agentSwitcher,
             bottomBarProvider: { bottomBarModel },
+            statusTitle: AgentDetailHeaderTitle(agent),
+            statusOnOpenFiles: showFiles.map { openFiles in
+                {
+                    hideKeyboard()
+                    openFiles()
+                }
+            },
             bottomSafeAreaInset: (sceneWindow?.window ?? mountedWindow.window)?.safeAreaInsets.bottom ?? 0,
             windowHeight: (sceneWindow?.window ?? mountedWindow.window)?.bounds.height ?? 0,
             keyboardHandoff: keyboardHandoff,

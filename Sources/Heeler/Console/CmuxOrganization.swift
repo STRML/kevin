@@ -23,17 +23,8 @@ enum CmuxOrganization {
                 let cwd = terminal.currentDirectory ?? space.currentDirectory ?? ""
                 let title = terminal.title
                 let stripped = TerminalTitleGlyphs.strip(title)
-                let kind = agentKind(terminal.agentSource) ?? terminal.foregroundExecutable.flatMap { path in
-                    agentKind((path as NSString).lastPathComponent)
-                }
-                let rawStatus: AgentStatus = {
-                    let parsed = agentStatus(terminal.agentState, holdsAgent: kind != nil)
-                    if parsed == .idle, terminal.agentState == nil, TerminalTitleGlyphs.hasSpinner(title) {
-                        return .working
-                    }
-                    return parsed
-                }()
-                let status: AgentStatus = terminal.summary?.kind == .ask && rawStatus != .error ? .blocked : rawStatus
+                let kind = detectedAgentKind(for: terminal)
+                let status = effectiveStatus(for: terminal, kind: kind)
                 tabs.append(TabInfo(agentStatus: status, focused: terminal.isFocused, label: title,
                                     number: index + 1, paneCount: 1, tabID: id, workspaceID: space.id))
                 panes.append(PaneInfo(
@@ -52,6 +43,23 @@ enum CmuxOrganization {
         }
         return SessionSnapshot(agents: agents, layouts: [], panes: panes, protocolVersion: 0, tabs: tabs,
                                version: "", workspaces: workspaces)
+    }
+
+    static func detectedAgentKind(for terminal: CmuxInventory.Terminal) -> String? {
+        agentKind(terminal.agentSource) ?? terminal.foregroundExecutable.flatMap { path in
+            agentKind((path as NSString).lastPathComponent)
+        }
+    }
+
+    static func effectiveStatus(
+        for terminal: CmuxInventory.Terminal, kind: String? = nil
+    ) -> AgentStatus {
+        let resolvedKind = kind ?? detectedAgentKind(for: terminal)
+        let parsed = agentStatus(terminal.agentState, holdsAgent: resolvedKind != nil)
+        let rawStatus: AgentStatus =
+            parsed == .idle && terminal.agentState == nil && TerminalTitleGlyphs.hasSpinner(terminal.title)
+            ? .working : parsed
+        return terminal.summary?.kind == .ask && rawStatus != .error ? .blocked : rawStatus
     }
 
     static func agentKind(_ source: String?) -> String? {

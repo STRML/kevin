@@ -35,6 +35,8 @@ final class RemoteLogStreamer {
     @ObservationIgnored private let urgentDelay: Duration
     @ObservationIgnored private let normalDelay: Duration
     @ObservationIgnored private var flushTask: Task<Void, Never>?
+    @ObservationIgnored private var flushTaskID: UUID?
+    @ObservationIgnored private var flushEpoch: UInt64 = 0
     @ObservationIgnored private var scheduledFlush: Task<Void, Never>?
     @ObservationIgnored private var scheduledFlushDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var pendingFlushAfterCurrent = false
@@ -72,6 +74,7 @@ final class RemoteLogStreamer {
     }
 
     func settingsDidChange() {
+        flushEpoch &+= 1
         consecutiveFailures = 0
         connectedGenerations.removeAll()
         retryTask?.cancel()
@@ -100,6 +103,7 @@ final class RemoteLogStreamer {
         if let generation {
             connectedGenerations[hostID] = generation
         }
+        flushEpoch &+= 1
         consecutiveFailures = 0
         retryTask?.cancel()
         retryTask = nil
@@ -120,6 +124,15 @@ final class RemoteLogStreamer {
 
     /// Triggers an immediate flush (e.g. from Settings › Diagnostics "Flush Now").
     func flushNow() async {
+        flushEpoch &+= 1
+        scheduledFlush?.cancel()
+        scheduledFlush = nil
+        scheduledFlushDeadline = nil
+        retryTask?.cancel()
+        retryTask = nil
+        while let existing = flushTask {
+            await existing.value
+        }
         scheduledFlush?.cancel()
         scheduledFlush = nil
         scheduledFlushDeadline = nil
@@ -257,11 +270,23 @@ final class RemoteLogStreamer {
         }
         pendingFlushAfterCurrent = false
         pendingUrgentAfterCurrent = false
+        let startEpoch = flushEpoch
+        let taskID = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.flushTaskID == taskID {
+                    self.flushTask = nil
+                    self.flushTaskID = nil
+                }
+            }
             do {
                 let result = try await provider(hostID) { services in
                     await self.flush(hostID: hostID, services: services)
+                }
+                guard self.flushEpoch == startEpoch else {
+                    self.refreshIdleStatus()
+                    return
                 }
                 guard let succeeded = result else {
                     self.status = .waitingForHost
@@ -271,19 +296,30 @@ final class RemoteLogStreamer {
                     self.scheduleRetry()
                 }
             } catch {
+                guard self.flushEpoch == startEpoch else {
+                    self.refreshIdleStatus()
+                    return
+                }
                 self.consecutiveFailures += 1
                 self.status = .failed(Self.errorSummary(error))
                 self.scheduleRetry()
             }
         }
         flushTask = task
+        flushTaskID = taskID
         await task.value
-        flushTask = nil
-        if pendingFlushAfterCurrent, status == .streaming {
-            let urgent = pendingUrgentAfterCurrent
-            pendingFlushAfterCurrent = false
-            pendingUrgentAfterCurrent = false
-            scheduleFlush(urgent: urgent)
+        let epochSuperseded = flushEpoch != startEpoch
+        let shouldRedrain = pendingFlushAfterCurrent || epochSuperseded
+        let urgent = pendingUrgentAfterCurrent || epochSuperseded
+        pendingFlushAfterCurrent = false
+        pendingUrgentAfterCurrent = false
+        if shouldRedrain, settings.isEnabled, settings.targetHostID != nil {
+            if epochSuperseded {
+                consecutiveFailures = 0
+                scheduleFlush(urgent: true)
+            } else if status == .streaming {
+                scheduleFlush(urgent: urgent)
+            }
         }
     }
 

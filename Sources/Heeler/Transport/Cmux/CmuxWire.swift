@@ -363,7 +363,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         let isReady: Bool
         /// cmux's own view of the agent in the pane; nil for many panes.
         let agentSource: String?
-        let agentState: String?
+        fileprivate(set) var agentState: String?
         /// Such as `ttys001`; nil until the pane's shell has told cmux.
         let tty: String?
         /// The leader of the tty's foreground process group, or its lowest
@@ -516,8 +516,11 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             header.terminals = current.terminals
             guard header == current, current.terminals.count == old.terminals.count else { return false }
             return zip(current.terminals, old.terminals).allSatisfy { row, previous in
-                guard (row.summary?.kind == .ask) == (previous.summary?.kind == .ask) else { return false }
+                guard CmuxOrganization.effectiveStatus(for: row) == CmuxOrganization.effectiveStatus(for: previous) else {
+                    return false
+                }
                 var compared = previous
+                compared.agentState = row.agentState
                 compared.summary = row.summary
                 compared.outputAt = row.outputAt
                 return row == compared

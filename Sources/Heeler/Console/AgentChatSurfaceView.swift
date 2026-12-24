@@ -188,6 +188,12 @@ struct AgentChatSurfaceView: View {
                 [console] in
                 try await console.closePane(paneID, on: hostID, keepingTo: corePin)
             })
+        let initialMessages = session.composer.messages
+        let initialStatuses = console.chatStore(for: agent, program: program)?.sendStatuses ?? [:]
+        _syncState = State(
+            initialValue: ChatSurfaceSyncState(
+                hasPendingEchoes: !ChatComposerEchoes.pending(initialMessages, statuses: initialStatuses).isEmpty,
+                isComposerSending: initialMessages.contains { $0.state == .sending }))
     }
 
     /// The Agent's Chat; nil while its Host is not in the catalog.
@@ -404,6 +410,7 @@ struct AgentChatSurfaceView: View {
         }
         .onChange(of: skillNames, initial: true) { _, names in
             chat?.skillsDidLoad(names)
+            surfaceSync.resync(surfaceSyncContext)
         }
         .onChange(of: isHostConnected, initial: true) { _, isConnected in
             if isConnected { previewPace.reset() }
@@ -1247,44 +1254,6 @@ struct AgentChatSurfaceView: View {
             && !isSwitchingSetting && !syncState.isComposerSending && !session.agentKeys.isRunningQueuedWork
     }
 
-    private var headerChromeKey: HeaderChromeKey {
-        let palette = themePalette
-        return HeaderChromeKey(
-            agent: agent,
-            program: program,
-            paletteBackground: palette.background,
-            paletteForeground: palette.foreground,
-            paletteAccent: palette.accent,
-            paletteSuccess: palette.success,
-            isExpanded: isBackHeaderExpanded,
-            useTerminalFont: useTerminalFont,
-            showsBackButton: showsBackButton,
-            usesVerticalToolbar: usesVerticalToolbar,
-            headerSharesBar: headerSharesBar,
-            barRow: barRow,
-            portraitCoverHeaderFrame: portraitCoverHeaderFrame,
-            leadingAccessoryMaxX: nextPillMaxX,
-            actionQueueCount: console.actionQueueCount(excluding: agent.id),
-            backHeaderTop: backHeaderTop,
-            attentionCount: console.attentionCount(excluding: agent.id),
-            headerStatus: headerStatus,
-            sessionSettings: sessionSettings,
-            usageSummary: headerUsageSummary,
-            isSessionControlsEnabled: isSessionControlsEnabled,
-            switchingSettingRaw: switchingSetting?.rawValue,
-            allowsBypassPermissions: session.settingOverrides.allowsBypassPermissions,
-            agyModelsCount: agyModels.count,
-            codexChoicesCount: codexModelCatalog.choices.count,
-            hasWorkspaceDrawer: workspaceDrawer != nil,
-            hasChanges: showChanges != nil,
-            hasFiles: showFiles != nil,
-            offersPorts: portPreview?.isOffered ?? false,
-            offersTitleRename: console.offersTitleRename(for: agent),
-            offersHandOff: console.offersHandOff(for: agent),
-            capabilities: console.capabilities(for: agent.hostID),
-            isSavedChat: console.isSavedChat(agent.id))
-    }
-
     private var composerChromeKey: ComposerChromeKey {
         let showsBlocked = showsBlockedCard
         let blockedAllowance: CGFloat = showsBlocked ? blockedCardMaxHeight : 0
@@ -1297,6 +1266,7 @@ struct AgentChatSurfaceView: View {
             canOpenTerminal: canOpenTerminal,
             isOpeningTerminal: isOpeningTerminal,
             hasChanges: showChanges != nil,
+            hasFiles: showFiles != nil,
             hasSkills: skills != nil,
             commands: commands,
             capabilities: console.capabilities(for: agent.hostID),
@@ -1350,6 +1320,13 @@ struct AgentChatSurfaceView: View {
                 }),
             switcherProvider: { agentSwitcher },
             bottomBarProvider: { bottomBarModel },
+            statusTitle: AgentDetailHeaderTitle(agent),
+            statusOnOpenFiles: showFiles.map { openFiles in
+                {
+                    composerKeyboardDismissRequest += 1
+                    openFiles()
+                }
+            },
             bottomSafeAreaInset: windowBottomSafeArea,
             windowHeight: windowBoundsHeight,
             keyboardHandoff: keyboardHandoff,
@@ -2497,7 +2474,7 @@ struct AgentChatSurfaceView: View {
             onOpenFiles: onOpenFilesAction,
             sessionContextText: AgentSessionContextText.resolve(
                 terminalStatusText: console.terminalStatusContextText(for: agent.id),
-                transcriptContextTokens: chat?.conversation.transcript.contextTokens))
+                transcriptContextTokens: chat?.conversationContextTokens))
     }
 
     /// At the same height as the terminal's, so swapping surfaces leaves
@@ -2632,31 +2609,11 @@ private final class ChatFloatingControlsState {
 @MainActor
 private final class ChatTimelineFeedSync {
     private var syncedFeed: AgentChatSurfaceView.TimelineFeed?
-    private var scheduledFeed: AgentChatSurfaceView.TimelineFeed?
     private var isRecoveringShow = false
-
-    func markSynced(_ feed: AgentChatSurfaceView.TimelineFeed) {
-        syncedFeed = feed
-        scheduledFeed = nil
-    }
 
     func shouldApply(_ feed: AgentChatSurfaceView.TimelineFeed) -> Bool {
         guard feed != syncedFeed else { return false }
         syncedFeed = feed
-        scheduledFeed = nil
-        return true
-    }
-
-    func shouldScheduleFallback(for feed: AgentChatSurfaceView.TimelineFeed) -> Bool {
-        guard feed != syncedFeed, feed != scheduledFeed else { return false }
-        scheduledFeed = feed
-        return true
-    }
-
-    func consumePendingFallback(matching feed: AgentChatSurfaceView.TimelineFeed) -> Bool {
-        guard scheduledFeed == feed, syncedFeed != feed else { return false }
-        syncedFeed = feed
-        scheduledFeed = nil
         return true
     }
 
@@ -2677,9 +2634,14 @@ private final class ChatTimelineFeedSync {
 @MainActor
 @Observable
 private final class ChatSurfaceSyncState {
-    var hasPendingEchoes = false
-    var isComposerSending = false
+    var hasPendingEchoes: Bool
+    var isComposerSending: Bool
     var followRequest = 0
+
+    init(hasPendingEchoes: Bool = false, isComposerSending: Bool = false) {
+        self.hasPendingEchoes = hasPendingEchoes
+        self.isComposerSending = isComposerSending
+    }
 }
 
 private struct ChatToolsKeyboardKey: Equatable, Sendable {
@@ -2742,6 +2704,7 @@ private final class ChatSurfaceSyncMount {
         isActive = false
         token &+= 1
         observedChatID = nil
+        lastSentMessages = []
         seenSentMessageIDs = nil
         lastRecordedSends = []
     }
@@ -2768,8 +2731,11 @@ private final class ChatSurfaceSyncMount {
 
         let currentChat = snapshot.chat
         let currentChatID = currentChat.map(ObjectIdentifier.init)
-        if currentChatID != observedChatID {
+        let chatChanged = currentChatID != observedChatID
+        if chatChanged {
             observedChatID = currentChatID
+            lastSentMessages = []
+            lastRecordedSends = []
             ChatStageEntry.chatDidChange(to: currentChat, viewer: context.viewerID, isOnStage: context.isOnStage())
         }
         if let currentChat, context.isOnStage(), !currentChat.viewerTokens.contains(context.viewerID) {
@@ -2786,7 +2752,7 @@ private final class ChatSurfaceSyncMount {
         }
 
         let sent = ChatComposerEchoes.sentMessages(snapshot.composerMessages, rules: context.sendRules)
-        if sent != lastSentMessages {
+        if chatChanged || sent != lastSentMessages {
             lastSentMessages = sent
             currentChat?.updateSends(sent)
             let currentIDs = Set(sent.map(\.id))
@@ -2903,42 +2869,6 @@ final class ChatTimelineEntriesMemo {
     }
 }
 
-private struct HeaderChromeKey: Equatable, Sendable {
-    var agent: ConsoleAgent
-    var program: ChatProgram
-    var paletteBackground: Color
-    var paletteForeground: Color
-    var paletteAccent: Color
-    var paletteSuccess: Color
-    var isExpanded: Bool
-    var useTerminalFont: Bool
-    var showsBackButton: Bool
-    var usesVerticalToolbar: Bool
-    var headerSharesBar: Bool
-    var barRow: NavigationBarBand?
-    var portraitCoverHeaderFrame: CGRect?
-    var leadingAccessoryMaxX: CGFloat?
-    var actionQueueCount: Int
-    var backHeaderTop: CGFloat
-    var attentionCount: Int
-    var headerStatus: ChatCatchUp.Header
-    var sessionSettings: AgentSessionSettings?
-    var usageSummary: AgentHeaderUsageSummary?
-    var isSessionControlsEnabled: Bool
-    var switchingSettingRaw: Int?
-    var allowsBypassPermissions: Bool
-    var agyModelsCount: Int
-    var codexChoicesCount: Int
-    var hasWorkspaceDrawer: Bool
-    var hasChanges: Bool
-    var hasFiles: Bool
-    var offersPorts: Bool
-    var offersTitleRename: Bool
-    var offersHandOff: Bool
-    var capabilities: HostCapabilities
-    var isSavedChat: Bool
-}
-
 private struct ComposerChromeKey: Equatable, Sendable {
     var agent: ConsoleAgent
     var program: ChatProgram
@@ -2948,6 +2878,7 @@ private struct ComposerChromeKey: Equatable, Sendable {
     var canOpenTerminal: Bool
     var isOpeningTerminal: Bool
     var hasChanges: Bool
+    var hasFiles: Bool
     var hasSkills: Bool
     var commands: [ChatCommand]
     var capabilities: HostCapabilities
@@ -3497,7 +3428,7 @@ private struct BackgroundWorkInset: View {
         let showsFinished = work.showsFinishedInStrip(
             agentStatus: chat.agent.status,
             isHostConnected: isHostConnected,
-            turns: chat.conversation.transcript.turns)
+            hasOpenLastTurn: { chat.hasOpenLastTurn })
         return ChatBackgroundWorkStrip(
             work: work,
             isHostConnected: isHostConnected,
