@@ -116,6 +116,7 @@ struct ConsoleView: View {
     @State var compactPop = CompactPop()
     @State private var listPick: ConsoleListPick?
     @State var passTracker = ConsolePassTracker()
+    @State var hiddenAgentsListCache = HiddenAgentsListCache()
     @State var agentListRowWidth: CGFloat?
     @Environment(\.openWindow) var openWindow
     @Environment(\.supportsMultipleWindows) var supportsMultipleWindows

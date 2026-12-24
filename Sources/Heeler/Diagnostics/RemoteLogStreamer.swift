@@ -32,10 +32,16 @@ final class RemoteLogStreamer {
     @ObservationIgnored private let spool: AppLogSpool
     @ObservationIgnored private let diagnostics: DiagnosticsStore
     @ObservationIgnored private let osLogHarvester = AppOSLogHarvester()
+    @ObservationIgnored private let urgentDelay: Duration
+    @ObservationIgnored private let normalDelay: Duration
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var scheduledFlush: Task<Void, Never>?
+    @ObservationIgnored private var scheduledFlushDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingFlushAfterCurrent = false
+    @ObservationIgnored private var pendingUrgentAfterCurrent = false
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var consecutiveFailures = 0
+    @ObservationIgnored private var connectedGenerations: [Host.ID: UInt64] = [:]
     @ObservationIgnored private var lastOSLogHarvestAt: Date?
     @ObservationIgnored private var resolvedCrashFolderByKey: [String: String] = [:]
     private static let osLogHarvestInterval: TimeInterval = 60
@@ -48,11 +54,15 @@ final class RemoteLogStreamer {
     init(
         settings: RemoteLogStreamSettings = .shared,
         spool: AppLogSpool = .shared,
-        diagnostics: DiagnosticsStore = .shared
+        diagnostics: DiagnosticsStore = .shared,
+        urgentDelay: Duration = .milliseconds(400),
+        normalDelay: Duration = .seconds(3)
     ) {
         self.settings = settings
         self.spool = spool
         self.diagnostics = diagnostics
+        self.urgentDelay = urgentDelay
+        self.normalDelay = normalDelay
         refreshIdleStatus()
         spool.setOnNewEntry { [weak self] level in
             Task { @MainActor [weak self] in
@@ -63,17 +73,33 @@ final class RemoteLogStreamer {
 
     func settingsDidChange() {
         consecutiveFailures = 0
+        connectedGenerations.removeAll()
         retryTask?.cancel()
         retryTask = nil
         scheduledFlush?.cancel()
         scheduledFlush = nil
+        scheduledFlushDeadline = nil
+        pendingFlushAfterCurrent = false
+        pendingUrgentAfterCurrent = false
         refreshIdleStatus()
         guard settings.isEnabled, settings.targetHostID != nil else { return }
         scheduleFlush(urgent: true)
     }
 
-    func hostConnected(_ hostID: Host.ID) {
-        guard settings.isEnabled, settings.targetHostID == hostID else { return }
+    func hostConnected(_ hostID: Host.ID, generation: UInt64? = nil, matchesSelectedMachine: Bool = false) {
+        guard settings.isEnabled, let targetHostID = settings.targetHostID else { return }
+        guard hostID == targetHostID || matchesSelectedMachine else { return }
+        if let generation, connectedGenerations[hostID] == generation {
+            // Already notified for this exact transport generation; avoid
+            // cancelling retries, resetting backoff, or starving pending flushes.
+            if status == .waitingForHost {
+                scheduleFlush(urgent: true)
+            }
+            return
+        }
+        if let generation {
+            connectedGenerations[hostID] = generation
+        }
         consecutiveFailures = 0
         retryTask?.cancel()
         retryTask = nil
@@ -85,10 +111,18 @@ final class RemoteLogStreamer {
         scheduleFlush(urgent: true)
     }
 
+    /// Nudges a normal flush when the app returns to foreground so any logs
+    /// recorded around suspension drain promptly even if connections stayed up.
+    func scheduleFlushIfEnabled() {
+        guard settings.isEnabled, settings.targetHostID != nil else { return }
+        scheduleFlush(urgent: false)
+    }
+
     /// Triggers an immediate flush (e.g. from Settings › Diagnostics "Flush Now").
     func flushNow() async {
         scheduledFlush?.cancel()
         scheduledFlush = nil
+        scheduledFlushDeadline = nil
         retryTask?.cancel()
         retryTask = nil
         await performFlush()
@@ -179,14 +213,27 @@ final class RemoteLogStreamer {
 
     private func scheduleFlush(urgent: Bool) {
         guard settings.isEnabled, settings.targetHostID != nil else { return }
-        if flushTask != nil { return }
-        if scheduledFlush != nil, !urgent { return }
+        if flushTask != nil {
+            pendingFlushAfterCurrent = true
+            if urgent { pendingUrgentAfterCurrent = true }
+            return
+        }
+        let delay = urgent ? urgentDelay : normalDelay
+        let targetDeadline = ContinuousClock.now + delay
+        if scheduledFlush != nil,
+            let currentDeadline = scheduledFlushDeadline,
+            currentDeadline <= targetDeadline
+        {
+            // Never push an already-scheduled earlier flush further into the future.
+            return
+        }
         scheduledFlush?.cancel()
-        let delay: Duration = urgent ? .milliseconds(400) : .seconds(3)
+        scheduledFlushDeadline = targetDeadline
         scheduledFlush = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.scheduledFlush = nil
+            self.scheduledFlushDeadline = nil
             await self.performFlush()
         }
     }
@@ -200,11 +247,16 @@ final class RemoteLogStreamer {
             status = .noHostSelected
             return
         }
-        guard flushTask == nil else { return }
+        guard flushTask == nil else {
+            pendingFlushAfterCurrent = true
+            return
+        }
         guard let provider = withConnectedHostServices else {
             status = .waitingForHost
             return
         }
+        pendingFlushAfterCurrent = false
+        pendingUrgentAfterCurrent = false
         let task = Task { [weak self] in
             guard let self else { return }
             do {
@@ -227,6 +279,12 @@ final class RemoteLogStreamer {
         flushTask = task
         await task.value
         flushTask = nil
+        if pendingFlushAfterCurrent, status == .streaming {
+            let urgent = pendingUrgentAfterCurrent
+            pendingFlushAfterCurrent = false
+            pendingUrgentAfterCurrent = false
+            scheduleFlush(urgent: urgent)
+        }
     }
 
     private func scheduleRetry() {

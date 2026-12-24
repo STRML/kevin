@@ -1295,7 +1295,7 @@ struct AgentTerminalView: View {
                         isDuoOuterDisplay: fitsAgentDetailToWindow))
             }
         }
-        .agentDetailNavigationChrome(
+        .agentDetailHiddenNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,
             windowControlsHeight: $windowControlsHeight,
@@ -1308,18 +1308,7 @@ struct AgentTerminalView: View {
                 .chromeColorScheme(for: themeAppearance),
             controlPlacement: headerControlPlacement,
             palette: themePalette,
-            isHeaderExpanded: $isBackHeaderExpanded,
-            actions: backHeaderActions,
-            surfaceSwitch: chatSurfaceSwitch,
-            onBack: showsBackButton ? { dismiss() } : nil,
-            details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: nil),
-            attentionCount: console.attentionCount(excluding: agent.id),
-            usageSummary: headerUsageSummary,
-            onRefreshUsage: refreshHeaderUsage,
-            onNextPillMaxXChange: { maxX in
-                if nextPillMaxX != maxX { nextPillMaxX = maxX }
-            },
-            hidesTopDetailBar: true)
+            isHeaderExpanded: $isBackHeaderExpanded)
     }
 
     private var headerControlPlacement: AgentDetailHeaderControlPlacement {

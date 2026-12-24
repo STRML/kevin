@@ -273,7 +273,17 @@ final class AgentChatStore {
         return board
     }
     /// The conversation as last read, or why there is none.
-    private(set) var conversation: ChatConversationSnapshot
+    private(set) var conversation: ChatConversationSnapshot {
+        didSet {
+            let next = ChatConversationChrome(conversation)
+            if conversationChrome != next {
+                conversationChrome = next
+            }
+        }
+    }
+    /// Slow-changing chrome summary of `conversation` so `AgentChatSurfaceView.body`
+    /// never invalidates on streaming `revision` or `transcript.entries` updates.
+    private(set) var conversationChrome = ChatConversationChrome()
     /// Whether a Chat view is showing this conversation.
     private(set) var isVisible = false
     private(set) var isReadingSavedCopy = true

@@ -314,6 +314,8 @@ struct ConsoleAgentRowKey: Equatable, Sendable {
     var messageMember: AgentListMessageMember?
     /// Whether the Agent ended a turn since the user last opened it.
     var isUnread = false
+    /// Snapshot of this Agent's inline swimlane card (when enabled and live).
+    var swimlane: AgentSwimlaneSnapshot? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pass == rhs.pass
@@ -328,6 +330,7 @@ struct ConsoleAgentRowKey: Equatable, Sendable {
             && lhs.offers == rhs.offers
             && lhs.messageMember == rhs.messageMember
             && lhs.isUnread == rhs.isUnread
+            && lhs.swimlane == rhs.swimlane
     }
 
     static func makeForTesting(
@@ -461,6 +464,8 @@ struct ConsoleWorkspaceRowKey: Equatable, Sendable {
     var messageMembers: [AgentListMessageMember] = []
     /// Whether the Agent in an agent row ended a turn since the user last opened it.
     var isUnread = false
+    /// Snapshot of this Agent's inline swimlane card (when enabled and live).
+    var swimlane: AgentSwimlaneSnapshot? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pass == rhs.pass
@@ -469,6 +474,7 @@ struct ConsoleWorkspaceRowKey: Equatable, Sendable {
             && lhs.slice == rhs.slice
             && lhs.messageMembers == rhs.messageMembers
             && lhs.isUnread == rhs.isUnread
+            && lhs.swimlane == rhs.swimlane
     }
 
     static func makeAgentKeysForTesting(
@@ -571,5 +577,51 @@ enum ParkedSelection {
         case .agent(let id): .agent(id)
         case .terminal(let terminal): .terminal(terminal.id)
         }
+    }
+}
+
+/// Retains the last rendered Agents list snapshot while the Agents sidebar is
+/// hidden (e.g. pushed into Chat/Terminal on iPhone or on another tab) so
+/// `ConsoleStore` rebuilds do not re-evaluate `AgentCardView` off-screen,
+/// matching `TerminalListView`'s `HiddenTerminalListCache`.
+@MainActor
+final class HiddenAgentsListCache {
+    struct GroupedSection: Identifiable, Sendable {
+        var id: ConsoleHostSection.ID { section.id }
+        let section: ConsoleHostSection
+        let opensDetail: Bool
+        let keys: [ConsoleAgentRowKey]
+    }
+
+    struct WorkspaceCardEntry: Identifiable, Sendable {
+        var id: ConsoleWorkspaceCard.ID { card.id }
+        let card: ConsoleWorkspaceCard
+        let keys: [ConsoleWorkspaceRowKey]
+    }
+
+    struct Snapshot {
+        let mode: ConsoleListPresentationMode
+        let surface: ConsoleAgentsSurface
+        let showsOfflineIssues: Bool
+        let showsCoordinatorRow: Bool
+        let visibleIssues: [ConsoleHostStatusPresentation]
+        let actionQueueDeckItems: [ActionQueueItem]
+        let flatKeys: [ConsoleAgentRowKey]
+        let groupedSections: [GroupedSection]
+        let workspaceCards: [WorkspaceCardEntry]
+    }
+
+    var snapshot: Snapshot?
+}
+
+/// Reads `@Environment(\.isSidebarListShown)` in its own child `View` so
+/// returning a cached `HiddenAgentsListCache.Snapshot` unsubscribes the
+/// Agents sidebar from `ConsoleStore` while covered on compact screens.
+struct ConsoleAgentsSidebarHost<Content: View>: View {
+    @Environment(\.isSidebarListShown) private var isSidebarListShown
+    @ViewBuilder let content: @MainActor (Bool) -> Content
+
+    var body: some View {
+        content(isSidebarListShown)
     }
 }

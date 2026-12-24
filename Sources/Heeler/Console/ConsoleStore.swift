@@ -983,6 +983,9 @@ final class ConsoleStore {
             // A connection held through the absence never reports coming
             // up, so the widgets' figures are checked here as well.
             refreshStaleWidgetUsage()
+            if RemoteLogStreamSettings.shared.isEnabled, RemoteLogStreamSettings.shared.targetHostID != nil {
+                remoteLogStreamer.scheduleFlushIfEnabled()
+            }
         }
     }
 
@@ -6956,6 +6959,38 @@ extension ConsoleStore {
             })
     }
 
+    /// Resolves a connected projection for `targetHostID`, falling back to any
+    /// connected server record on the same `HostMachine.Connection` (for
+    /// example, a connected `cmux` record on the same Mac while the selected
+    /// `herdrCore` record is disconnected, since both share `~/.kevin/logs/`).
+    func connectedLogStreamProjection(for targetHostID: Host.ID) -> (any ConsoleHostProjection)? {
+        if let direct = projections[targetHostID],
+            direct.status == .connected,
+            !direct.isAwaitingSnapshot
+        {
+            return direct
+        }
+        guard let targetHost = projections[targetHostID]?.host ?? catalog.first(where: { $0.id == targetHostID }) else {
+            return nil
+        }
+        let targetConnection = HostMachine.Connection(targetHost)
+        return projections.values
+            .filter {
+                $0.status == .connected
+                    && !$0.isAwaitingSnapshot
+                    && HostMachine.Connection($0.host) == targetConnection
+            }
+            .min { $0.host.id.uuidString < $1.host.id.uuidString }
+    }
+
+    private func matchesRemoteLogTargetMachine(_ host: Host, targetHostID: Host.ID) -> Bool {
+        if host.id == targetHostID { return true }
+        guard let targetHost = projections[targetHostID]?.host ?? catalog.first(where: { $0.id == targetHostID }) else {
+            return false
+        }
+        return HostMachine.Connection(host) == HostMachine.Connection(targetHost)
+    }
+
     private func makeRemoteLogStreamer() -> RemoteLogStreamer {
         let streamer = RemoteLogStreamer(
             settings: .shared,
@@ -6966,9 +7001,7 @@ extension ConsoleStore {
         }
         streamer.withConnectedHostServices = { [weak self] hostID, operation in
             guard let self,
-                let projection = self.projections[hostID],
-                projection.status == .connected,
-                !projection.isAwaitingSnapshot
+                let projection = self.connectedLogStreamProjection(for: hostID)
             else { return nil }
             if let rex = projection as? RexConsoleProjection {
                 return try await rex.session.withConnection { connection -> Bool? in
@@ -7770,9 +7803,16 @@ extension ConsoleStore {
     /// Sends each connected Mac the crash and hang diagnostics it has not had, once each. Runs
     /// when a Host connects and when a report arrives. A copy that failed tries again in 30 seconds.
     private func copyDiagnostics(to current: [any ConsoleHostProjection]) {
+        let logSettings = RemoteLogStreamSettings.shared
+        let logTargetID = logSettings.isEnabled ? logSettings.targetHostID : nil
         for projection in current
         where projection.status == .connected && !projection.isAwaitingSnapshot {
-            remoteLogStreamer.hostConnected(projection.host.id)
+            if let logTargetID, matchesRemoteLogTargetMachine(projection.host, targetHostID: logTargetID) {
+                remoteLogStreamer.hostConnected(
+                    projection.host.id,
+                    generation: projection.transportGeneration,
+                    matchesSelectedMachine: projection.host.id != logTargetID)
+            }
             let hostKey = projection.host.id.uuidString
             let generation = projection.transportGeneration
             // A cmux Host is a Mac by definition; the other Servers report their kernel, and a Host

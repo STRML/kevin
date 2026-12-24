@@ -48,12 +48,15 @@ struct DiagnosticsSettingsView: View {
                     Text("Add a host first to stream logs to ~/.kevin/logs.")
                         .foregroundStyle(.secondary)
                 } else {
+                    let connectedMachines = Set(
+                        hosts.filter { connectedHostIDs.contains($0.id) }.map(HostMachine.Connection.init))
                     let uniqueHosts = Self.deduplicatedHosts(
                         hosts, connectedHostIDs: connectedHostIDs, selectedID: settings.targetHostID)
                     Picker("Host", selection: $settings.targetHostID) {
                         Text("Select a Host").tag(Host.ID?.none)
                         ForEach(uniqueHosts) { host in
                             let connected = connectedHostIDs.contains(host.id)
+                                || connectedMachines.contains(HostMachine.Connection(host))
                             Text(connected ? "\(host.hostName) (Connected)" : host.hostName)
                                 .tag(Optional(host.id))
                         }

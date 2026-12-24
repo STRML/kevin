@@ -457,6 +457,36 @@ enum ChatAgentDeparture: Equatable, Sendable {
     }
 }
 
+/// Slow-changing chrome summary of `ChatConversationSnapshot` so
+/// `AgentChatSurfaceView.body` does not observe streaming `revision` or
+/// `transcript.entries` deltas while an Agent is actively streaming.
+struct ChatConversationChrome: Equatable, Sendable {
+    var phase: ChatConversationSnapshot.Phase = .locating
+    var hasEntries = false
+    var isFromCache = false
+    var readFailure: TransportError?
+    var model: String?
+    var permissionMode: String?
+    var effort: String?
+
+    init() {}
+
+    init(_ snapshot: ChatConversationSnapshot) {
+        phase = snapshot.phase
+        hasEntries = !snapshot.transcript.entries.isEmpty
+        isFromCache = snapshot.isFromCache
+        readFailure = snapshot.readFailure
+        model = snapshot.transcript.model
+        permissionMode = snapshot.transcript.permissionMode
+        effort = snapshot.transcript.effort
+    }
+
+    func showsTimeline(hasPendingEchoes: Bool) -> Bool {
+        if case .unavailable(let reason) = phase, reason.hidesConversation { return false }
+        return hasEntries || hasPendingEchoes
+    }
+}
+
 /// What takes the conversation's place, if anything, under the banners.
 enum ChatSurfacePresentation: Equatable {
     case timeline
@@ -484,11 +514,23 @@ enum ChatSurfacePresentation: Equatable {
         conversation: ChatConversationSnapshot?, hasPendingEchoes: Bool, isHostConnected: Bool,
         checkingLaunch: Bool = false, departure: ChatAgentDeparture? = nil
     ) {
-        guard let conversation else {
+        self.init(
+            chrome: conversation.map(ChatConversationChrome.init),
+            hasPendingEchoes: hasPendingEchoes,
+            isHostConnected: isHostConnected,
+            checkingLaunch: checkingLaunch,
+            departure: departure)
+    }
+
+    init(
+        chrome: ChatConversationChrome?, hasPendingEchoes: Bool, isHostConnected: Bool,
+        checkingLaunch: Bool = false, departure: ChatAgentDeparture? = nil
+    ) {
+        guard let chrome else {
             self = .disconnected
             return
         }
-        if conversation.showsTimeline(hasPendingEchoes: hasPendingEchoes) {
+        if chrome.showsTimeline(hasPendingEchoes: hasPendingEchoes) {
             self = .timeline
             return
         }
@@ -496,19 +538,19 @@ enum ChatSurfacePresentation: Equatable {
             self = .departed(departure)
             return
         }
-        switch conversation.phase {
+        switch chrome.phase {
         case .locating:
             if !isHostConnected {
                 self = .awaitingHost
-            } else if conversation.readFailure == .hostFileTimedOut {
+            } else if chrome.readFailure == .hostFileTimedOut {
                 self = .readTimedOut
-            } else if conversation.readFailure != nil {
+            } else if chrome.readFailure != nil {
                 self = .readFailed
             } else {
                 self = .locating
             }
         case .following:
-            switch conversation.readFailure {
+            switch chrome.readFailure {
             case .hostFileTimedOut? where isHostConnected: self = .readTimedOut
             case _? where isHostConnected: self = .readFailed
             default: self = .empty
@@ -516,7 +558,7 @@ enum ChatSurfacePresentation: Equatable {
         case .unavailable(let reason):
             let mayBeNotice = reason.launchNotice(.codexSharedServer) != nil
             self =
-                checkingLaunch && mayBeNotice && isHostConnected && conversation.readFailure == nil
+                checkingLaunch && mayBeNotice && isHostConnected && chrome.readFailure == nil
                 ? .locating : .unavailable(reason)
         }
     }
@@ -549,42 +591,54 @@ enum ChatBannerLine: Equatable, Identifiable {
         hostStatus: EventsSessionStatus?, conversation: ChatConversationSnapshot?, hasPendingEchoes: Bool,
         launchNotice: ChatLaunchNotice? = nil, departure: ChatAgentDeparture? = nil
     ) -> [ChatBannerLine] {
-        let showingSaved = conversation?.transcript.entries.isEmpty == false
+        lines(
+            hostStatus: hostStatus,
+            chrome: conversation.map(ChatConversationChrome.init),
+            hasPendingEchoes: hasPendingEchoes,
+            launchNotice: launchNotice,
+            departure: departure)
+    }
+
+    static func lines(
+        hostStatus: EventsSessionStatus?, chrome: ChatConversationChrome?, hasPendingEchoes: Bool,
+        launchNotice: ChatLaunchNotice? = nil, departure: ChatAgentDeparture? = nil
+    ) -> [ChatBannerLine] {
+        let showingSaved = chrome?.hasEntries == true
         switch hostStatus {
         case .connected?: break
         case .connecting?, .reconnecting?: return [.connecting(showingSavedMessages: showingSaved)]
         default: return [.notConnected(showingSavedMessages: showingSaved)]
         }
-        guard let conversation else { return [] }
+        guard let chrome else { return [] }
         var lines: [ChatBannerLine] = []
-        if conversation.readFailure == .hostFileTimedOut {
+        if chrome.readFailure == .hostFileTimedOut {
             let placeholder = ChatSurfacePresentation(
-                conversation: conversation, hasPendingEchoes: hasPendingEchoes, isHostConnected: true,
+                chrome: chrome, hasPendingEchoes: hasPendingEchoes, isHostConnected: true,
                 departure: departure)
             if placeholder != .readTimedOut { lines.append(.readTimedOut(showingSavedMessages: showingSaved)) }
-        } else if let failure = conversation.readFailure {
+        } else if let failure = chrome.readFailure {
             lines.append(.readFailure(failure))
         }
         // What it says outranks a reason about a program no longer there. With no
         // conversation showing, it says so in the conversation's place.
         if let departure {
-            if conversation.showsTimeline(hasPendingEchoes: hasPendingEchoes) { lines.append(.departure(departure)) }
+            if chrome.showsTimeline(hasPendingEchoes: hasPendingEchoes) { lines.append(.departure(departure)) }
             return lines
         }
-        if case .unavailable(let reason) = conversation.phase,
-            conversation.showsTimeline(hasPendingEchoes: hasPendingEchoes)
+        if case .unavailable(let reason) = chrome.phase,
+            chrome.showsTimeline(hasPendingEchoes: hasPendingEchoes)
         {
             lines.append(
-                .unavailable(reason, showingSavedMessages: !conversation.transcript.entries.isEmpty))
+                .unavailable(reason, showingSavedMessages: chrome.hasEntries))
         }
         // Over a conversation, or the search for one. A placeholder saying
         // why there is none shows no conversation to warn about, and
         // Waiting for Conversation explains the notice itself.
         if let launchNotice {
-            switch conversation.phase {
+            switch chrome.phase {
             case .following, .locating: lines.append(.launch(launchNotice))
             case .unavailable:
-                if conversation.showsTimeline(hasPendingEchoes: hasPendingEchoes) {
+                if chrome.showsTimeline(hasPendingEchoes: hasPendingEchoes) {
                     lines.append(.launch(launchNotice))
                 }
             }

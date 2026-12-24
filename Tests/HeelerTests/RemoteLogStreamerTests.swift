@@ -160,4 +160,178 @@ struct RemoteLogStreamerTests {
         #expect(excerpt.contains("[R]|  1. Allow once"))
         #expect(excerpt.contains("2. Deny"))
     }
+
+    @Test func repeatedUrgentNotificationsDoNotStarveScheduledFlush() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "starve01")
+        let diagStore = DiagnosticsStore(folder: DiagnosticsFolder(directory: temp.appending(path: "diag")))
+        let settings = RemoteLogStreamSettings(defaults: defaults)
+        let hostID = Host.ID()
+        settings.isEnabled = true
+        settings.targetHostID = hostID
+        settings.includeOSLog = false
+
+        let streamer = RemoteLogStreamer(
+            settings: settings, spool: spool, diagnostics: diagStore,
+            urgentDelay: .milliseconds(60), normalDelay: .seconds(5))
+        let host = InMemoryHostFiles(home: "/home/dev")
+        streamer.withConnectedHostServices = { _, operation in
+            try await operation(host)
+        }
+
+        let fixedDate = Date(timeIntervalSince1970: 1_796_100_000)
+        spool.record(
+            level: .error,
+            category: .app,
+            message: "Must flush under rebuild storm",
+            timestamp: fixedDate)
+
+        // Rapidly hammer hostConnected every 20 ms for 200 ms — previously
+        // each call cancelled scheduledFlush and restarted the timer forever.
+        for _ in 0..<10 {
+            streamer.hostConnected(hostID)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+
+        let expectedFile = "/home/dev/.kevin/logs/\(AppLogSpool.logFileName(for: fixedDate))"
+        let content = String(decoding: try #require(await host.files[expectedFile]), as: UTF8.self)
+        #expect(content.contains("Must flush under rebuild storm"))
+        #expect(streamer.status == .streaming)
+    }
+
+    @Test func entriesLoggedDuringInFlightFlushAutomaticallyDrainAfterward() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "inflight")
+        let diagStore = DiagnosticsStore(folder: DiagnosticsFolder(directory: temp.appending(path: "diag")))
+        let settings = RemoteLogStreamSettings(defaults: defaults)
+        let hostID = Host.ID()
+        settings.isEnabled = true
+        settings.targetHostID = hostID
+        settings.includeOSLog = false
+
+        let streamer = RemoteLogStreamer(
+            settings: settings, spool: spool, diagnostics: diagStore,
+            urgentDelay: .milliseconds(30), normalDelay: .milliseconds(60))
+        let host = InMemoryHostFiles(home: "/home/dev")
+        let fixedDate = Date(timeIntervalSince1970: 1_796_100_000)
+        var firstRun = true
+        streamer.withConnectedHostServices = { _, operation in
+            let ok = try await operation(host)
+            if firstRun {
+                firstRun = false
+                // Log a second entry after the first chunk drain finished,
+                // while flushTask is still non-nil.
+                spool.record(
+                    level: .error,
+                    category: .app,
+                    message: "Logged mid-flush",
+                    timestamp: fixedDate.addingTimeInterval(1))
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return ok
+        }
+
+        spool.record(level: .error, category: .app, message: "First entry", timestamp: fixedDate)
+        await streamer.flushNow()
+        try await Task.sleep(for: .milliseconds(150))
+
+        let expectedFile = "/home/dev/.kevin/logs/\(AppLogSpool.logFileName(for: fixedDate))"
+        let content = String(decoding: try #require(await host.files[expectedFile]), as: UTF8.self)
+        #expect(content.contains("First entry"))
+        #expect(content.contains("Logged mid-flush"))
+    }
+
+    @Test func sameGenerationHostConnectedDoesNotResetFailureOrCancelBackoff() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "gen00001")
+        let diagStore = DiagnosticsStore(folder: DiagnosticsFolder(directory: temp.appending(path: "diag")))
+        let settings = RemoteLogStreamSettings(defaults: defaults)
+        let hostID = Host.ID()
+        settings.isEnabled = true
+        settings.targetHostID = hostID
+        settings.includeOSLog = false
+
+        let streamer = RemoteLogStreamer(
+            settings: settings, spool: spool, diagnostics: diagStore,
+            urgentDelay: .milliseconds(25), normalDelay: .seconds(5))
+        let host = InMemoryHostFiles(home: "/home/dev")
+        await host.setReplaceFailure(TransportError.timedOut)
+        var attempts = 0
+        streamer.withConnectedHostServices = { _, operation in
+            attempts += 1
+            return try await operation(host)
+        }
+
+        spool.record(level: .error, category: .app, message: "Fails first", timestamp: Date(timeIntervalSince1970: 1_796_100_000))
+        streamer.hostConnected(hostID, generation: 1)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(attempts == 1)
+
+        // Repeat notifications for the same transport generation must be ignored.
+        for _ in 0..<5 {
+            streamer.hostConnected(hostID, generation: 1)
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(attempts == 1)
+
+        // A genuinely new generation (reconnect) retries promptly.
+        await host.setReplaceFailure(nil)
+        streamer.hostConnected(hostID, generation: 2)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(attempts == 2)
+        #expect(streamer.status == .streaming)
+    }
+
+    @Test func sameMachineSiblingProjectionStreamsLogsWhenSelectedRecordIsOffline() async {
+        let route = HostRoute(address: "workstation.example", port: 22)
+        let coreHost = Host(
+            id: UUID(), name: "Workstation", username: "dev",
+            authMethod: .deviceKey, serverKind: .herdrCore, routes: [route])
+        let tuiHost = Host(
+            id: UUID(), name: "Workstation", username: "dev",
+            authMethod: .deviceKey, serverKind: .herdrTUI, routes: [route])
+
+        let transport = ScriptedTransport(snapshot: .fixture())
+        let store = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            makeSession: { host, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: {
+                        if host.id == tuiHost.id { return transport }
+                        throw TransportError.sshUnreachable(detail: "offline")
+                    },
+                    keepalive: nil)
+            },
+            makeCoreSession: { _ in
+                HerdrCoreHostSession(
+                    connect: { throw TransportError.sshUnreachable(detail: "core offline") },
+                    keepalive: nil)
+            })
+        defer { store.setHosts([]) }
+        store.setHosts([coreHost, tuiHost])
+        await store.resume()
+        for _ in 0..<80 {
+            if store.connectedLogStreamProjection(for: coreHost.id)?.host.id == tuiHost.id {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let resolved = store.connectedLogStreamProjection(for: coreHost.id)
+        #expect(resolved?.host.id == tuiHost.id)
+        await store.suspend()
+    }
 }

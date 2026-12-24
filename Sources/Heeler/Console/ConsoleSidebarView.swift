@@ -509,10 +509,14 @@ extension ConsoleView {
     func sidebar(for tab: ConsoleTab) -> some View {
         switch tab {
         case .agents:
-            MainActorContent { content }
+            ConsoleAgentsSidebarHost { isShown in
+                agentsContent(isSidebarShown: isShown)
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottomTrailing) {
-                    MainActorContent { agentHostIssueCornerOverlay }
+                    ConsoleAgentsSidebarHost { isShown in
+                        if isShown { agentHostIssueCornerOverlay }
+                    }
                 }
                 .modifier(ConsoleListSearch(
                     text: $agentSearchText, isPresented: $isAgentSearchPresented,
