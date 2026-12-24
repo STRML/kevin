@@ -4951,11 +4951,10 @@ final class ConsoleStore {
 
     /// Returns a lightweight swimlane snapshot when an Agent has subagents,
     /// teammates, workflows, or a native swarm; nil otherwise.
+    private(set) var swimlanes: [ConsoleAgent.ID: AgentSwimlaneSnapshot] = [:]
+
     func swimlane(for agentID: ConsoleAgent.ID) -> AgentSwimlaneSnapshot? {
-        guard let store = chatStores[agentID] else { return nil }
-        return AgentSwimlaneSnapshot.build(
-            backgroundWork: store.backgroundWork.rows.map(\.item),
-            swarm: store.agySwarm)
+        swimlanes[agentID]
     }
 
     private func catalogServerOrder() -> [Host.ID: Int] {
@@ -4979,6 +4978,16 @@ final class ConsoleStore {
         }
         let listed = Set(unsorted.map(\.id))
         if listedAgentIDs != listed { listedAgentIDs = listed }
+        var nextSwimlanes: [ConsoleAgent.ID: AgentSwimlaneSnapshot] = [:]
+        for (id, store) in chatStores where listed.contains(id) {
+            if let snapshot = AgentSwimlaneSnapshot.build(
+                backgroundWork: store.backgroundWork.rows.map(\.item),
+                swarm: store.agySwarm)
+            {
+                nextSwimlanes[id] = snapshot
+            }
+        }
+        if swimlanes != nextSwimlanes { swimlanes = nextSwimlanes }
         rebuildChatDisplayAgents()
     }
 

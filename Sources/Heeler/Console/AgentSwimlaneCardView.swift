@@ -210,13 +210,15 @@ struct AgentSwimlaneCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            collapsedHeader
-                .contentShape(.rect)
-                .onTapGesture {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.28, extraBounce: 0.04)) {
-                        isExpanded.toggle()
-                    }
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.28, extraBounce: 0.04)) {
+                    isExpanded.toggle()
                 }
+            } label: {
+                collapsedHeader
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
 
             if isExpanded {
                 if snapshot.runningCount > 0 && scenePhase == .active {
