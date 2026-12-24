@@ -622,7 +622,7 @@ enum PiInputBoxDetector {
 
     /// Recognizes OMP's second statusline row drawn inside a boxed composer
     /// directly below the top status border (e.g.
-    /// `🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 GTA6: Find GTA6 PC projects and ROM`).
+    /// `🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 Sandbox: Explore local build setup`).
     private static func isOMPStatusSubRow(_ text: String) -> Bool {
         guard text.contains(" · ") else { return false }
         let prefixes = ["🎯", "\u{F140}", "🎮", "Goal ", "$"]

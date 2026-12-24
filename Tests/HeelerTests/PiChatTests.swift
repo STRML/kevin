@@ -1878,11 +1878,11 @@ struct PiChatTests {
         #expect(InputBoxStateDetector.detect(narrowWorking, program: .omp) == .empty(placeholder: nil))
 
         let withGoalSubRow = ANSIScreenDecoder.decode(
-            "\(header)\r\n│ 🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 GTA6: Find GTA6 PC projects    │\r\n╰─                                                                 ─╯")
+            "\(header)\r\n│ 🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 Sandbox: Explore build setup  │\r\n╰─                                                                 ─╯")
         #expect(InputBoxStateDetector.detect(withGoalSubRow, program: .omp) == .empty(placeholder: nil))
 
         let withGoalSubRowAndDraft = ANSIScreenDecoder.decode(
-            "\(header)\r\n│ 🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 GTA6: Find GTA6 PC projects    │\r\n╰─ do it                                                           ─╯")
+            "\(header)\r\n│ 🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 Sandbox: Explore build setup  │\r\n╰─ do it                                                           ─╯")
         #expect(InputBoxStateDetector.detect(withGoalSubRowAndDraft, program: .omp) == .text("do it"))
     }
 
