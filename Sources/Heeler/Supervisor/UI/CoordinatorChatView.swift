@@ -1317,127 +1317,58 @@ private struct CoordinatorHandOffSheet: View {
     }
 }
 
-/// Pinned quick-access Coordinator row shown at the top of the Agents list
-/// whenever Coordinator is enabled in Settings.
-struct CoordinatorPinnedRow: View {
+/// Compact toolbar control for Coordinator (Kev): 1-tap opens Coordinator Chat,
+/// long-press opens a menu with Drive Mode and Chat, freeing vertical space in
+/// the Agents list.
+struct CoordinatorToolbarButton: View {
     let controller: CoordinatorController
     let onOpenChat: @MainActor () -> Void
     let onOpenDriveMode: @MainActor () -> Void
 
-    @Environment(\.fitsAgentDetailToWindow) private var isDuoOuter
-
-    var body: some View {
+    private var statusDotColor: Color? {
         let store = controller.store
-        let avatarSize: CGFloat = isDuoOuter ? 26 : 32
-        HStack(spacing: isDuoOuter ? 9 : 10) {
-            Button(action: onOpenChat) {
-                HStack(spacing: isDuoOuter ? 9 : 10) {
-                    KevAvatarView(
-                        style: controller.settings.avatarStyle,
-                        color: controller.settings.avatarColor,
-                        customSymbol: controller.settings.avatarCustomSymbol,
-                        voiceState: store.voiceState,
-                        size: avatarSize)
-
-                    if isDuoOuter {
-                        HStack(spacing: 6) {
-                            Text(controller.settings.displayName)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .layoutPriority(2)
-                            if let badge = statusBadge(for: store) {
-                                Text(badge.text)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(badge.color)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(badge.color.opacity(0.16), in: Capsule())
-                                    .layoutPriority(1)
-                            }
-                            Text(subtitle(for: store))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 6) {
-                                Text(controller.settings.displayName)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                if let badge = statusBadge(for: store) {
-                                    Text(badge.text)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(badge.color)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(badge.color.opacity(0.16), in: Capsule())
-                                }
-                            }
-                            Text(subtitle(for: store))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("console.agents.coordinator")
-
-            Button(action: onOpenDriveMode) {
-                Image(systemName: "car.fill")
-                    .font(.system(size: isDuoOuter ? 12 : 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: isDuoOuter ? 30 : 34, height: isDuoOuter ? 26 : 28)
-                    .background(.secondary.opacity(0.18), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Coordinator Drive Mode")
-            .accessibilityIdentifier("console.agents.coordinator.driveMode")
-        }
-        .padding(.horizontal, isDuoOuter ? 10 : 12)
-        .padding(.vertical, isDuoOuter ? 6 : 7)
-        .background(
-            .secondary.opacity(0.10),
-            in: RoundedRectangle(cornerRadius: isDuoOuter ? 11 : 13, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: isDuoOuter ? 11 : 13, style: .continuous)
-                .strokeBorder(.primary.opacity(0.08), lineWidth: 1))
-    }
-
-    private func statusBadge(for store: CoordinatorStore) -> (text: String, color: Color)? {
-        if store.pendingAction != nil {
-            return (String(localized: "Confirm"), .orange)
-        }
-        if store.isHandsFreeActive {
-            return (String(localized: "Live"), .green)
-        }
-        if store.voiceState == .thinking || store.voiceState == .executingTools {
-            return (String(localized: "Working"), .orange)
-        }
-        if controller.attentionCount > 0 {
-            return (String(localized: "\(controller.attentionCount) waiting"), .orange)
-        }
+        if store.pendingAction != nil { return .orange }
+        if store.isHandsFreeActive { return .green }
+        if store.voiceState == .thinking || store.voiceState == .executingTools { return .orange }
         return nil
     }
 
-    private func subtitle(for store: CoordinatorStore) -> String {
-        if let pending = store.pendingAction {
-            return pending.spokenSummary
+    var body: some View {
+        let store = controller.store
+        let name = controller.settings.displayName
+        Menu {
+            Button {
+                onOpenDriveMode()
+            } label: {
+                Label(String(localized: "Drive Mode"), systemImage: "car.fill")
+            }
+            .accessibilityIdentifier("console.agents.coordinator.driveMode")
+            Button {
+                onOpenChat()
+            } label: {
+                Label(String(localized: "Chat with \(name)"), systemImage: "bubble.left.and.text.bubble.right")
+            }
+        } label: {
+            KevAvatarView(
+                style: controller.settings.avatarStyle,
+                color: controller.settings.avatarColor,
+                customSymbol: controller.settings.avatarCustomSymbol,
+                voiceState: store.voiceState,
+                size: 22)
+                .overlay(alignment: .topTrailing) {
+                    if let dotColor = statusDotColor {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 2, y: -2)
+                    }
+                }
+        } primaryAction: {
+            onOpenChat()
         }
-        if let last = store.messages.last {
-            return last.text
-        }
-        if controller.workingCount > 0 {
-            return String(localized: "\(controller.workingCount) working across Hosts")
-        }
-        return String(localized: "Ask across all Hosts or tap Drive Mode")
+        .accessibilityLabel(name)
+        .accessibilityHint(String(localized: "Opens \(name) chat; hold for Drive Mode"))
+        .accessibilityIdentifier("console.agents.coordinator")
     }
 }
 

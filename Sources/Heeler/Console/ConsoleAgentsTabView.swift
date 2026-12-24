@@ -20,16 +20,11 @@ extension ConsoleView {
             visibleIssueCount: visibleIssues.count,
             projectedSectionCount: groupedSections.count)
         let showsOfflineIssues = mode != .grouped && filtered.isEmpty && !visibleIssues.isEmpty
-        let showsCoordinatorRow =
-            coordinator?.settings.isEnabled == true
-            && agentSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        var deckItems: [ActionQueueItem] = []
         var flatKeys: [ConsoleAgentRowKey] = []
         var groupedEntries: [HiddenAgentsListCache.GroupedSection] = []
         var workspaceEntries: [HiddenAgentsListCache.WorkspaceCardEntry] = []
 
         if case .rows = surface, !showsOfflineIssues {
-            deckItems = actionQueueDeckItems
             let pass = rowBuilderPass
             let saved = console.savedChatEntries
             switch mode {
@@ -66,9 +61,7 @@ extension ConsoleView {
             mode: mode,
             surface: surface,
             showsOfflineIssues: showsOfflineIssues,
-            showsCoordinatorRow: showsCoordinatorRow,
             visibleIssues: visibleIssues,
-            actionQueueDeckItems: deckItems,
             flatKeys: flatKeys,
             groupedSections: groupedEntries,
             workspaceCards: workspaceEntries)
@@ -165,43 +158,6 @@ extension ConsoleView {
                     isRetrying: isRetryingAnyHost(in: visibleIssues))
             } else {
                 List(selection: selectedItem) {
-                    if let coordinator, snapshot.showsCoordinatorRow {
-                        Section {
-                            CoordinatorPinnedRow(
-                                controller: coordinator,
-                                onOpenChat: { openCoordinator(driveMode: false) },
-                                onOpenDriveMode: { openCoordinator(driveMode: true) }
-                            )
-                            .listRowInsets(
-                                mode == .byWorkspace
-                                    ? EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
-                                    : EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .selectionDisabled()
-                        }
-                    }
-                    let deckItems = snapshot.actionQueueDeckItems
-                    if !deckItems.isEmpty {
-                        Section {
-                            ActionQueueDeckView(
-                                store: console.actionQueue,
-                                items: deckItems,
-                                onOpenTriage: { isShowingActionQueueTriage = true },
-                                onOpenAgent: { openAgentFromQueue($0) },
-                                onOpenChat: { openAgentInChat($0) },
-                                onOpenTerminal: { openAgentInTerminal($0) },
-                                onDismiss: { dismissActionQueueItem($0) }
-                            )
-                            .listRowInsets(
-                                mode == .byWorkspace
-                                    ? EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
-                                    : EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .selectionDisabled()
-                        }
-                    }
                     switch mode {
                     case .flat:
                         ForEach(snapshot.flatKeys, id: \.agent.id) { @Sendable key in
@@ -997,13 +953,6 @@ extension ConsoleView {
             projectedSectionCount: projectedSectionCount,
             searchQuery: agentSearchText,
             isStatusFiltered: listPresentation.hasAgentFilter)
-    }
-
-    var actionQueueDeckItems: [ActionQueueItem] {
-        guard agentSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            !listPresentation.hasAgentFilter
-        else { return [] }
-        return console.actionQueue.items(filteredByHostIDs: hostFilter)
     }
 
     var hostSections: [ConsoleHostSection] {

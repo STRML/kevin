@@ -160,7 +160,7 @@ struct ConsoleHostSectionHeaderView: View {
                     .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
@@ -603,9 +603,7 @@ final class HiddenAgentsListCache {
         let mode: ConsoleListPresentationMode
         let surface: ConsoleAgentsSurface
         let showsOfflineIssues: Bool
-        let showsCoordinatorRow: Bool
         let visibleIssues: [ConsoleHostStatusPresentation]
-        let actionQueueDeckItems: [ActionQueueItem]
         let flatKeys: [ConsoleAgentRowKey]
         let groupedSections: [GroupedSection]
         let workspaceCards: [WorkspaceCardEntry]

@@ -677,8 +677,8 @@ struct ConsoleAgentListStyle: ViewModifier {
         } else {
             content
                 .listStyle(.plain)
-                .listSectionSpacing(isDuoOuter ? .custom(4) : .compact)
-                .contentMargins(.top, isDuoOuter ? 0 : nil, for: .scrollContent)
+                .listSectionSpacing(isDuoOuter ? .custom(4) : .custom(6))
+                .contentMargins(.top, 0, for: .scrollContent)
         }
     }
 }

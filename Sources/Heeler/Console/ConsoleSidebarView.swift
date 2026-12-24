@@ -274,7 +274,7 @@ extension ConsoleView {
                             min: presentation.sidebarWidth.minimum,
                             ideal: presentation.sidebarWidth.ideal,
                             max: presentation.sidebarWidth.maximum)
-                        .navigationBarTitleDisplayMode(usesSidebarNavigation ? .inline : .automatic)
+                        .navigationBarTitleDisplayMode(.inline)
                         .toolbar { toolbar(for: .agents) }
                         .toolbar(removing: usesSidebarNavigation ? .title : nil)
                         .bottomBar(
@@ -364,7 +364,7 @@ extension ConsoleView {
                         min: presentation.sidebarWidth.minimum,
                         ideal: presentation.sidebarWidth.ideal,
                         max: presentation.sidebarWidth.maximum)
-                    .navigationBarTitleDisplayMode(usesSidebarNavigation ? .inline : .automatic)
+                    .navigationBarTitleDisplayMode(.inline)
                     .toolbar { toolbar(for: tab) }
                     .toolbar(removing: usesSidebarNavigation ? .title : nil)
                     .bottomBar(
@@ -690,6 +690,28 @@ extension ConsoleView {
                     }
                 }
             }
+            if !usesSidebarNavigation, horizontalSizeClass != .regular {
+                if let coordinator, coordinator.settings.isEnabled {
+                    ToolbarItem(placement: .topBarLeading) {
+                        CoordinatorToolbarButton(
+                            controller: coordinator,
+                            onOpenChat: { openCoordinator(driveMode: false) },
+                            onOpenDriveMode: { openCoordinator(driveMode: true) }
+                        )
+                        .hoverEffect(.highlight)
+                    }
+                }
+                if hasNeedsYouToolbarItems {
+                    ToolbarItem(placement: .topBarLeading) {
+                        ActionQueueToolbarButton(
+                            store: console.actionQueue,
+                            hostFilter: hostFilter,
+                            onOpenTriage: { isShowingActionQueueTriage = true }
+                        )
+                        .hoverEffect(.highlight)
+                    }
+                }
+            }
         } else if usesSidebarNavigation {
             ToolbarItem(placement: .topBarLeading) {
                 SidebarListMenu(
@@ -723,6 +745,19 @@ extension ConsoleView {
         if usesSidebarNavigation {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 0) {
+                    if tab == .agents, hasNeedsYouToolbarItems {
+                        ActionQueueToolbarButton(
+                            store: console.actionQueue,
+                            hostFilter: hostFilter,
+                            onOpenTriage: { isShowingActionQueueTriage = true })
+                            .padding(.trailing, 4)
+                    }
+                    if tab == .agents, let coordinator, coordinator.settings.isEnabled {
+                        CoordinatorToolbarButton(
+                            controller: coordinator,
+                            onOpenChat: { openCoordinator(driveMode: false) },
+                            onOpenDriveMode: { openCoordinator(driveMode: true) })
+                    }
                     if tab == .agents, console.swarmTab.isTabShown {
                         swarmsToolbarButton
                     }
@@ -755,7 +790,21 @@ extension ConsoleView {
 
     func wideSidebarListMenus(for tab: ConsoleTab) -> some View {
         HStack(spacing: 4) {
+            if tab == .agents, hasNeedsYouToolbarItems {
+                ActionQueueToolbarButton(
+                    store: console.actionQueue,
+                    hostFilter: hostFilter,
+                    onOpenTriage: { isShowingActionQueueTriage = true })
+            }
             Spacer(minLength: 0)
+            if tab == .agents, let coordinator, coordinator.settings.isEnabled {
+                CoordinatorToolbarButton(
+                    controller: coordinator,
+                    onOpenChat: { openCoordinator(driveMode: false) },
+                    onOpenDriveMode: { openCoordinator(driveMode: true) }
+                )
+                .roundPointerHighlight()
+            }
             if tab == .agents, console.swarmTab.isTabShown {
                 swarmsToolbarButton.roundPointerHighlight()
             }
@@ -772,6 +821,13 @@ extension ConsoleView {
         .menuStyle(.button)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+    }
+
+    private var hasNeedsYouToolbarItems: Bool {
+        if hostFilter.isEmpty {
+            return console.actionQueue.badgeCount > 0
+        }
+        return !console.actionQueue.items(filteredByHostIDs: hostFilter).isEmpty
     }
 
     var swarmsToolbarButton: some View {

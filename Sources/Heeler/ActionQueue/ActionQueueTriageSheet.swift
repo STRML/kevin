@@ -543,3 +543,53 @@ struct ActionQueueTriageSheet: View {
         return remaining.first?.id
     }
 }
+
+/// Compact toolbar pill surfacing "Needs You" count without adding a jumping
+/// inline section above the Agents list. Tapping opens `ActionQueueTriageSheet`
+/// directly in place.
+struct ActionQueueToolbarButton: View {
+    let store: ActionQueueStore
+    let hostFilter: Set<Host.ID>
+    let onOpenTriage: @MainActor () -> Void
+
+    private var items: [ActionQueueItem] {
+        store.items(filteredByHostIDs: hostFilter)
+    }
+
+    private var hasUrgentItem: Bool {
+        items.contains { $0.kind == .blocked || $0.kind == .error }
+    }
+
+    private var accentInk: Color {
+        Color(uiColor: hasUrgentItem ? AgentStatusPalette.redInk : AgentStatusPalette.greenInk)
+    }
+
+    private var accentWash: Color {
+        Color(uiColor: hasUrgentItem ? AgentStatusPalette.red : AgentStatusPalette.green)
+    }
+
+    var body: some View {
+        let count = items.count
+        if count > 0 {
+            Button(action: onOpenTriage) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(accentInk)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(verbatim: "\(count)")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(accentInk)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(accentWash.opacity(0.18), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Needs You, \(count) items"))
+            .accessibilityHint(String(localized: "Opens Needs You triage"))
+            .accessibilityIdentifier("console.agents.needsYou")
+        }
+    }
+}
