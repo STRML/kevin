@@ -42,8 +42,10 @@ struct AgentCardView: View {
     /// Whether the Agent ended a turn since the user last opened it: a dot
     /// at the row's leading edge.
     var isUnread = false
-    /// Optional inline swimlane card for agents with subagents or a swarm.
-    var swimlane: AgentSwimlaneSnapshot? = nil
+    /// Compact, zero-height-impact badge for agents with subagents or a swarm;
+    /// tapping opens the Swimlane sheet explicitly so the list never jumps.
+    var swimlaneBadge: AgentSwimlaneBadgeSummary? = nil
+    var onOpenSwimlane: (() -> Void)? = nil
 
     var cardColumn = CardIconWidth()
 
@@ -86,7 +88,7 @@ struct AgentCardView: View {
                     HStack(alignment: .center, spacing: cardColumn.spacing) {
                         ConsoleWorkspaceCardIcon(systemName: heading.systemImage)
                         VStack(alignment: .leading, spacing: 3) {
-                            titleLine(presentation, trailing: lines.title)
+                            titleLine(presentation, trailing: lines.title, showsSwimlaneBadge: !lines.places(.statusBadge))
                             if let counts = heading.statusCounts {
                                 Text(verbatim: counts).font(.caption).foregroundStyle(.secondary)
                             }
@@ -100,23 +102,14 @@ struct AgentCardView: View {
                             if first == nil { lastMessage }
                         }
                     }
-                    if let swimlane {
-                        AgentSwimlaneCardView(snapshot: swimlane)
-                            .padding(.top, 4)
-                    }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .center, spacing: lead == .card ? cardColumn.spacing : Self.rowLeadSpacing) {
-                        markView(side: leadSide, speaksStatus: speaksStatus)
-                        VStack(alignment: .leading, spacing: 4) {
-                            titleLine(presentation, trailing: lines.title)
-                            detailLineViews(lines.details)
-                            lastMessage
-                        }
-                    }
-                    if let swimlane {
-                        AgentSwimlaneCardView(snapshot: swimlane)
+                HStack(alignment: .center, spacing: lead == .card ? cardColumn.spacing : Self.rowLeadSpacing) {
+                    markView(side: leadSide, speaksStatus: speaksStatus)
+                    VStack(alignment: .leading, spacing: 4) {
+                        titleLine(presentation, trailing: lines.title, showsSwimlaneBadge: !lines.places(.statusBadge))
+                        detailLineViews(lines.details)
+                        lastMessage
                     }
                 }
             }
@@ -166,7 +159,8 @@ struct AgentCardView: View {
     /// Row 1, or the heading in its place, with the pin, its right side,
     /// and a saved entry's badge after it.
     private func titleLine(
-        _ presentation: AgentCardPresentation, trailing: [AgentCardTrailing]
+        _ presentation: AgentCardPresentation, trailing: [AgentCardTrailing],
+        showsSwimlaneBadge: Bool = false
     ) -> some View {
         // Centered, not baseline-aligned: the status capsule is smaller
         // type with padding, so baseline alignment drops it below Row 1.
@@ -186,6 +180,10 @@ struct AgentCardView: View {
                     .accessibilityLabel("Pinned")
             }
             Spacer(minLength: 8)
+            if showsSwimlaneBadge, let swimlaneBadge {
+                AgentSwimlaneBadge(summary: swimlaneBadge, onOpen: onOpenSwimlane)
+                    .layoutPriority(1)
+            }
             if let messageMember { AgentListMemberTime(member: messageMember) }
             if !trailing.isEmpty { trailingView(trailing) }
             if saved != nil {
@@ -349,8 +347,13 @@ struct AgentCardView: View {
             hostText()
         case .statusBadge:
             // Whole at any text size; the line's text truncates instead.
-            AgentStatusBadge(status: agent.agent.status)
-                .fixedSize()
+            HStack(spacing: 4) {
+                if let swimlaneBadge {
+                    AgentSwimlaneBadge(summary: swimlaneBadge, onOpen: onOpenSwimlane)
+                }
+                AgentStatusBadge(status: agent.agent.status)
+                    .fixedSize()
+            }
         case .changes:
             if let totalsSource { ChangesRowTotals(source: totalsSource) }
         }

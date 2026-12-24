@@ -314,8 +314,8 @@ struct ConsoleAgentRowKey: Equatable, Sendable {
     var messageMember: AgentListMessageMember?
     /// Whether the Agent ended a turn since the user last opened it.
     var isUnread = false
-    /// Snapshot of this Agent's inline swimlane card (when enabled and live).
-    var swimlane: AgentSwimlaneSnapshot? = nil
+    /// Compact badge summary for an Agent's subagents/swarm (when enabled and live).
+    var swimlaneBadge: AgentSwimlaneBadgeSummary? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pass == rhs.pass
@@ -330,7 +330,7 @@ struct ConsoleAgentRowKey: Equatable, Sendable {
             && lhs.offers == rhs.offers
             && lhs.messageMember == rhs.messageMember
             && lhs.isUnread == rhs.isUnread
-            && lhs.swimlane == rhs.swimlane
+            && lhs.swimlaneBadge == rhs.swimlaneBadge
     }
 
     static func makeForTesting(
@@ -464,8 +464,8 @@ struct ConsoleWorkspaceRowKey: Equatable, Sendable {
     var messageMembers: [AgentListMessageMember] = []
     /// Whether the Agent in an agent row ended a turn since the user last opened it.
     var isUnread = false
-    /// Snapshot of this Agent's inline swimlane card (when enabled and live).
-    var swimlane: AgentSwimlaneSnapshot? = nil
+    /// Compact badge summary for an Agent's subagents/swarm (when enabled and live).
+    var swimlaneBadge: AgentSwimlaneBadgeSummary? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pass == rhs.pass
@@ -474,7 +474,7 @@ struct ConsoleWorkspaceRowKey: Equatable, Sendable {
             && lhs.slice == rhs.slice
             && lhs.messageMembers == rhs.messageMembers
             && lhs.isUnread == rhs.isUnread
-            && lhs.swimlane == rhs.swimlane
+            && lhs.swimlaneBadge == rhs.swimlaneBadge
     }
 
     static func makeAgentKeysForTesting(

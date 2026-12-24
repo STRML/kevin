@@ -73,6 +73,7 @@ struct ConsoleView: View {
     @State var tabRename: TabRenameRequest? = nil
     @State var movePaneRequest: MovePaneRequest? = nil
     @State var handOffRequest: HandOffRequest? = nil
+    @State var swimlaneSheetRequest: AgentSwimlaneSheetRequest? = nil
     @State var connectionDetailRequest: ConsoleConnectionDetailRequest? = nil
     @State var isShowingHostIssues = false
     @State var isShowingActionQueueTriage = false

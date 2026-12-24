@@ -153,6 +153,15 @@ extension ConsoleView {
                     .modifier(ConsoleSheetPresentationModifier(
                         presentation: ConsoleSheetPresentation(horizontalSizeClass: horizontalSizeClass)))
             }
+            .sheet(item: $swimlaneSheetRequest) { request in
+                AgentSwimlaneSheetView(
+                    request: request,
+                    console: console,
+                    onOpenAgent: { id in
+                        swimlaneSheetRequest = nil
+                        selectAgent(id)
+                    })
+            }
             .modifier(TabRenameSheetPresenter(request: $tabRename, console: console))
             .modifier(
                 MovePaneSheetPresenter(request: $movePaneRequest, console: console) { request, paneID in
@@ -306,7 +315,7 @@ extension ConsoleView {
     }
 
     var isConsoleSheetUp: Bool {
-        titleRename != nil || movePaneRequest != nil || handOffRequest != nil || gitHubSendRequest != nil
+        titleRename != nil || swimlaneSheetRequest != nil || movePaneRequest != nil || handOffRequest != nil || gitHubSendRequest != nil
             || startAgentRequest != nil || isStartingTerminal || connectionDetailRequest != nil
             || isShowingHostIssues || isShowingHostsSheet || isShowingUsageSheet
             || isShowingGitHubSheet || isShowingSettingsSheet

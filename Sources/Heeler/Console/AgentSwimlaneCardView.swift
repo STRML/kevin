@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Lightweight, equatable snapshot of an Agent's subagents, workflows, or
-/// swarm workers for the inline swimlane card in the Agents list.
+/// swarm workers for the on-demand swimlane sheet.
 struct AgentSwimlaneSnapshot: Equatable, Sendable {
     enum LaneState: String, Equatable, Sendable {
         case running
@@ -196,31 +196,224 @@ private extension String {
     var nonEmptyOrNil: String? { isEmpty ? nil : self }
 }
 
-/// Collapsible swimlane card inspired by Flo Höller's agent/subagent timeline:
+/// Tiny row-level summary for the compact Swimlane badge pill on an Agent row.
+/// Keeps row keys stable while subagents update per-second activity text so
+/// rows never jump vertically or churn `AgentCardView.body`.
+struct AgentSwimlaneBadgeSummary: Equatable, Sendable {
+    let isSwarm: Bool
+    let runningCount: Int
+    let totalCount: Int
+    let failedCount: Int
+
+    init(snapshot: AgentSwimlaneSnapshot) {
+        isSwarm = snapshot.isSwarm
+        runningCount = snapshot.runningCount
+        totalCount = snapshot.totalCount
+        failedCount = snapshot.failedCount
+    }
+
+    init(isSwarm: Bool, runningCount: Int, totalCount: Int, failedCount: Int = 0) {
+        self.isSwarm = isSwarm
+        self.runningCount = runningCount
+        self.totalCount = totalCount
+        self.failedCount = failedCount
+    }
+
+    var symbol: String {
+        isSwarm ? "square.stack.3d.up.fill" : "arrow.triangle.branch"
+    }
+
+    var badgeText: String {
+        runningCount > 0 && runningCount < totalCount
+            ? "\(runningCount)/\(totalCount)"
+            : "\(totalCount)"
+    }
+}
+
+/// Identifies an explicit user request to present an Agent's swimlane sheet.
+struct AgentSwimlaneSheetRequest: Identifiable, Sendable {
+    let agent: ConsoleAgent
+    let fallbackSnapshot: AgentSwimlaneSnapshot
+
+    var id: ConsoleAgent.ID { agent.id }
+}
+
+/// Compact capsule badge matching `AgentStatusBadge`'s height (0 pt row growth).
+/// Tapping opens the full swimlane sheet explicitly without navigating into the Agent.
+struct AgentSwimlaneBadge: View {
+    let summary: AgentSwimlaneBadgeSummary
+    var isCompact = false
+    var onOpen: (() -> Void)? = nil
+
+    private var tint: Color {
+        if summary.runningCount > 0 {
+            return Color(red: 0.22, green: 0.56, blue: 0.98)
+        }
+        if summary.failedCount > 0 {
+            return .red
+        }
+        return .secondary
+    }
+
+    private var pillLabel: some View {
+        HStack(spacing: isCompact ? 3 : 4) {
+            Image(systemName: summary.symbol)
+                .font(.system(size: isCompact ? 9 : 10, weight: .semibold))
+            Text(summary.badgeText)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+        }
+        .padding(.horizontal, isCompact ? 5 : 6)
+        .padding(.vertical, isCompact ? 1 : 2)
+        .background(tint.opacity(0.16), in: Capsule())
+        .foregroundStyle(tint)
+        .fixedSize()
+    }
+
+    private var accessibilityText: String {
+        let kind = summary.isSwarm ? String(localized: "Swarm") : String(localized: "Subagents")
+        if summary.runningCount > 0 {
+            return "\(kind), \(summary.runningCount) of \(summary.totalCount) running"
+        }
+        return "\(kind), \(summary.totalCount)"
+    }
+
+    var body: some View {
+        if let onOpen {
+            Button(action: onOpen) {
+                pillLabel
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint(String(localized: "Opens swimlane timeline"))
+            .accessibilityIdentifier("agents.row.swimlane.badge")
+        } else {
+            pillLabel
+                .accessibilityLabel(accessibilityText)
+        }
+    }
+}
+
+/// Sheet presenting a live, already-expanded swimlane timeline for an Agent.
+struct AgentSwimlaneSheetView: View {
+    let request: AgentSwimlaneSheetRequest
+    let console: ConsoleStore
+    let onOpenAgent: (ConsoleAgent.ID) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var latestSnapshot: AgentSwimlaneSnapshot
+
+    init(
+        request: AgentSwimlaneSheetRequest,
+        console: ConsoleStore,
+        onOpenAgent: @escaping (ConsoleAgent.ID) -> Void
+    ) {
+        self.request = request
+        self.console = console
+        self.onOpenAgent = onOpenAgent
+        _latestSnapshot = State(initialValue: request.fallbackSnapshot)
+    }
+
+    private var liveSnapshot: AgentSwimlaneSnapshot? {
+        console.swimlane(for: request.agent.id)
+    }
+
+    private var displayedSnapshot: AgentSwimlaneSnapshot {
+        liveSnapshot ?? latestSnapshot
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    AgentSwimlaneCardView(
+                        snapshot: displayedSnapshot,
+                        startsExpanded: true,
+                        allowsCollapse: false)
+
+                    if liveSnapshot == nil {
+                        Label(
+                            String(localized: "All workers finished"),
+                            systemImage: "checkmark.circle"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .navigationTitle(request.agent.agent.displayName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        let id = request.agent.id
+                        dismiss()
+                        onOpenAgent(id)
+                    } label: {
+                        Label(String(localized: "Open Agent"), systemImage: "arrow.up.right.square")
+                    }
+                    .accessibilityIdentifier("swimlane.sheet.openAgent")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(String(localized: "Done")) {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("swimlane.sheet.done")
+                }
+            }
+            .onChange(of: liveSnapshot) { _, updated in
+                if let updated { latestSnapshot = updated }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// Swimlane timeline card inspired by Flo Höller's agent/subagent timeline:
 /// collapsed shows a sleek gradient progress bar, active worker, elapsed time,
 /// and stacked worker avatars; expanded reveals the horizontal Gantt swimlane
 /// with curved handoff connectors and a compact 2×2 metadata footer.
 struct AgentSwimlaneCardView: View {
     let snapshot: AgentSwimlaneSnapshot
-    @State private var isExpanded = false
+    let allowsCollapse: Bool
+    @State private var isExpanded: Bool
     @State private var selectedLaneID: String?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
+    init(
+        snapshot: AgentSwimlaneSnapshot,
+        startsExpanded: Bool = false,
+        allowsCollapse: Bool = true
+    ) {
+        self.snapshot = snapshot
+        self.allowsCollapse = allowsCollapse
+        _isExpanded = State(initialValue: startsExpanded)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.28, extraBounce: 0.04)) {
-                    isExpanded.toggle()
+            if allowsCollapse {
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.28, extraBounce: 0.04)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    collapsedHeader
+                        .contentShape(.rect)
                 }
-            } label: {
+                .buttonStyle(.plain)
+            } else {
                 collapsedHeader
-                    .contentShape(.rect)
             }
-            .buttonStyle(.plain)
 
-            if isExpanded {
+            if isExpanded || !allowsCollapse {
                 if snapshot.runningCount > 0 && scenePhase == .active {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         expandedBody(now: context.date)
@@ -272,9 +465,11 @@ struct AgentSwimlaneCardView: View {
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 32, alignment: .trailing)
 
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                if allowsCollapse {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             HStack(spacing: 8) {

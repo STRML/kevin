@@ -262,7 +262,7 @@ extension Build84PerfTests {
         #expect(keyA1 == keyA2)
         #expect(keyB1 == keyB2)
 
-        keyA2.swimlane = AgentSwimlaneSnapshot(
+        let snapshotRunning = AgentSwimlaneSnapshot(
             lanes: [
                 .init(
                     id: "lane-1", title: "worker-1", label: "testing",
@@ -271,9 +271,21 @@ extension Build84PerfTests {
             ],
             timelineStart: Date(timeIntervalSince1970: 1_800_000_000),
             isSwarm: false)
+        let snapshotUpdatedLabel = AgentSwimlaneSnapshot(
+            lanes: [
+                .init(
+                    id: "lane-1", title: "worker-1", label: "building",
+                    symbol: "cpu", palette: .blue, state: .running,
+                    startedAt: nil, endedAt: nil, parentLaneID: nil)
+            ],
+            timelineStart: Date(timeIntervalSince1970: 1_800_000_000),
+            isSwarm: false)
+
+        keyA2.swimlaneBadge = AgentSwimlaneBadgeSummary(snapshot: snapshotRunning)
         #expect(keyA1 != keyA2)
         #expect(keyB1 == keyB2)
-        keyA1.swimlane = keyA2.swimlane
+        keyA1.swimlaneBadge = AgentSwimlaneBadgeSummary(snapshot: snapshotUpdatedLabel)
+        // Label-only activity changes must not invalidate the Agents list row key.
         #expect(keyA1 == keyA2)
     }
 

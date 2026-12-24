@@ -364,7 +364,8 @@ extension ConsoleView {
                 offers: offers,
                 messageMember: listMessage(for: agent),
                 isUnread: console.unread.isUnread(agent.id),
-                swimlane: (showsSwimlanes && savedEntry == nil) ? console.swimlane(for: agent.id) : nil)
+                swimlaneBadge: (showsSwimlanes && savedEntry == nil)
+                    ? console.swimlane(for: agent.id).map(AgentSwimlaneBadgeSummary.init) : nil)
         }
     }
 
@@ -549,7 +550,8 @@ extension ConsoleView {
                     newAgentOrigin: origin,
                     messageMembers: listMessage(for: agent).map { [$0] } ?? [],
                     isUnread: console.unread.isUnread(agent.id),
-                    swimlane: (showsSwimlanes && savedEntry == nil) ? console.swimlane(for: agent.id) : nil)
+                    swimlaneBadge: (showsSwimlanes && savedEntry == nil)
+                        ? console.swimlane(for: agent.id).map(AgentSwimlaneBadgeSummary.init) : nil)
             }
         }
     }
@@ -607,6 +609,7 @@ extension ConsoleView {
                 renamesTitle: key.renamesTitle,
                 offers: offers,
                 newAgentOrigin: key.newAgentOrigin,
+                swimlaneBadge: key.swimlaneBadge,
                 background: ConsoleWorkspaceCardRow(
                     placed: placed, indent: .icon,
                     top: standsAlone ? (placed.followsHeader ? 0 : 6) : 2, bottom: standsAlone ? 6 : 4,
@@ -621,7 +624,8 @@ extension ConsoleView {
                         precomputedPresentation: key.agentPresentation,
                         messageMember: key.messageMembers.first,
                         isUnread: key.isUnread,
-                        swimlane: key.swimlane,
+                        swimlaneBadge: key.swimlaneBadge,
+                        onOpenSwimlane: key.swimlaneBadge != nil ? { openSwimlaneSheet(for: agent) } : nil,
                         readsChanges: true)
                     .modifier(reveal)
                 }
@@ -635,7 +639,8 @@ extension ConsoleView {
                     precomputedPresentation: key.agentPresentation,
                     messageMember: key.messageMembers.first,
                     isUnread: key.isUnread,
-                    swimlane: key.swimlane,
+                    swimlaneBadge: key.swimlaneBadge,
+                    onOpenSwimlane: nil,
                     readsChanges: false)
             }
         }
@@ -649,7 +654,8 @@ extension ConsoleView {
         precomputedPresentation: AgentCardPresentation? = nil,
         messageMember: AgentListMessageMember? = nil,
         isUnread: Bool = false,
-        swimlane: AgentSwimlaneSnapshot? = nil,
+        swimlaneBadge: AgentSwimlaneBadgeSummary? = nil,
+        onOpenSwimlane: (() -> Void)? = nil,
         readsChanges: Bool
     ) -> some View {
         let showsHost = standsAlone && !card.isRepository
@@ -676,7 +682,8 @@ extension ConsoleView {
             precomputedPresentation: precomputedPresentation,
             messageMember: messageMember,
             isUnread: isUnread,
-            swimlane: swimlane)
+            swimlaneBadge: swimlaneBadge,
+            onOpenSwimlane: onOpenSwimlane)
     }
 
     func checkoutTitle(_ section: ConsoleWorkspaceSection) -> ConsoleCheckoutTitle {
@@ -761,6 +768,7 @@ extension ConsoleView {
             isShownInWindow: key.isShownInWindow,
             renamesTitle: key.renamesTitle,
             offers: key.offers,
+            swimlaneBadge: key.swimlaneBadge,
             background: ConsoleRowSelectionBackground(isSelected: key.isSelected)
         ) {
             KeyedContent(key: key) {
@@ -774,7 +782,8 @@ extension ConsoleView {
                     precomputedPresentation: key.display.presentation,
                     messageMember: key.messageMember,
                     isUnread: key.isUnread,
-                    swimlane: key.swimlane)
+                    swimlaneBadge: key.swimlaneBadge,
+                    onOpenSwimlane: key.swimlaneBadge != nil ? { openSwimlaneSheet(for: key.agent) } : nil)
             }
             .equatable()
         } preview: {
@@ -786,10 +795,17 @@ extension ConsoleView {
                 saved: key.saved,
                 precomputedPresentation: key.display.presentation,
                 messageMember: key.messageMember,
-                isUnread: key.isUnread)
+                isUnread: key.isUnread,
+                swimlaneBadge: key.swimlaneBadge)
         }
         .listRowSeparator(.hidden)
         .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
+    }
+
+    func openSwimlaneSheet(for agent: ConsoleAgent) {
+        guard let snapshot = console.swimlane(for: agent.id) else { return }
+        swimlaneSheetRequest = AgentSwimlaneSheetRequest(
+            agent: currentAgent(agent), fallbackSnapshot: snapshot)
     }
 
     func currentAgent(_ fallback: ConsoleAgent) -> ConsoleAgent {
@@ -800,6 +816,7 @@ extension ConsoleView {
         _ agent: ConsoleAgent, isSaved: Bool, isPinned: Bool, isUnread: Bool,
         isShownInWindow: Bool, renamesTitle: Bool, offers: ConsoleAgentRowOffers,
         newAgentOrigin: StartAgentStore.LaunchOrigin? = nil,
+        swimlaneBadge: AgentSwimlaneBadgeSummary? = nil,
         background: Background,
         @ViewBuilder label: () -> RowContent, @ViewBuilder preview: @escaping () -> Preview
     ) -> some View {
@@ -849,6 +866,17 @@ extension ConsoleView {
                         let freshOrigin = StartAgentStore.LaunchOrigin(beside: latest, in: console)
                         startAgentRequest = StartAgentRequest(origin: freshOrigin ?? newAgentOrigin)
                     }
+                }
+                if let swimlaneBadge, !isSaved {
+                    Button(
+                        swimlaneBadge.isSwarm
+                            ? String(localized: "View Swarm Swimlane")
+                            : String(localized: "View Subagent Swimlane"),
+                        systemImage: swimlaneBadge.symbol
+                    ) {
+                        openSwimlaneSheet(for: agent)
+                    }
+                    .accessibilityIdentifier("agents.row.context.swimlane")
                 }
                 if console.offersHandOff(for: agent) {
                     Button(HandOffCopy.action, systemImage: HandOffCopy.symbol) {
