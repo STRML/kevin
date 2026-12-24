@@ -679,7 +679,7 @@ extension ConsoleView {
     @ToolbarContentBuilder
     func toolbar(for tab: ConsoleTab) -> some ToolbarContent {
         if tab == .agents {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItemGroup(placement: .topBarLeading) {
                 ConsoleTabsMenu(control: tabsControl(selecting: tab)) {
                     Button("Hosts", systemImage: ConsoleTab.hosts.symbol, action: showHosts)
                     if console.isUsageEnabled {
@@ -689,10 +689,8 @@ extension ConsoleView {
                         Button(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol, action: showGitHub)
                     }
                 }
-            }
-            if !usesSidebarNavigation, horizontalSizeClass != .regular {
-                if let coordinator, coordinator.settings.isEnabled {
-                    ToolbarItem(placement: .topBarLeading) {
+                if !usesSidebarNavigation, horizontalSizeClass != .regular {
+                    if showsCoordinatorToolbarButton, let coordinator {
                         CoordinatorToolbarButton(
                             controller: coordinator,
                             onOpenChat: { openCoordinator(driveMode: false) },
@@ -700,9 +698,7 @@ extension ConsoleView {
                         )
                         .hoverEffect(.highlight)
                     }
-                }
-                if hasNeedsYouToolbarItems {
-                    ToolbarItem(placement: .topBarLeading) {
+                    if hasNeedsYouToolbarItems {
                         ActionQueueToolbarButton(
                             store: console.actionQueue,
                             hostFilter: hostFilter,
@@ -752,7 +748,7 @@ extension ConsoleView {
                             onOpenTriage: { isShowingActionQueueTriage = true })
                             .padding(.trailing, 4)
                     }
-                    if tab == .agents, let coordinator, coordinator.settings.isEnabled {
+                    if tab == .agents, showsCoordinatorToolbarButton, let coordinator {
                         CoordinatorToolbarButton(
                             controller: coordinator,
                             onOpenChat: { openCoordinator(driveMode: false) },
@@ -797,7 +793,7 @@ extension ConsoleView {
                     onOpenTriage: { isShowingActionQueueTriage = true })
             }
             Spacer(minLength: 0)
-            if tab == .agents, let coordinator, coordinator.settings.isEnabled {
+            if tab == .agents, showsCoordinatorToolbarButton, let coordinator {
                 CoordinatorToolbarButton(
                     controller: coordinator,
                     onOpenChat: { openCoordinator(driveMode: false) },
@@ -821,6 +817,12 @@ extension ConsoleView {
         .menuStyle(.button)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+    }
+
+    /// Only show the Kev toolbar button when the main navigation Kev tab is
+    /// hidden, avoiding duplicate Kev buttons on the sidebar / tab rail.
+    private var showsCoordinatorToolbarButton: Bool {
+        coordinator?.settings.isEnabled == true && !tabVisibility.isShown(.coordinator)
     }
 
     private var hasNeedsYouToolbarItems: Bool {

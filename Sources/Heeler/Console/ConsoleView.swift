@@ -228,9 +228,12 @@ struct ConsoleView: View {
                 ActionQueueTriageSheet(
                     store: console.actionQueue,
                     hostFilter: hostFilter,
+                    fullMessageText: { console.latestAssistantMessageText(for: $0) },
                     onOpenChat: { openAgentInChat($0) },
                     onOpenTerminal: { openAgentInTerminal($0) },
                     onDismissItem: { dismissActionQueueItem($0) })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $isShowingSwarmsSheet) {
                 SwarmsTabView(
@@ -378,15 +381,18 @@ struct ConsoleView: View {
             Tab(ConsoleTab.agents.title, systemImage: "sparkles", value: ConsoleTab.agents) {
                 splitView(for: usesSidebarNavigation ? shownListTab : .agents)
             }
-            Tab(
-                coordinator?.settings.displayName ?? ConsoleTab.coordinator.title,
-                systemImage: ConsoleTab.coordinator.symbol,
-                value: ConsoleTab.coordinator
-            ) {
+            Tab(value: ConsoleTab.coordinator) {
                 if let coordinator {
                     coordinatorTab(coordinator: coordinator)
                 } else {
                     Color.clear
+                }
+            } label: {
+                Label {
+                    Text(coordinator?.settings.displayName ?? ConsoleTab.coordinator.title)
+                } icon: {
+                    Image(uiImage: CoordinatorTabIcon.image(for: coordinator?.settings))
+                        .renderingMode(.original)
                 }
             }
             .badge(coordinatorBadgeCount)

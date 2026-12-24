@@ -7,6 +7,7 @@ import UIKit
 struct ActionQueueTriageSheet: View {
     let store: ActionQueueStore
     let hostFilter: Set<Host.ID>
+    var fullMessageText: @MainActor (ConsoleAgent.ID) -> String? = { _ in nil }
     let onOpenChat: @MainActor (ConsoleAgent.ID) -> Void
     let onOpenTerminal: @MainActor (ConsoleAgent.ID) -> Void
     let onDismissItem: @MainActor (ConsoleAgent.ID) -> Void
@@ -17,6 +18,8 @@ struct ActionQueueTriageSheet: View {
     @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
     @State private var selectedID: ConsoleAgent.ID?
     @State private var cardHeight: CGFloat = 0
+    @State private var cachedMarkdownKey = ""
+    @State private var cachedMarkdownBlocks: [ChatMarkdownBlock] = []
 
     private var isCompactHeight: Bool {
         verticalSizeClass == .compact || fitsAgentDetailToWindow || (cardHeight > 0 && cardHeight <= 680)
@@ -55,7 +58,7 @@ struct ActionQueueTriageSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
-                if let index = currentIndex, items.count > 0 {
+                if let index = currentIndex, items.count > 1 {
                     ToolbarItem(placement: .topBarTrailing) {
                         stepperControls(index: index, total: items.count)
                     }
@@ -137,7 +140,7 @@ struct ActionQueueTriageSheet: View {
         let showsExtraInBody = compact && item.isBlocked && !item.isProcessing && !parts.extra.isEmpty
         return VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                VStack(alignment: .leading, spacing: 10) {
                     itemHeader(item)
                     promptBody(item)
                     if let notice = item.inlineNotice {
@@ -156,7 +159,8 @@ struct ActionQueueTriageSheet: View {
                         }
                     }
                 }
-                .padding(compact ? 12 : 16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .opacity(item.isProcessing ? 0.62 : 1)
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -164,7 +168,8 @@ struct ActionQueueTriageSheet: View {
             Divider()
 
             triageActions(item: item, index: index, total: total, compact: compact, parts: parts)
-                .padding(compact ? 12 : 16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .background(themeColors.raised)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
@@ -210,26 +215,35 @@ struct ActionQueueTriageSheet: View {
 
     @ViewBuilder
     private func promptBody(_ item: ActionQueueItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Text(verbatim: item.promptTitle ?? defaultSectionTitle(for: item.kind))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 4)
-                if item.isBlocked {
-                    Button {
-                        Task { @MainActor in
-                            await store.enrich(agentID: item.id, force: true)
+        let richDetail: String? = {
+            if item.isBlocked {
+                return item.fullDetailText
+            }
+            return fullMessageText(item.id) ?? item.fullDetailText
+        }()
+        let showsHeading = item.promptTitle != nil || item.isBlocked
+        VStack(alignment: .leading, spacing: 8) {
+            if showsHeading {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(verbatim: item.promptTitle ?? defaultSectionTitle(for: item.kind))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    if item.isBlocked {
+                        Button {
+                            Task { @MainActor in
+                                await store.enrich(agentID: item.id, force: true)
+                            }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                                .labelStyle(.iconOnly)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .disabled(item.prompt.state == .loading || item.execution.isSending)
+                        .accessibilityLabel("Refresh live prompt")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(item.prompt.state == .loading || item.execution.isSending)
-                    .accessibilityLabel("Refresh live prompt")
                 }
             }
 
@@ -244,14 +258,30 @@ struct ActionQueueTriageSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else if let detail = item.fullDetailText, !detail.isEmpty {
-                Text(verbatim: detail)
-                    .font(item.isMonospacedDetail ? .footnote.monospaced() : .subheadline)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if let detail = richDetail, !detail.isEmpty {
+                if item.isMonospacedDetail {
+                    Text(verbatim: detail)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else {
+                    let key = "\(item.id.hostID.uuidString):\(item.id.paneID):\(detail.hashValue)"
+                    let blocks = cachedMarkdownKey == key
+                        ? cachedMarkdownBlocks
+                        : ChatMarkdown.blocks(from: detail)
+                    ChatMarkdownView(blocks: blocks)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .task(id: key) {
+                            cachedMarkdownKey = key
+                            cachedMarkdownBlocks = blocks
+                        }
+                }
             } else {
                 Text(verbatim: item.summaryText)
                     .font(.subheadline)

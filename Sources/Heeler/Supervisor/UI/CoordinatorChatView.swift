@@ -1385,6 +1385,43 @@ extension CoordinatorAvatarColor {
     }
 }
 
+/// Renders and caches the green Kev avatar logo as an `.alwaysOriginal` UIImage
+/// for the main navigation `Tab` icon so UIKit's tab bar preserves its color.
+@MainActor
+enum CoordinatorTabIcon {
+    private struct CacheKey: Hashable {
+        let style: CoordinatorAvatarStyle
+        let color: CoordinatorAvatarColor
+        let customSymbol: String
+    }
+
+    private static var cache: [CacheKey: UIImage] = [:]
+
+    static func image(for settings: CoordinatorSettings?) -> UIImage {
+        let style = settings?.avatarStyle ?? .spark
+        let color = settings?.avatarColor ?? .emerald
+        let customSymbol = settings?.avatarCustomSymbol ?? CoordinatorPersonaDefaults.customSymbol
+        let key = CacheKey(style: style, color: color, customSymbol: customSymbol)
+        if let cached = cache[key] {
+            return cached
+        }
+        let renderer = ImageRenderer(
+            content: KevAvatarView(
+                style: style,
+                color: color,
+                customSymbol: customSymbol,
+                voiceState: .idle,
+                size: 24)
+                .padding(1)
+        )
+        renderer.scale = 3
+        let rendered = (renderer.uiImage ?? UIImage(systemName: ConsoleTab.coordinator.symbol) ?? UIImage())
+            .withRenderingMode(.alwaysOriginal)
+        cache[key] = rendered
+        return rendered
+    }
+}
+
 /// Animated expressive avatar for Kev (and custom personas), reacting smoothly
 /// to idle breathing/blinking, listening sonar pulses, thinking scans,
 /// speaking voice energy, confirmation alerts, and error states.

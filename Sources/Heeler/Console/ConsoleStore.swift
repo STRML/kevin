@@ -7502,6 +7502,22 @@ extension ConsoleStore {
             reconnectingHostIDs: currentReconnectingHostIDs())
     }
 
+    /// Returns the full text of the latest assistant message for `agentID`
+    /// (including cached transcripts) so Needs You triage can render the full
+    /// response instead of the 180-character Agents-list preview.
+    func latestAssistantMessageText(for agentID: ConsoleAgent.ID) -> String? {
+        guard let entries = chatStores[agentID]?.conversation.transcript.entries, !entries.isEmpty else {
+            return nil
+        }
+        for entry in entries.reversed() {
+            if case .assistant(let msg) = entry.content {
+                let text = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { return text }
+            }
+        }
+        return nil
+    }
+
     /// Read-only tail of an already-loaded `AgentChatStore`'s transcript without
     /// creating a store, touching cache priority, or mutating UI state.
     func recentChatTail(
