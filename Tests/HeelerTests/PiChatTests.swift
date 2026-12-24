@@ -1876,6 +1876,14 @@ struct PiChatTests {
         let narrowWorking = ANSIScreenDecoder.decode(
             "\u{1B}[48;2;15;18;22m ⠴ 49m > ◒ Gemini 4 Neon (@eu) via agentgateway \u{1B}[0m\r\n╰─ ")
         #expect(InputBoxStateDetector.detect(narrowWorking, program: .omp) == .empty(placeholder: nil))
+
+        let withGoalSubRow = ANSIScreenDecoder.decode(
+            "\(header)\r\n│ 🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 GTA6: Find GTA6 PC projects    │\r\n╰─                                                                 ─╯")
+        #expect(InputBoxStateDetector.detect(withGoalSubRow, program: .omp) == .empty(placeholder: nil))
+
+        let withGoalSubRowAndDraft = ANSIScreenDecoder.decode(
+            "\(header)\r\n│ 🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 GTA6: Find GTA6 PC projects    │\r\n╰─ do it                                                           ─╯")
+        #expect(InputBoxStateDetector.detect(withGoalSubRowAndDraft, program: .omp) == .text("do it"))
     }
 
     @Test func ompGhostSuggestionInEmptyComposerIsEmptyAndSendable() {

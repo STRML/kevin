@@ -186,6 +186,9 @@ enum PiInputBoxDetector {
             let runs = ompBoxedLineRuns(row, isBottom: index == bottom)
             let text = runs.map(\.text).joined().trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty, text != "▏" else { continue }
+            if index == top + 1, index < bottom, Self.isOMPStatusSubRow(text) {
+                continue
+            }
             nonEmptyRows.append((row, runs, text))
         }
         if nonEmptyRows.count == 1, let only = nonEmptyRows.first, !only.text.hasPrefix("!"),
@@ -616,6 +619,16 @@ enum PiInputBoxDetector {
     }
 
     private static let ompHintIcons: Set<Character> = ["\u{F0636}", "\u{F0312}", "\u{21E7}", "\u{21E5}", "\u{2190}"]
+
+    /// Recognizes OMP's second statusline row drawn inside a boxed composer
+    /// directly below the top status border (e.g.
+    /// `🎯 Goal 4.5M · $0.40 (+3.72) · 🎮 GTA6: Find GTA6 PC projects and ROM`).
+    private static func isOMPStatusSubRow(_ text: String) -> Bool {
+        guard text.contains(" · ") else { return false }
+        let prefixes = ["🎯", "\u{F140}", "🎮", "Goal ", "$"]
+        if prefixes.contains(where: { text.hasPrefix($0) }) { return true }
+        return text.range(of: #"\$\d+\.\d{2}"#, options: .regularExpression) != nil
+    }
 
     /// Pi's footer stats: context use such as `0.0%/500k` or `?/200k`.
     /// Narrow panes cut the row with `...`, possibly before the gauge, so
