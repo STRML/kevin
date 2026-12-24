@@ -77,6 +77,7 @@ struct ConsoleView: View {
     @State var connectionDetailRequest: ConsoleConnectionDetailRequest? = nil
     @State var isShowingHostIssues = false
     @State var isShowingActionQueueTriage = false
+    @State var actionQueueTriageDetent: PresentationDetent = .large
     @State var isShowingSwarmsSheet = false
     @State var isShowingCoordinatorSheet = false
     @State var isShowingDirectDriveMode = false
@@ -224,15 +225,18 @@ struct ConsoleView: View {
 
     private var tabs: some View {
         applyingConsoleSheets(to: tabViewContent)
-            .sheet(isPresented: $isShowingActionQueueTriage) {
+            .sheet(isPresented: $isShowingActionQueueTriage, onDismiss: {
+                actionQueueTriageDetent = .large
+            }) {
                 ActionQueueTriageSheet(
                     store: console.actionQueue,
                     hostFilter: hostFilter,
+                    terminal: terminal,
                     fullMessageText: { console.latestAssistantMessageText(for: $0) },
                     onOpenChat: { openAgentInChat($0) },
                     onOpenTerminal: { openAgentInTerminal($0) },
                     onDismissItem: { dismissActionQueueItem($0) })
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large, .medium], selection: $actionQueueTriageDetent)
                 .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $isShowingSwarmsSheet) {

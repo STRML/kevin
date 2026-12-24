@@ -7,6 +7,7 @@ import UIKit
 struct ActionQueueTriageSheet: View {
     let store: ActionQueueStore
     let hostFilter: Set<Host.ID>
+    var terminal: TerminalSettings? = nil
     var fullMessageText: @MainActor (ConsoleAgent.ID) -> String? = { _ in nil }
     let onOpenChat: @MainActor (ConsoleAgent.ID) -> Void
     let onOpenTerminal: @MainActor (ConsoleAgent.ID) -> Void
@@ -14,12 +15,28 @@ struct ActionQueueTriageSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themeColors) private var themeColors
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
+    @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
+    @AppStorage(ChatTextSettings.useTerminalFontKey) private var useTerminalFont = false
+    @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
     @State private var selectedID: ConsoleAgent.ID?
     @State private var cardHeight: CGFloat = 0
     @State private var cachedMarkdownKey = ""
     @State private var cachedMarkdownBlocks: [ChatMarkdownBlock] = []
+
+    private var chatReadingStyle: ChatReadingStyle {
+        if useTerminalFont, let terminal {
+            return .terminal(terminal.fonts.selection, points: Int(terminal.zoom.fontSize))
+        }
+        return .proportional
+    }
+
+    private var chatThemeColors: ThemeColors {
+        ChatVisualStyle.themeColors(for: themeColors.colorScheme ?? colorScheme)
+    }
 
     private var isCompactHeight: Bool {
         verticalSizeClass == .compact || fitsAgentDetailToWindow || (cardHeight > 0 && cardHeight <= 680)
@@ -51,7 +68,7 @@ struct ActionQueueTriageSheet: View {
                     allClearView
                 }
             }
-            .background(themeColors.background.ignoresSafeArea())
+            .background(chatThemeColors.background.ignoresSafeArea())
             .navigationTitle("Needs You")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -66,6 +83,11 @@ struct ActionQueueTriageSheet: View {
             }
         }
         .keepsToolbarHorizontalOnOuterDisplay()
+        .wearsTheme(chatThemeColors)
+        .environment(\.agentDisplayDensity, density)
+        .environment(\.chatTextPercent, ChatTextSettings.percent(stored: storedChatSize))
+        .environment(\.chatFont, chatFont)
+        .environment(\.chatReadingStyle, chatReadingStyle)
         .task(id: currentItem?.id) {
             guard let item = currentItem, item.isBlocked else { return }
             await store.enrich(agentID: item.id, force: false)
@@ -170,7 +192,7 @@ struct ActionQueueTriageSheet: View {
             triageActions(item: item, index: index, total: total, compact: compact, parts: parts)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(themeColors.raised)
+                .background(chatThemeColors.raised)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
             if abs(height - cardHeight) > 0.5 { cardHeight = height }
@@ -273,10 +295,11 @@ struct ActionQueueTriageSheet: View {
                         ? cachedMarkdownBlocks
                         : ChatMarkdown.blocks(from: detail)
                     ChatMarkdownView(blocks: blocks)
+                        .modifier(TriageChatBodyFontModifier())
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(chatThemeColors.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .task(id: key) {
                             cachedMarkdownKey = key
                             cachedMarkdownBlocks = blocks
@@ -571,6 +594,14 @@ struct ActionQueueTriageSheet: View {
             return remaining[nextIdx].id
         }
         return remaining.first?.id
+    }
+}
+
+private struct TriageChatBodyFontModifier: ViewModifier {
+    @Environment(\.chatFonts) private var chatFonts
+
+    func body(content: Content) -> some View {
+        content.font(chatFonts.body)
     }
 }
 
