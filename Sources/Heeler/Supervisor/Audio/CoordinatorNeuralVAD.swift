@@ -7,7 +7,7 @@ import os
 /// CoreML weights are never bundled in the IPA and never auto-downloaded silently:
 /// they live in a backup-excluded `Application Support/Heeler/VadCoreML` directory
 /// (mirroring `KokoroCoreMLTTSProvider`). When the model is not installed or still
-/// warming, `ingestAndLatestProbability(_:)` returns `nil` synchronously so
+/// warming, `ingestAndLatestReading(_:)` returns `nil` synchronously so
 /// `CoordinatorVAD` seamlessly falls back to its adaptive RMS detector.
 final class CoordinatorNeuralVAD: Sendable {
     struct Reading: Equatable, Sendable {
@@ -137,15 +137,10 @@ final class CoordinatorNeuralVAD: Sendable {
     }
 
     private let core: Core
-    private let clock: @Sendable () -> TimeInterval
     private let state = OSAllocatedUnfairLock(initialState: MutableState())
 
-    init(
-        directory: URL? = nil,
-        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    ) {
+    init(directory: URL? = nil) {
         self.core = Core(directory: directory)
-        self.clock = clock
     }
 
     static func isReadingFresh(samplesSinceUpdate: Int, age: TimeInterval) -> Bool {
@@ -228,7 +223,7 @@ final class CoordinatorNeuralVAD: Sendable {
     /// reading (or `nil` if the model is unavailable, no chunk has completed yet, or
     /// the cached score has gone stale).
     func ingestAndLatestReading(_ pcm: Data) -> Reading? {
-        let now = clock()
+        let now = ProcessInfo.processInfo.systemUptime
         guard !pcm.isEmpty else {
             return state.withLock { Self.freshReading(in: $0, now: now) }
         }
@@ -270,10 +265,6 @@ final class CoordinatorNeuralVAD: Sendable {
         return cachedReading
     }
 
-    func ingestAndLatestProbability(_ pcm: Data) -> Float? {
-        ingestAndLatestReading(pcm)?.probability
-    }
-
     private static func freshReading(in state: MutableState, now: TimeInterval) -> Reading? {
         guard state.isLoaded,
             let probability = state.latestProbability,
@@ -292,7 +283,7 @@ final class CoordinatorNeuralVAD: Sendable {
         while true {
             let probability = await core.processChunk(currentChunk, generation: currentGeneration)
             let capturedGeneration = currentGeneration
-            let updatedAt = clock()
+            let updatedAt = ProcessInfo.processInfo.systemUptime
             let next: (chunk: [Float], generation: UInt64)? = state.withLock { s in
                 if let probability, s.isLoaded, s.resetGeneration == capturedGeneration {
                     s.latestProbability = probability

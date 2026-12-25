@@ -269,13 +269,11 @@ struct CoordinatorAudioTests {
     // MARK: - Helpers
 
     private func pcm(samples: Int, value: Int16) -> Data {
-        var data = Data(capacity: samples * MemoryLayout<Int16>.size)
-        var littleEndian = value.littleEndian
-        let bytes = withUnsafeBytes(of: &littleEndian) { Array($0) }
-        for _ in 0..<samples {
-            data.append(contentsOf: bytes)
+        guard value != 0 else {
+            return Data(count: samples * MemoryLayout<Int16>.size)
         }
-        return data
+        let targetRMS = min(1.0, abs(Double(value)) / 32_768.0)
+        return sinePCM(samples: samples, frequency: 1_000, amplitude: min(1.0, targetRMS * 2.0.squareRoot()))
     }
 
     private func sinePCM(
@@ -1991,8 +1989,10 @@ struct CoordinatorAudioTests {
         vad.beginListening()
 
         let moderateSpeech = pcm(samples: 1_600, value: 1_000)
-        let softSyllable = pcm(samples: 1_600, value: 500)
+        let softSyllable = pcm(samples: 1_600, value: 600)
         let silence = pcm(samples: 1_600, value: 0)
+        let softBandRMS = CoordinatorVAD.speechBandRMS(of: softSyllable, sampleRate: VoicePCM.sampleRate)
+        #expect(softBandRMS < 0.02 && softBandRMS >= 0.013)
 
         let onset = vad.process(pcm: moderateSpeech, at: 0.1)
         #expect(onset.speechStarted)
@@ -2211,5 +2211,183 @@ struct CoordinatorAudioTests {
         }.count
         #expect(afterSecondCount == 2, "hands-free pipeline must restore VAD to listening after speech-cap timeout")
         await harness.pipeline.cancelAllAudio()
+    }
+
+    @Test func vadNegativeNeuralGraceIsBoundedAcrossConsecutiveLowScoresForBothCallbackSizes() {
+        for callbackSamples in [1_600, 4_096] {
+            var vad = CoordinatorVAD(configuration: .init(
+                silenceDuration: 5.0,
+                maxListenDuration: 30.0,
+                maxSpeechDuration: 180.0,
+                speechThreshold: 0.02))
+            vad.beginListening()
+
+            let onsetChunk = sinePCM(samples: callbackSamples, frequency: 800, amplitude: 0.12)
+            let onset = vad.process(
+                pcm: onsetChunk,
+                at: 0.1,
+                speechProbability: 0.92,
+                speechProbabilitySequence: 1,
+                isNeuralVADActive: true)
+            #expect(onset.speechStarted)
+
+            let bgChunk = sinePCM(samples: callbackSamples, frequency: 800, amplitude: 0.03)
+            let dt = Double(callbackSamples) / 16_000.0
+            var samplesSinceSeq = 0
+            var seq: UInt64 = 2
+            var endedAt: TimeInterval?
+            var didTimeout = false
+            var elapsed: TimeInterval = 0
+
+            for step in 0..<200 {
+                elapsed += dt
+                let out = vad.process(
+                    pcm: bgChunk,
+                    at: 0.2 + Double(step) * dt,
+                    speechProbability: 0.01,
+                    speechProbabilitySequence: seq,
+                    isNeuralVADActive: true)
+                samplesSinceSeq += callbackSamples
+                if samplesSinceSeq >= CoordinatorNeuralVAD.chunkSize {
+                    samplesSinceSeq -= CoordinatorNeuralVAD.chunkSize
+                    seq += 1
+                }
+                if out.speechEnded {
+                    endedAt = elapsed
+                    didTimeout = out.timedOut
+                    break
+                }
+            }
+            #expect(endedAt != nil, "speech must end on 5s silence for callback size \(callbackSamples)")
+            #expect(!didTimeout, "must end on silence rather than 180s cap for callback size \(callbackSamples)")
+            #expect((endedAt ?? 999) < 6.0)
+        }
+    }
+
+    @Test func vadBargeInRequiresDistinctNeuralSequencesAndPreservesFirstScoredOnsetBuffer() throws {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.5,
+            preSpeechDuration: 0.5,
+            echoTailDuration: 0.3,
+            speechThreshold: 0.02,
+            allowsVoiceBargeIn: true))
+        vad.beginListening()
+        vad.beginSpeaking(at: 0.0)
+
+        let silent1600 = pcm(samples: 1_600, value: 0)
+        let firstCached = vad.process(
+            pcm: silent1600,
+            at: 0.3,
+            speechProbability: 0.87,
+            speechProbabilitySequence: 1,
+            isNeuralVADActive: true)
+        let secondCached = vad.process(
+            pcm: silent1600,
+            at: 0.4,
+            speechProbability: 0.87,
+            speechProbabilitySequence: 1,
+            isNeuralVADActive: true)
+        #expect(!firstCached.bargeInTriggered)
+        #expect(!secondCached.bargeInTriggered, "repeated cached Silero reading must not count as independent speech")
+
+        _ = vad.process(pcm: silent1600, at: 0.5, speechProbability: 0.05, speechProbabilitySequence: 2, isNeuralVADActive: true)
+        _ = vad.process(pcm: silent1600, at: 0.6, speechProbability: 0.05, speechProbabilitySequence: 2, isNeuralVADActive: true)
+
+        vad.beginSpeaking(at: 0.7)
+
+        func markedBuffer(marker: Int16) -> Data {
+            var data = sinePCM(samples: 4_096, frequency: 800, amplitude: 0.10)
+            var le = marker.littleEndian
+            withUnsafeBytes(of: &le) { bytes in
+                data.replaceSubrange(0..<2, with: bytes)
+            }
+            return data
+        }
+
+        let buf0 = markedBuffer(marker: 1_000)
+        let buf1 = markedBuffer(marker: 1_001)
+        let buf2 = markedBuffer(marker: 1_002)
+
+        _ = vad.process(pcm: buf0, at: 1.0, speechProbability: 0.01, speechProbabilitySequence: 3, isNeuralVADActive: true)
+        let candidate = vad.process(pcm: buf1, at: 1.256, speechProbability: 0.91, speechProbabilitySequence: 4, isNeuralVADActive: true)
+        #expect(!candidate.bargeInTriggered)
+        let confirmed = vad.process(pcm: buf2, at: 1.512, speechProbability: 0.91, speechProbabilitySequence: 5, isNeuralVADActive: true)
+        #expect(confirmed.bargeInTriggered)
+
+        let prefix = try #require(confirmed.utterancePCM)
+        func sampleAt(_ data: Data, sampleIndex: Int) -> Int16 {
+            let offset = sampleIndex * 2
+            let bits = UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+            return Int16(bitPattern: bits)
+        }
+        #expect(prefix.count == 3 * 4_096 * 2)
+        #expect(sampleAt(prefix, sampleIndex: 0) == 1_000)
+        #expect(sampleAt(prefix, sampleIndex: 4_096) == 1_001)
+        #expect(sampleAt(prefix, sampleIndex: 8_192) == 1_002)
+    }
+
+    @Test func pipelineFinishWithGraceReturnsFallbackBeforeHeldRecognizerReleasesAndPreservesRepeatedWords() async throws {
+        let transcriber = FakeTranscriber()
+        transcriber.holdFinish = true
+        transcriber.finishText = "late response after release"
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber })
+
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.65))
+        let engine = try #require(harness.factory.engines.first)
+        let speech = pcm(samples: 1_600, value: 12_000)
+        let silence = pcm(samples: 1_600, value: 0)
+
+        engine.emit(speech)
+        #expect(await waitUntil { transcriber.started })
+        var heard = VoiceHeard()
+        heard.settled = "skip"
+        transcriber.emit(heard)
+
+        for _ in 0..<4 {
+            engine.emit(silence)
+        }
+        #expect(await waitUntil { transcriber.finishCallCount == 1 })
+        #expect(
+            await waitUntil(timeout: .seconds(1)) {
+                harness.events.events.contains(.utteranceFinished(settledText: "skip", wavData: nil))
+            },
+            "grace deadline must return fallback without awaiting a cancellation-insensitive recognizer.finish()")
+        #expect(!transcriber.finishReturned)
+
+        transcriber.releaseFinish()
+        #expect(await waitUntil { transcriber.finishReturned })
+        await settle()
+        let finishedEvents = harness.events.events.filter {
+            if case .utteranceFinished = $0 { return true }
+            return false
+        }
+        #expect(finishedEvents.count == 1)
+
+        let repeatTranscriber = FakeTranscriber()
+        repeatTranscriber.holdFinish = true
+        let repeatHarness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { repeatTranscriber })
+        try await repeatHarness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let repeatEngine = try #require(repeatHarness.factory.engines.first)
+        repeatEngine.emit(speech)
+        #expect(await waitUntil { repeatTranscriber.started })
+        repeatTranscriber.emit(VoiceHeard(settled: "No", revising: " no, stop"))
+        repeatEngine.emit(silence)
+        repeatEngine.emit(silence)
+        #expect(await waitUntil { repeatTranscriber.finishCallCount == 1 })
+        #expect(
+            await waitUntil(timeout: .seconds(3)) {
+                repeatHarness.events.events.contains(.utteranceFinished(settledText: "No no, stop", wavData: nil))
+            },
+            "recognizer fallback must preserve exact segment boundaries on repeated leading words")
+        repeatTranscriber.releaseFinish()
+        await settle()
     }
 }

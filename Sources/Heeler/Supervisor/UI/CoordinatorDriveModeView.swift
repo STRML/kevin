@@ -527,21 +527,17 @@ struct CoordinatorDriveModeView: View {
                     .padding(.vertical, 6)
                     .background(.orange, in: Capsule())
             }
+            let summaryText = Text(action.spokenSummary)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .vertical) {
-                Text(action.spokenSummary)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .fixedSize(horizontal: false, vertical: true)
+                summaryText
 
                 ScrollView(.vertical, showsIndicators: true) {
-                    Text(action.spokenSummary)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .fixedSize(horizontal: false, vertical: true)
+                    summaryText
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: summaryMaxHeight)
@@ -729,7 +725,7 @@ struct CoordinatorDriveModeView: View {
 private struct CoordinatorDriveModeLiveCaptionPill: View {
     let store: CoordinatorStore
     let reduceMotion: Bool
-    var maxHeight: CGFloat = 96
+    let maxHeight: CGFloat
 
     private static let bottomAnchorID = "driveMode.liveCaption.bottom"
 

@@ -916,7 +916,10 @@ final class CoordinatorStore {
         if trimmedRevising.isEmpty {
             return trimmedSettled
         }
-        if let prefixRange = trimmedRevising.range(of: trimmedSettled, options: [.anchored, .caseInsensitive]) {
+        let hasSegmentBoundarySpace = settled.last?.isWhitespace == true || revising.first?.isWhitespace == true
+        if !hasSegmentBoundarySpace,
+            let prefixRange = trimmedRevising.range(of: trimmedSettled, options: [.anchored, .caseInsensitive])
+        {
             if prefixRange.upperBound == trimmedRevising.endIndex {
                 return trimmedRevising
             }

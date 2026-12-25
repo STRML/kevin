@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 enum CoordinatorChatLayoutMetrics {
     static func pendingPreviewMaxHeight(
         availableHeight: CGFloat,
-        hasLiveCaption: Bool = false,
-        hasErrorBanner: Bool = false
+        hasLiveCaption: Bool,
+        hasErrorBanner: Bool
     ) -> CGFloat {
         guard availableHeight > 0 else { return 200 }
         // Reserve room for multi-line composer bar, card header/target/buttons,
@@ -941,25 +941,22 @@ struct CoordinatorChatView<TabMenu: View>: View {
 
     private func liveCaptionStrip(_ caption: String) -> some View {
         let maxHeight: CGFloat = 56
+        let captionView = Text(caption)
+            .font(.footnote)
+            .foregroundStyle(ChatVisualStyle.mutedInk)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: "waveform")
                 .foregroundStyle(ChatVisualStyle.emerald)
                 .padding(.top, 2)
             ViewThatFits(in: .vertical) {
-                Text(caption)
-                    .font(.footnote)
-                    .foregroundStyle(ChatVisualStyle.mutedInk)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                captionView
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(caption)
-                                .font(.footnote)
-                                .foregroundStyle(ChatVisualStyle.mutedInk)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .fixedSize(horizontal: false, vertical: true)
+                            captionView
                             Color.clear
                                 .frame(height: 1)
                                 .id("chat.liveCaption.bottom")
@@ -2057,7 +2054,7 @@ private struct CoordinatorComposerBar: View {
 /// composer natively supports image paste (edit menu, keyboard suggestion, and
 /// Cmd+V), hardware Return-to-send, and multi-line auto-sizing identically to
 /// every Agent Chat screen.
-private struct CoordinatorComposerTextEditor: UIViewRepresentable {
+struct CoordinatorComposerTextEditor: UIViewRepresentable {
     @Binding var text: String
     let placeholderLabel: String
     let onHardwareReturn: () -> Void

@@ -800,6 +800,7 @@ struct CoordinatorUITests {
         #expect(CoordinatorStore.combinedLiveCaption(settled: "First part ", revising: "second part") == "First part second part")
         #expect(CoordinatorStore.combinedLiveCaption(settled: "Hello", revising: ", world") == "Hello, world")
         #expect(CoordinatorStore.combinedLiveCaption(settled: "Check the build", revising: "Check the build logs") == "Check the build logs")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "No", revising: " no, stop") == "No no, stop")
         #expect(CoordinatorStore.combinedLiveCaption(settled: "in", revising: "inside") == "in inside")
 
         let (settings, defaults, suite) = makeIsolatedSettings()
@@ -845,30 +846,51 @@ struct CoordinatorUITests {
         #expect(!KevAvatarView.shouldAnimate(voiceState: .idle, reduceMotion: false, scenePhase: .active))
     }
 
-    @Test func composerTextViewClampsLongProgrammaticTextToFiveLines() {
-        let textView = AgentComposerUITextView()
-        textView.font = UIFont.preferredFont(forTextStyle: .body)
-        textView.textContainerInset = UIEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
-        textView.textContainer.lineFragmentPadding = 0
-        textView.updateLineLimit(5)
+    @Test func composerTextViewClampsLongProgrammaticTextToFiveLines() throws {
+        var draft = "short"
+        let makeEditor = {
+            CoordinatorComposerTextEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                placeholderLabel: "Ask Kev",
+                onHardwareReturn: {},
+                onPasteImage: {})
+        }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 400))
+        let host = UIHostingController(rootView: makeEditor().frame(width: 240))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
 
-        textView.text = "short"
-        textView.resetReportedHeight()
-        let shortHeight = textView.clampedHeight(fitting: 240, lineLimit: 5)
+        func findTextView(in view: UIView) -> AgentComposerUITextView? {
+            if let tv = view as? AgentComposerUITextView { return tv }
+            for sub in view.subviews {
+                if let found = findTextView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let textView = try #require(findTextView(in: host.view))
+        let shortHeight = textView.bounds.height
+        let invalidationsBefore = textView.intrinsicInvalidationCount
 
         let twentyLines = Array(repeating: "This is a long dictated sentence in the composer field.", count: 20)
             .joined(separator: "\n")
-        textView.text = twentyLines
-        textView.resetReportedHeight()
-        textView.requestCaretLayout()
-        textView.invalidateIntrinsicContentSize()
-        let clampedLongHeight = textView.clampedHeight(fitting: 240, lineLimit: 5)
-        let unclampedLongHeight = textView.draftSize(fitting: 240).height
+        draft = twentyLines
+        host.rootView = makeEditor().frame(width: 240)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
 
-        #expect(clampedLongHeight > shortHeight)
-        #expect(clampedLongHeight < unclampedLongHeight)
-        let expectedMax = textView.draftLineHeight * 5 + textView.textContainerInset.top + textView.textContainerInset.bottom
-        #expect(abs(clampedLongHeight - expectedMax) <= 1.0)
+        let unclampedLongHeight = textView.draftSize(fitting: 240).height
+        let expectedMax = textView.draftLineHeight * 5
+            + textView.textContainerInset.top
+            + textView.textContainerInset.bottom
+
+        #expect(textView.text == twentyLines)
+        #expect(textView.intrinsicInvalidationCount > invalidationsBefore)
+        #expect(textView.bounds.height > shortHeight)
+        #expect(textView.bounds.height < unclampedLongHeight)
+        #expect(abs(textView.bounds.height - expectedMax) <= 2.0)
+        #expect(textView.isScrollEnabled)
     }
 }
 

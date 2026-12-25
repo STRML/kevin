@@ -842,7 +842,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 // Keep the mic tap warm in full-duplex hands-free mode so
                 // speaking again mid-think or mid-reply immediately barges in.
                 // Restore `.listening` if a speech-cap timeout moved VAD to `.idle`.
-                if output.timedOut || vad.phase == .idle {
+                if vad.phase == .idle {
                     vad.beginListening()
                 }
                 utterancePCM.removeAll()
@@ -960,7 +960,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     private func handleRecognizerText(_ heard: VoiceHeard, generation: Int) {
         guard recognizerGeneration == generation else { return }
-        let combined = CoordinatorStore.combinedLiveCaption(settled: heard.settled, revising: heard.revising)
+        let combined = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !combined.isEmpty {
             latestRecognizerText = combined
         }
@@ -1225,48 +1225,90 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         fallback: @escaping @MainActor () -> String,
         grace: Duration
     ) async throws -> String {
-        let finishTask = Task<String, Error> { @MainActor in
-            try await recognizer.finish()
-        }
-        let timeoutTask = Task<String?, Never> { @MainActor in
-            do {
-                try await Task.sleep(for: grace)
-                return fallback()
-            } catch {
-                return nil
+        @MainActor
+        final class GraceRace {
+            private let recognizer: any VoiceStreamRecognizer
+            private let fallback: @MainActor () -> String
+            private let grace: Duration
+            private var continuation: CheckedContinuation<String, Error>?
+            private var isResolved = false
+            private var pendingResult: Result<String, Error>?
+            private var finishTask: Task<Void, Never>?
+            private var timeoutTask: Task<Void, Never>?
+
+            init(
+                recognizer: any VoiceStreamRecognizer,
+                fallback: @escaping @MainActor () -> String,
+                grace: Duration
+            ) {
+                self.recognizer = recognizer
+                self.fallback = fallback
+                self.grace = grace
             }
-        }
-        let result: Result<String, Error> = await withTaskGroup(
-            of: (isTimeout: Bool, value: Result<String, Error>)?.self
-        ) { group in
-            group.addTask {
-                do {
-                    return (false, .success(try await finishTask.value))
-                } catch {
-                    return (false, .failure(error))
+
+            func start(continuation: CheckedContinuation<String, Error>) {
+                if let pendingResult {
+                    self.pendingResult = nil
+                    continuation.resume(with: pendingResult)
+                    return
                 }
-            }
-            group.addTask {
-                guard let fb = await timeoutTask.value else { return nil }
-                return (true, .success(fb))
-            }
-            while let next = await group.next() {
-                if let resolved = next {
-                    group.cancelAll()
-                    if resolved.isTimeout {
-                        finishTask.cancel()
-                        recognizer.cancel()
-                    } else {
-                        timeoutTask.cancel()
+                self.continuation = continuation
+                if Task.isCancelled {
+                    cancelExternal()
+                    return
+                }
+                finishTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    do {
+                        let text = try await self.recognizer.finish()
+                        self.resolve(.success(text))
+                    } catch {
+                        self.resolve(.failure(error))
                     }
-                    return resolved.value
+                }
+                let grace = self.grace
+                timeoutTask = Task { @MainActor [weak self] in
+                    do {
+                        try await Task.sleep(for: grace)
+                    } catch {
+                        return
+                    }
+                    guard let self else { return }
+                    self.recognizer.cancel()
+                    self.resolve(.success(self.fallback()))
                 }
             }
-            finishTask.cancel()
-            timeoutTask.cancel()
-            return .success(await fallback())
+
+            func cancelExternal() {
+                recognizer.cancel()
+                resolve(.failure(CancellationError()))
+            }
+
+            private func resolve(_ result: Result<String, Error>) {
+                guard !isResolved else { return }
+                isResolved = true
+                let cont = continuation
+                continuation = nil
+                finishTask?.cancel()
+                timeoutTask?.cancel()
+                if let cont {
+                    cont.resume(with: result)
+                } else {
+                    pendingResult = result
+                }
+            }
         }
-        return try result.get()
+
+        let race = GraceRace(recognizer: recognizer, fallback: fallback, grace: grace)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                race.start(continuation: continuation)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                race.cancelExternal()
+            }
+        }
     }
 
     private func cancelActiveUtterance() {
