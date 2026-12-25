@@ -18,11 +18,11 @@ struct ActionQueueStateMachinePropertyTests {
         /// A prompt the user hid, until the Agent leaves `.blocked` or asks
         /// something else.
         var isPromptHidden = false
-        /// The newest card this blocked episode showed.
-        var shownCard: String?
-        /// The prompt the user dismissed: its summary and its card.
+        /// The newest prompt the queue has learned of, from Chat or the screen.
+        var shown: Int?
+        /// What the user dismissed: the summary, and the last prompt it covers.
         var dismissedSummary: String?
-        var dismissedCard: String?
+        var dismissedPrompt: Int?
 
         var isDismissed: Bool { tier == .blocked ? isPromptHidden : isRead }
     }
@@ -33,7 +33,10 @@ struct ActionQueueStateMachinePropertyTests {
         var status: AgentStatus
         var isPresent = true
         var summary: String?
-        var card: String?
+        /// Prompts are numbered in the order the Agent asks them.
+        var prompt = 1
+        /// The prompt on Chat's card, which Chat can leave behind the screen.
+        var card: Int?
         var activity: Date?
 
         var tier: ActionQueueKind? { isPresent ? ActionQueueKind(status: status) : nil }
@@ -68,20 +71,77 @@ struct ActionQueueStateMachinePropertyTests {
             Set(agents.filter { $0.tier != nil && expected[$0.id]?.isDismissed != true }.map(\.id))
         }
 
+        /// The one read the test holds open, and the prompt it saw.
+        var pendingRead: (id: AgentID, prompt: Int, enrichment: Task<Void, Never>)?
+        private var holdsNextRead = false
+        private var readStarted: CheckedContinuation<Void, Never>?
+        private var heldRead: CheckedContinuation<Void, Never>?
+        private var dialogs: [Int: BlockedDialog] = [:]
+
+        func index(_ id: AgentID) -> Int { agents.firstIndex { $0.id == id } ?? 0 }
+
+        private static func screen(_ prompt: Int) -> ANSIScreen {
+            ScreenFixture.synthetic([
+                "\(SGR.bold)Command\(SGR.reset)", String(repeating: "─", count: 60), "Requesting permission for:", "",
+                "   alpha \(prompt)", "", "\(SGR.bold)Run this command?\(SGR.reset)", "> 1. Yes, run command",
+                "  2. Yes, and always allow alpha", "  3. No, cancel", "↑/↓ Navigate",
+            ])
+        }
+
+        func dialog(_ prompt: Int) -> BlockedDialog? {
+            if let known = dialogs[prompt] { return known }
+            let dialog = AgyDialogParser.parse(Self.screen(prompt)).dialog
+            dialogs[prompt] = dialog
+            return dialog
+        }
+
         func card(for id: AgentID) -> BlockedCard? {
-            guard let command = agents.first(where: { $0.id == id })?.card else { return nil }
-            let options = [
-                DialogOption(ordinal: 1, number: 1, label: "Yes", role: .approve, isFocused: true),
-                DialogOption(ordinal: 2, number: 2, label: "No", role: .decline),
-            ]
-            let dialog = BlockedDialog(
-                kind: .claudeBash, title: "Bash command", sourceSuffix: nil, positionLabel: nil, body: [command],
-                progress: nil, options: options, rows: 0..<4,
-                fingerprint: DialogFingerprint(
-                    program: .claude, kind: .claudeBash, title: "Bash command", sourceSuffix: nil, body: [command],
-                    progress: nil, options: options),
-                focus: DialogFocusState(focusedOrdinal: 1), subject: DialogSubject())
-            return BlockedCard(dialog: dialog, request: nil)
+            agents[index(id)].card.flatMap(dialog).map { BlockedCard(dialog: $0, request: nil) }
+        }
+
+        func read(_ id: AgentID) async -> ANSIScreen {
+            let screen = Self.screen(agents[index(id)].prompt)
+            guard holdsNextRead else { return screen }
+            holdsNextRead = false
+            await withCheckedContinuation { held in
+                heldRead = held
+                readStarted?.resume()
+                readStarted = nil
+            }
+            return screen
+        }
+
+        func holdRead(of id: AgentID, by store: ActionQueueStore) async {
+            holdsNextRead = true
+            await withCheckedContinuation { started in
+                readStarted = started
+                let enrichment = Task { await store.enrich(agentID: id, force: true) }
+                pendingRead = (id, agents[index(id)].prompt, enrichment)
+            }
+        }
+
+        func releaseRead() async {
+            guard let read = pendingRead else { return }
+            pendingRead = nil
+            heldRead?.resume()
+            heldRead = nil
+            await read.enrichment.value
+            learn(read.prompt, for: read.id)
+        }
+
+        /// The queue never goes back to a prompt older than one it learned of.
+        func learn(_ prompt: Int?, for id: AgentID) {
+            let newest = [expected[id]?.shown, prompt].compactMap(\.self).max()
+            expected[id]?.shown = newest
+        }
+
+        /// Agents ask new things, and Chat now and then looks at the screen or
+        /// closes. The queue hears of it at its next sync or read.
+        func movePrompts(_ rng: inout SeededSplitMix64) {
+            for index in agents.indices where !reconnecting.contains(agents[index].id.hostID) {
+                if rng.nextBool(probability: 0.5) { agents[index].card = rng.pick(from: [nil, agents[index].prompt]) }
+                if rng.nextBool(probability: 0.4) { agents[index].prompt += 1 }
+            }
         }
 
         /// Moves the outside world. A reconnecting Host reports nothing new:
@@ -91,7 +151,8 @@ struct ActionQueueStateMachinePropertyTests {
             if rng.nextBool(probability: 0.15) {
                 reconnecting = reconnecting.isEmpty ? [flakyHost] : []
             }
-            for index in agents.indices {
+            movePrompts(&rng)
+            for index in agents.indices where agents[index].id != pendingRead?.id {
                 if reconnecting.contains(agents[index].id.hostID) {
                     if rng.nextBool(probability: 0.3) { agents[index].isPresent.toggle() }
                     continue
@@ -100,11 +161,8 @@ struct ActionQueueStateMachinePropertyTests {
                 if rng.nextBool(probability: 0.25) {
                     agents[index].status = rng.pick(from: [.blocked, .blocked, .error, .done, .idle, .working])
                 }
-                if rng.nextBool(probability: 0.15) {
+                if rng.nextBool(probability: 0.3) {
                     agents[index].summary = rng.pick(from: [nil, "", "alpha", "bravo"])
-                }
-                if rng.nextBool(probability: 0.15) {
-                    agents[index].card = rng.pick(from: [nil, "ls", "pwd"])
                 }
                 if rng.nextBool(probability: 0.3) {
                     agents[index].activity = rng.nextBool() ? now - TimeInterval(rng.nextInt(in: 0...900)) : nil
@@ -127,11 +185,12 @@ struct ActionQueueStateMachinePropertyTests {
                 if entersTier {
                     next.since = now
                     next.isPromptHidden = false
-                    next.shownCard = nil
+                    next.shown = nil
                 } else if next.isPromptHidden, promptChanged(from: next, to: agent) {
                     next.isPromptHidden = false
                 }
-                if !next.isPromptHidden { next.shownCard = agent.card ?? next.shownCard }
+                next.dismissedPrompt = next.dismissedPrompt ?? agent.card
+                next.shown = [next.shown, agent.card].compactMap(\.self).max()
             } else if agent.tier == nil {
                 next.since = nil
             } else if entersTier || next.since == nil {
@@ -142,11 +201,11 @@ struct ActionQueueStateMachinePropertyTests {
         }
 
         private func promptChanged(from dismissed: Expectation, to agent: LiveAgent) -> Bool {
-            func differs(_ old: String?, _ new: String?) -> Bool {
-                guard let old, let new, !old.isEmpty, !new.isEmpty else { return false }
-                return old != new
+            if let card = agent.card, let covered = dismissed.dismissedPrompt, card > covered { return true }
+            guard let old = dismissed.dismissedSummary, let new = agent.summary, !old.isEmpty, !new.isEmpty else {
+                return false
             }
-            return differs(dismissed.dismissedSummary, agent.summary) || differs(dismissed.dismissedCard, agent.card)
+            return old != new
         }
 
         func expectDismissal(of id: AgentID) {
@@ -158,7 +217,7 @@ struct ActionQueueStateMachinePropertyTests {
             }
             dismissed.isPromptHidden = true
             dismissed.dismissedSummary = agent.summary
-            dismissed.dismissedCard = dismissed.shownCard
+            dismissed.dismissedPrompt = dismissed.shown
             expected[id] = dismissed
         }
 
@@ -167,7 +226,7 @@ struct ActionQueueStateMachinePropertyTests {
                 ConsoleAgent(
                     hostID: live.id.hostID, hostName: live.hostName,
                     agent: Agent(
-                        terminalID: "terminal-\(live.id.paneID)", kind: "claude", title: "Task", status: live.status,
+                        terminalID: "terminal-\(live.id.paneID)", kind: "agy", title: "Task", status: live.status,
                         workspaceID: "w1", tabID: "w1:t1", paneID: live.id.paneID, cwd: "/work", revision: 1),
                     workspaceLabel: "Work", repositoryCheckout: nil)
             }
@@ -178,17 +237,14 @@ struct ActionQueueStateMachinePropertyTests {
         }
     }
 
-    private static func makeStore(_ world: World, liveScreen: ANSIScreen? = nil) -> ActionQueueStore {
+    private static func makeStore(_ world: World) -> ActionQueueStore {
         ActionQueueStore(
             io: ActionQueueIO(
-                readScreen: { _ in
-                    guard let liveScreen else { throw TransportError.cancelled }
-                    return liveScreen
-                },
-                sendKeys: { _, _ in }, paste: { _, _ in },
+                readScreen: { await world.read($0.id) }, sendKeys: { _, _ in }, paste: { _, _ in },
                 existingBlockedCard: { world.card(for: $0) }, existingGenericExcerpt: { _ in nil },
                 recordAnswer: { _, _ in }, isHostReadyForInput: { _ in true }, canWriteInline: { _ in true },
                 playSuccessHaptic: {}),
+            timing: ActionQueueStore.Timing(promptRefreshThrottle: .zero, screenReadTimeout: .seconds(600)),
             now: { world.now })
     }
 
@@ -230,16 +286,28 @@ struct ActionQueueStateMachinePropertyTests {
         }
     }
 
+    private static func fingerprint(_ item: ActionQueueItem) -> DialogFingerprint? {
+        guard case .dialog(_, _, _, _, let fingerprint, _, _, _) = item.prompt.state else { return nil }
+        return fingerprint
+    }
+
     private static func requireModel(_ store: ActionQueueStore, _ world: World, _ run: PropertyRun) throws {
         let ids = store.items.map(\.id)
         try run.require(Set(ids).count == ids.count, "duplicate ids in \(ids)")
         let missing = world.visible.subtracting(ids)
         let extra = Set(ids).subtracting(world.visible)
         let prompts = missing.union(extra).map { id in
-            "\(id.paneID) asks \(world.agents.first { $0.id == id }?.card ?? "nothing"), "
-                + "dismissed on \(world.expected[id]?.dismissedCard ?? "nothing")"
+            "\(id.paneID) asks \(world.agents[world.index(id)].card ?? 0) in Chat, "
+                + "dismissed through \(world.expected[id]?.dismissedPrompt ?? 0)"
         }
         try run.require(missing.isEmpty && extra.isEmpty, "missing \(missing), showing dismissed \(extra): \(prompts)")
+        for item in store.items where item.kind == .blocked && item.id != world.pendingRead?.id {
+            let shown = world.expected[item.id]?.shown
+            let chat = world.agents[world.index(item.id)].card
+            try run.require(
+                fingerprint(item) == shown.flatMap(world.dialog)?.fingerprint,
+                "\(item.id.paneID) should show prompt \(shown ?? 0), and Chat has \(chat ?? 0)")
+        }
         for item in store.items where !world.restored.contains(item.id) {
             let since = world.expected[item.id]?.since
             try run.require(item.waitingSince == since, "\(item.id) waits since \(item.waitingSince), not \(String(describing: since))")
@@ -268,77 +336,159 @@ struct ActionQueueStateMachinePropertyTests {
         world.restored.insert(id)
     }
 
-    private static func takeStep(_ store: ActionQueueStore, _ world: World, _ rng: inout SeededSplitMix64) {
-        switch rng.nextInt(in: 0...9) {
-        case 0...5:
+    private static func enrich(_ id: AgentID, force: Bool, _ store: ActionQueueStore, _ world: World) async {
+        await store.enrich(agentID: id, force: force)
+        let agent = world.agents[world.index(id)]
+        let isChatCurrent = agent.card.map { $0 >= world.expected[id]?.shown ?? 0 } ?? false
+        world.learn(isChatCurrent && !force ? agent.card : agent.prompt, for: id)
+    }
+
+    private static func takeStep(_ store: ActionQueueStore, _ world: World, _ rng: inout SeededSplitMix64) async {
+        let free = store.items.filter { $0.id != world.pendingRead?.id }
+        let item = free.isEmpty ? nil : rng.pick(from: free)
+        let blocked = item?.kind == .blocked ? item?.id : nil
+        switch rng.nextInt(in: 0...14) {
+        case 0...4:
             world.advance(&rng)
             sync(store, world)
-        case 6...7:
-            guard let item = store.items.isEmpty ? nil : rng.pick(from: store.items) else { return }
+        case 5...7: world.movePrompts(&rng)
+        case 8...9:
+            guard let item else { return }
             store.dismiss(item.id)
             world.expectDismissal(of: item.id)
-        case 8: dismissAll(store, world, &rng)
-        default: restore(store, world, &rng)
+        case 10: dismissAll(store, world, &rng)
+        case 11: restore(store, world, &rng)
+        case 12...13:
+            guard let blocked else { return }
+            await enrich(blocked, force: rng.nextBool(), store, world)
+        default:
+            guard world.pendingRead == nil, let blocked else { return await world.releaseRead() }
+            await world.holdRead(of: blocked, by: store)
         }
     }
 
-    @Test("The queue follows its rules through any run of syncs and dismissals", arguments: UInt64(1)...10)
-    func queueFollowsModel(seed: UInt64) throws {
+    @Test(
+        "The queue follows its rules through any run of syncs, reads and dismissals", .timeLimit(.minutes(1)),
+        arguments: UInt64(1)...10)
+    func queueFollowsModel(seed: UInt64) async throws {
         var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         let world = World()
         let store = Self.makeStore(world)
-        for step in 1...300 {
+        for step in 1...200 {
             run.step = step
-            Self.takeStep(store, world, &rng)
+            await Self.takeStep(store, world, &rng)
             try Self.requireModel(store, world, run)
             try Self.requireOrder(store.items, run)
             try Self.requireQueries(store, world, run)
         }
+        await world.releaseRead()
     }
 
-    // MARK: Found by the machine
+    // MARK: Orderings between Chat, the screen and the user
 
-    /// One Agent blocked on the prompt "ls".
-    private static func blockedWorld() -> World {
+    /// One Agent blocked on prompt 1, which Chat shows.
+    @MainActor
+    private struct Episode {
         let world = World()
-        world.agents = Array(world.agents.prefix(1))
-        world.agents[0].status = .blocked
-        world.agents[0].card = "ls"
-        return world
+        let store: ActionQueueStore
+        let id: AgentID
+
+        init() {
+            world.agents = Array(world.agents.prefix(1))
+            world.agents[0].status = .blocked
+            world.agents[0].card = 1
+            id = world.agents[0].id
+            store = ActionQueueStateMachinePropertyTests.makeStore(world)
+            sync()
+        }
+
+        /// The prompt the queue shows, or nil once the item is gone.
+        var shown: Int? {
+            guard let item = store.item(for: id) else { return nil }
+            return (1...3).first {
+                world.dialog($0)?.fingerprint == ActionQueueStateMachinePropertyTests.fingerprint(item)
+            }
+        }
+
+        func sync() { ActionQueueStateMachinePropertyTests.sync(store, world) }
     }
 
-    @Test("A prompt that replaced another shows, and stays dismissed")
-    func replacedPromptStaysDismissed() throws {
-        let world = Self.blockedWorld()
-        let store = Self.makeStore(world)
-        Self.sync(store, world)
-        let first = try #require(store.items.first).prompt
-        world.agents[0].card = "pwd"
-        Self.sync(store, world)
-        let second = try #require(store.items.first)
-        #expect(second.prompt != first)
-
-        store.dismiss(second.id)
-        Self.sync(store, world)
-        #expect(store.items.isEmpty)
+    @Test("A prompt that replaced another shows, stays dismissed, and gives way to the first asked again")
+    func replacedPromptStaysDismissed() {
+        let episode = Episode()
+        episode.world.agents[0].card = 2
+        episode.sync()
+        #expect(episode.shown == 2)
+        episode.store.dismiss(episode.id)
+        episode.sync()
+        #expect(episode.store.items.isEmpty)
+        episode.world.agents[0].card = 1
+        episode.sync()
+        #expect(episode.shown == 1)
     }
 
-    @Test("A sync keeps a live read that Chat's card is behind, and its dismissal")
-    func liveReadOutlastsStaleCard() async throws {
-        let world = Self.blockedWorld()
-        let store = Self.makeStore(world, liveScreen: ScreenFixture.synthetic(["plain"]))
-        Self.sync(store, world)
-        let id = try #require(store.items.first).id
-        let seeded = store.items.first?.prompt
-        await store.enrich(agentID: id, force: true)
-        let read = store.items.first?.prompt
-        #expect(read != seeded)
-        Self.sync(store, world)
-        #expect(store.items.first?.prompt == read)
+    @Test("Dismissing a prompt never hides the one Chat already moved on to")
+    func dismissalCoversOnlyWhatWasShown() {
+        let episode = Episode()
+        episode.world.agents[0].card = 2
+        #expect(episode.shown == 1)
+        episode.store.dismiss(episode.id)
+        episode.sync()
+        #expect(episode.shown == 2)
+    }
 
-        store.dismiss(id)
-        Self.sync(store, world)
-        #expect(store.items.isEmpty)
+    @Test("A live read ahead of Chat outlasts syncs and enrichment, and its dismissal outlasts Chat catching up")
+    func liveReadOutlastsStaleCard() async {
+        let episode = Episode()
+        episode.world.agents[0].card = 2
+        episode.world.agents[0].prompt = 3
+        await episode.store.enrich(agentID: episode.id, force: true)
+        #expect(episode.shown == 3)
+        episode.sync()
+        #expect(episode.shown == 3)
+        await episode.store.enrich(agentID: episode.id)
+        #expect(episode.shown == 3)
+
+        episode.store.dismiss(episode.id)
+        episode.sync()
+        #expect(episode.store.items.isEmpty)
+        episode.world.agents[0].card = 3
+        episode.sync()
+        #expect(episode.store.items.isEmpty)
+        episode.world.agents[0].card = 2
+        episode.sync()
+        #expect(episode.shown == 2)
+    }
+
+    @Test("A refused answer shows the live prompt, and a sync keeps it over an older Chat card")
+    func refusedAnswerKeepsLivePrompt() async throws {
+        let episode = Episode()
+        let item = try #require(episode.store.item(for: episode.id))
+        guard case .dialog(_, _, _, let choices, _, _, _, _) = item.prompt.state else {
+            Issue.record("No dialog to answer")
+            return
+        }
+        episode.world.agents[0].card = 2
+        episode.world.agents[0].prompt = 3
+        let isAnswered = await episode.store.performChoice(try #require(choices.first), for: episode.id)
+        #expect(!isAnswered)
+        #expect(episode.shown == 3)
+        episode.sync()
+        #expect(episode.shown == 3)
+    }
+
+    @Test("A read that finishes late does not replace a newer Chat card")
+    func lateReadKeepsNewerCard() async {
+        let episode = Episode()
+        await episode.world.holdRead(of: episode.id, by: episode.store)
+        episode.world.agents[0].prompt = 2
+        episode.world.agents[0].card = 2
+        episode.sync()
+        #expect(episode.shown == 2)
+        await episode.world.releaseRead()
+        #expect(episode.shown == 2)
+        episode.sync()
+        #expect(episode.shown == 2)
     }
 }
