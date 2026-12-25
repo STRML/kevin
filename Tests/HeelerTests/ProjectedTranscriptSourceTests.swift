@@ -1623,7 +1623,6 @@ struct ProjectedTranscriptSourceTests {
         if case .projected(let stateAfterPoll) = source.mode {
             #expect(stateAfterPoll.rowsBySeq.count == 6)
             #expect(stateAfterPoll.rawByteLengthsByOffset.count == 6)
-            #expect(stateAfterPoll.synthesizedToolUseIDsByOffset.count <= 6)
             #expect(stateAfterPoll.rowsBySeq.keys.sorted() == [10, 11, 12, 13, 14, 15])
         } else {
             Issue.record("Expected projected mode after poll")
@@ -1638,7 +1637,6 @@ struct ProjectedTranscriptSourceTests {
         if case .projected(let stateAfterPage) = source.mode {
             #expect(stateAfterPage.rowsBySeq.count == 6)
             #expect(stateAfterPage.rawByteLengthsByOffset.count == 6)
-            #expect(stateAfterPage.synthesizedToolUseIDsByOffset.count <= 6)
             #expect(stateAfterPage.rowsBySeq.keys.sorted() == [0, 1, 2, 3, 4, 5])
             // Older tool_result at seq 1 (byteOff 100) still has its synthesized ID retained.
             #expect(stateAfterPage.synthesizedToolUseIDsByOffset[100] == ["proj-call-1-0"])
@@ -1646,9 +1644,17 @@ struct ProjectedTranscriptSourceTests {
             Issue.record("Expected projected mode after loadOlder")
         }
 
-        // Polling new live rows while scrolled up must preserve blob alignment even for rows evicted from the middle.
+        // Polling new live rows while scrolled up evicts middle rows from rowsBySeq/rawByteLengthsByOffset
+        // while keeping synthesizedToolUseIDsByOffset intact until dropWindow/detachTail, for both
+        // synthesized IDs (seq 3, offset 300) and real hydrated Bash IDs (seq 7, offset 700).
         let rawOlderResult = Data(
-            #"{"type":"user","uuid":"u5","parentUuid":"a4","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"raw-old-id","content":"older-output"}]}}"#.utf8
+            #"{"type":"user","uuid":"u3","parentUuid":"a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"raw-old-id","content":"older-output"}]}}"#.utf8
+        )
+        let rawHydratedBashCall = Data(
+            #"{"type":"assistant","uuid":"a6","parentUuid":"u5","message":{"id":"m6","role":"assistant","content":[{"type":"tool_use","id":"real-hydrated-bash-99","name":"Bash","input":{"command":"ls"}}]}}"#.utf8
+        )
+        let rawHydratedBashResult = Data(
+            #"{"type":"user","uuid":"u7","parentUuid":"a6","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"real-hydrated-bash-99","content":"hydrated-output"}]}}"#.utf8
         )
         let scrollPath = "/home/dev/.claude/projects/-home-dev-proj/scroll-meta-\(UUID().uuidString).jsonl"
         let scrollClient = ProjectedTranscriptClient(
@@ -1658,24 +1664,30 @@ struct ProjectedTranscriptSourceTests {
                     return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9103}"#.utf8))
                 case "/v1/tail":
                     let json = """
-                    {"path":"\(scrollPath)","fileSize":4000,"totalRows":10,"nextSeq":10,"hasMore":true,"rows":[\(makeRowsJSON(6..<10))]}
+                    {"path":"\(scrollPath)","fileSize":4000,"totalRows":7,"nextSeq":7,"hasMore":true,"rows":[{"seq":6,"byteOff":600,"byteLen":\(rawHydratedBashCall.count),"type":"assistant","role":"assistant","text":"","tools":[{"name":"Bash","summary":"ls"}]}]}
                     """
                     return .init(statusCode: 200, body: Data(json.utf8))
                 case "/v1/page":
-                    let before = Int(req.queryItems.first(where: { $0.name == "before" })?.value ?? "6") ?? 6
-                    let limit = Int(req.queryItems.first(where: { $0.name == "limit" })?.value ?? "6") ?? 6
-                    let start = max(0, before - limit)
-                    let end = max(start, min(12, before))
                     let json = """
-                    {"path":"\(scrollPath)","fileSize":4500,"totalRows":12,"before":\(before),"hasMore":\(start > 0),"rows":[\(makeRowsJSON(start..<end))]}
+                    {"path":"\(scrollPath)","fileSize":4000,"totalRows":7,"before":6,"hasMore":false,"rows":[\(makeRowsJSON(0..<6))]}
                     """
                     return .init(statusCode: 200, body: Data(json.utf8))
                 case "/v1/since":
+                    let after = req.queryItems.first(where: { $0.name == "after" })?.value
+                    if after == "6" {
+                        let json = """
+                        {"path":"\(scrollPath)","fileSize":4200,"totalRows":8,"nextSeq":8,"reset":false,"rows":[{"seq":7,"byteOff":700,"byteLen":\(rawHydratedBashResult.count),"type":"user","role":"user","text":"","tools":[{"name":"tool_result","summary":"hydrated-output"}]}]}
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
                     let json = """
-                    {"path":"\(scrollPath)","fileSize":4500,"totalRows":12,"nextSeq":12,"reset":false,"rows":[\(makeRowsJSON(10..<12))]}
+                    {"path":"\(scrollPath)","fileSize":4600,"totalRows":12,"nextSeq":12,"reset":false,"rows":[\(makeRowsJSON(8..<12))]}
                     """
                     return .init(statusCode: 200, body: Data(json.utf8))
                 case "/v1/blob":
+                    let offset = req.queryItems.first(where: { $0.name == "offset" })?.value
+                    if offset == "600" { return .init(statusCode: 200, body: rawHydratedBashCall) }
+                    if offset == "700" { return .init(statusCode: 200, body: rawHydratedBashResult) }
                     return .init(statusCode: 200, body: rawOlderResult)
                 default:
                     return .init(statusCode: 404, body: Data())
@@ -1691,26 +1703,49 @@ struct ProjectedTranscriptSourceTests {
             maxRetainedRows: 6
         )
         _ = try #require(try await scrollSource.open(files))
-        _ = try await scrollSource.loadOlder(files, length: nil, limit: nil)
-        _ = try await scrollSource.poll(files)
-        // Seq 3 (byteOff 300) was evicted from the middle by poll (sortedSeqs[3..<5] == [3, 4]),
-        // yet line(at:) recovers its exact synthesized ID ("proj-call-3-0") on demand.
+        _ = try await scrollSource.poll(files) // seq 7 result pairs with hydrated "real-hydrated-bash-99"
+        _ = try await scrollSource.loadOlder(files, length: nil, limit: nil) // seq 0..<6; evicts 6 & 7 from rowsBySeq
+        _ = try await scrollSource.poll(files) // seq 8..<12; evicts middle seq 3, 4, 5 from rowsBySeq
+
         if case .projected(let afterScrollPoll) = scrollSource.mode {
-            #expect(afterScrollPoll.synthesizedToolUseIDsByOffset[300] == nil)
-            #expect(afterScrollPoll.hasEvictedToolUseIDs)
+            #expect(afterScrollPoll.rowsBySeq.count == 6)
+            #expect(afterScrollPoll.rawByteLengthsByOffset.count == 6)
+            #expect(afterScrollPoll.rowsBySeq[3] == nil)
+            #expect(afterScrollPoll.rowsBySeq[7] == nil)
         } else {
             Issue.record("Expected projected mode after scroll poll")
         }
-        let hydratedAfterPoll = try #require(
+
+        // Synthesized ID for middle-evicted seq 3 (offset 300) stays exact.
+        let synthHydrated = try #require(
             try await scrollSource.line(
                 at: ChatOutputReference(offset: 300, length: rawOlderResult.count),
                 files: files
             )
         )
-        let hydratedJSON = try #require(try JSONSerialization.jsonObject(with: hydratedAfterPoll.data) as? [String: Any])
-        let hydratedMsg = try #require(hydratedJSON["message"] as? [String: Any])
-        let hydratedContent = try #require(hydratedMsg["content"] as? [[String: Any]])
-        #expect(hydratedContent.first?["tool_use_id"] as? String == "proj-call-3-0")
+        let synthJSON = try #require(try JSONSerialization.jsonObject(with: synthHydrated.data) as? [String: Any])
+        let synthContent = try #require((synthJSON["message"] as? [String: Any])?["content"] as? [[String: Any]])
+        #expect(synthContent.first?["tool_use_id"] as? String == "proj-call-3-0")
+
+        // Real ID for middle-evicted hydrated Bash call at seq 7 (offset 700) stays exact (not rewritten to proj-call-*).
+        let realHydrated = try #require(
+            try await scrollSource.line(
+                at: ChatOutputReference(offset: 700, length: rawHydratedBashResult.count),
+                files: files
+            )
+        )
+        let realJSON = try #require(try JSONSerialization.jsonObject(with: realHydrated.data) as? [String: Any])
+        let realContent = try #require((realJSON["message"] as? [String: Any])?["content"] as? [[String: Any]])
+        #expect(realContent.first?["tool_use_id"] as? String == "real-hydrated-bash-99")
+
+        // dropWindow prunes synthesizedToolUseIDsByOffset entries below the cutoff even for rows already evicted from rowsBySeq.
+        scrollSource.dropWindow(before: 800)
+        if case .projected(let afterTrim) = scrollSource.mode {
+            #expect(afterTrim.synthesizedToolUseIDsByOffset[300] == nil)
+            #expect(afterTrim.synthesizedToolUseIDsByOffset[700] == nil)
+        } else {
+            Issue.record("Expected projected mode after dropWindow")
+        }
     }
 
     @Test func malformedIntMaxSeqFallsBackWithoutOverflowAndQueueOverflowPreserves257ToolAlignment() async throws {
