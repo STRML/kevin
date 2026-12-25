@@ -2013,3 +2013,821 @@ struct HostServicesAgyProjectFileAccess: AgyProjectConfigStore.FileAccess {
         try await services.replaceHostTextFile(path: path, expected: expected, contents: contents)
     }
 }
+
+// MARK: - First-time agy-project-flag wrapper installer
+
+enum AgyProjectWrapperError: LocalizedError, Equatable, Sendable {
+    case invalidHomeDirectory(String)
+    case configFileTooLarge(path: String)
+    case hostChangedFileRepeatedly(path: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidHomeDirectory(let path):
+            String(localized: "Could not resolve a valid home directory on this Host (\(path)).")
+        case .configFileTooLarge(let path):
+            String(localized: "Shell config at \(path) is too large to update safely.")
+        case .hostChangedFileRepeatedly(let path):
+            String(localized: "Shell config at \(path) changed while updating. Try again.")
+        }
+    }
+}
+
+struct AgyProjectWrapperPrompt: Identifiable, Equatable, Sendable {
+    var id: Host.ID { hostID }
+    let hostID: Host.ID
+    let hostName: String
+    let projectID: String
+    let status: AgyProjectWrapperInstaller.Status
+}
+
+/// Tracks per-Host first-time prompt state so Kevin only asks once per Host
+/// to install `agy-project-flag` + shell hook, and never nags after dismissal,
+/// installation, or when the wrapper is already configured on the Host.
+@MainActor
+final class AgyProjectWrapperPromptGate {
+    static let defaultsKeyPrefix = "agy.project-wrapper.prompted."
+
+    private let defaults: UserDefaults
+    private var inFlight: Set<Host.ID> = []
+    private var verifiedInstalled: Set<Host.ID> = []
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    static func defaultsKey(for hostID: Host.ID) -> String {
+        defaultsKeyPrefix + hostID.uuidString
+    }
+
+    func hasPrompted(hostID: Host.ID) -> Bool {
+        defaults.bool(forKey: Self.defaultsKey(for: hostID))
+    }
+
+    func markPrompted(hostID: Host.ID) {
+        defaults.set(true, forKey: Self.defaultsKey(for: hostID))
+    }
+
+    func markInstalled(hostID: Host.ID) {
+        verifiedInstalled.insert(hostID)
+        markPrompted(hostID: hostID)
+    }
+
+    func shouldCheck(hostID: Host.ID) -> Bool {
+        !hasPrompted(hostID: hostID)
+            && !verifiedInstalled.contains(hostID)
+            && !inFlight.contains(hostID)
+    }
+
+    /// Asynchronously checks whether the Host still needs the wrapper after a user
+    /// chooses "Always allow for <project>". Returns a prompt request only on the
+    /// first time when missing; transient check errors never mark the Host prompted.
+    func evaluateAfterProjectAllow(
+        hostID: Host.ID,
+        hostName: String,
+        projectID: String,
+        checkStatus: () async throws -> AgyProjectWrapperInstaller.Status
+    ) async -> AgyProjectWrapperPrompt? {
+        guard shouldCheck(hostID: hostID) else { return nil }
+        inFlight.insert(hostID)
+        defer { inFlight.remove(hostID) }
+
+        let status: AgyProjectWrapperInstaller.Status
+        do {
+            status = try await checkStatus()
+        } catch {
+            return nil
+        }
+
+        if status.isInstalled {
+            verifiedInstalled.insert(hostID)
+            return nil
+        }
+        guard !hasPrompted(hostID: hostID) else { return nil }
+        return AgyProjectWrapperPrompt(
+            hostID: hostID,
+            hostName: hostName,
+            projectID: projectID,
+            status: status)
+    }
+}
+
+/// Checks and idempotently installs `~/.local/bin/agy-project-flag` plus a
+/// clearly fenced shell wrapper (`~/.zshrc`, `~/.bashrc`, or
+/// `~/.config/fish/functions/agy.fish`) on POSIX Hosts so `agy` passes
+/// `--project=<slug>` automatically and loads `~/.gemini/config/projects/<slug>.json`.
+enum AgyProjectWrapperInstaller {
+    enum ShellKind: String, Equatable, Sendable {
+        case zsh
+        case bash
+        case fish
+
+        var displayName: String {
+            switch self {
+            case .zsh: "zsh"
+            case .bash: "bash"
+            case .fish: "fish"
+            }
+        }
+    }
+
+    enum ConfigAction: Equatable, Sendable {
+        case install(ShellKind, displayPath: String, absolutePath: String)
+        case updateManaged(ShellKind, displayPath: String, absolutePath: String)
+        case alreadyConfigured(ShellKind, displayPath: String, absolutePath: String)
+        case skippedCustom(ShellKind, displayPath: String, absolutePath: String)
+
+        var displayPath: String {
+            switch self {
+            case .install(_, let displayPath, _),
+                .updateManaged(_, let displayPath, _),
+                .alreadyConfigured(_, let displayPath, _),
+                .skippedCustom(_, let displayPath, _):
+                displayPath
+            }
+        }
+
+        var shell: ShellKind {
+            switch self {
+            case .install(let shell, _, _),
+                .updateManaged(let shell, _, _),
+                .alreadyConfigured(let shell, _, _),
+                .skippedCustom(let shell, _, _):
+                shell
+            }
+        }
+    }
+
+    struct Status: Equatable, Sendable {
+        let homeDirectory: String
+        let scriptExists: Bool
+        let scriptDisplayPath: String
+        let scriptAbsolutePath: String
+        let shellConfigured: Bool
+        let actions: [ConfigAction]
+
+        var isInstalled: Bool {
+            scriptExists && shellConfigured
+        }
+
+        var plannedDisplayPaths: [String] {
+            var paths: [String] = []
+            if !scriptExists {
+                paths.append(scriptDisplayPath)
+            }
+            for action in actions {
+                switch action {
+                case .install(_, let displayPath, _), .updateManaged(_, let displayPath, _):
+                    paths.append(displayPath)
+                case .alreadyConfigured, .skippedCustom:
+                    break
+                }
+            }
+            return paths
+        }
+
+        var skippedCustomDisplayPaths: [String] {
+            actions.compactMap { action in
+                if case .skippedCustom(_, let displayPath, _) = action { return displayPath }
+                return nil
+            }
+        }
+
+        var canInstallAnything: Bool {
+            !plannedDisplayPaths.isEmpty
+        }
+    }
+
+    struct InstallResult: Equatable, Sendable {
+        let installedScript: Bool
+        let keptExistingScript: Bool
+        let updatedShellConfigs: [String]
+        let alreadyConfiguredShellConfigs: [String]
+        let skippedCustomShellConfigs: [String]
+
+        var didConfigureShell: Bool {
+            !updatedShellConfigs.isEmpty || !alreadyConfiguredShellConfigs.isEmpty
+        }
+    }
+
+    protocol HostAccess: Sendable {
+        func hostHomeDirectory() async throws -> String
+        func fileStatus(atPath path: String) async throws -> RemoteFileStatus?
+        func readHostFileRange(_ range: RemoteFileRange) async throws -> RemoteFileSlice
+        func createHostFolder(path: String) async throws
+        func replaceHostTextFile(path: String, expected: Data?, contents: Data?) async throws
+        func installHostExecutableScript(at path: String, contents: Data) async throws
+    }
+
+    static let scriptRelativePath = ".local/bin/agy-project-flag"
+    static let scriptDisplayPath = "~/.local/bin/agy-project-flag"
+    static let shimRelativePath = ".local/bin/agy-in-project"
+    static let localShimAgyRelativePath = ".local/shims/agy"
+    static let zshrcRelativePath = ".zshrc"
+    static let bashrcRelativePath = ".bashrc"
+    static let fishConfigRelativePath = ".config/fish/config.fish"
+    static let fishFunctionsRelativePath = ".config/fish/functions"
+    static let fishAgyFunctionRelativePath = ".config/fish/functions/agy.fish"
+
+    static let blockStartMarker = "# >>> kevin agy-project-wrapper >>>"
+    static let blockEndMarker = "# <<< kevin agy-project-wrapper <<<"
+    private static let wrapperToken = "agy-project-flag"
+    private static let maxShellConfigBytes = 512 * 1024
+
+    static let zshBlock = #"""
+        # >>> kevin agy-project-wrapper >>>
+        unalias agy 2>/dev/null || true
+        function agy {
+          local -a launch proj_args
+          if [[ "${HC_WRAP:-}" == "1" ]]; then
+            launch=(hc-agent agy)
+          else
+            launch=(command agy)
+          fi
+          if [[ -x "$HOME/.local/bin/agy-project-flag" ]]; then
+            proj_args=("${(@f)$("$HOME/.local/bin/agy-project-flag" "$@")}")
+            if (( ${#proj_args} == 1 )) && [[ -z "${proj_args[1]}" ]]; then
+              proj_args=()
+            fi
+          fi
+          "${launch[@]}" "${proj_args[@]}" "$@"
+        }
+        # <<< kevin agy-project-wrapper <<<
+        """#
+
+    static let bashBlock = #"""
+        # >>> kevin agy-project-wrapper >>>
+        unalias agy 2>/dev/null || true
+        agy() {
+          local -a launch proj_args
+          local line
+          if [ "${HC_WRAP:-}" = "1" ]; then
+            launch=(hc-agent agy)
+          else
+            launch=(command agy)
+          fi
+          proj_args=()
+          if [ -x "$HOME/.local/bin/agy-project-flag" ]; then
+            while IFS= read -r line; do
+              [ -n "$line" ] && proj_args+=("$line")
+            done < <("$HOME/.local/bin/agy-project-flag" "$@")
+          fi
+          "${launch[@]}" ${proj_args[@]+"${proj_args[@]}"} "$@"
+        }
+        # <<< kevin agy-project-wrapper <<<
+        """#
+
+    static let fishBlock = #"""
+        # >>> kevin agy-project-wrapper >>>
+        function agy --description 'Antigravity CLI with automatic --project=<slug>'
+            set -l proj_args
+            if test -x "$HOME/.local/bin/agy-project-flag"
+                set proj_args ("$HOME/.local/bin/agy-project-flag" $argv)
+            end
+            if test "$HC_WRAP" = 1
+                env hc-agent agy $proj_args $argv
+            else
+                command agy $proj_args $argv
+            end
+        end
+        # <<< kevin agy-project-wrapper <<<
+        """#
+
+    static let scriptContents = #"""
+        #!/bin/bash
+        # Print "--project=<id>" when the cwd sits inside a folder of a named agy project
+        # (~/.gemini/config/projects/<id>.json, UUID-named ones skipped). Single-token
+        # `=` form ensures cmux's AgentLaunchSanitizer preserves the value on resume.
+        # If inside a git repository without a project config yet, auto-creates one so new sessions
+        # never start trapped in default-cli-project.
+        set -u
+
+        REAL_HOME="${AGY_REAL_HOME:-$HOME}"
+        case "$REAL_HOME" in
+          */.agy-*) REAL_HOME="${REAL_HOME%/.agy-*}" ;;
+        esac
+        dir="$REAL_HOME/.gemini/config/projects"
+
+        # Skip when caller already picked a project, conversation, remote agent, help,
+        # version, or a management subcommand. Positional prompts (e.g. `agy "fix bug"`)
+        # still receive --project.
+        skip_next=0
+        first_positional=''
+        for arg in "$@"; do
+          if [ "$skip_next" -eq 1 ]; then
+            skip_next=0
+            continue
+          fi
+          case "$arg" in
+            --project|--project=*|--new-project|-r|--conversation|--conversation=*|--resume|--resume=*|-c|--continue|--remote-agent|-h|--help|-v|--version)
+              exit 0 ;;
+            --add-dir|--agent|--effort|--input-format|--json-schema|--log-file|--mode|--model|--output-format|--print|--print-timeout|--prompt|--prompt-interactive|--sandbox|--settings|-i|-p)
+              skip_next=1 ;;
+            --)
+              break ;;
+            -*)
+              ;;
+            *)
+              if [ -z "$first_positional" ]; then
+                first_positional="$arg"
+              fi ;;
+          esac
+        done
+
+        case "$first_positional" in
+          acp|agent|agents|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage)
+            exit 0 ;;
+        esac
+
+        cwd=$(pwd -P)
+
+        match_existing_project() {
+          local target=$1
+          local best_id=''
+          local best_len=0
+          local f id uri path
+          for f in "$dir"/*.json; do
+            [ -e "$f" ] || continue
+            id=$(basename "$f" .json)
+            case "$id" in
+              default-cli-project|????????-????-????-????-????????????) continue ;;
+            esac
+            while IFS= read -r uri; do
+              [ -n "$uri" ] || continue
+              path=${uri//%20/ }
+              case "$target/" in
+                "$path"/*)
+                  if [ ${#path} -gt "$best_len" ]; then
+                    best_id=$id
+                    best_len=${#path}
+                  fi ;;
+              esac
+            done < <(sed -n 's/.*"folderUri": *"file:\/\/\([^"]*\)".*/\1/p' "$f")
+          done
+          if [ -n "$best_id" ]; then
+            printf '%s' "$best_id"
+            return 0
+          fi
+          return 1
+        }
+
+        if proj=$(match_existing_project "$cwd"); then
+          printf -- '--project=%s\n' "$proj"
+          exit 0
+        fi
+
+        # Resolve git repository root (and main repo root if inside a linked worktree).
+        git_top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)
+        [ -n "$git_top" ] || exit 0
+        git_top=$(cd "$git_top" 2>/dev/null && pwd -P || printf '%s' "$git_top")
+
+        repo_root="$git_top"
+        git_common=$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null || true)
+        if [ -n "$git_common" ]; then
+          case "$git_common" in
+            /*) ;;
+            *) git_common="$cwd/$git_common" ;;
+          esac
+          if [ -d "$git_common" ]; then
+            common_abs=$(cd "$git_common" 2>/dev/null && pwd -P || true)
+            if [ "${common_abs##*/}" = ".git" ]; then
+              repo_root="${common_abs%/.git}"
+            fi
+          fi
+        fi
+
+        # If a linked worktree's parent repo already has a project config, reuse it.
+        if [ "$repo_root" != "$cwd" ]; then
+          if proj=$(match_existing_project "$repo_root"); then
+            printf -- '--project=%s\n' "$proj"
+            exit 0
+          fi
+        fi
+
+        # Never auto-create a project for home, temp/system roots, or unsafe JSON paths.
+        case "$repo_root" in
+          /|"$REAL_HOME"|/tmp|/tmp/*|/private/tmp|/private/tmp/*|/var|/var/*|/private/var|/private/var/*|*\"*|*\\*)
+            exit 0 ;;
+        esac
+
+        sanitize_slug() {
+          printf '%s' "$1" \
+            | tr '[:upper:]' '[:lower:]' \
+            | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//'
+        }
+
+        base_name=$(basename "$repo_root")
+        slug=$(sanitize_slug "$base_name")
+        [ -n "$slug" ] || exit 0
+        case "$slug" in
+          default-cli-project|????????-????-????-????-????????????) exit 0 ;;
+        esac
+
+        # Avoid colliding with an existing project file owned by a different repo.
+        if [ -e "$dir/$slug.json" ]; then
+          parent_name=$(basename "$(dirname "$repo_root")")
+          parent_slug=$(sanitize_slug "$parent_name")
+          if [ -n "$parent_slug" ] && [ ! -e "$dir/$parent_slug-$slug.json" ]; then
+            slug="$parent_slug-$slug"
+          else
+            exit 0
+          fi
+        fi
+
+        mkdir -p "$dir" 2>/dev/null || exit 0
+        default_branch=$(git -C "$repo_root" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##' || true)
+        case "$default_branch" in
+          ""|*\"*|*\\*|*[[:space:]]*) default_branch="main" ;;
+        esac
+
+        uri_path=$(printf '%s' "$repo_root" | sed 's/ /%20/g')
+        tmp_file=$(mktemp "$dir/.${slug}.XXXXXX" 2>/dev/null) || exit 0
+        chmod 600 "$tmp_file" 2>/dev/null || true
+        cat >"$tmp_file" <<EOF
+        {
+          "id": "$slug",
+          "name": "$slug",
+          "projectResources": {
+            "resources": [
+              {
+                "gitFolder": {
+                  "folderUri": "file://$uri_path",
+                  "defaultBranch": "$default_branch"
+                }
+              }
+            ]
+          },
+          "permissionGrants": {
+            "permissionGrants": {
+              "allow": [],
+              "deny": [],
+              "ask": []
+            }
+          }
+        }
+        EOF
+        if mv -n "$tmp_file" "$dir/$slug.json" 2>/dev/null && [ -e "$dir/$slug.json" ]; then
+          rm -f "$tmp_file" 2>/dev/null || true
+          printf -- '--project=%s\n' "$slug"
+        else
+          rm -f "$tmp_file" 2>/dev/null || true
+        fi
+        exit 0
+        """# + "\n"
+
+    static func wrapperBlock(for shell: ShellKind) -> String {
+        switch shell {
+        case .zsh: zshBlock
+        case .bash: bashBlock
+        case .fish: fishBlock
+        }
+    }
+
+    static func status(over host: any HostAccess, kernel: String? = nil) async throws -> Status {
+        let home = AgyProjectConfigStore.ProjectContext.normalize(try await host.hostHomeDirectory())
+        guard RemoteFilePath.isAcceptable(home) else {
+            throw AgyProjectWrapperError.invalidHomeDirectory(home)
+        }
+
+        let scriptPath = RemoteFilePath.join(home, scriptRelativePath)
+        let scriptStatus = try await host.fileStatus(atPath: scriptPath)
+        let scriptExists = scriptStatus.map { $0.kind != .directory } ?? false
+
+        let shimPath = RemoteFilePath.join(home, shimRelativePath)
+        let shimStatus = try? await host.fileStatus(atPath: shimPath)
+        let shimExists = shimStatus.map { $0.kind != .directory } ?? false
+        let localShimAgyPath = RemoteFilePath.join(home, localShimAgyRelativePath)
+        let localShimConfigured = (try? await readOptionalTextFile(at: localShimAgyPath, over: host))?
+            .contains(wrapperToken) == true
+
+        let zshPath = RemoteFilePath.join(home, zshrcRelativePath)
+        let bashPath = RemoteFilePath.join(home, bashrcRelativePath)
+        let fishConfigPath = RemoteFilePath.join(home, fishConfigRelativePath)
+        let fishFunctionsPath = RemoteFilePath.join(home, fishFunctionsRelativePath)
+        let fishAgyPath = RemoteFilePath.join(home, fishAgyFunctionRelativePath)
+
+        let zshData = try await readOptionalFile(at: zshPath, over: host)
+        let bashData = try await readOptionalFile(at: bashPath, over: host)
+        let fishConfigData = try await readOptionalFile(at: fishConfigPath, over: host)
+        let fishAgyData = try await readOptionalFile(at: fishAgyPath, over: host)
+        let fishFunctionsExists = (try? await host.fileStatus(atPath: fishFunctionsPath))?.kind == .directory
+
+        var actions: [ConfigAction] = []
+        var shellConfigured = shimExists || localShimConfigured
+
+        if let zshData {
+            let text = String(decoding: zshData, as: UTF8.self)
+            let action = classify(text: text, shell: .zsh, displayPath: "~/.zshrc", absolutePath: zshPath)
+            if case .alreadyConfigured = action { shellConfigured = true }
+            actions.append(action)
+        }
+        if let bashData {
+            let text = String(decoding: bashData, as: UTF8.self)
+            let action = classify(text: text, shell: .bash, displayPath: "~/.bashrc", absolutePath: bashPath)
+            if case .alreadyConfigured = action { shellConfigured = true }
+            actions.append(action)
+        }
+        if let fishAgyData {
+            let text = String(decoding: fishAgyData, as: UTF8.self)
+            let action = classify(
+                text: text,
+                shell: .fish,
+                displayPath: "~/.config/fish/functions/agy.fish",
+                absolutePath: fishAgyPath)
+            if case .alreadyConfigured = action { shellConfigured = true }
+            actions.append(action)
+        } else if let fishConfigData {
+            let text = String(decoding: fishConfigData, as: UTF8.self)
+            if text.contains(wrapperToken) {
+                shellConfigured = true
+                actions.append(
+                    .alreadyConfigured(.fish, displayPath: "~/.config/fish/config.fish", absolutePath: fishConfigPath))
+            } else if containsCustomAgyDefinition(in: text, shell: .fish) {
+                actions.append(
+                    .skippedCustom(.fish, displayPath: "~/.config/fish/config.fish", absolutePath: fishConfigPath))
+            } else {
+                actions.append(
+                    .install(.fish, displayPath: "~/.config/fish/functions/agy.fish", absolutePath: fishAgyPath))
+            }
+        } else if fishFunctionsExists {
+            actions.append(
+                .install(.fish, displayPath: "~/.config/fish/functions/agy.fish", absolutePath: fishAgyPath))
+        }
+
+        if actions.isEmpty && !shellConfigured {
+            let isDarwin = (kernel == HerdrCoreLocator.macOSKernel) || home.hasPrefix("/Users/")
+            if isDarwin {
+                actions.append(.install(.zsh, displayPath: "~/.zshrc", absolutePath: zshPath))
+            } else {
+                actions.append(.install(.bash, displayPath: "~/.bashrc", absolutePath: bashPath))
+            }
+        }
+
+        return Status(
+            homeDirectory: home,
+            scriptExists: scriptExists,
+            scriptDisplayPath: scriptDisplayPath,
+            scriptAbsolutePath: scriptPath,
+            shellConfigured: shellConfigured,
+            actions: actions)
+    }
+
+    static func install(over host: any HostAccess, kernel: String? = nil) async throws -> InstallResult {
+        let current = try await status(over: host, kernel: kernel)
+
+        var installedScript = false
+        var keptExistingScript = false
+        if current.scriptExists {
+            keptExistingScript = true
+        } else {
+            try await host.installHostExecutableScript(
+                at: current.scriptAbsolutePath,
+                contents: Data(scriptContents.utf8))
+            installedScript = true
+        }
+
+        var updated: [String] = []
+        var alreadyConfigured: [String] = []
+        var skippedCustom: [String] = []
+
+        for action in current.actions {
+            switch action {
+            case .alreadyConfigured(_, let displayPath, _):
+                alreadyConfigured.append(displayPath)
+            case .skippedCustom(_, let displayPath, _):
+                skippedCustom.append(displayPath)
+            case .install(let shell, let displayPath, let absolutePath),
+                .updateManaged(let shell, let displayPath, let absolutePath):
+                if shell == .fish {
+                    try await ensureFishFunctionsFolder(home: current.homeDirectory, over: host)
+                }
+                let wrote = try await upsertShellConfig(
+                    shell: shell,
+                    at: absolutePath,
+                    over: host)
+                if wrote == .updated {
+                    updated.append(displayPath)
+                } else if wrote == .alreadyConfigured {
+                    alreadyConfigured.append(displayPath)
+                } else {
+                    skippedCustom.append(displayPath)
+                }
+            }
+        }
+
+        return InstallResult(
+            installedScript: installedScript,
+            keptExistingScript: keptExistingScript,
+            updatedShellConfigs: updated,
+            alreadyConfiguredShellConfigs: alreadyConfigured,
+            skippedCustomShellConfigs: skippedCustom)
+    }
+
+    static func classify(text: String, shell: ShellKind, displayPath: String, absolutePath: String) -> ConfigAction {
+        if hasManagedFence(in: text) {
+            let updated = upsertFencedBlock(wrapperBlock(for: shell), into: text)
+            if updated == normalizedTrailingNewline(text) {
+                return .alreadyConfigured(shell, displayPath: displayPath, absolutePath: absolutePath)
+            }
+            return .updateManaged(shell, displayPath: displayPath, absolutePath: absolutePath)
+        }
+        if text.contains(wrapperToken) {
+            return .alreadyConfigured(shell, displayPath: displayPath, absolutePath: absolutePath)
+        }
+        if containsCustomAgyDefinition(in: text, shell: shell) {
+            return .skippedCustom(shell, displayPath: displayPath, absolutePath: absolutePath)
+        }
+        return .install(shell, displayPath: displayPath, absolutePath: absolutePath)
+    }
+
+    static func hasManagedFence(in text: String) -> Bool {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == blockStartMarker }),
+            let end = lines[start...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == blockEndMarker })
+        else { return false }
+        return end >= start
+    }
+
+    static func containsCustomAgyDefinition(in text: String, shell: ShellKind) -> Bool {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var inManagedBlock = false
+        for raw in lines {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if trimmed == blockStartMarker {
+                inManagedBlock = true
+                continue
+            }
+            if trimmed == blockEndMarker {
+                inManagedBlock = false
+                continue
+            }
+            if inManagedBlock || trimmed.isEmpty || trimmed.hasPrefix("#") {
+                continue
+            }
+            switch shell {
+            case .zsh, .bash:
+                if matchesPOSIXAgyDefinition(trimmed) { return true }
+            case .fish:
+                if matchesFishAgyDefinition(trimmed) { return true }
+            }
+        }
+        return false
+    }
+
+    static func upsertFencedBlock(_ block: String, into existing: String) -> String {
+        let cleanBlock = normalizedTrailingNewline(block)
+        if existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return cleanBlock
+        }
+
+        let lines = existing.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == blockStartMarker }),
+            let end = lines[start...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == blockEndMarker }),
+            end >= start
+        {
+            var nextLines = Array(lines[..<start])
+            let blockLines = cleanBlock.dropLast().split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            nextLines.append(contentsOf: blockLines)
+            let tail = Array(lines[(end + 1)...])
+            nextLines.append(contentsOf: tail)
+            return normalizedTrailingNewline(nextLines.joined(separator: "\n"))
+        }
+
+        var prefix = existing
+        while prefix.hasSuffix("\n") { prefix.removeLast() }
+        return prefix + "\n\n" + cleanBlock
+    }
+
+    // MARK: - Private helpers
+
+    private enum UpsertOutcome {
+        case updated
+        case alreadyConfigured
+        case skippedCustom
+    }
+
+    private static func upsertShellConfig(
+        shell: ShellKind,
+        at path: String,
+        over host: any HostAccess
+    ) async throws -> UpsertOutcome {
+        for attempt in 1...2 {
+            let existingData = try await readOptionalFile(at: path, over: host)
+            let existingText = existingData.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let action = classify(text: existingText, shell: shell, displayPath: path, absolutePath: path)
+            switch action {
+            case .alreadyConfigured:
+                return .alreadyConfigured
+            case .skippedCustom:
+                return .skippedCustom
+            case .install, .updateManaged:
+                let nextText = upsertFencedBlock(wrapperBlock(for: shell), into: existingText)
+                let nextData = Data(nextText.utf8)
+                if existingData == nextData {
+                    return .alreadyConfigured
+                }
+                do {
+                    try await host.replaceHostTextFile(path: path, expected: existingData, contents: nextData)
+                    return .updated
+                } catch HostTextFileError.changedSinceRead where attempt == 1 {
+                    continue
+                }
+            }
+        }
+        throw AgyProjectWrapperError.hostChangedFileRepeatedly(path: path)
+    }
+
+    private static func ensureFishFunctionsFolder(home: String, over host: any HostAccess) async throws {
+        let components = [".config", "fish", "functions"]
+        var current = home
+        for component in components {
+            current = RemoteFilePath.join(current, component)
+            if try await host.fileStatus(atPath: current) == nil {
+                try await host.createHostFolder(path: current)
+            }
+        }
+    }
+
+    private static func readOptionalTextFile(at path: String, over host: any HostAccess) async throws -> String? {
+        guard let data = try await readOptionalFile(at: path, over: host) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func readOptionalFile(at path: String, over host: any HostAccess) async throws -> Data? {
+        let slice = try await host.readHostFileRange(
+            RemoteFileRange(path: path, offset: 0, maxBytes: maxShellConfigBytes))
+        guard let length = slice.length else { return nil }
+        guard length <= UInt64(maxShellConfigBytes), UInt64(slice.data.count) == length else {
+            throw AgyProjectWrapperError.configFileTooLarge(path: path)
+        }
+        return slice.data
+    }
+
+    private static func normalizedTrailingNewline(_ text: String) -> String {
+        text.hasSuffix("\n") ? text : text + "\n"
+    }
+
+    private static func matchesPOSIXAgyDefinition(_ line: String) -> Bool {
+        if line == "agy()" || line.hasPrefix("agy()") {
+            let rest = line.dropFirst("agy()".count)
+            if rest.isEmpty { return true }
+            if let first = rest.first, first.isWhitespace || first == "{" || first == "(" { return true }
+        }
+        if line.hasPrefix("agy ") {
+            let afterSpace = line.dropFirst(4).trimmingCharacters(in: .whitespaces)
+            if afterSpace.hasPrefix("()") { return true }
+        }
+        if line.hasPrefix("function agy") {
+            let rest = line.dropFirst("function agy".count)
+            if rest.isEmpty { return true }
+            if let first = rest.first, first.isWhitespace || first == "(" || first == "{" { return true }
+        }
+        if line.hasPrefix("alias agy=") || line.hasPrefix("alias agy ") {
+            return true
+        }
+        return false
+    }
+
+    private static func matchesFishAgyDefinition(_ line: String) -> Bool {
+        if line.hasPrefix("function agy") {
+            let rest = line.dropFirst("function agy".count)
+            if rest.isEmpty { return true }
+            if let first = rest.first, first.isWhitespace { return true }
+        }
+        if line.hasPrefix("alias agy") {
+            let rest = line.dropFirst("alias agy".count)
+            if rest.isEmpty { return true }
+            if let first = rest.first, first.isWhitespace || first == "=" { return true }
+        }
+        return false
+    }
+}
+
+/// Bridges any `HostServices` implementation to `AgyProjectWrapperInstaller.HostAccess`.
+struct HostServicesAgyProjectWrapperAccess: AgyProjectWrapperInstaller.HostAccess {
+    let services: any HostServices
+
+    func hostHomeDirectory() async throws -> String {
+        try await services.hostHomeDirectory()
+    }
+
+    func fileStatus(atPath path: String) async throws -> RemoteFileStatus? {
+        try await services.fileStatus(atPath: path)
+    }
+
+    func readHostFileRange(_ range: RemoteFileRange) async throws -> RemoteFileSlice {
+        try await services.readHostFileRange(range)
+    }
+
+    func createHostFolder(path: String) async throws {
+        try await services.createHostFolder(path: path)
+    }
+
+    func replaceHostTextFile(path: String, expected: Data?, contents: Data?) async throws {
+        try await services.replaceHostTextFile(path: path, expected: expected, contents: contents)
+    }
+
+    func installHostExecutableScript(at path: String, contents: Data) async throws {
+        try await services.installHostExecutableScript(at: path, contents: contents)
+    }
+}

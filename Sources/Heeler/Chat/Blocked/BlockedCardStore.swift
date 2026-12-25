@@ -62,6 +62,9 @@ struct BlockedScreenIO: Sendable {
     var agyProjectAllowContext: (@MainActor @Sendable () -> AgyProjectConfigStore.ProjectContext?)? = nil
     /// Persists one or more `agy` permission rules into `~/.gemini/config/projects/<id>.json` on the Host.
     var saveAgyProjectPermissionRules: (@Sendable ([String], AgyProjectConfigStore.ProjectContext) async throws -> AgyProjectConfigStore.Target)? = nil
+    /// Called once after project-scoped `agy` permission rules are saved and approval keys are sent
+    /// (never on the delayed post-persist re-merge).
+    var onAgyProjectRulesSaved: (@MainActor @Sendable (AgyProjectConfigStore.Target) -> Void)? = nil
     /// Directory explicitly selected by the user when launching this Agent from Kevin.
     /// Workspace trust prompts for this folder are auto-accepted once without interrupting the user.
     var autoTrustDirectory: (@MainActor @Sendable () -> String?)? = nil
@@ -1286,12 +1289,15 @@ final class BlockedCardStore {
         await perform(.choose(ordinal: approveOrdinal), shownCard: currentCard)
         if let existingNotice = notice, !existingNotice.isEmpty {
             notice = String(localized: "Saved to \(savedTarget.projectID).json. \(existingNotice)")
-        } else if needsPostMerge {
-            // Re-merge idempotently after agy finishes its own project-file write so
-            // agy's narrower in-memory save cannot overwrite Kevin's broader/multi rule.
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(600))
-                _ = try? await save(cleanRules, context)
+        } else {
+            io.onAgyProjectRulesSaved?(savedTarget)
+            if needsPostMerge {
+                // Re-merge idempotently after agy finishes its own project-file write so
+                // agy's narrower in-memory save cannot overwrite Kevin's broader/multi rule.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    _ = try? await save(cleanRules, context)
+                }
             }
         }
     }

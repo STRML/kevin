@@ -216,6 +216,15 @@ extension ConsoleView {
                 removeSavedChat: removeSavedChat,
                 leaveUsage: leaveUsage,
                 leaveGitHub: leaveGitHub))
+            .modifier(AgyProjectWrapperPromptPresenter(
+                console: console,
+                isDeferred: isShowingActionQueueTriage
+                    || isShowingSwarmsSheet
+                    || isShowingCoordinatorSheet
+                    || isShowingDirectDriveMode
+                    || isConsoleSheetUp
+                    || tabRename != nil
+                    || gitHubWriteRequest != nil))
             .alert("Could Not Close", isPresented: tabCloseErrorPresented) {
                 Button("OK", role: .cancel) { tabCloseError = nil }
             } message: {
@@ -562,5 +571,173 @@ extension ConsoleView {
             return String(localized: "Closes the tab running \u{201C}\(name)\u{201D}.")
         }
         return String(localized: "Closes the pane running \u{201C}\(name)\u{201D}. The tab's other panes stay open.")
+    }
+}
+
+private struct AgyProjectWrapperPromptPresenter: ViewModifier {
+    let console: ConsoleStore
+    let isDeferred: Bool
+
+    private var presentedPrompt: Binding<AgyProjectWrapperPrompt?> {
+        Binding(
+            get: { isDeferred ? nil : console.pendingAgyWrapperPrompt },
+            set: { next in
+                if !isDeferred, next == nil, let pending = console.pendingAgyWrapperPrompt {
+                    console.dismissAgyWrapperPrompt(hostID: pending.hostID)
+                }
+            })
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(item: presentedPrompt) { prompt in
+            AgyProjectWrapperInstallSheet(
+                prompt: prompt,
+                onInstall: {
+                    try await console.installAgyProjectWrapper(on: prompt.hostID)
+                },
+                onNotNow: {
+                    console.dismissAgyWrapperPrompt(hostID: prompt.hostID)
+                })
+        }
+    }
+}
+
+struct AgyProjectWrapperInstallSheet: View {
+    let prompt: AgyProjectWrapperPrompt
+    let onInstall: @MainActor () async throws -> AgyProjectWrapperInstaller.InstallResult
+    let onNotNow: @MainActor () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var isInstalling = false
+    @State private var result: AgyProjectWrapperInstaller.InstallResult?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(prompt.hostName)
+                    Text(verbatim: "~/.gemini/config/projects/\(prompt.projectID).json")
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                } footer: {
+                    Text("Your permission rules were saved to ~/.gemini/config/projects/\(prompt.projectID).json. Antigravity CLI only loads per-project rules when launched with --project=\(prompt.projectID); installing this wrapper passes it automatically in future sessions and creates ~/.gemini/config/projects/<slug>.json when launching agy in a git repository without one.")
+                }
+
+                Section("Files on \(prompt.hostName)") {
+                    if !prompt.status.scriptExists {
+                        LabeledContent {
+                            Text("Executable script")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Text(verbatim: prompt.status.scriptDisplayPath)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    } else {
+                        LabeledContent {
+                            Text("Already present")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Text(verbatim: prompt.status.scriptDisplayPath)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    }
+                    ForEach(prompt.status.actions, id: \.displayPath) { action in
+                        switch action {
+                        case .install(_, let displayPath, _):
+                            LabeledContent {
+                                Text("Add wrapper")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } label: {
+                                Text(verbatim: displayPath)
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        case .updateManaged(_, let displayPath, _):
+                            LabeledContent {
+                                Text("Update wrapper")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } label: {
+                                Text(verbatim: displayPath)
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        case .alreadyConfigured(_, let displayPath, _):
+                            LabeledContent {
+                                Text("Configured")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } label: {
+                                Text(verbatim: displayPath)
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        case .skippedCustom(_, let displayPath, _):
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: displayPath)
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
+                                Text("Already defines a custom agy command. Kevin will leave it untouched.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    if let result {
+                        if result.didConfigureShell {
+                            Text("Wrapper installed. Open a new terminal or tab before running agy so your shell picks it up.")
+                        } else if result.installedScript {
+                            Text("Installed \(prompt.status.scriptDisplayPath), but skipped shell configs that already define a custom agy command. Add \"$HOME/.local/bin/agy-project-flag\" \"$@\" to your wrapper to enable per-project rules.")
+                        } else {
+                            Text("Skipped shell configs that already define a custom agy command. Add \"$HOME/.local/bin/agy-project-flag\" \"$@\" to your wrapper to enable per-project rules.")
+                        }
+                    } else {
+                        if prompt.status.canInstallAnything {
+                            Button("Install Wrapper") { install() }
+                                .disabled(isInstalling)
+                        }
+                        Button("Not Now", role: .cancel) {
+                            onNotNow()
+                            dismiss()
+                        }
+                        .disabled(isInstalling)
+                    }
+                    if isInstalling { ProgressView() }
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Antigravity Project Wrapper")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button("Done") { dismiss() }
+                    .disabled(isInstalling)
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(isInstalling)
+    }
+
+    private func install() {
+        isInstalling = true
+        errorMessage = nil
+        Task {
+            defer { isInstalling = false }
+            do {
+                result = try await onInstall()
+            } catch {
+                errorMessage = (error as? TransportError)?.presentation.message ?? error.localizedDescription
+            }
+        }
     }
 }

@@ -78,6 +78,10 @@ final class ConsoleStore {
     private(set) var coreStatusExplanations: [ConsoleAgent.ID: HerdrCoreStatusExplanation] = [:]
     /// The harness configuration edits this device applied (ADR 0033).
     let harnessEdits: HarnessConfigEditStore
+    /// First-time prompt to install `agy-project-flag` + shell hook on a POSIX Host
+    /// after a user chooses "Always allow for <project>".
+    private(set) var pendingAgyWrapperPrompt: AgyProjectWrapperPrompt?
+    @ObservationIgnored private let agyWrapperPromptGate = AgyProjectWrapperPromptGate()
     private let hostHelperBundle: @Sendable () throws -> HostHelperBundle
     private(set) var hostConnectionGenerations: [Host.ID: UInt64] = [:]
     /// Hosts whose current connection has not produced its first snapshot.
@@ -712,6 +716,9 @@ final class ConsoleStore {
                 guard let self else { throw TransportError.cancelled }
                 return try await self.saveAgyProjectPermissionRules(rules, context: context, on: agent.hostID)
             },
+            onAgyProjectRulesSaved: { [weak self] target, agent in
+                self?.scheduleAgyProjectWrapperPromptCheck(hostID: agent.hostID, target: target)
+            },
             hostLatency: { [weak self] hostID in
                 self?.hostLatencies[hostID]
             }
@@ -748,6 +755,49 @@ final class ConsoleStore {
             rules,
             context: context,
             over: HostServicesAgyProjectFileAccess(services: services))
+    }
+
+    func scheduleAgyProjectWrapperPromptCheck(hostID: Host.ID, target: AgyProjectConfigStore.Target) {
+        guard hostPlatforms[hostID] != .nativeWindows else { return }
+        guard agyWrapperPromptGate.shouldCheck(hostID: hostID) else { return }
+        let hostName = catalog.first(where: { $0.id == hostID })?.name ?? String(localized: "this Host")
+        let kernel = hostCoreKernels[hostID]
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let prompt = await self.agyWrapperPromptGate.evaluateAfterProjectAllow(
+                hostID: hostID,
+                hostName: hostName,
+                projectID: target.projectID
+            ) {
+                let services = try await self.harnessEditServices(on: hostID)
+                return try await AgyProjectWrapperInstaller.status(
+                    over: HostServicesAgyProjectWrapperAccess(services: services),
+                    kernel: kernel)
+            }
+            if let prompt, self.pendingAgyWrapperPrompt == nil {
+                self.pendingAgyWrapperPrompt = prompt
+            }
+        }
+    }
+
+    func dismissAgyWrapperPrompt(hostID: Host.ID) {
+        agyWrapperPromptGate.markPrompted(hostID: hostID)
+        if pendingAgyWrapperPrompt?.hostID == hostID {
+            pendingAgyWrapperPrompt = nil
+        }
+    }
+
+    func installAgyProjectWrapper(on hostID: Host.ID) async throws -> AgyProjectWrapperInstaller.InstallResult {
+        let services = try await harnessEditServices(on: hostID)
+        let result = try await AgyProjectWrapperInstaller.install(
+            over: HostServicesAgyProjectWrapperAccess(services: services),
+            kernel: hostCoreKernels[hostID])
+        if result.didConfigureShell {
+            agyWrapperPromptGate.markInstalled(hostID: hostID)
+        } else {
+            agyWrapperPromptGate.markPrompted(hostID: hostID)
+        }
+        return result
     }
 
     private func currentReconnectingHostIDs() -> Set<Host.ID> {
@@ -2309,6 +2359,9 @@ final class ConsoleStore {
                 source.screen.saveAgyProjectPermissionRules = { [weak self] rules, context in
                     guard let self else { throw TransportError.cancelled }
                     return try await self.saveAgyProjectPermissionRules(rules, context: context, on: hostID)
+                }
+                source.screen.onAgyProjectRulesSaved = { [weak self] target in
+                    self?.scheduleAgyProjectWrapperPromptCheck(hostID: hostID, target: target)
                 }
             }
             source.onAgyConversationBound = { [weak self] root, rootID in

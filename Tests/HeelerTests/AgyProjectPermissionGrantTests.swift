@@ -654,6 +654,97 @@ struct AgyProjectPermissionGrantTests {
         #expect(sentKeys == [["2"]])
     }
 
+    @Test @MainActor func blockedCardStoreNotifiesWrapperCallbackAfterApprovalOnly() async throws {
+        let dialogScreen = try ScreenFixture.screen("agy-30-perm-run-command-default-120x40")
+        let emptyScreen = ANSIScreen(rows: [], reportedColumns: 120)
+        let state = MockBlockedScreenState(screens: [dialogScreen, dialogScreen, dialogScreen, emptyScreen])
+        var notifiedTargets: [AgyProjectConfigStore.Target] = []
+
+        let context = AgyProjectConfigStore.ProjectContext(
+            directory: "/Users/sam/git/oss/kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/oss/kevin",
+            repoName: "kevin")
+
+        var io = BlockedScreenIO(
+            readScreen: { await state.nextScreen() },
+            sendKeys: { keys in await state.recordKeys(keys) },
+            paste: { _ in })
+        io.agyProjectAllowContext = { context }
+        io.saveAgyProjectPermissionRules = { rules, _ in
+            AgyProjectConfigStore.Target(
+                projectID: "kevin",
+                projectName: "kevin",
+                filePath: "/Users/sam/.gemini/config/projects/kevin.json",
+                createdFile: false,
+                addedRules: rules)
+        }
+        io.onAgyProjectRulesSaved = { target in
+            notifiedTargets.append(target)
+        }
+
+        let store = BlockedCardStore(
+            program: .agy,
+            io: io,
+            timing: BlockedCardStore.Timing(
+                watchInterval: .milliseconds(10),
+                deliveryPollInterval: .milliseconds(5),
+                pollInterval: .milliseconds(5),
+                expectationWindow: .milliseconds(100),
+                confirmationWindow: .milliseconds(200),
+                grace: .zero,
+                approvalArm: .zero,
+                unreadableAfter: .milliseconds(50),
+                firstUnknownRead: .milliseconds(100)))
+
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .card(let shown) = store.content else {
+            Issue.record("Expected parsed agy command card")
+            return
+        }
+
+        await store.allowForAgyProject(rules: ["command(sleep)"], shownCard: shown)
+        #expect(notifiedTargets.map(\.projectID) == ["kevin"])
+    }
+
+    @Test @MainActor func blockedCardStoreDoesNotNotifyWrapperCallbackWhenSaveFails() async throws {
+        let dialogScreen = try ScreenFixture.screen("agy-30-perm-run-command-default-120x40")
+        let state = MockBlockedScreenState(screens: [dialogScreen, dialogScreen])
+        var notified = false
+
+        let context = AgyProjectConfigStore.ProjectContext(
+            directory: "/Users/sam/git/oss/kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/oss/kevin",
+            repoName: "kevin")
+
+        var io = BlockedScreenIO(
+            readScreen: { await state.nextScreen() },
+            sendKeys: { keys in await state.recordKeys(keys) },
+            paste: { _ in })
+        io.agyProjectAllowContext = { context }
+        io.saveAgyProjectPermissionRules = { _, _ in
+            throw AgyProjectConfigError.invalidProjectJSON(path: "/Users/sam/.gemini/config/projects/kevin.json")
+        }
+        io.onAgyProjectRulesSaved = { _ in notified = true }
+
+        let store = BlockedCardStore(
+            program: .agy,
+            io: io,
+            timing: BlockedCardStore.Timing(grace: .zero, approvalArm: .zero))
+
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .card(let shown) = store.content else {
+            Issue.record("Expected parsed agy command card")
+            return
+        }
+
+        await store.allowForAgyProject(rules: ["command(sleep)"], shownCard: shown)
+        #expect(!notified)
+    }
+
     @Test @MainActor func blockedCardStoreDoesNotSendKeysWhenProjectSaveFails() async throws {
         let dialogScreen = try ScreenFixture.screen("agy-30-perm-run-command-default-120x40")
         let state = MockBlockedScreenState(screens: [dialogScreen, dialogScreen])
@@ -746,6 +837,10 @@ struct AgyProjectPermissionGrantTests {
                 createdFile: false,
                 addedRules: rules)
         }
+        var notifiedTargets: [AgyProjectConfigStore.Target] = []
+        io.onAgyProjectRulesSaved = { target, _ in
+            notifiedTargets.append(target)
+        }
 
         let queue = ActionQueueStore(
             io: io,
@@ -766,11 +861,327 @@ struct AgyProjectPermissionGrantTests {
 
         let succeeded = await queue.performChoice(projectChoice, for: agent.id)
         #expect(succeeded)
+        #expect(notifiedTargets.map(\.projectID) == ["kevin"])
         let saved = await savedRecorder.entries
         #expect(saved.count == 1)
         #expect(saved.first?.rules == ["command(sleep)"])
         let sentKeys = await state.sentKeys
         #expect(sentKeys == [["2"]])
+    }
+
+    @Test @MainActor func actionQueueDoesNotNotifyWrapperCallbackWhenSaveFails() async throws {
+        let dialogScreen = try ScreenFixture.screen("agy-30-perm-run-command-default-120x40")
+        let state = MockBlockedScreenState(screens: [dialogScreen, dialogScreen])
+        var notified = false
+
+        let hostID = Host.ID()
+        let agent = ConsoleAgent(
+            hostID: hostID,
+            hostName: "mac",
+            agent: Agent(
+                terminalID: "t1",
+                kind: ChatProgram.agy.rawValue,
+                title: "Build",
+                status: .blocked,
+                workspaceID: "w1",
+                tabID: "tab1",
+                paneID: "pane1",
+                cwd: "/Users/sam/git/oss/kevin",
+                revision: 1),
+            workspaceLabel: "kevin",
+            repositoryCheckout: RepositoryCheckout(
+                repoKey: "kevin",
+                repoName: "kevin",
+                repoRoot: "/Users/sam/git/oss/kevin",
+                checkoutPath: "/Users/sam/git/oss/kevin",
+                isLinkedWorktree: false))
+
+        let context = AgyProjectConfigStore.ProjectContext(
+            directory: "/Users/sam/git/oss/kevin",
+            repoRoot: "/Users/sam/git/oss/kevin",
+            checkoutPath: "/Users/sam/git/oss/kevin",
+            repoName: "kevin")
+
+        var io = ActionQueueIO(
+            readScreen: { _ in await state.nextScreen() },
+            sendKeys: { keys, _ in await state.recordKeys(keys) },
+            paste: { _, _ in },
+            existingBlockedCard: { _ in nil },
+            existingGenericExcerpt: { _ in nil },
+            recordAnswer: { _, _ in },
+            isHostReadyForInput: { _ in true },
+            canWriteInline: { _ in true },
+            playSuccessHaptic: {})
+        io.agyProjectContext = { _ in context }
+        io.saveAgyProjectPermissionRules = { _, _, _ in
+            throw AgyProjectConfigError.invalidProjectJSON(path: "/Users/sam/.gemini/config/projects/kevin.json")
+        }
+        io.onAgyProjectRulesSaved = { _, _ in notified = true }
+
+        let queue = ActionQueueStore(
+            io: io,
+            timing: ActionQueueStore.Timing(
+                promptRefreshThrottle: .zero,
+                screenReadTimeout: .seconds(2),
+                stepPollInterval: .milliseconds(5),
+                stepExpectationWindow: .milliseconds(100),
+                postSendCheckDelay: .zero))
+
+        queue.sync(agents: [agent])
+        await queue.enrich(agentID: agent.id, force: true)
+
+        let item = try #require(queue.item(for: agent.id))
+        let projectChoice = try #require(item.inlineChoices.first { $0.id == "agy-project-allow" })
+
+        let succeeded = await queue.performChoice(projectChoice, for: agent.id)
+        #expect(!succeeded)
+        #expect(!notified)
+        #expect((await state.sentKeys).isEmpty)
+    }
+
+    @Test func wrapperHardeningCoversDefaultBranchAndAliasedShell() {
+        #expect(AgyProjectWrapperInstaller.scriptContents.contains(
+            "# If inside a git repository without a project config yet"))
+        #expect(AgyProjectWrapperInstaller.scriptContents.contains(
+            #"""
+            ""|*\"*|*\\*|*[[:space:]]*) default_branch="main" ;;
+            """#))
+        #expect(AgyProjectWrapperInstaller.zshBlock.contains("unalias agy 2>/dev/null || true"))
+        #expect(AgyProjectWrapperInstaller.zshBlock.contains("function agy {"))
+        #expect(AgyProjectWrapperInstaller.bashBlock.contains("unalias agy 2>/dev/null || true"))
+    }
+
+    // MARK: - AgyProjectWrapperInstaller
+
+    @Test func wrapperStatusDetectsInstalledAndMissingStates() async throws {
+        // Installed via script + .zshrc
+        let zshHost = MockWrapperHostAccess(home: "/Users/sam")
+        await zshHost.seedExecutable(path: "/Users/sam/.local/bin/agy-project-flag", text: "#!/bin/bash\nexit 0\n")
+        await zshHost.seed(path: "/Users/sam/.zshrc", text: "proj_args=(\"${(@f)$(agy-project-flag \"$@\")}\")\n")
+        let zshStatus = try await AgyProjectWrapperInstaller.status(over: zshHost, kernel: HerdrCoreLocator.macOSKernel)
+        #expect(zshStatus.isInstalled)
+        #expect(zshStatus.scriptExists)
+        #expect(zshStatus.shellConfigured)
+        #expect(zshStatus.plannedDisplayPaths.isEmpty)
+
+        // Installed via script + fish agy.fish
+        let fishHost = MockWrapperHostAccess(home: "/Users/sam")
+        await fishHost.seedExecutable(path: "/Users/sam/.local/bin/agy-project-flag", text: "#!/bin/bash\nexit 0\n")
+        await fishHost.seed(
+            path: "/Users/sam/.config/fish/functions/agy.fish",
+            text: "function agy\n  env agy (agy-project-flag $argv) $argv\nend\n")
+        let fishStatus = try await AgyProjectWrapperInstaller.status(over: fishHost)
+        #expect(fishStatus.isInstalled)
+
+        // Installed via script + agy-in-project shim
+        let shimHost = MockWrapperHostAccess(home: "/home/dev")
+        await shimHost.seedExecutable(path: "/home/dev/.local/bin/agy-project-flag", text: "#!/bin/bash\nexit 0\n")
+        await shimHost.seedExecutable(path: "/home/dev/.local/bin/agy-in-project", text: "#!/bin/bash\nexit 0\n")
+        let shimStatus = try await AgyProjectWrapperInstaller.status(over: shimHost, kernel: HerdrCoreLocator.linuxKernel)
+        #expect(shimStatus.isInstalled)
+
+        // Missing script even though shell hook exists
+        let missingScriptHost = MockWrapperHostAccess(home: "/Users/sam")
+        await missingScriptHost.seed(path: "/Users/sam/.zshrc", text: AgyProjectWrapperInstaller.zshBlock + "\n")
+        let missingScriptStatus = try await AgyProjectWrapperInstaller.status(over: missingScriptHost)
+        #expect(!missingScriptStatus.isInstalled)
+        #expect(!missingScriptStatus.scriptExists)
+        #expect(missingScriptStatus.shellConfigured)
+        #expect(missingScriptStatus.plannedDisplayPaths == ["~/.local/bin/agy-project-flag"])
+
+        // Script present without shell hook
+        let missingHookHost = MockWrapperHostAccess(home: "/Users/sam")
+        await missingHookHost.seedExecutable(path: "/Users/sam/.local/bin/agy-project-flag", text: "#!/bin/bash\nexit 0\n")
+        await missingHookHost.seed(path: "/Users/sam/.zshrc", text: "export PATH=\"$HOME/.local/bin:$PATH\"\n")
+        let missingHookStatus = try await AgyProjectWrapperInstaller.status(over: missingHookHost)
+        #expect(!missingHookStatus.isInstalled)
+        #expect(missingHookStatus.scriptExists)
+        #expect(!missingHookStatus.shellConfigured)
+        #expect(missingHookStatus.plannedDisplayPaths == ["~/.zshrc"])
+    }
+
+    @Test func wrapperInstallDefaultsByPlatformUsesFullPathAndIsIdempotent() async throws {
+        // macOS host with no rc files -> ~/.zshrc
+        let macHost = MockWrapperHostAccess(home: "/Users/alex")
+        let firstMac = try await AgyProjectWrapperInstaller.install(over: macHost, kernel: HerdrCoreLocator.macOSKernel)
+        #expect(firstMac.installedScript)
+        #expect(!firstMac.keptExistingScript)
+        #expect(firstMac.updatedShellConfigs == ["~/.zshrc"])
+        #expect(firstMac.skippedCustomShellConfigs.isEmpty)
+        #expect(await macHost.isExecutable(at: "/Users/alex/.local/bin/agy-project-flag"))
+        let installedZsh = try #require(await macHost.text(at: "/Users/alex/.zshrc"))
+        #expect(installedZsh.contains(AgyProjectWrapperInstaller.blockStartMarker))
+        #expect(installedZsh.contains(AgyProjectWrapperInstaller.blockEndMarker))
+        #expect(installedZsh.contains(#""$HOME/.local/bin/agy-project-flag""#))
+
+        // Second call is idempotent (no duplicate block, does not rewrite script).
+        let secondMac = try await AgyProjectWrapperInstaller.install(over: macHost, kernel: HerdrCoreLocator.macOSKernel)
+        #expect(!secondMac.installedScript)
+        #expect(secondMac.keptExistingScript)
+        #expect(secondMac.updatedShellConfigs.isEmpty)
+        #expect(secondMac.alreadyConfiguredShellConfigs == ["~/.zshrc"])
+        #expect(await macHost.text(at: "/Users/alex/.zshrc") == installedZsh)
+        let macStatus = try await AgyProjectWrapperInstaller.status(over: macHost, kernel: HerdrCoreLocator.macOSKernel)
+        #expect(macStatus.isInstalled)
+
+        // Linux host with no rc files -> ~/.bashrc
+        let linuxHost = MockWrapperHostAccess(home: "/home/alex")
+        let firstLinux = try await AgyProjectWrapperInstaller.install(over: linuxHost, kernel: HerdrCoreLocator.linuxKernel)
+        #expect(firstLinux.installedScript)
+        #expect(firstLinux.updatedShellConfigs == ["~/.bashrc"])
+        let installedBash = try #require(await linuxHost.text(at: "/home/alex/.bashrc"))
+        #expect(installedBash.contains(#""$HOME/.local/bin/agy-project-flag""#))
+        #expect(installedBash.contains(#"${proj_args[@]+"${proj_args[@]}"}"#))
+        let linuxStatus = try await AgyProjectWrapperInstaller.status(over: linuxHost, kernel: HerdrCoreLocator.linuxKernel)
+        #expect(linuxStatus.isInstalled)
+    }
+
+    @Test func wrapperInstallPreservesUnrelatedRCAndCreatesFishFunction() async throws {
+        let host = MockWrapperHostAccess(home: "/Users/sam")
+        await host.seed(path: "/Users/sam/.zshrc", text: "export EDITOR=vim\nalias gs='git status'\n")
+        await host.seed(path: "/Users/sam/.config/fish/config.fish", text: "set -gx EDITOR vim\n")
+
+        let result = try await AgyProjectWrapperInstaller.install(over: host, kernel: HerdrCoreLocator.macOSKernel)
+        #expect(result.installedScript)
+        #expect(result.updatedShellConfigs == ["~/.zshrc", "~/.config/fish/functions/agy.fish"])
+
+        let zsh = try #require(await host.text(at: "/Users/sam/.zshrc"))
+        #expect(zsh.hasPrefix("export EDITOR=vim\nalias gs='git status'\n\n# >>> kevin agy-project-wrapper >>>\n"))
+        let fish = try #require(await host.text(at: "/Users/sam/.config/fish/functions/agy.fish"))
+        #expect(fish.contains(#""$HOME/.local/bin/agy-project-flag""#))
+        #expect(fish.contains("command agy $proj_args $argv"))
+        #expect(!fish.contains("env command agy"))
+        let fishConfig = try #require(await host.text(at: "/Users/sam/.config/fish/config.fish"))
+        #expect(fishConfig == "set -gx EDITOR vim\n")
+    }
+
+    @Test func wrapperInstallRefusesToClobberCustomAgyFunctionAndUpdatesManagedFence() async throws {
+        let customZsh = """
+            export FOO=bar
+            agy() {
+              command agy --effort high "$@"
+            }
+            """
+        let host = MockWrapperHostAccess(home: "/Users/sam")
+        await host.seed(path: "/Users/sam/.zshrc", text: customZsh + "\n")
+        await host.seed(
+            path: "/Users/sam/.config/fish/functions/agy.fish",
+            text: "function agy\n  command agy --effort high $argv\nend\n")
+        await host.seed(
+            path: "/Users/sam/.bashrc",
+            text: """
+                export BASH_BEFORE=1
+                # >>> kevin agy-project-wrapper >>>
+                agy() { echo old; }
+                # <<< kevin agy-project-wrapper <<<
+                export BASH_AFTER=1
+                """)
+
+        let result = try await AgyProjectWrapperInstaller.install(over: host)
+        #expect(result.installedScript)
+        #expect(result.skippedCustomShellConfigs == ["~/.zshrc", "~/.config/fish/functions/agy.fish"])
+        #expect(result.updatedShellConfigs == ["~/.bashrc"])
+
+        // Custom zsh & fish untouched verbatim
+        #expect(await host.text(at: "/Users/sam/.zshrc") == customZsh + "\n")
+        #expect(
+            await host.text(at: "/Users/sam/.config/fish/functions/agy.fish")
+                == "function agy\n  command agy --effort high $argv\nend\n")
+
+        // Managed bash fence replaced in place preserving surroundings
+        let bash = try #require(await host.text(at: "/Users/sam/.bashrc"))
+        #expect(bash.contains("export BASH_BEFORE=1"))
+        #expect(bash.contains("export BASH_AFTER=1"))
+        #expect(!bash.contains("echo old"))
+        #expect(bash.components(separatedBy: AgyProjectWrapperInstaller.blockStartMarker).count == 2)
+    }
+
+    @Test func customAgyDefinitionDetectionAvoidsFalsePositives() {
+        #expect(!AgyProjectWrapperInstaller.containsCustomAgyDefinition(
+            in: "# agy() { echo comment; }\nalias agy-sigint='agy'\nexport PATH=\"$HOME/.local/bin:$PATH\"\n",
+            shell: .zsh))
+        #expect(AgyProjectWrapperInstaller.containsCustomAgyDefinition(
+            in: "agy () {\n  command agy \"$@\"\n}\n",
+            shell: .bash))
+        #expect(AgyProjectWrapperInstaller.containsCustomAgyDefinition(
+            in: "function agy --description 'custom'\n  command agy $argv\nend\n",
+            shell: .fish))
+        #expect(!AgyProjectWrapperInstaller.containsCustomAgyDefinition(
+            in: AgyProjectWrapperInstaller.zshBlock,
+            shell: .zsh))
+        #expect(AgyProjectWrapperInstaller.containsCustomAgyDefinition(
+            in: "alias agy='command agy --sandbox'\n",
+            shell: .zsh))
+    }
+
+    @Test @MainActor func wrapperPromptGatePromptsOnceAndSkipsWhenInstalledOrAfterError() async throws {
+        let suiteName = "AgyProjectWrapperPromptGateTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let gate = AgyProjectWrapperPromptGate(defaults: defaults)
+        let missingHost = Host.ID()
+        let installedHost = Host.ID()
+
+        let missingStatus = AgyProjectWrapperInstaller.Status(
+            homeDirectory: "/Users/sam",
+            scriptExists: false,
+            scriptDisplayPath: "~/.local/bin/agy-project-flag",
+            scriptAbsolutePath: "/Users/sam/.local/bin/agy-project-flag",
+            shellConfigured: false,
+            actions: [.install(.zsh, displayPath: "~/.zshrc", absolutePath: "/Users/sam/.zshrc")])
+
+        let installedStatus = AgyProjectWrapperInstaller.Status(
+            homeDirectory: "/Users/sam",
+            scriptExists: true,
+            scriptDisplayPath: "~/.local/bin/agy-project-flag",
+            scriptAbsolutePath: "/Users/sam/.local/bin/agy-project-flag",
+            shellConfigured: true,
+            actions: [.alreadyConfigured(.zsh, displayPath: "~/.zshrc", absolutePath: "/Users/sam/.zshrc")])
+
+        // Transient error does not mark host prompted.
+        let failed = await gate.evaluateAfterProjectAllow(
+            hostID: missingHost, hostName: "studio", projectID: "kevin"
+        ) { throw TransportError.hostFileTimedOut }
+        #expect(failed == nil)
+        #expect(!gate.hasPrompted(hostID: missingHost))
+
+        // First missing check returns a prompt.
+        let prompt = await gate.evaluateAfterProjectAllow(
+            hostID: missingHost, hostName: "studio", projectID: "kevin"
+        ) { missingStatus }
+        #expect(prompt?.hostID == missingHost)
+        #expect(prompt?.projectID == "kevin")
+
+        // After dismiss, subsequent approvals never prompt again (persisted in UserDefaults).
+        gate.markPrompted(hostID: missingHost)
+        let afterDismiss = await gate.evaluateAfterProjectAllow(
+            hostID: missingHost, hostName: "studio", projectID: "kevin"
+        ) { missingStatus }
+        #expect(afterDismiss == nil)
+
+        // Fresh gate instance sharing the same UserDefaults still remembers the host.
+        let reloadedGate = AgyProjectWrapperPromptGate(defaults: defaults)
+        #expect(!reloadedGate.shouldCheck(hostID: missingHost))
+
+        // Already-installed host never prompts and caches its installed status.
+        var checks = 0
+        let installedPrompt = await gate.evaluateAfterProjectAllow(
+            hostID: installedHost, hostName: "macbook", projectID: "kevin"
+        ) {
+            checks += 1
+            return installedStatus
+        }
+        #expect(installedPrompt == nil)
+        #expect(checks == 1)
+        let secondInstalledCheck = await gate.evaluateAfterProjectAllow(
+            hostID: installedHost, hostName: "macbook", projectID: "kevin"
+        ) {
+            checks += 1
+            return installedStatus
+        }
+        #expect(secondInstalledCheck == nil)
+        #expect(checks == 1)
     }
 
     // MARK: - Test helpers
@@ -884,5 +1295,78 @@ private actor SavedRulesRecorder {
 
     func record(rules: [String], context: AgyProjectConfigStore.ProjectContext) {
         entries.append((rules, context))
+    }
+}
+
+private actor MockWrapperHostAccess: AgyProjectWrapperInstaller.HostAccess {
+    let home: String
+    private var files: [String: Data] = [:]
+    private var executables: Set<String> = []
+    private var folders: Set<String> = []
+
+    init(home: String) {
+        self.home = home
+    }
+
+    func seed(path: String, text: String) {
+        files[path] = Data(text.utf8)
+        let dir = (path as NSString).deletingLastPathComponent
+        folders.insert(dir)
+    }
+
+    func seedExecutable(path: String, text: String) {
+        seed(path: path, text: text)
+        executables.insert(path)
+    }
+
+    func text(at path: String) -> String? {
+        files[path].map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    func isExecutable(at path: String) -> Bool {
+        executables.contains(path)
+    }
+
+    func hostHomeDirectory() async throws -> String {
+        home
+    }
+
+    func fileStatus(atPath path: String) async throws -> RemoteFileStatus? {
+        if let data = files[path] {
+            return RemoteFileStatus(kind: .regular, size: UInt64(data.count))
+        }
+        if folders.contains(path) {
+            return RemoteFileStatus(kind: .directory, size: nil)
+        }
+        return nil
+    }
+
+    func readHostFileRange(_ range: RemoteFileRange) async throws -> RemoteFileSlice {
+        guard let data = files[range.path] else {
+            return RemoteFileSlice(data: Data(), length: nil)
+        }
+        return RemoteFileSlice(data: data, length: UInt64(data.count))
+    }
+
+    func createHostFolder(path: String) async throws {
+        folders.insert(path)
+    }
+
+    func replaceHostTextFile(path: String, expected: Data?, contents: Data?) async throws {
+        guard files[path] == expected else {
+            throw HostTextFileError.changedSinceRead
+        }
+        if let contents {
+            files[path] = contents
+            folders.insert((path as NSString).deletingLastPathComponent)
+        } else {
+            files.removeValue(forKey: path)
+        }
+    }
+
+    func installHostExecutableScript(at path: String, contents: Data) async throws {
+        files[path] = contents
+        executables.insert(path)
+        folders.insert((path as NSString).deletingLastPathComponent)
     }
 }

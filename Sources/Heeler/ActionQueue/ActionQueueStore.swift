@@ -16,6 +16,7 @@ struct ActionQueueIO: Sendable {
     var playSuccessHaptic: @MainActor @Sendable () -> Void
     var agyProjectContext: @MainActor @Sendable (ConsoleAgent) -> AgyProjectConfigStore.ProjectContext? = { _ in nil }
     var saveAgyProjectPermissionRules: (@Sendable ([String], AgyProjectConfigStore.ProjectContext, ConsoleAgent) async throws -> AgyProjectConfigStore.Target)? = nil
+    var onAgyProjectRulesSaved: (@MainActor @Sendable (AgyProjectConfigStore.Target, ConsoleAgent) -> Void)? = nil
     var hostLatency: @MainActor @Sendable (Host.ID) -> Duration? = { _ in nil }
 
     static let unavailable = ActionQueueIO(
@@ -699,6 +700,9 @@ final class ActionQueueStore {
         io.playSuccessHaptic()
         sentFingerprints[agentID] = freshFingerprint
         executions[agentID] = .sent(label: choice.label)
+        if let savedProjectTarget {
+            io.onAgyProjectRulesSaved?(savedProjectTarget, agent)
+        }
         if let postPersistMerge {
             Task { await postPersistMerge() }
         }

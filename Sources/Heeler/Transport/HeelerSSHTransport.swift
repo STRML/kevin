@@ -2007,6 +2007,51 @@ actor HeelerSSHTransport: Transport {
         }
     }
 
+    func installHostExecutableScript(at path: String, contents: Data) async throws {
+        guard RemoteFilePath.isAcceptable(path) else {
+            throw TransportError.invalidDirectoryPath(path: path)
+        }
+        guard !contents.isEmpty else {
+            throw TransportError.malformedResponse(String(localized: "The script contents were empty."))
+        }
+        try await requirePOSIXHost(feature: String(localized: "Editing Host files"))
+        var text = String(decoding: contents, as: UTF8.self)
+        if !text.hasSuffix("\n") { text += "\n" }
+        var delimiter = "__KEVIN_EXEC_\(HostProcessReader.makeNonce())"
+        while text.contains(delimiter) {
+            delimiter = "__KEVIN_EXEC_\(HostProcessReader.makeNonce())"
+        }
+        let quotedPath = HostHelperScript.quote(path)
+        let script = """
+            set -eu
+            dest=\(quotedPath)
+            dir=$(dirname -- "$dest")
+            mkdir -p -- "$dir"
+            tmp=$(mktemp "$dir/.heeler-script.XXXXXXXX")
+            trap 'rm -f "$tmp"' EXIT
+            cat <<'\(delimiter)' > "$tmp"
+            \(text)\(delimiter)
+            chmod 755 "$tmp"
+            mv -f "$tmp" "$dest"
+            trap - EXIT
+
+            """
+        let result = try await runBoundedScript(
+            Data(script.utf8),
+            feature: String(localized: "Editing Host files"),
+            deadline: .seconds(15),
+            remoteSeconds: 10,
+            timeoutMarkerPrefix: "__HEELER_EXEC_INSTALL_TIMEOUT_",
+            timedOut: .hostFileTimedOut)
+        guard result.exitStatus == 0 else {
+            let detail = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw TransportError.malformedResponse(
+                detail.isEmpty
+                    ? String(localized: "The Host refused to install \(path).")
+                    : detail)
+        }
+    }
+
     private func runHostFolderStep(_ step: HostHelperScript.Step, path: String) async throws {
         guard RemoteFilePath.isAcceptable(path) else {
             throw TransportError.invalidDirectoryPath(path: path)

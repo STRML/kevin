@@ -150,6 +150,11 @@ protocol HostServices: HarnessConfigFileAccess, OpenCodeReading, HostProjectRead
     /// Removes one folder if it is empty. One that holds anything, or isn't there,
     /// stays as it is with no error, and only a harness configuration edit calls this.
     func removeEmptyHostFolder(path: String) async throws
+
+    /// Atomically installs or updates an executable POSIX script at `path` (mode `0o755`),
+    /// creating missing parent directories as needed. Only explicit user-approved setup
+    /// actions (such as the `agy-project-flag` wrapper installer) call this.
+    func installHostExecutableScript(at path: String, contents: Data) async throws
 }
 
 /// Why `replaceHostTextFile` wrote nothing.
@@ -272,6 +277,10 @@ extension HostServices {
     }
 
     func removeEmptyHostFolder(path: String) async throws {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "Editing Host files"))
+    }
+
+    func installHostExecutableScript(at path: String, contents: Data) async throws {
         throw TransportError.hostFeatureUnavailable(feature: String(localized: "Editing Host files"))
     }
 
