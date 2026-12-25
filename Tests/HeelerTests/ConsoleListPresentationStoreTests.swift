@@ -1767,6 +1767,63 @@ struct ConsoleListPresentationStoreTests {
         #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [p2, pX, p3, p1])
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func pinAndUnpinInsidePublicationThrottleWindowMoveRowOnceDeferredPublishLands(
+        rendersBeforePublication: Bool
+    ) async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+
+        // Let the initial 250ms publication window expire, then publish activity so the
+        // next togglePin falls inside the 250ms throttle window.
+        try await Task.sleep(for: .milliseconds(400))
+        try harness.emitInventory(p1AgeMin: 20, p2AgeMin: 30, p3AgeMin: 1)
+        try await harness.waitUntil([harness.p3, harness.p1, harness.p2])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        // Pin p2 while publication is throttled: intermediate render must keep frozen
+        // [p1, p2, p3] without premature reshuffle, and deferred publish moves p2 first.
+        console.togglePin(hostID: harness.host.id, paneID: harness.p2)
+        #expect(console.switcherAgents.map(\.id.paneID) == [harness.p3, harness.p1, harness.p2])
+        if rendersBeforePublication {
+            #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+        }
+        try await harness.waitUntil([harness.p2, harness.p3, harness.p1])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+
+        // Unpin p2 inside the next 250ms throttle window after another activity publish:
+        // intermediate render stays steady at [p2, p3, p1] and deferred publish unpins p2.
+        try await Task.sleep(for: .milliseconds(400))
+        try harness.emitInventory(p1AgeMin: 1, p2AgeMin: 30, p3AgeMin: 20)
+        try await harness.waitUntil([harness.p2, harness.p1, harness.p3])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+
+        console.togglePin(hostID: harness.host.id, paneID: harness.p2)
+        #expect(console.switcherAgents.map(\.id.paneID) == [harness.p2, harness.p1, harness.p3])
+        if rendersBeforePublication {
+            #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+        }
+        try await harness.waitUntil([harness.p1, harness.p3, harness.p2])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p3, harness.p2])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func unrelatedHostPinPruneDoesNotClearFrozenRanksWhileExplicitDisplayedPinEditDoes() async throws {
         let (defaults, cleanup) = try makeDefaults()

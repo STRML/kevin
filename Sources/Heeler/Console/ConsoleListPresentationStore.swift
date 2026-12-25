@@ -497,7 +497,12 @@ final class ConsoleListPresentationStore {
     @ObservationIgnored private var frozenWorkspaceRanks: [ConsoleWorkspaceSection.ID: Int] = [:]
     @ObservationIgnored private var nextFrozenWorkspaceRank = 0
     @ObservationIgnored private var lastDisplayedWorkspaceIDs: [ConsoleWorkspaceSection.ID] = []
-    @ObservationIgnored private var lastPinsState: (id: ObjectIdentifier, revision: UInt64, displayedPins: [ConsoleAgent.ID])?
+    @ObservationIgnored private var lastPinsState: (
+        id: ObjectIdentifier,
+        revision: UInt64,
+        displayedPins: [ConsoleAgent.ID],
+        switcherRevision: UInt64
+    )?
     @ObservationIgnored private var lastOrderSearchQuery = ""
     @ObservationIgnored private var hadDeferredReorder = false
     @ObservationIgnored private var cachedQualifierByAgent: [ConsoleAgent.ID: QualifierAgentKey] = [:]
@@ -802,6 +807,7 @@ final class ConsoleListPresentationStore {
         let agents = rows(in: console)
         let pinsID = ObjectIdentifier(console.pins)
         let pinsRevision = console.pins.revision
+        let switcherRevision = console.switcherAgentsRevision
         let displayedPins = Self.displayedPinOrder(in: agents, pins: console.pins)
         if let last = lastPinsState {
             if last.id != pinsID {
@@ -812,11 +818,17 @@ final class ConsoleListPresentationStore {
                 let previousSharedPins = last.displayedPins.filter { sharedIDs.contains($0) }
                 let currentSharedPins = displayedPins.filter { sharedIDs.contains($0) }
                 if previousSharedPins != currentSharedPins {
+                    let pinsReflectedInPrefix = agents.prefix(displayedPins.count).map(\.id) == displayedPins
+                    let isUnpinOnly = currentSharedPins.count < previousSharedPins.count
+                        && Set(currentSharedPins).isSubset(of: previousSharedPins)
+                    if !pinsReflectedInPrefix || (isUnpinOnly && switcherRevision == last.switcherRevision) {
+                        return orderedAgents(agents, searchQuery: searchQuery)
+                    }
                     clearFrozenRanks()
                 }
             }
         }
-        lastPinsState = (pinsID, pinsRevision, displayedPins)
+        lastPinsState = (pinsID, pinsRevision, displayedPins, switcherRevision)
         return orderedAgents(agents, searchQuery: searchQuery)
     }
 
@@ -830,9 +842,7 @@ final class ConsoleListPresentationStore {
                 pinned.append((rank, agent.id))
             }
         }
-        if pinned.count > 1 {
-            pinned.sort { $0.rank < $1.rank }
-        }
+        pinned.sort { $0.rank < $1.rank }
         return pinned.map(\.id)
     }
 
