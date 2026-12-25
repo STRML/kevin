@@ -979,4 +979,8 @@ struct TerminalWindowResizeCoalescingTests {
         #expect(bridge.lastDeliveredGridSize == TerminalGridSize(columns: 160, rows: 38))
         #expect(delivered == [TerminalGridSize(columns: 114, rows: 52), TerminalGridSize(columns: 160, rows: 38)])
     }
+
+    @Test func heightSettleDelayCoalescesMultilineComposerTyping() {
+        #expect(HeelerTerminalView.heightSettleDelay == 0.35)
+    }
 }

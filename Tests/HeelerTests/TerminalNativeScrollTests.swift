@@ -2072,6 +2072,7 @@ struct TerminalNativeScrollTests {
         let lines = (0..<24).map { "line-\($0)-unique-content" }
         let host = Self.makeScrollView(rows: 20)
         host.isDirectMode = true
+        host.directModeCoalesceInterval = 0
         var requests: [(older: Bool, lines: Int)] = []
         host.onRequestRemoteScroll = { requests.append(($0, $1)) }
 
@@ -2089,6 +2090,7 @@ struct TerminalNativeScrollTests {
         let lines = (0..<40).map { "line-\($0)-unique-content" }
         let host = Self.makeScrollView(rows: 22)
         host.isDirectMode = true
+        host.directModeCoalesceInterval = 0
         var requests: [(older: Bool, lines: Int)] = []
         host.onRequestRemoteScroll = { requests.append(($0, $1)) }
         func ingest(_ body: Range<Int>) { host.ingestLive(Self.alternateFrame(Array(lines[body]))) }
@@ -2453,5 +2455,110 @@ struct TerminalNativeScrollTests {
         #expect(host.store.bodyRows.first?.plainText == "backfill-0")
         #expect(host.store.bodyRows[2299].plainText == "stream-299")
         #expect(host.maxOffsetY >= CGFloat(2299) * 16)
+    }
+
+    @MainActor
+    @Test("Direct-mode ingestLive ingests first and sparse frames immediately and coalesces rapid bursts")
+    func directModeIngestLiveCoalescesBurstsAndKeepsFirstFrameImmediate() async throws {
+        var now: CFTimeInterval = 100.0
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 384))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: 24,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+        host.directModeNow = { now }
+        host.isDirectMode = true
+
+        // First frame must ingest synchronously with zero added latency.
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-0"], scrollback: [], historyRows: 0))
+        #expect(host.store.bodyRows.first?.plainText == "frame-0")
+
+        // Burst within the ~33ms coalescing window keeps only the latest pending frame.
+        now += 0.010
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-1"], scrollback: [], historyRows: 0))
+        now += 0.010
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-2"], scrollback: [], historyRows: 0))
+        #expect(host.store.bodyRows.first?.plainText == "frame-0")
+
+        // Coalesced flush timer delivers the latest frame ("frame-2").
+        now += 0.040
+        let deadline = ContinuousClock.now + .seconds(2)
+        while host.store.bodyRows.first?.plainText != "frame-2", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(host.store.bodyRows.first?.plainText == "frame-2")
+
+        // Sparse frame past the coalescing window ingests synchronously again.
+        now += 0.050
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-3"], scrollback: [], historyRows: 0))
+        #expect(host.store.bodyRows.first?.plainText == "frame-3")
+    }
+
+    @Test("Primary-screen delta == 0 computes minimal dirtyRowRange and stays nil on no-op")
+    func primaryDeltaZeroDirtyRowRangeIsMinimal() {
+        var store = TerminalRowStore()
+        let scrollback = (0..<10).map { "hist-\($0)" }
+        let live0 = (0..<20).map { "live-\($0)" }
+        _ = store.ingest(Self.makeGrid(screen: .primary, rows: live0, scrollback: scrollback, historyRows: 10))
+        #expect(store.bodyRows.count == 30)
+
+        // Identical frame: zero dirty rows.
+        let noop = store.ingest(Self.makeGrid(screen: .primary, rows: live0, scrollback: scrollback, historyRows: 10))
+        #expect(noop.dirtyRowRange == nil)
+
+        // Single-row spinner tick on live row 19 (body row 29).
+        var live1 = live0
+        live1[19] = "spinner-tick-1"
+        let single = store.ingest(Self.makeGrid(screen: .primary, rows: live1, scrollback: scrollback, historyRows: 10))
+        #expect(single.dirtyRowRange == 29..<30)
+
+        // Two changed rows (live rows 2 and 7 -> body rows 12..<18).
+        var live2 = live1
+        live2[2] = "updated-2"
+        live2[7] = "updated-7"
+        let span = store.ingest(Self.makeGrid(screen: .primary, rows: live2, scrollback: scrollback, historyRows: 10))
+        #expect(span.dirtyRowRange == 12..<18)
+    }
+
+    @Test("Row builder skips sorting when rowSpansSorted is true and sorts unsorted spans identically")
+    func buildRowsRespectsRowSpansSortedAndSortsUnsortedSpans() throws {
+        let json = """
+        {
+          "format": "cmux.render-grid.v1",
+          "surface_id": "s1",
+          "render_epoch": "e1",
+          "columns": 20,
+          "rows": 2,
+          "full": true,
+          "active_screen": "primary",
+          "anchor": "screen",
+          "styles": [{"id": 1, "bold": true}],
+          "row_spans": [
+            {"row": 0, "column": 0, "text": "hello", "style_id": 1},
+            {"row": 0, "column": 6, "text": "world", "style_id": 0},
+            {"row": 1, "column": 2, "text": "abc", "style_id": 0},
+            {"row": 1, "column": 8, "text": "xyz", "style_id": 1}
+          ]
+        }
+        """
+        let sortedGrid = try CmuxGrid.decodeWire(from: Data(json.utf8), previous: nil)
+        #expect(sortedGrid.scrollbackProvenance.rowSpansSorted)
+
+        var unsortedGrid = sortedGrid
+        unsortedGrid.rowSpans = sortedGrid.rowSpans.reversed()
+        #expect(!unsortedGrid.scrollbackProvenance.rowSpansSorted)
+
+        var sortedStore = TerminalRowStore()
+        _ = sortedStore.ingest(sortedGrid)
+        var unsortedStore = TerminalRowStore()
+        _ = unsortedStore.ingest(unsortedGrid)
+
+        #expect(sortedStore.bodyRows == unsortedStore.bodyRows)
+        #expect(sortedStore.bodyRows[0].plainText == "hello world")
+        #expect(sortedStore.bodyRows[1].plainText == "  abc   xyz")
     }
 }
