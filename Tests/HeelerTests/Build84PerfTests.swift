@@ -289,6 +289,99 @@ extension Build84PerfTests {
         #expect(keyA1 == keyA2)
     }
 
+    @Test func swimlaneTimeScaleSnapsToCleanHumanIntervals() {
+        // 3h 40m (13,200s) must snap to clean hourly ticks (0, 1h, 2h, 3h, 4h),
+        // never weird fractional minutes like 86:51 / 173:43 / 260:34.
+        let longScale = AgentSwimlaneSnapshot.TimeScale.forElapsed(3 * 3_600 + 40 * 60)
+        #expect(longScale.step == 3_600)
+        #expect(longScale.ticks.map(AgentSwimlaneSnapshot.formatTick) == ["0", "1h", "2h", "3h", "4h"])
+        #expect(longScale.span >= 3 * 3_600 + 40 * 60)
+
+        let shortScale = AgentSwimlaneSnapshot.TimeScale.forElapsed(47)
+        #expect(shortScale.step == 10)
+        #expect(shortScale.ticks.map(AgentSwimlaneSnapshot.formatTick) == ["0", "10s", "20s", "30s", "40s", "50s"])
+
+        let oneMinuteScale = AgentSwimlaneSnapshot.TimeScale.forElapsed(52)
+        #expect(oneMinuteScale.step == 15)
+        #expect(oneMinuteScale.ticks.map(AgentSwimlaneSnapshot.formatTick) == ["0", "15s", "30s", "45s", "1m"])
+
+        let midScale = AgentSwimlaneSnapshot.TimeScale.forElapsed(17 * 60)
+        #expect(midScale.step == 300)
+        #expect(midScale.ticks.map(AgentSwimlaneSnapshot.formatTick) == ["0", "5m", "10m", "15m", "20m"])
+
+        let multiHour = AgentSwimlaneSnapshot.TimeScale.forElapsed(8 * 3_600 + 20 * 60)
+        #expect(multiHour.step == 7_200)
+        #expect(multiHour.ticks.map(AgentSwimlaneSnapshot.formatTick) == ["0", "2h", "4h", "6h", "8h", "10h"])
+    }
+
+    @Test func swimlaneSnapshotCapturesAllWorkersAndWhatTheyWereDoing() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let members: [AgySwarmSnapshot.Member] = [
+            .init(
+                name: "coordinator", conversationID: "c-0", role: "coordinator",
+                model: "gemini-helium-high", workspaceMode: "inherit", wakeMode: "always",
+                status: .working, isKilled: false, isStuck: false, steps: 22, posts: 6,
+                unread: 0, lastReadSeq: 10, lastPostSeq: 10, activity: "Synthesizing Metal fixes",
+                failure: nil, channels: ["main"]),
+            .init(
+                name: "gpu-sculptor", conversationID: "c-1", role: "worker",
+                model: "gemini-helium-high", workspaceMode: "share", wakeMode: "mention",
+                status: .killed, isKilled: true, isStuck: false, steps: 14, posts: 2,
+                unread: 0, lastReadSeq: 10, lastPostSeq: 9, activity: nil,
+                failure: nil, channels: ["main"]),
+        ]
+        let messages: [AgySwarmSnapshot.BoardMessage] = [
+            .init(
+                seq: 1, agent: "coordinator",
+                text: "@gpu-sculptor Fix vertex buffer alignment in Metal pipeline",
+                time: "12:00", timestamp: t0, channel: "main",
+                isBrief: true, isControl: false,
+                mentions: ["gpu-sculptor"], leadingMentions: ["gpu-sculptor"],
+                channelMentions: [], mentionsAll: false),
+            .init(
+                seq: 2, agent: "gpu-sculptor",
+                text: "@coordinator [done] Aligned vertex stride to 16B and verified 11/11 tests",
+                time: "12:18", timestamp: t0.addingTimeInterval(18 * 60), channel: "main",
+                isBrief: false, isControl: false,
+                mentions: ["coordinator"], leadingMentions: ["coordinator"],
+                channelMentions: [], mentionsAll: false),
+        ]
+        let swarm = AgySwarmSnapshot(
+            id: "swarm-1", title: "Metal Pipeline Stabilization", head: 2,
+            members: members, messages: messages, channels: [],
+            systemAlerts: [], overview: nil, isLive: true)
+
+        let bg = [
+            ChatBackgroundWorkItem(
+                id: "sub-1", kind: .subagent, title: "Audit shader cache eviction",
+                subtitle: "DeepInvestigator", state: .completed,
+                launchOffset: 10, endOffset: 50,
+                launchedAt: t0.addingTimeInterval(60),
+                endedAt: t0.addingTimeInterval(5 * 60),
+                usage: .init(tokens: 14_200, toolUses: 9, durationMilliseconds: 240_000)),
+        ]
+
+        let snapshot = try #require(AgentSwimlaneSnapshot.build(backgroundWork: bg, swarm: swarm, fallbackNow: t0))
+        #expect(snapshot.title == "Metal Pipeline Stabilization")
+        #expect(snapshot.totalCount == 3)
+
+        let gpu = try #require(snapshot.lanes.first(where: { $0.title == "gpu-sculptor" }))
+        // Must label by real worker name, never generic "worker".
+        #expect(gpu.label == "gpu-sculptor")
+        #expect(gpu.startedAt == t0)
+        #expect(gpu.endedAt == t0.addingTimeInterval(18 * 60))
+        #expect(gpu.taskSummary == "Fix vertex buffer alignment in Metal pipeline")
+        #expect(gpu.latestUpdate?.contains("Aligned vertex stride to 16B") == true)
+        #expect(gpu.steps == 14)
+
+        let sub = try #require(snapshot.lanes.first(where: { $0.id == "bg:sub-1" }))
+        #expect(sub.title == "Audit shader cache eviction")
+        #expect(sub.role == "DeepInvestigator")
+        #expect(sub.parentLaneID == nil)
+        #expect(sub.toolUses == 9)
+        #expect(sub.tokens == 14_200)
+    }
+
     @Test func showsFinishedInStripLazyOverloadDefersTurnCheckToUnknownStatusOnly() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let work = ChatBackgroundWork(
