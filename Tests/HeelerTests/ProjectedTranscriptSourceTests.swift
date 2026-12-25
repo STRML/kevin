@@ -1541,7 +1541,7 @@ struct ProjectedTranscriptSourceTests {
         detachSource.detachTail(at: 100)
         if case .projected(let afterDetach) = detachSource.mode {
             #expect(afterDetach.pendingClaudeToolUseIDs.isEmpty)
-            #expect(afterDetach.lastTailConvertedSeq == nil)
+            #expect(afterDetach.lastTailConvertedSeq == 0)
         } else {
             Issue.record("Expected projected mode after detachTail")
         }
@@ -1785,5 +1785,82 @@ struct ProjectedTranscriptSourceTests {
         #expect(Set(pairedIDs).count == 257)
         #expect(pairedIDs.first == "proj-call-1-0")
         #expect(pairedIDs.last == "proj-call-1-256")
+    }
+
+    @Test func parallelClaudeToolCallsSurviveDropWindowAndDetachTailBeforeResultsArrive() async throws {
+        let sftp = FakeSFTPFiles()
+        let files = await sftp.hostFiles()
+        let testPath = "/home/dev/.claude/projects/-home-dev-proj/parallel-trim-\(UUID().uuidString).jsonl"
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9106}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(testPath)",
+                      "fileSize": 600,
+                      "totalRows": 3,
+                      "nextSeq": 3,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 80, "type": "user", "role": "user", "text": "Run A and B"},
+                        {"seq": 1, "byteOff": 100, "byteLen": 100, "type": "assistant", "role": "assistant", "text": "", "tools": [{"name": "Bash", "summary": "cmd-A"}]},
+                        {"seq": 2, "byteOff": 220, "byteLen": 100, "type": "assistant", "role": "assistant", "text": "", "tools": [{"name": "Bash", "summary": "cmd-B"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let json = """
+                    {
+                      "path": "\(testPath)",
+                      "fileSize": 1000,
+                      "totalRows": 5,
+                      "nextSeq": 5,
+                      "reset": false,
+                      "rows": [
+                        {"seq": 3, "byteOff": 340, "byteLen": 100, "type": "user", "role": "user", "text": "", "tools": [{"name": "tool_result", "summary": "out-A"}]},
+                        {"seq": 4, "byteOff": 460, "byteLen": 100, "type": "user", "role": "user", "text": "", "tools": [{"name": "tool_result", "summary": "out-B"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        func extractToolResultID(_ line: ChatLine) throws -> String? {
+            let obj = try JSONSerialization.jsonObject(with: line.data) as? [String: Any]
+            let msg = obj?["message"] as? [String: Any]
+            let content = msg?["content"] as? [[String: Any]]
+            return content?.first?["tool_use_id"] as? String
+        }
+
+        // Case 1: dropWindow trims seq 0 while retaining parallel calls at seq 1 & 2, then poll delivers results at seq 3 & 4.
+        var trimSource = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: testPath,
+            client: client
+        )
+        _ = try #require(try await trimSource.open(files))
+        trimSource.dropWindow(before: 100)
+        guard case .appended(let polled) = try await trimSource.poll(files) else {
+            Issue.record("Expected polled tool results after dropWindow")
+            return
+        }
+        #expect(polled.count == 2)
+        #expect(try extractToolResultID(polled[0]) == "proj-call-2-0")
+        #expect(try extractToolResultID(polled[1]) == "proj-call-3-0")
+
+        // Case 2: detachTail drops already-delivered results at offset 340, retaining seq 1 & 2, then loadNewer re-delivers seq 3 & 4.
+        trimSource.detachTail(at: 340)
+        let reloaded = try #require(try await trimSource.loadNewer(files, length: 1024, until: 1000))
+        #expect(reloaded.count == 2)
+        #expect(try extractToolResultID(reloaded[0]) == "proj-call-2-0")
+        #expect(try extractToolResultID(reloaded[1]) == "proj-call-3-0")
     }
 }

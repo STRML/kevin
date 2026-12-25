@@ -90,6 +90,32 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             rawByteLengthsByOffset.removeValue(forKey: removed.byteOff)
             synthesizedToolUseIDsByOffset.removeValue(forKey: removed.byteOff)
         }
+
+        mutating func rebuildPendingClaudeToolUseIDs(from remaining: [ProjectedTranscriptRow]) {
+            pendingClaudeToolUseIDs.removeAll()
+            var prevSeq: Int?
+            for row in remaining {
+                if let prev = prevSeq, prev == Int.max || row.seq != prev + 1 {
+                    pendingClaudeToolUseIDs.removeAll()
+                }
+                prevSeq = row.seq
+                let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
+                let rawType = (row.type ?? normalizedRole).lowercased()
+                if rawType == "user" || normalizedRole == "user" {
+                    let resultCount = (row.tools ?? []).filter { $0.name == "tool_result" }.count
+                    if resultCount == 0 {
+                        pendingClaudeToolUseIDs.removeAll()
+                    } else {
+                        for _ in 0..<resultCount { _ = pendingClaudeToolUseIDs.dequeue() }
+                    }
+                } else if rawType == "assistant" || normalizedRole == "assistant" {
+                    for idx in (row.tools ?? []).indices {
+                        pendingClaudeToolUseIDs.enqueue("proj-call-\(row.seq + 1)-\(idx)", seq: row.seq)
+                    }
+                }
+            }
+            lastTailConvertedSeq = remaining.last?.seq
+        }
     }
 
     static let defaultMaxRetainedRows = 4_000
@@ -610,9 +636,13 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             for seq in droppedSeqs {
                 state.forgetRow(seq: seq)
             }
-            state.pendingClaudeToolUseIDs.removeAll()
-            state.lastTailConvertedSeq = nil
             let remaining = state.rowsBySeq.values.sorted { $0.seq < $1.seq }
+            if program == .claude {
+                state.rebuildPendingClaudeToolUseIDs(from: remaining)
+            } else {
+                state.pendingClaudeToolUseIDs.removeAll()
+                state.lastTailConvertedSeq = remaining.last?.seq
+            }
             state.nextAfterSeq = remaining.last?.seq ?? ((state.oldestLoadedSeq ?? 0) > 0 ? (state.oldestLoadedSeq ?? 1) - 1 : -1)
             state.readOffset = offset
             mode = .projected(state)
