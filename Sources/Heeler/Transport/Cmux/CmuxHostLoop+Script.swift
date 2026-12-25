@@ -2145,23 +2145,7 @@ class Loop:
             attachment.renew_at = min(attachment.renew_at, now + 0.25)
         size_state = result.get("size_state")
         if not isinstance(size_state, dict):
-            is_omp = self.is_omp_surface(surface)
-            stall_threshold = 2.0 if is_omp else 1.2
-            max_nudges = 1 if is_omp else 4
-            if (attachment.nudge_target is None
-                    and attachment.mismatch_nudges < max_nudges
-                    and now - attachment.size_changed_at >= stall_threshold
-                    and (want_rows > 10 if is_omp else want_cols > 20)
-                    and (got_cols != want_cols if is_omp else True)):
-                attachment.mismatch_nudges += 1
-                attachment.size = (want_cols, want_rows - 1) if is_omp else (want_cols - 1, want_rows)
-                attachment.nudge_target = (want_cols, want_rows)
-                attachment.nudge_restore_at = None
-                attachment.nudge_deadline = now + 2.0
-                attachment.size_changed_at = now
-                attachment.renew_at = attachment.poll_at = 0.0
-                attachment.forced = True
-                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            self.nudge_stalled_size(surface, attachment, now)
             return
         participants = size_state.get("participants")
         if not isinstance(participants, list):
@@ -2196,27 +2180,10 @@ class Loop:
                 attachment.forced = True
                 attachment.poll_at = 0.0
                 attachment.renew_at = 0.0
-            elif attachment.nudge_target is None:
-                is_omp = self.is_omp_surface(surface)
-                stall_threshold = 2.0 if is_omp else 1.2
-                max_nudges = 1 if is_omp else 4
-                if (attachment.mismatch_nudges < max_nudges
-                        and now - attachment.size_changed_at >= stall_threshold
-                        and (want_rows > 10 if is_omp else want_cols > 20)
-                        and (got_cols != want_cols if is_omp else True)):
-                    # Priority is already held, yet cmux kept returning an older grid size
-                    # (e.g. after a viewport_transition or governor drop). On OMP, use a single
-                    # row-only nudge (want_cols, want_rows - 1) when width is wrong so cmux
-                    # applies the exact width without triggering horizontal column re-wrap.
-                    attachment.mismatch_nudges += 1
-                    attachment.size = (want_cols, want_rows - 1) if is_omp else (want_cols - 1, want_rows)
-                    attachment.nudge_target = (want_cols, want_rows)
-                    attachment.nudge_restore_at = None
-                    attachment.nudge_deadline = now + 2.0
-                    attachment.size_changed_at = now
-                    attachment.renew_at = attachment.poll_at = 0.0
-                    attachment.forced = True
-                    attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            else:
+                # Priority is already held, yet cmux kept returning an older grid size
+                # (e.g. after a viewport_transition or governor drop).
+                self.nudge_stalled_size(surface, attachment, now)
             return
         if self.superseded() or self.leaving():
             self.stopping = True
@@ -2249,6 +2216,30 @@ class Loop:
         attachment.poll_at = 0.0
         attachment.renew_at = 0.0
         return True
+
+    def nudge_stalled_size(self, surface, attachment, now):
+        """Asks for one cell less, then the exact size again, when cmux sits on an older grid.
+
+        OMP gets a single row-only nudge: a column less would re-wrap its whole transcript.
+        """
+        is_omp = self.is_omp_surface(surface)
+        stall_threshold = 2.0 if is_omp else 1.2
+        max_nudges = 1 if is_omp else 4
+        columns, rows = attachment.size
+        if (attachment.nudge_target is not None
+                or attachment.mismatch_nudges >= max_nudges
+                or now - attachment.size_changed_at < stall_threshold
+                or (rows <= 10 if is_omp else columns <= 20)):
+            return
+        attachment.mismatch_nudges += 1
+        attachment.nudge_target = (columns, rows)
+        attachment.size = (columns, rows - 1) if is_omp else (columns - 1, rows)
+        attachment.nudge_restore_at = None
+        attachment.nudge_deadline = now + 2.0
+        attachment.size_changed_at = now
+        attachment.renew_at = attachment.poll_at = 0.0
+        attachment.forced = True
+        attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
 
     def paint(self, surface, attachment, grid, scrollback_limit):
         if not isinstance(grid, dict):
@@ -2796,13 +2787,18 @@ class Loop:
             attachment.poll_at = 0.0
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface}
-        if was_asserting and attachment.size == target and (now - attachment.size_changed_at) < 6.0:
+        if was_asserting and attachment.size == target and (take or now - attachment.size_changed_at < 6.0):
             # Convergence retries for the same target must not reset size_changed_at or
             # mismatch_nudges, otherwise promote_mobile_size_policy's 1.2s stall-recovery
             # nudge gets starved while cmux settles.
             attachment.forced = True
             attachment.poll_at = 0.0
-            if (now - attachment.size_changed_at) >= 0.5:
+            if take:
+                # The holder re-asserts a size cmux is stuck on. The size, its policy and the
+                # stall clock stay, so the next mismatched poll may nudge again at once.
+                attachment.mismatch_nudges = 0
+                attachment.renew_at = 0.0
+            elif now - attachment.size_changed_at >= 0.5:
                 attachment.renew_at = min(attachment.renew_at, now)
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface}

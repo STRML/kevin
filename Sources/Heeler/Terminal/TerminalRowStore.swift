@@ -155,6 +155,9 @@ struct TerminalRowStore: Sendable {
     // Alternate-screen frame stitching state.
     private var lastLiveRows: [TerminalStyledRow] = []
     private var activeBands = TerminalPinnedBands()
+    /// Blank rows above a server grid shorter than the local viewport. They are
+    /// filler, never transcript.
+    private var liveTopPadding = 0
 
     init(maxRows: Int = defaultMaxRows) {
         self.maxRows = max(64, maxRows)
@@ -259,6 +262,7 @@ struct TerminalRowStore: Sendable {
         historyTotal = nil
         lastLiveRows = []
         activeBands = TerminalPinnedBands()
+        liveTopPadding = 0
     }
 
     /// Ingests one `CmuxGrid` frame into the local row canvas.
@@ -312,6 +316,7 @@ struct TerminalRowStore: Sendable {
                 cols: targetCols,
                 rows: targetRows,
                 live: clippedLive,
+                topPadding: padCount,
                 geometryChanged: geometryChanged,
                 preserveHistoryOnUnmatched: preserveHistoryOnUnmatched)
         }
@@ -424,11 +429,15 @@ struct TerminalRowStore: Sendable {
         cols: Int,
         rows: Int,
         live: [TerminalStyledRow],
+        topPadding: Int,
         geometryChanged: Bool,
         preserveHistoryOnUnmatched: Bool
     ) -> TerminalRowStoreUpdate {
         remoteScrollBackLines = Self.detectRemoteScrollBackLines(in: live)
-        if geometryChanged || bodyRows.isEmpty || lastLiveRows.count != live.count {
+        // Padding that comes or goes moves every row, which would read as a scroll.
+        let paddingChanged = topPadding != liveTopPadding
+        liveTopPadding = topPadding
+        if geometryChanged || paddingChanged || bodyRows.isEmpty || lastLiveRows.count != live.count {
             return resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
         }
 
@@ -650,6 +659,8 @@ struct TerminalRowStore: Sendable {
         live: [TerminalStyledRow]
     ) -> TerminalRowStoreUpdate {
         var update = TerminalRowStoreUpdate()
+        let staysAtLiveBottom = distanceFromLiveBottom == 0
+            && (shift <= 0 || shift == bottomDockShrinkage(to: live))
 
         var topBandTargetAdjust = 0
 
@@ -771,6 +782,10 @@ struct TerminalRowStore: Sendable {
         }
 
         let requiredEnd = liveWindowStart + newBody.count
+        if staysAtLiveBottom, remoteScrollBackLines == nil, bodyRows.count > requiredEnd {
+            // A bottom dock that changed height left these rows. Nothing lies below the live bottom.
+            bodyRows.removeSubrange(requiredEnd...)
+        }
         let newlyAppendedStart: Int
         if requiredEnd > bodyRows.count {
             newlyAppendedStart = bodyRows.count
@@ -877,6 +892,15 @@ struct TerminalRowStore: Sendable {
             }
         }
 
+        let paddingInBody = max(0, liveTopPadding - activeBands.top)
+        if paddingInBody > 0, shift < 0, liveWindowStart == -shift {
+            // The rows just pushed out of the window start with its padding.
+            let filler = min(paddingInBody, liveWindowStart)
+            bodyRows.removeFirst(filler)
+            liveWindowStart -= filler
+            update.trimmedTopRows = filler
+        }
+
         // Cap total stored canvas rows by trimming the end farthest from `liveWindowStart`.
         if bodyRows.count > maxRows {
             let excess = bodyRows.count - maxRows
@@ -887,7 +911,7 @@ struct TerminalRowStore: Sendable {
                 if trim > 0 {
                     bodyRows.removeFirst(trim)
                     liveWindowStart -= trim
-                    update.trimmedTopRows = trim
+                    update.trimmedTopRows += trim
                 }
                 let remaining = bodyRows.count - maxRows
                 if remaining > 0 {
@@ -903,7 +927,7 @@ struct TerminalRowStore: Sendable {
                     let trimTop = min(remaining, liveWindowStart)
                     bodyRows.removeFirst(trimTop)
                     liveWindowStart -= trimTop
-                    update.trimmedTopRows = trimTop
+                    update.trimmedTopRows += trimTop
                 }
             }
         }
@@ -920,6 +944,15 @@ struct TerminalRowStore: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// How many rows the bottom input dock gave back to the transcript since the
+    /// last frame. The transcript moves down by as many, which is no scroll.
+    private func bottomDockShrinkage(to live: [TerminalStyledRow]) -> Int {
+        func dockRowCount(_ rows: [TerminalStyledRow]) -> Int {
+            Self.bottomInputDock(in: rows.map { Self.rowMatchKey($0, columns: matchColumns) })?.rowCount ?? 0
+        }
+        return dockRowCount(lastLiveRows) - dockRowCount(live)
+    }
 
     private struct DetectedShiftAndBands {
         let shift: Int

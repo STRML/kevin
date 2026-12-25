@@ -506,7 +506,7 @@ struct CmuxPaneAttachTests {
         #expect(padded.last?.hasPrefix("short-32") == true)
     }
 
-    @Test(.timeLimit(.minutes(1))) func autoResyncSendsClearThenTakeWhenServerGridStaysMismatched() async throws {
+    @Test(.timeLimit(.minutes(1))) func resyncTakesTheSizeAgainWithoutGivingItBackFirst() async throws {
         let pane = UUID().uuidString
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(15), write: { writes.append($0) }, release: {})
@@ -517,19 +517,44 @@ struct CmuxPaneAttachTests {
 
         // Server stays stuck at 81x33 while local viewport is 81x39.
         attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: 1)
-        try await settles {
-            writes.contains(.clearViewport) && writes.contains(.viewport(81, 39, take: true))
-        }
-        let clearIndex = try #require(writes.firstIndex(of: .clearViewport))
-        let retakeIndex = try #require(writes.lastIndex(of: .viewport(81, 39, take: true)))
-        #expect(clearIndex < retakeIndex)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        #expect(!writes.contains(.clearViewport))
 
         // Manual tap resync can fire again immediately.
         writes.removeAll()
         attach.forceResyncSize(reason: "tap")
-        try await settles {
-            writes.contains(.clearViewport) && writes.contains(.viewport(81, 39, take: true))
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        #expect(!writes.contains(.clearViewport))
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func heightChangesDoNotRepeatTheResyncOfAWidthCmuxKeepsClamped() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(5), write: { writes.append($0) }, release: {})
+        attach.autoResyncDelay = .milliseconds(20)
+        attach.autoResyncCooldown = .zero
+        let session = attach.open(columns: 118, rows: 39, fitting: true)
+        try await settles { writes.contains(.viewport(118, 39, take: true)) }
+        writes.removeAll()
+
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 39, activeScreen: .alternate), sequence: 1)
+        try await settles { writes.contains(.viewport(118, 39, take: true)) }
+        writes.removeAll()
+
+        for (step, rows) in [17, 30, 24].enumerated() {
+            session.resize(cols: 118, rows: rows)
+            try await settles { writes.contains(.viewport(118, rows, take: false)) }
+            attach.receive(
+                CmuxGrid(surfaceID: pane, columns: 81, rows: rows, activeScreen: .alternate), sequence: step + 2)
+            try await Task.sleep(for: .milliseconds(80))
         }
+        #expect(!writes.contains { if case .viewport(_, _, take: true) = $0 { true } else { false } })
+        #expect(!writes.contains(.clearViewport))
+
+        // Another width is a new question, so it may resync once more.
+        session.resize(cols: 100, rows: 17)
+        try await settles { writes.contains(.viewport(100, 17, take: true)) }
         await session.end()
     }
 

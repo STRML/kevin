@@ -940,7 +940,10 @@ final class TerminalSurfaceRetention {
     func surface(for feed: TerminalByteFeed, make: () -> HeelerTerminalView) -> HeelerTerminalView {
         Self.ensureMemoryWarningObserver()
         markOnScreen()
-        if self.feed === feed, let surface { return surface }
+        if self.feed === feed, let surface {
+            surface.resumeOnscreenResources()
+            return surface
+        }
         clear()
         let surface = make()
         self.feed = feed
@@ -1335,6 +1338,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         view.setLocalInputEnabled(isLocalInputEnabled)
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
         view.inputController = inputController
+        view.resumeOnscreenResources()
         view.setDialogSource(dialogSource)
         view.clickConfirmation = clickConfirmation
         if claimsKeyboardOnEnable, let keyboardHandoffID {
@@ -2033,14 +2037,19 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// between drag samples, and every intermediate grid the Host hears is a
     /// full TUI redraw.
     private static let windowResizeSettleDelay: TimeInterval = 0.15
+    /// How long a cmux terminal's height must hold before its grid is
+    /// forwarded: longer than the gap between two rows of a keyboard or
+    /// Composer animation, and short enough that a single change stays quick.
+    private static let heightSettleDelay: TimeInterval = 0.1
     private var windowResizeTracker = TerminalWindowResizeTracker()
+    private var lastLaidOutSize: CGSize?
     private var surfaceScaleSettle = TerminalSurfaceScaleSettle()
     private var surfaceScaleSettleTask: Task<Void, Never>?
     private var lastInterfaceOrientation: UIInterfaceOrientation?
     private var rotationRedrawTask: Task<Void, Never>?
     private nonisolated(unsafe) var orientationObserver: (any NSObjectProtocol)?
-    /// A window resize froze grid reports and no thaw has forwarded its
-    /// settled grid yet. A cancelled freeze must then report it itself.
+    /// A window or height resize froze grid reports and no thaw has forwarded
+    /// its settled grid yet. A cancelled freeze must then report it itself.
     private var windowResizeGridIsPending = false
     private var responderGate = TerminalKeyboardResponderGate()
     /// The user's standing wish for the keyboard on this surface. Unlike
@@ -2071,6 +2080,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var cmuxSizeBadgeTask: Task<Void, Never>?
     private var lastCmuxServerSize: (columns: Int, rows: Int)?
     private weak var observedCmuxPane: CmuxPaneAttach?
+    private var isPausedOffscreen = false
+    /// Whether Ghostty draws: only on screen, and only where the direct cmux
+    /// renderer does not paint over it.
+    private(set) var isGhosttyVisible = true
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
     /// Presses whose began event was rewritten through armed modifiers, so
@@ -3406,12 +3419,16 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// consecutive frames, and Ghostty reports a PTY resize for every grid
     /// that passes by. Those reports go through the same freeze the keyboard
     /// handoff uses: held while the window keeps changing, then forwarded
-    /// once, as the grid the window settled on. A keyboard or split-view
-    /// column change leaves the window's size alone and reports as before.
+    /// once, as the grid the window settled on. A keyboard or Composer
+    /// animation over a cmux pane changes only this view's height, row by row,
+    /// and goes through it too. Any other change that leaves the window's size
+    /// alone, such as a split-view column, reports as before.
     private func deferGridReportsForWindowResize() {
-        guard let windowSize = window?.bounds.size,
-              windowResizeTracker.windowDidLayout(size: windowSize)
-        else { return }
+        guard let windowSize = window?.bounds.size else { return }
+        let windowResized = windowResizeTracker.windowDidLayout(size: windowSize)
+        let heightAnimates = onlyHeightChangedSinceLastLayout()
+            && observedCmuxPane != nil && callbackBridge.lastDeliveredGridSize != nil
+        guard windowResized || heightAnimates else { return }
         // A freeze already holding (a keyboard settle still waiting to
         // report, or this burst's previous frame) keeps its deferred grid;
         // re-arming it would throw that grid away.
@@ -3419,9 +3436,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             callbackBridge.beginSizeReportDeferral()
         }
         windowResizeGridIsPending = true
-        scheduleTransitionReconcile()
+        if windowResized { scheduleTransitionReconcile() }
         keyboardGridReportTask?.cancel()
-        let settleDelay = Self.windowResizeSettleDelay
+        let settleDelay = windowResized ? Self.windowResizeSettleDelay : Self.heightSettleDelay
         keyboardGridReportTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(settleDelay))
             guard !Task.isCancelled, let self else { return }
@@ -3441,6 +3458,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             callbackBridge.finishSizeReportDeferral()
         }
+    }
+
+    private func onlyHeightChangedSinceLastLayout() -> Bool {
+        defer { lastLaidOutSize = bounds.size }
+        guard let last = lastLaidOutSize, last.height > 0, bounds.height > 0 else { return false }
+        return last.width == bounds.width && last.height != bounds.height
     }
 
     override func didMoveToWindow() {
@@ -4444,6 +4467,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 self.onTouchScroll?(older)
             }
         }
+        historyScrollView.onCoverageChanged = { [weak self] in self?.syncGhosttyVisibility() }
         addSubview(historyScrollView)
 
         let pan = historyScrollView.panGestureRecognizer
@@ -4600,9 +4624,27 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             theme: appliedTheme)
     }
 
+    /// Stops Ghostty's display link while nobody can see what it draws. The
+    /// surface keeps its grid and still answers size changes.
+    private func syncGhosttyVisibility() {
+        let visible = !isPausedOffscreen && !historyScrollView.coversTerminal
+        guard visible != isGhosttyVisible else { return }
+        isGhosttyVisible = visible
+        setSurfaceVisible(visible)
+    }
+
+    /// Undoes ``pauseOffscreenResources()`` for a kept surface that a screen
+    /// shows again. The next SwiftUI update binds its cmux pane again.
+    func resumeOnscreenResources() {
+        isPausedOffscreen = false
+        syncGhosttyVisibility()
+    }
+
     /// Drops transient tile bitmaps, display links, and pending tasks when
     /// a retained surface moves offscreen.
     func pauseOffscreenResources() {
+        isPausedOffscreen = true
+        syncGhosttyVisibility()
         observedCmuxPane?.onGridReceived = nil
         observedCmuxPane?.onFullRepaint = nil
         observedCmuxPane = nil

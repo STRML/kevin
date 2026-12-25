@@ -2598,26 +2598,33 @@ class ReplacedExecTests(unittest.TestCase):
                 "policy": {"mode": "priority", "priority": [target_id]},
             }
         }
-        # Branch A (no size_state) and Branch B (priority already held) on primary and alternate.
+
+        def poll_mismatched(result, screen, columns, rows, stalled_for):
+            attachment.size_changed_at = time.monotonic() - stalled_for
+            loop.promote_mobile_size_policy(
+                ONE, attachment, result, {"active_screen": screen, "columns": columns, "rows": rows}, time.monotonic()
+            )
+
+        # A stall in height alone or in width gets ONE row-only nudge, never cols-1, whether cmux
+        # reports no size_state or a priority already held.
         for screen in ("primary", "alternate"):
             for result in ({}, priority_state):
-                attachment.policy_set = (result is priority_state)
-                attachment.size_changed_at = time.monotonic() - 5.0
-                loop.promote_mobile_size_policy(
-                    ONE, attachment, result, {"active_screen": screen, "columns": 80, "rows": 11}, time.monotonic()
-                )
-                self.assertEqual(attachment.size, (80, 33))
-                self.assertIsNone(attachment.nudge_target)
-                self.assertEqual(attachment.mismatch_nudges, 0)
-        # Genuine width mismatch after >=2.0s triggers ONE row-only nudge (never cols-1).
-        attachment.policy_set = True
-        attachment.size_changed_at = time.monotonic() - 5.0
-        loop.promote_mobile_size_policy(
-            ONE, attachment, priority_state, {"active_screen": "primary", "columns": 60, "rows": 33}, time.monotonic()
-        )
-        self.assertEqual(attachment.size, (80, 32))
-        self.assertEqual(attachment.nudge_target, (80, 33))
-        self.assertEqual(attachment.mismatch_nudges, 1)
+                for columns, rows in ((80, 11), (60, 33)):
+                    with self.subTest(screen=screen, held=result is priority_state, got=(columns, rows)):
+                        attachment.policy_set = result is priority_state
+                        attachment.size = (80, 33)
+                        attachment.nudge_target = None
+                        attachment.mismatch_nudges = 0
+                        poll_mismatched(result, screen, columns, rows, stalled_for=1.5)
+                        self.assertEqual((attachment.size, attachment.mismatch_nudges), ((80, 33), 0))
+                        poll_mismatched(result, screen, columns, rows, stalled_for=5.0)
+                        self.assertEqual(attachment.size, (80, 32))
+                        self.assertEqual(attachment.nudge_target, (80, 33))
+                        self.assertEqual(attachment.mismatch_nudges, 1)
+                        # The exact size is back and cmux still sits on the old grid: no second nudge.
+                        attachment.size, attachment.nudge_target = (80, 33), None
+                        poll_mismatched(result, screen, columns, rows, stalled_for=5.0)
+                        self.assertEqual((attachment.size, attachment.mismatch_nudges), ((80, 33), 1))
 
     def test_vertical_only_alternate_growth_applies_target_directly_and_recovers_on_stall(self):
         loop = self.start()
@@ -2691,6 +2698,31 @@ class ReplacedExecTests(unittest.TestCase):
         loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": False})
         self.assertEqual(attachment.size_changed_at, earlier)
         self.assertEqual(attachment.mismatch_nudges, 1)
+
+    def test_taking_the_same_size_again_keeps_the_policy_and_rearms_the_nudge(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
+        loop.poll(ONE)
+        attachment = loop.attached[ONE]
+        stalled_since = attachment.size_changed_at = time.monotonic() - 30.0
+        attachment.mismatch_nudges = 4
+        attachment.policy_set = True
+        calls_before = len(self.fake.calls)
+
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
+        self.assertEqual(attachment.size, (120, 40))
+        self.assertTrue(attachment.policy_set)
+        self.assertEqual(attachment.size_changed_at, stalled_since)
+        self.assertEqual((attachment.mismatch_nudges, attachment.renew_at), (0, 0.0))
+        released = [(method, params) for method, params in self.fake.calls[calls_before:]
+                    if method == "terminal.size_policy.set" or params.get("clear")]
+        self.assertEqual(released, [])
+
+        loop.promote_mobile_size_policy(
+            ONE, attachment, {}, {"active_screen": "alternate", "columns": 120, "rows": 24}, time.monotonic()
+        )
+        self.assertEqual((attachment.size, attachment.nudge_target), ((119, 40), (120, 40)))
 
     def test_omp_surface_skips_vertical_nudge_and_holds_transient_alt_resize_borrow(self):
         self.fake.workspaces = [workspace(WORKSPACE, [terminal(ONE, "π kevin", agent_source="omp"), terminal(TWO, "two")])]
@@ -3858,6 +3890,11 @@ class ProbeTests(unittest.TestCase):
 
 DRIVER = """
 import Foundation
+
+// CmuxWire.swift compares inventory rows through the app's own type, which no script needs.
+enum CmuxOrganization {
+    static func effectiveStatus<Row>(for _: Row) -> Bool { true }
+}
 
 let arguments = CommandLine.arguments
 let mode: CmuxHostLoop.Mode = arguments[1] == "probe" ? .probe : .loop

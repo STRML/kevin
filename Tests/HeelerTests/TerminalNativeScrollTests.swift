@@ -1916,6 +1916,111 @@ struct TerminalNativeScrollTests {
         #expect(host.isHidden)
     }
 
+    private static let shortDock = [
+        String(repeating: "─", count: 40),
+        "> prompt",
+        String(repeating: "─", count: 40),
+        ">> status",
+    ]
+
+    private static func alternateFrame(_ body: [String], dock: [String] = shortDock) -> CmuxGrid {
+        makeGrid(screen: .alternate, columns: 48, rows: body + dock, tracksMouse: true)
+    }
+
+    private static func makeScrollView(rows: Int) -> TerminalHistoryScrollView {
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(rows) * 16))
+        setRows(rows, of: host)
+        return host
+    }
+
+    private static func setRows(_ rows: Int, of host: TerminalHistoryScrollView) {
+        host.updateMetrics(
+            gridOrigin: .zero, cellSize: CGSize(width: 8, height: 16),
+            columns: 48, rows: rows, fontSize: 13, fontFamily: nil, theme: .default)
+    }
+
+    @Test("A bottom dock that grows and shrinks leaves the store at the live bottom")
+    func dockResizeAtLiveBottomLeavesNoRowsBelowTheWindow() {
+        let lines = (0..<24).map { "line-\($0)-unique-content" }
+        let tallDock = Self.shortDock.prefix(2) + ["  second line", "  third line", "  fourth line"]
+            + Self.shortDock.suffix(2)
+        var store = TerminalRowStore()
+        func ingest(_ body: Range<Int>, dock: [String]) {
+            _ = store.ingest(
+                Self.alternateFrame(Array(lines[body]), dock: dock), localColumns: 48, localRows: 16)
+        }
+        ingest(6..<18, dock: Self.shortDock)
+        ingest(8..<20, dock: Self.shortDock)
+        #expect(store.distanceFromLiveBottom == 0)
+        ingest(11..<20, dock: Array(tallDock))
+        #expect(store.distanceFromLiveBottom == 0)
+        ingest(8..<20, dock: Self.shortDock)
+        #expect(store.distanceFromLiveBottom == 0)
+
+        // The same downward move without a dock change is a scroll into history.
+        ingest(10..<22, dock: Self.shortDock)
+        ingest(6..<18, dock: Self.shortDock)
+        #expect(store.distanceFromLiveBottom == 4)
+        let canvas = store.bodyRows.map(\.plainText)
+        #expect(canvas == Array(lines[6..<22]))
+    }
+
+    @Test("Padding above a shorter server grid never becomes scrollback")
+    func topPaddingNeverBecomesScrollback() {
+        let lines = (0..<30).map { "line-\($0)-unique-content" }
+        var store = TerminalRowStore()
+        func blankRowsAfterIngest(_ body: Range<Int>, localRows: Int) -> Int {
+            _ = store.ingest(Self.alternateFrame(Array(lines[body])), localColumns: 48, localRows: localRows)
+            return store.bodyRows.filter(\.plainText.isEmpty).count
+        }
+        // The phone grows to 22 rows while cmux still streams 16, then cmux catches up.
+        let matching = blankRowsAfterIngest(8..<20, localRows: 16)
+        let padded = blankRowsAfterIngest(8..<20, localRows: 22)
+        let streamed = blankRowsAfterIngest(10..<22, localRows: 22)
+        let caughtUp = blankRowsAfterIngest(4..<22, localRows: 22)
+        let blankRows: [Int] = [matching, padded, streamed, caughtUp]
+        #expect(blankRows == [0, 6, 6, 0])
+        #expect(store.distanceFromLiveBottom == 0)
+    }
+
+    @MainActor
+    @Test("Drift from a server grid still at another height snaps without wheeling the Mac")
+    func gridMismatchDriftSnapsWithoutRemoteWheel() {
+        let lines = (0..<24).map { "line-\($0)-unique-content" }
+        let host = Self.makeScrollView(rows: 20)
+        host.isDirectMode = true
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { requests.append(($0, $1)) }
+
+        host.ingestLive(Self.alternateFrame(Array(lines[6..<18])))
+        host.ingestLive(Self.alternateFrame(Array(lines[3..<15])))
+        host.scrollView.contentOffset = CGPoint(x: 0, y: host.maxOffsetY)
+        host.syncRemoteScrollIfNeeded()
+        #expect(requests.isEmpty)
+        #expect(host.store.distanceFromLiveBottom == 0)
+    }
+
+    @MainActor
+    @Test("Purging drops the pooled tile views, not only the visible ones")
+    func purgeReleasesPooledTiles() {
+        func imageViews(in view: UIView) -> Int {
+            view.subviews.reduce(view is UIImageView ? 1 : 0) { $0 + imageViews(in: $1) }
+        }
+        let host = Self.makeScrollView(rows: 37)
+        let untouched = imageViews(in: host)
+        host.ingest(Self.makeGrid(
+            rows: (0..<37).map { "live line \($0)" }, scrollback: (0..<400).map { "scrollback line \($0)" },
+            historyRows: 400))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        for y in stride(from: host.maxOffsetY, through: 0, by: -400) {
+            host.scrollView.contentOffset = CGPoint(x: 0, y: y)
+            host.scrollViewDidScroll(host.scrollView)
+        }
+        #expect(imageViews(in: host) > untouched)
+        host.purgeTiles()
+        #expect(imageViews(in: host) == untouched)
+    }
+
     @Test("bottomInputDock finds Claude Code prompt even when remote grid is much shorter than local viewport")
     func bottomInputDockFindsPromptInPaddedShortRemoteGrid() {
         var rows = (0..<18).map { "transcript line \($0)" }
