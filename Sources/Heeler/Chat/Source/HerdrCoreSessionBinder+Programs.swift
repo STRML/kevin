@@ -72,17 +72,19 @@ extension HerdrCoreSessionBinder {
 
     /// On a Rex terminal, also the words of each process's own command line that
     /// say how a Codex was launched, in order, with every other word left out.
+    static let codexOpenFileFilters = ["/sessions/", "/archived_sessions/", "/thread-writer-locks/"]
+
     var codexProcessAsk: ProcessAsk {
         switch processScope {
         case .herdrCore, .tmux:
             return ProcessAsk(
                 values: [Self.homeVariable, Self.codexHomeVariable], arguments: Self.codexDaemonArguments,
-                readsOpenFiles: true)
+                readsOpenFiles: true, openFilePathContains: Self.codexOpenFileFilters)
         case .rex, .cmux:
             return ProcessAsk(
                 values: [Self.homeVariable, Self.codexHomeVariable],
                 arguments: Array(Set(Self.codexDaemonArguments + CodexLaunch.launchWords)).sorted(),
-                preservesArgumentOrder: true, readsOpenFiles: true)
+                preservesArgumentOrder: true, readsOpenFiles: true, openFilePathContains: Self.codexOpenFileFilters)
         }
     }
 
@@ -524,11 +526,20 @@ extension HerdrCoreSessionBinder {
     }
 
     /// `HOME`, for the data root a pick and the candidate list read under.
+    /// Long-lived `agy` processes can hold thousands of `/brain/` watcher FDs, so
+    /// filter on the Host: report all `/presence/` and `/conversations/` paths and
+    /// sample `/brain/` paths so a single active lock is never lost to the FD cap.
     var antigravityProcessAsk: ProcessAsk {
+        let primary = ["/presence/", "/conversations/"]
+        let sample = ["/brain/"]
         if case .cmux = processScope {
-            return ProcessAsk(values: [Self.homeVariable], arguments: ["agy"], preservesArgumentOrder: true, readsOpenFiles: true)
+            return ProcessAsk(
+                values: [Self.homeVariable], arguments: ["agy"], preservesArgumentOrder: true,
+                readsOpenFiles: true, openFilePathContains: primary, openFilePathSampleContains: sample)
         }
-        return ProcessAsk(values: [Self.homeVariable], readsOpenFiles: true)
+        return ProcessAsk(
+            values: [Self.homeVariable], readsOpenFiles: true,
+            openFilePathContains: primary, openFilePathSampleContains: sample)
     }
 
     /// `~/.gemini/antigravity-cli` under the Agent's own `HOME`. No variable is known

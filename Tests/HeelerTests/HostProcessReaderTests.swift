@@ -398,6 +398,36 @@ struct HostProcessReaderTests {
         }
     }
 
+    @Test(arguments: ["", "a b", "a'b", "a\"b", "$(id)", "a;b", "a\\b", "new\nline", "路径", "*"])
+    func anOpenFileFilterWithUnsafeCharactersIsRefused(filter: String) {
+        for request in [
+            HostProcessReader.Request(pids: ["13"], readsOpenFiles: true, openFilePathContains: [filter]),
+            HostProcessReader.Request(pids: ["13"], readsOpenFiles: true, openFilePathSampleContains: [filter]),
+        ] {
+            #expect(throws: HostProcessReader.Refusal.openFileFilter(filter)) {
+                _ = try HostProcessReader.script(request, nonce: Self.nonce)
+            }
+        }
+    }
+
+    @Test func filteredOpenFileScriptsEmitFilterPredicatesAndSampleCap() throws {
+        let request = HostProcessReader.Request(
+            pids: ["13"], readsOpenFiles: true,
+            openFilePathContains: ["/presence/", "/conversations/"],
+            openFilePathSampleContains: ["/brain/"])
+        let macScript = String(
+            decoding: try HostProcessReader.script(request, nonce: Self.nonce, platform: .macOS),
+            as: UTF8.self)
+        #expect(macScript.contains(#"index(s,"/presence/")>0||index(s,"/conversations/")>0"#))
+        #expect(macScript.contains(#"index(s,"/brain/")>0"#))
+        let linuxScript = String(
+            decoding: try HostProcessReader.script(request, nonce: Self.nonce, platform: .linux(procRoot: "/proc")),
+            as: UTF8.self)
+        #expect(linuxScript.contains("function has(h,n,i,r,off)"))
+        #expect(linuxScript.contains("has(v,\"2f70726573656e63652f\")"))
+        #expect(linuxScript.contains("has(v,\"2f627261696e2f\")"))
+    }
+
     @Test func bytesThatAreNotTextFailTheReadWithoutCrashing() {
         #expect(throws: HostProcessReader.MalformedOutput.self) {
             _ = try HostProcessReader.parse(

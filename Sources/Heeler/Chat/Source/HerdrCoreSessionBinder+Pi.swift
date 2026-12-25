@@ -71,7 +71,8 @@ extension HerdrCoreSessionBinder {
         ProcessAsk(
             values: [Self.homeVariable] + PiSessionLayout(program: program).variables,
             arguments: extensionsOffFlags,
-            readsOpenFiles: program == .omp)
+            readsOpenFiles: program == .omp,
+            openFilePathContains: program == .omp ? ["/dev/ttys", "/dev/pts/", ".jsonl"] : [])
     }
 
     /// What turns every extension off for a run (herdr compatibility, Pi 1.4.0 and

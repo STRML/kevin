@@ -35,6 +35,8 @@ struct Input: Decodable {
     var names: [String]?
     var prefixes: [String]?
     var files: Bool?
+    var fileFilters: [String]?
+    var fileSampleFilters: [String]?
     var arguments: [String]?
     var ordered: Bool?
     var descendants: String?
@@ -55,6 +57,8 @@ let request = HostProcessReader.Request(
     namesOf: input.names ?? [],
     namesWithPrefix: input.prefixes ?? [],
     readsOpenFiles: input.files ?? false,
+    openFilePathContains: input.fileFilters ?? [],
+    openFilePathSampleContains: input.fileSampleFilters ?? [],
     argumentsAmong: input.arguments ?? [],
     preservesArgumentOrder: input.ordered ?? false,
     descendantsOf: input.descendants,
@@ -482,6 +486,45 @@ class OpenFileTests(ReaderTestCase):
         self.assertEqual(facts["77"]["files"], "unavailable")
         self.assertEqual(len(facts["78"]["files"]), 1024)
 
+    def test_filtered_descriptors_survive_thousands_of_unrelated_and_sampled_files(self) -> None:
+        targets = {number: f"/home/me/.agy/brain/00000000-0000-4000-8000-{number:012x}/sub".encode()
+                   for number in range(1500)}
+        targets[1500] = b"/home/me/.agy/presence/a84e0346-1c0c-4688-a74e-899b2242cbbb.lock"
+        # Duplicate lock fd should be deduplicated.
+        targets[1501] = b"/home/me/.agy/presence/a84e0346-1c0c-4688-a74e-899b2242cbbb.lock"
+        targets[1502] = b"/dev/null"
+        self.descriptors(77, targets)
+        # Process with unrelated files only: still reports ok with an empty list.
+        self.descriptors(78, {0: b"/dev/null", 1: b"/tmp/other.log"})
+
+        def check(shell: list[str]) -> None:
+            facts = self.read(
+                shell, pids=["77", "78"], files=True,
+                fileFilters=["/presence/", "/conversations/"],
+                fileSampleFilters=["/brain/"])
+            files77 = facts["77"]["files"]
+            self.assertIsInstance(files77, list)
+            self.assertEqual(
+                [p for p in files77 if "/presence/" in p],
+                ["/home/me/.agy/presence/a84e0346-1c0c-4688-a74e-899b2242cbbb.lock"])
+            self.assertEqual(len([p for p in files77 if "/brain/" in p]), 16)
+            self.assertEqual(facts["78"]["files"], [])
+        self.for_each_shell(check)
+
+    def test_filtered_descriptors_still_fail_closed_past_primary_cap(self) -> None:
+        self.descriptors(77, {number: f"/home/me/presence/{number}.lock".encode() for number in range(1025)})
+        facts = self.read(["/bin/sh"], pids=["77"], files=True, fileFilters=["/presence/"])
+        self.assertEqual(facts["77"]["files"], "unavailable")
+
+    def test_filtered_hex_matching_does_not_match_misaligned_nibbles(self) -> None:
+        # "/" is 0x2f. Byte pair 0x02 0xf0 encodes as hex "02f0", which contains "2f" misaligned.
+        self.descriptors(77, {0: b"/tmp/\x02\xf0no-match", 1: b"/tmp/presence/hit.lock"})
+
+        def check(shell: list[str]) -> None:
+            facts = self.read(shell, pids=["77"], files=True, fileFilters=["/presence/"])
+            self.assertEqual(facts["77"]["files"], ["/tmp/presence/hit.lock"])
+        self.for_each_shell(check)
+
     def test_every_read_for_every_pid_comes_from_one_script(self) -> None:
         for pid in (77, 78):
             directory = self.descriptors(pid, {4: f"/open/{pid}".encode()})
@@ -586,6 +629,8 @@ class DescendantTests(ReaderTestCase):
             facts = self.read(shell, pids=["50"], start=True, descendants="50")
             self.assertEqual(set(facts), {"50"})
             self.assertEqual(facts["50"]["descendants"], "unavailable")
+            self.assertEqual(facts["50"]["name"], "root")
+            self.assertEqual(facts["50"]["parent"], "1")
         self.for_each_shell(check)
 
     def test_a_missing_tree_answer_fails_the_read(self) -> None:
@@ -1239,7 +1284,7 @@ finally:
             self.assertEqual(self.parse(raw, **request)[forging]["descendants"], [])
         self.for_each_shell(check)
 
-    def test_a_walk_past_its_cap_says_so_and_names_nobody(self) -> None:
+    def test_a_walk_past_its_cap_says_so_and_names_only_the_root(self) -> None:
         root, _ = self.tree(*[f"{self.sleep} 300"] * 65)
 
         def check(shell: list[str]) -> None:
@@ -1248,8 +1293,13 @@ finally:
                     request = {"pids": [root], "descendants": root, "macOS": True, "darwinChildPIDs": scoped}
                     raw = self.run_script(shell, **request)
                     self.assertIn(f"W {root} -\n", raw)
-                    self.assertNotIn("T ", raw)
-                    self.assertEqual(self.parse(raw, **request)[root]["descendants"], "unavailable")
+                    t_lines = [line for line in raw.splitlines() if line.startswith("T ")]
+                    self.assertEqual(len(t_lines), 1, raw)
+                    self.assertTrue(t_lines[0].startswith(f"T {root} "), raw)
+                    facts = self.parse(raw, **request)
+                    self.assertEqual(set(facts), {root})
+                    self.assertEqual(facts[root]["descendants"], "unavailable")
+                    self.assertEqual(facts[root]["name"], "sh")
         self.for_each_shell(check)
 
     def test_scoped_darwin_walk_reads_only_the_selected_foreground_tree(self) -> None:

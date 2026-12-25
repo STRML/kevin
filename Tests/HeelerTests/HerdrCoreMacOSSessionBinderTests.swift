@@ -661,6 +661,76 @@ struct HerdrCoreMacOSSessionBinderTests {
         #expect(try await atPrompt.check(atPromptRecord) == .unavailable(.noConversationYet(.agy)))
     }
 
+    /// A long-lived agy process holding thousands of `/brain/` watcher FDs must still
+    /// report its single `/presence/<uuid>.lock` and bind without hitting the FD cap.
+    @Test func antigravityWithThousandsOfBrainWatchesStillBindsItsPresenceLock() async throws {
+        let session = "00000000-0000-4000-8000-000000000103"
+        let root = "/Users/developer/.gemini/antigravity-cli"
+        var files: [String] = []
+        for index in 0..<2000 {
+            let uuid = String(format: "00000000-0000-4000-8000-%012x", index + 1000)
+            files.append("\(root)/brain/\(uuid)/.tempmediaStorage")
+        }
+        files.append("\(root)/presence/\(session).lock")
+        let row = ScriptedProcessTable.Process(
+            pid: 27505, parent: 1, name: "agy", start: "Wed Dec 23 21:57:00 2026",
+            environment: ["HC_SCOPE": "scope-agy", "HOME": "/Users/developer"],
+            openFiles: files)
+        let table = MacOSProcessTable()
+        await table.add(row)
+        var binder = HerdrCoreSessionBinder(
+            program: .agy, processes: { try await table.read($0) },
+            files: VirtualHostFiles(home: "/Users/developer").hostFiles(), clearLabels: { _ in })
+        binder.hostSystem = .macOS
+        let record = try JSONDecoder().decode(
+            HerdrCoreTerminalRecord.self,
+            from: try JSONEncoder().encode(
+                JSONValue.object([
+                    "address": .string("t-agy"), "cwd": .string("/Users/developer/lab"), "state": .string("live"),
+                    "argv": .array([.string("agy")]), "keep": .bool(true), "title": .string(""), "cols": .number(80),
+                    "rows": .number(24), "name": .null, "reason": .null, "pid": .number(27505),
+                    "labels": .object([:]),
+                    "foreground": .object([
+                        "pid": .number(27505), "name": .string("agy"), "argv": .array([.string("agy")]),
+                        "cwd": .string("/Users/developer/lab"),
+                    ]),
+                ])))
+
+        #expect(try await binder.check(record) == .bound(sessionID: session, transcriptRoot: root, directory: nil))
+    }
+
+    /// An Oh My Pi process in cmux whose foreground process group exceeds the walk cap
+    /// (e.g. hundreds of browser helper children) still keeps its own `T` row so it
+    /// binds via its `kevin-session/<pid>.json` breadcrumb.
+    @Test func cmuxOmpPastTheWalkCapStillBindsItsSessionFile() async throws {
+        let surface = "DA868EB8-D568-452E-9683-F6974C6F2AFF"
+        let session = "01a2a52e-1b58-72f1-bd22-0781b621b4d1"
+        let start = "Thu Dec 24 02:55:19 2026"
+        let file = "/Users/developer/.omp/agent/sessions/-work/2026-12-23T23-13-12-024Z_\(session).jsonl"
+        let row = ScriptedProcessTable.Process(
+            pid: 23078, parent: 23013, name: "omp", start: start,
+            environment: ["CMUX_SURFACE_ID": surface, "HOME": "/Users/developer"],
+            openFiles: ["/dev/ttys022"])
+        let table = MacOSProcessTable()
+        await table.add(row)
+        await table.goPastTheWalksCap()
+        let vfs = VirtualHostFiles(home: "/Users/developer")
+        await vfs.write(
+            #"{"session":"\#(session)","file":"\#(file)","pid":23078,"start":"\#(start)"}"#,
+            at: "/Users/developer/.omp/agent/kevin-session/23078.json")
+        var binder = HerdrCoreSessionBinder(
+            program: .omp, processes: { try await table.read($0) },
+            files: vfs.hostFiles(), clearLabels: { _ in })
+        binder.hostSystem = .macOS
+        binder.processScope = .cmux(surfaceID: surface, tty: "ttys022")
+        let record = HerdrCoreTerminalRecord(
+            cmuxSurfaceID: surface, foregroundPID: 23078, kind: "omp", cwd: "/Users/developer/work")
+
+        #expect(
+            try await binder.check(record)
+                == .bound(sessionID: file, transcriptRoot: "/Users/developer/.omp/agent/sessions", directory: nil))
+    }
+
     /// New Agent's `agy` on a Mac before the core samples it: Apple's `/bin/zsh` under
     /// the launch withholds its environment, so only the walk from the Terminal's own
     /// process says what runs there. The shell, and the `agy` its `exec` made of it,

@@ -46,12 +46,12 @@ actor MacOSProcessTable {
         for pid in request.pids { lines += self.lines(about: pid, request) }
         if let root = request.descendantsOf {
             let walked = walk(from: root)
+            if let number = Int(root), let row = rows[number] {
+                lines.append("T \(root) \(row.parent) \(row.name)")
+            }
             if isPastTheWalksCap {
                 lines.append("W \(root) -")
             } else {
-                if let number = Int(root), let row = rows[number] {
-                    lines.append("T \(root) \(row.parent) \(row.name)")
-                }
                 for pid in walked {
                     if let row = rows[pid] { lines.append("T \(pid) \(row.parent) \(row.name)") }
                 }
@@ -100,8 +100,31 @@ actor MacOSProcessTable {
         }
         if request.readsOpenFiles {
             if let row, answersOpenFiles {
-                lines += row.openFiles.map { "G \(pid) \($0)" }
-                lines.append("O \(pid) ok")
+                if request.readsOpenFilesFiltered {
+                    var seen: Set<String> = []
+                    var primary: [String] = []
+                    var sampled: [String] = []
+                    for path in row.openFiles where seen.insert(path).inserted {
+                        if request.openFilePathContains.contains(where: path.contains) {
+                            primary.append(path)
+                        } else if request.openFilePathSampleContains.contains(where: path.contains),
+                            sampled.count < 16
+                        {
+                            sampled.append(path)
+                        }
+                    }
+                    if primary.count <= 1024 {
+                        lines += (primary + sampled).map { "G \(pid) \($0)" }
+                        lines.append("O \(pid) ok")
+                    } else {
+                        lines.append("O \(pid) -")
+                    }
+                } else if row.openFiles.count <= 1024 {
+                    lines += row.openFiles.map { "G \(pid) \($0)" }
+                    lines.append("O \(pid) ok")
+                } else {
+                    lines.append("O \(pid) -")
+                }
             } else {
                 lines.append("O \(pid) -")
             }

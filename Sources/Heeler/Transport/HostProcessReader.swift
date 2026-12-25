@@ -20,6 +20,16 @@ enum HostProcessReader {
         /// As ``namesOf``, for any name starting with one of these.
         var namesWithPrefix: [String] = []
         var readsOpenFiles = false
+        /// Optional literal path substrings that an open file must contain to be
+        /// reported. When non-empty (or when ``openFilePathSampleContains`` is),
+        /// only matching paths leave the Host and matching primary paths are
+        /// deduplicated before applying ``openFileCap``. Each entry may hold
+        /// only `[A-Za-z0-9._/-]`.
+        var openFilePathContains: [String] = []
+        /// Secondary literal path substrings sampled up to
+        /// ``openFileSampleCap`` unique matches without failing the read when
+        /// more exist (e.g. `agy`'s hundreds of watched `/brain/` folders).
+        var openFilePathSampleContains: [String] = []
         /// Exact arguments reported when a process's argv holds them. Nothing else in
         /// an argv leaves the Host, since an argv can hold a secret, past one exception:
         /// macOS's walk reports argv[0]'s last path part as a process's ``Facts/name``.
@@ -41,6 +51,10 @@ enum HostProcessReader {
             !valuesOf.isEmpty || !namesOf.isEmpty || !namesWithPrefix.isEmpty
         }
 
+        var readsOpenFilesFiltered: Bool {
+            !openFilePathContains.isEmpty || !openFilePathSampleContains.isEmpty
+        }
+
         var readsArguments: Bool { !argumentsAmong.isEmpty }
     }
 
@@ -60,6 +74,7 @@ enum HostProcessReader {
         case tty(String)
         case descendantRoot(String)
         case argument(String)
+        case openFileFilter(String)
     }
 
     /// The output was cut short or does not read as this script's.
@@ -103,8 +118,12 @@ enum HostProcessReader {
     /// fails rather than answering in part. The exec's watchdog bounds its time.
     private static let outputCap = 2_097_152
     static let processCap = 64
-    /// More open descriptors than this read as unavailable.
+    /// More open descriptors (or filtered matches) than this read as unavailable.
     private static let openFileCap = 1024
+    /// Maximum unique paths emitted from ``Request/openFilePathSampleContains``.
+    private static let openFileSampleCap = 16
+    /// Maximum raw `/proc/<pid>/fd/*` entries scanned on Linux when filtering.
+    private static let filteredOpenFileScanCap = 16_384
 
     static func makeNonce() -> String {
         var generator = SystemRandomNumberGenerator()
@@ -133,6 +152,10 @@ enum HostProcessReader {
         }
         for argument in request.argumentsAmong where !isArgumentWord(argument) {
             throw Refusal.argument(argument)
+        }
+        for filter in request.openFilePathContains + request.openFilePathSampleContains
+        where !isOpenFileFilter(filter) {
+            throw Refusal.openFileFilter(filter)
         }
         if let tty = request.darwinForegroundTTY {
             guard tty.hasPrefix("tty"), (4...32).contains(tty.utf8.count),
@@ -246,7 +269,7 @@ enum HostProcessReader {
             "  set +f",
             "  set -- \"$d\"/*",
             "  set -f",
-            "  if [ \"$#\" -gt \(openFileCap) ]; then",
+            "  if [ \"$#\" -gt \(request.readsOpenFilesFiltered ? filteredOpenFileScanCap : openFileCap) ]; then",
             "    printf 'O %s -\\n' \"$p\"",
             "    return",
             "  fi",
@@ -274,10 +297,7 @@ enum HostProcessReader {
             "    fi | od -An -v -tx1",
             "    [ -r \"$d\" ] && echo ok",
             "  } | awk -v p=\"$p\" '",
-            "$1==\"ok\"{k=1;next}",
-            "{for(i=1;i<=NF;i++){if($i==\"00\"){",
-            "if(substr(v,1,2)==\"2f\")o=o \"F \" p \" \" v \"\\n\";v=\"\"}else v=v $i}}",
-            "END{if(k){printf \"%s\",o;print \"O\",p,\"ok\"}else print \"O\",p,\"-\"}",
+            linuxOpenFilesAwk(request),
             "'",
             "}",
             // Compared as hex, so an argument cannot be taken for anything but
@@ -318,8 +338,8 @@ enum HostProcessReader {
             "END{Q[1]=r;h=1;e=1;",
             "while(h<=e){x=Q[h++];u=split(K[x],A,\" \");",
             "for(i=1;i<=u;i++)if(!(A[i] in S)&&A[i]!=r){S[A[i]]=1;Q[++e]=A[i]}}",
-            "if(e-1>m){print \"W\",r,\"-\";exit}",
             "if(r in N)print \"T\",r,P[r],N[r];",
+            "if(e-1>m){print \"W\",r,\"-\";exit}",
             "for(i=2;i<=e;i++){y=Q[i];print \"T\",y,P[y],N[y]}",
             "print \"W\",r,\"ok\"}",
             "'",
@@ -384,9 +404,7 @@ enum HostProcessReader {
             "}",
             "f() {",
             "  /usr/sbin/lsof -nP -a -d 0-65535 -Fn -p \"$1\" </dev/null | awk -v p=\"$1\" '",
-            "substr($0,1,2)==\"n/\"{c++;if(c<=\(openFileCap))o=o \"G \" p \" \" substr($0,2) \"\\n\"}",
-            "END{if(c>0&&c<=\(openFileCap)){printf \"%s\",o;print \"O\",p,\"ok\"}"
-                + "else print \"O\",p,\"-\"}",
+            macOSOpenFilesAwk(request),
             "'",
             "}",
             // The listing holds only numbers, so nothing a process wrote over its
@@ -397,13 +415,14 @@ enum HostProcessReader {
             // user's reads `(name)`. An empty listing did not answer: `ps` lists itself.
             scopedWalk + "w() {",
             "  \(parents) | awk -v r=\"$1\" -v m=\(processCap) '",
+            "$1==\"CAP\"{print \"T\",$2,$3;print \"W\",r,\"-\";cap=1;exit}",
             "{P[$1]=$2;K[$2]=K[$2] \" \" $1}",
-            "END{if(!NR){print \"W\",r,\"-\";exit}",
+            "END{if(cap)exit;if(!NR){print \"W\",r,\"-\";exit}",
             "Q[1]=r;h=1;e=1;",
             "while(h<=e){x=Q[h++];u=split(K[x],A,\" \");",
             "for(i=1;i<=u;i++)if(!(A[i] in S)&&A[i]!=r){S[A[i]]=1;Q[++e]=A[i]}}",
-            "if(e-1>m){print \"W\",r,\"-\";exit}",
             "if(r in P)print \"T\",r,P[r];",
+            "if(e-1>m){print \"W\",r,\"-\";exit}",
             "for(i=2;i<=e;i++){y=Q[i];print \"T\",y,P[y]}",
             "print \"W\",r,\"ok\"}",
             "' | while read -r k c p; do",
@@ -460,6 +479,9 @@ enum HostProcessReader {
             sys.exit(1)
         children.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
         children.restype = ctypes.c_int
+        class ProcessLimitExceeded(Exception):
+            pass
+
         try:
             def walk():
                 parents = {root: None}
@@ -471,7 +493,7 @@ enum HostProcessReader {
                     if ctypes.get_errno() or count < 0:
                         raise ValueError("Child PID query unavailable")
                     if count > cap or len(queue) - 1 + count > cap:
-                        raise ValueError("Process limit exceeded")
+                        raise ProcessLimitExceeded()
                     for child in buffer[:count]:
                         if child <= 0 or child in parents:
                             raise ValueError("Process tree changed")
@@ -488,6 +510,19 @@ enum HostProcessReader {
                     or any(current[pid] != ppid for pid, ppid in parents.items() if pid != root)
                     or walk() != parents):
                 raise ValueError("Process tree changed")
+        except ProcessLimitExceeded:
+            try:
+                rows = subprocess.check_output(
+                    ["/bin/ps", "-o", "pid=,ppid=", "-p", str(root)],
+                    stdin=subprocess.DEVNULL).splitlines()
+                if len(rows) == 1:
+                    pid, ppid = map(int, rows[0].split())
+                    if pid == root:
+                        print("CAP", pid, ppid)
+                        sys.exit(0)
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                pass
+            sys.exit(3)
         except (OSError, ValueError, subprocess.CalledProcessError):
             sys.exit(3)
         for pid, ppid in current.items():
@@ -505,6 +540,58 @@ enum HostProcessReader {
     private static func prefixTest(_ request: Request) -> String {
         guard !request.namesWithPrefix.isEmpty else { return "0" }
         return request.namesWithPrefix.map { "index(m,\"\($0)\")==1" }.joined(separator: "||")
+    }
+
+    private static func macOSOpenFilesAwk(_ request: Request) -> String {
+        guard request.readsOpenFilesFiltered else {
+            return [
+                "substr($0,1,2)==\"n/\"{c++;if(c<=\(openFileCap))o=o \"G \" p \" \" substr($0,2) \"\\n\"}",
+                "END{if(c>0&&c<=\(openFileCap)){printf \"%s\",o;print \"O\",p,\"ok\"}"
+                    + "else print \"O\",p,\"-\"}",
+            ].joined(separator: "\n")
+        }
+        let primary = request.openFilePathContains.isEmpty
+            ? "0"
+            : request.openFilePathContains.map { "index(s,\"\($0)\")>0" }.joined(separator: "||")
+        let sample = request.openFilePathSampleContains.isEmpty
+            ? "0"
+            : request.openFilePathSampleContains.map { "index(s,\"\($0)\")>0" }.joined(separator: "||")
+        return [
+            "substr($0,1,2)==\"n/\"{t++;s=substr($0,2);if(s in D)next;",
+            "if(\(primary)){D[s]=1;c++;if(c<=\(openFileCap))o=o \"G \" p \" \" s \"\\n\"}",
+            "else if(\(sample)){D[s]=1;if(b<\(openFileSampleCap)){b++;o=o \"G \" p \" \" s \"\\n\"}}}",
+            "END{if(t>0&&c<=\(openFileCap)){printf \"%s\",o;print \"O\",p,\"ok\"}"
+                + "else print \"O\",p,\"-\"}",
+        ].joined(separator: "\n")
+    }
+
+    private static func linuxOpenFilesAwk(_ request: Request) -> String {
+        guard request.readsOpenFilesFiltered else {
+            return [
+                "$1==\"ok\"{k=1;next}",
+                "{for(i=1;i<=NF;i++){if($i==\"00\"){",
+                "if(substr(v,1,2)==\"2f\")o=o \"F \" p \" \" v \"\\n\";v=\"\"}else v=v $i}}",
+                "END{if(k){printf \"%s\",o;print \"O\",p,\"ok\"}else print \"O\",p,\"-\"}",
+            ].joined(separator: "\n")
+        }
+        let primary = request.openFilePathContains.isEmpty
+            ? "0"
+            : request.openFilePathContains.map { "has(v,\"\(hex($0))\")" }.joined(separator: "||")
+        let sample = request.openFilePathSampleContains.isEmpty
+            ? "0"
+            : request.openFilePathSampleContains.map { "has(v,\"\(hex($0))\")" }.joined(separator: "||")
+        return [
+            "function has(h,n,i,r,off){r=h;off=1;while((i=index(r,n))>0){"
+                + "if(((off+i)%2)==0)return 1;r=substr(r,i+1);off+=i}return 0}",
+            "$1==\"ok\"{k=1;next}",
+            "{for(i=1;i<=NF;i++){if($i==\"00\"){",
+            "if(substr(v,1,2)==\"2f\"&&!(v in D)){",
+            "if(\(primary)){D[v]=1;c++;if(c<=\(openFileCap))o=o \"F \" p \" \" v \"\\n\"}",
+            "else if(\(sample)){D[v]=1;if(b<\(openFileSampleCap)){b++;o=o \"F \" p \" \" v \"\\n\"}}}",
+            "v=\"\"}else v=v $i}}",
+            "END{if(k&&c<=\(openFileCap)){printf \"%s\",o;print \"O\",p,\"ok\"}"
+                + "else print \"O\",p,\"-\"}",
+        ].joined(separator: "\n")
     }
 
     private static func unavailableReads() -> [String] {
@@ -540,6 +627,11 @@ enum HostProcessReader {
     static func isArgumentWord(_ text: String) -> Bool {
         !text.isEmpty
             && text.utf8.allSatisfy { nameBytes.utf8.contains($0) || "-=".utf8.contains($0) }
+    }
+
+    static func isOpenFileFilter(_ text: String) -> Bool {
+        !text.isEmpty
+            && text.utf8.allSatisfy { nameBytes.utf8.contains($0) || "/.-".utf8.contains($0) }
     }
 
     private static func hex(_ text: String) -> String {

@@ -240,6 +240,8 @@ struct HerdrCoreSessionBinder: Sendable {
         var arguments: [String] = []
         var preservesArgumentOrder = false
         var readsOpenFiles = false
+        var openFilePathContains: [String] = []
+        var openFilePathSampleContains: [String] = []
     }
 
     var processAsk: ProcessAsk {
@@ -250,7 +252,10 @@ struct HerdrCoreSessionBinder: Sendable {
                 namesOf: ChatTranscriptOffVariable.allCases.map(\.rawValue))
         case .codex: codexProcessAsk
         case .grok: grokProcessAsk
-        case .devin: ProcessAsk(arguments: DevinSession.arguments, readsOpenFiles: true)
+        case .devin:
+            ProcessAsk(
+                arguments: DevinSession.arguments, readsOpenFiles: true,
+                openFilePathContains: ["/devin/cli/session_locks/"])
         case .droid:
             if case .tmux = processScope {
                 ProcessAsk(values: [Self.homeVariable, Self.factoryHomeOverride])
@@ -450,6 +455,8 @@ struct HerdrCoreSessionBinder: Sendable {
                 valuesOf: [scopeVariable] + ask.values,
                 namesOf: ask.namesOf,
                 readsOpenFiles: ask.readsOpenFiles,
+                openFilePathContains: ask.openFilePathContains,
+                openFilePathSampleContains: ask.openFilePathSampleContains,
                 argumentsAmong: ask.arguments,
                 preservesArgumentOrder: ask.preservesArgumentOrder,
                 descendantsOf: root)
@@ -479,6 +486,8 @@ struct HerdrCoreSessionBinder: Sendable {
                 ] + ask.values,
                 namesOf: ask.namesOf,
                 readsOpenFiles: ask.readsOpenFiles,
+                openFilePathContains: ask.openFilePathContains,
+                openFilePathSampleContains: ask.openFilePathSampleContains,
                 argumentsAmong: ask.arguments,
                 preservesArgumentOrder: ask.preservesArgumentOrder,
                 descendantsOf: root)
@@ -508,7 +517,10 @@ struct HerdrCoreSessionBinder: Sendable {
                     pids: [currentRoot], readsStart: true,
                     valuesOf: [HerdrCoreTerminalProcesses.cmuxSurfaceVariable] + ask.values,
                     namesOf: HerdrCoreTerminalProcesses.coreOwnerNames + ask.namesOf,
-                    readsOpenFiles: ask.readsOpenFiles, argumentsAmong: ask.arguments,
+                    readsOpenFiles: ask.readsOpenFiles,
+                    openFilePathContains: ask.openFilePathContains,
+                    openFilePathSampleContains: ask.openFilePathSampleContains,
+                    argumentsAmong: ask.arguments,
                     preservesArgumentOrder: ask.preservesArgumentOrder, descendantsOf: currentRoot,
                     darwinForegroundTTY: tty)
                 let facts = try await processes(request)
@@ -558,10 +570,9 @@ struct HerdrCoreSessionBinder: Sendable {
     /// processes are there, and only one carrying none of those variables
     /// is in scope (rex-compatibility.md).
     ///
-    /// The walk names processes, the foreground included, only when it answers:
-    /// past its cap it names none. The foreground then counts only by carrying
-    /// the terminal's own variables, and nothing under it is in sight, as on the
-    /// other kinds.
+    /// Past its cap the walk names only the foreground root, never its
+    /// descendants, so a foreground that is itself the Agent still binds while
+    /// nothing under it is in sight.
     private func readRexTerminalProcesses(
         of record: HerdrCoreTerminalRecord, ask: ProcessAsk, from root: Int?,
         sessionID: String, blockID: String, foregroundNames: Set<String>
@@ -576,6 +587,8 @@ struct HerdrCoreSessionBinder: Sendable {
                 + nested + ask.values,
             namesOf: ask.namesOf,
             readsOpenFiles: ask.readsOpenFiles,
+            openFilePathContains: ask.openFilePathContains,
+            openFilePathSampleContains: ask.openFilePathSampleContains,
             argumentsAmong: ask.arguments,
             preservesArgumentOrder: ask.preservesArgumentOrder,
             descendantsOf: root,

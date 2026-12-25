@@ -26,6 +26,10 @@ extension HostProcessReader {
         where !isVariableName(name) || name != name.uppercased() {
             throw Refusal.variableName(name)
         }
+        for filter in request.openFilePathContains + request.openFilePathSampleContains
+        where !isOpenFileFilter(filter) {
+            throw Refusal.openFileFilter(filter)
+        }
 
         func list(_ names: [String]) -> String {
             "@(\(names.map { "'\($0)'" }.joined(separator: ",")))"

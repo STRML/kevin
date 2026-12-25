@@ -433,7 +433,8 @@ final class HostConsoleProjection: ConsoleHostProjection {
               let cwd = client.cwd ?? agent.foregroundCwd else { return nil }
         let root = String(group)
         let facts = try await withHostServices { try await $0.readProcesses(.init(pids: [root],
-            readsStart: true, readsOpenFiles: true, argumentsAmong: DevinSession.arguments, descendantsOf: root)) }
+            readsStart: true, readsOpenFiles: true, openFilePathContains: ["/devin/cli/session_locks/"],
+            argumentsAmong: DevinSession.arguments, descendantsOf: root)) }
         let target = try await DevinSession.target(root: root, members: foreground.map { String($0.pid) },
             facts: facts, directory: cwd, scope: "\(generation)/\(agent.terminalID)", files: chatHostFiles())
         let current = try await processInfo(paneID: paneID)
@@ -467,6 +468,7 @@ final class HostConsoleProjection: ConsoleHostProjection {
             try await $0.readProcesses(
                 .init(
                     pids: [root], readsOpenFiles: true,
+                    openFilePathContains: HerdrCoreSessionBinder.codexOpenFileFilters,
                     argumentsAmong: HerdrCoreSessionBinder.codexDaemonArguments, descendantsOf: root))
         }
         guard case .value(let descendants)? = facts[root]?.descendants else { return nil }
