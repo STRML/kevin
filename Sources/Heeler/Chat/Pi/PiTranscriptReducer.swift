@@ -80,22 +80,20 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
     }
 
     mutating func drop(before offset: UInt64) {
-        let beforeCount = orderedRecords.count
-        orderedRecords.removeAll { $0.offset < offset }
-        guard orderedRecords.count != beforeCount else { return }
-        records = records.filter { $0.key >= offset }
-        invalid = invalid.filter { $0 >= offset }
-        oversized = oversized.filter { $0 >= offset }
-        chainDirty = true
+        keepLines { $0 >= offset }
     }
 
     mutating func drop(from offset: UInt64) {
-        let beforeCount = orderedRecords.count
-        orderedRecords.removeAll { $0.offset >= offset }
-        guard orderedRecords.count != beforeCount else { return }
-        records = records.filter { $0.key < offset }
-        invalid = invalid.filter { $0 < offset }
-        oversized = oversized.filter { $0 < offset }
+        keepLines { $0 < offset }
+    }
+
+    private mutating func keepLines(at isKept: (UInt64) -> Bool) {
+        invalid = invalid.filter(isKept)
+        oversized = oversized.filter(isKept)
+        let previousCount = orderedRecords.count
+        orderedRecords.removeAll { !isKept($0.offset) }
+        guard orderedRecords.count != previousCount else { return }
+        records = records.filter { isKept($0.key) }
         chainDirty = true
     }
 

@@ -73,8 +73,16 @@ final class ActionQueueStore {
         var fallbackSummary: String?
     }
     private var dismissedBlocked: [ConsoleAgent.ID: DismissedBlocked] = [:]
+    /// The card Chat held when each prompt was last set. A live read can be
+    /// newer than that card, so only a card that changed since is news.
+    @ObservationIgnored private var seededCards: [ConsoleAgent.ID: DialogFingerprint] = [:]
     @ObservationIgnored private var lastReadMonotonic: [ConsoleAgent.ID: ContinuousClock.Instant] = [:]
-    @ObservationIgnored private var inFlightReads: [ConsoleAgent.ID: Task<Void, Never>] = [:]
+    /// A screen read under way, and the card Chat held when it began.
+    private struct ScreenRead {
+        let task: Task<Void, Never>
+        let cardAtStart: DialogFingerprint?
+    }
+    @ObservationIgnored private var inFlightReads: [ConsoleAgent.ID: ScreenRead] = [:]
     @ObservationIgnored private var isDismissingBatch = false
     @ObservationIgnored private var inFlightExecutions: Set<ConsoleAgent.ID> = []
     @ObservationIgnored private var sentFingerprints: [ConsoleAgent.ID: DialogFingerprint] = [:]
@@ -220,6 +228,7 @@ final class ActionQueueStore {
                     waitingSince[agent.id] = kind == .blocked ? currentTime : (activityDates[agent.id] ?? currentTime)
                     if kind == .blocked {
                         prompts[agent.id] = nil
+                        seededCards[agent.id] = nil
                         executions[agent.id] = nil
                         sentFingerprints[agent.id] = nil
                         lastReadMonotonic[agent.id] = nil
@@ -235,20 +244,16 @@ final class ActionQueueStore {
                     dismissed.fallbackSummary.map { !$0.isEmpty } == true
                     && nextSummary.map { !$0.isEmpty } == true
                     && dismissed.fallbackSummary != nextSummary
-                let fingerprintChanged: Bool = {
-                    guard let oldFP = dismissed.fingerprint,
-                        let cardFP = io.existingBlockedCard(agent.id)?.dialog.fingerprint
-                    else { return false }
-                    return !cardFP.matches(oldFP)
-                }()
-                if summaryChanged || fingerprintChanged {
+                if summaryChanged || chatMovedOn(from: dismissed, for: agent.id) {
                     dismissedBlocked[agent.id] = nil
                     needsRebuild = true
                 }
             }
 
-            if kind == .blocked, dismissedBlocked[agent.id] == nil, prompts[agent.id] == nil,
+            if kind == .blocked, dismissedBlocked[agent.id] == nil,
+               prompts[agent.id] == nil || hasNewChatCard(for: agent.id),
                seedPromptFromExistingChatIfAvailable(for: agent, at: currentTime) {
+                cancelReadOlderThanChatCard(for: agent.id)
                 needsRebuild = true
             }
         }
@@ -265,6 +270,7 @@ final class ActionQueueStore {
             where nextKinds[id] != .blocked && !reconnectingHostIDs.contains(id.hostID)
         {
             prompts[id] = nil
+            seededCards[id] = nil
             lastReadMonotonic[id] = nil
         }
         for id in Array(executions.keys)
@@ -279,7 +285,7 @@ final class ActionQueueStore {
             sentFingerprints[id] = nil
         }
         for id in Array(inFlightReads.keys) where nextKinds[id] != .blocked {
-            inFlightReads.removeValue(forKey: id)?.cancel()
+            inFlightReads.removeValue(forKey: id)?.task.cancel()
         }
         for id in Array(dismissedBlocked.keys)
             where nextKinds[id] != .blocked && !reconnectingHostIDs.contains(id.hostID)
@@ -320,7 +326,7 @@ final class ActionQueueStore {
             dismissedBlocked[id] = DismissedBlocked(
                 fingerprint: promptFingerprint(for: id),
                 fallbackSummary: fallbackSummaries[id])
-            inFlightReads.removeValue(forKey: id)?.cancel()
+            inFlightReads.removeValue(forKey: id)?.task.cancel()
             AgentNotificationCleaner.removeDelivered(for: [id])
             rebuildItems()
             return
@@ -419,7 +425,7 @@ final class ActionQueueStore {
         if !force, executions[agentID]?.isProcessing == true { return }
 
         guard io.isHostReadyForInput(agent.hostID) else {
-            inFlightReads.removeValue(forKey: agentID)?.cancel()
+            inFlightReads.removeValue(forKey: agentID)?.task.cancel()
             prompts[agentID] = ActionQueuePromptSnapshot(
                 state: .failed(String(localized: "Host is reconnecting. Open Terminal once connected.")),
                 readAt: now())
@@ -429,11 +435,11 @@ final class ActionQueueStore {
         }
 
         if let read = inFlightReads[agentID] {
-            await read.value
+            await read.task.value
             return
         }
 
-        if !force, seedPromptFromExistingChatIfAvailable(for: agent, at: now()) {
+        if !force, !isChatBehind(for: agentID), seedPromptFromExistingChatIfAvailable(for: agent, at: now()) {
             rebuildItems()
             return
         }
@@ -459,14 +465,17 @@ final class ActionQueueStore {
             rebuildItems()
         }
 
+        let cardAtStart = chatFingerprint(for: agentID)
         let read = Task {
-            await refreshPrompt(for: agent, program: program)
+            await refreshPrompt(for: agent, program: program, cardAtStart: cardAtStart)
         }
-        inFlightReads[agentID] = read
+        inFlightReads[agentID] = ScreenRead(task: read, cardAtStart: cardAtStart)
         await read.value
     }
 
-    private func refreshPrompt(for agent: ConsoleAgent, program: ChatProgram) async {
+    private func refreshPrompt(
+        for agent: ConsoleAgent, program: ChatProgram, cardAtStart: DialogFingerprint?
+    ) async {
         let agentID = agent.id
         defer {
             if !Task.isCancelled {
@@ -496,6 +505,7 @@ final class ActionQueueStore {
                 readAt: now(),
                 agyProjectContext: io.saveAgyProjectPermissionRules != nil ? io.agyProjectContext(agent) : nil,
                 request: io.existingBlockedCard(agentID)?.request)
+            seededCards[agentID] = cardAtStart
             lastReadMonotonic[agentID] = io.isHostReadyForInput(agent.hostID) ? clock.now() : nil
         } catch {
             guard !Task.isCancelled else { return }
@@ -548,6 +558,7 @@ final class ActionQueueStore {
         rebuildItems()
 
         // Step 1: Mandatory live screen re-read and re-parse before sending any keys.
+        let cardBeforeRead = chatFingerprint(for: agentID)
         let freshScreen: ANSIScreen
         do {
             freshScreen = try await readScreenBounded(for: agent)
@@ -575,6 +586,7 @@ final class ActionQueueStore {
                 readAt: now(),
                 agyProjectContext: io.saveAgyProjectPermissionRules != nil ? io.agyProjectContext(agent) : nil,
                 request: io.existingBlockedCard(agentID)?.request)
+            seededCards[agentID] = cardBeforeRead
             lastReadMonotonic[agentID] = clock.now()
             executions[agentID] = .failed(BlockedCardStore.changedMessage)
             return false
@@ -763,6 +775,46 @@ final class ActionQueueStore {
 
     // MARK: - Helpers
 
+    private func chatFingerprint(for id: ConsoleAgent.ID) -> DialogFingerprint? {
+        io.existingBlockedCard(id)?.dialog.fingerprint
+    }
+
+    /// Whether Chat's card changed since the prompt was last set. An answer in
+    /// progress keeps its prompt until the answer settles.
+    private func hasNewChatCard(for id: ConsoleAgent.ID) -> Bool {
+        guard executions[id]?.isProcessing != true, let card = chatFingerprint(for: id) else { return false }
+        return seededCards[id].map { !card.matches($0) } ?? true
+    }
+
+    /// A card Chat took up after the read began is newer than what the read saw.
+    /// One it already held can be older, so that read goes on.
+    private func cancelReadOlderThanChatCard(for id: ConsoleAgent.ID) {
+        guard let read = inFlightReads[id], let card = chatFingerprint(for: id),
+            read.cardAtStart.map(card.matches) != true
+        else { return }
+        read.task.cancel()
+        inFlightReads[id] = nil
+    }
+
+    /// Whether the queue shows a live read that Chat's card has not caught up with.
+    private func isChatBehind(for id: ConsoleAgent.ID) -> Bool {
+        guard let card = chatFingerprint(for: id), let shown = promptFingerprint(for: id), let seeded = seededCards[id]
+        else { return false }
+        return card.matches(seeded) && !card.matches(shown)
+    }
+
+    /// Whether Chat asks something the dismissal did not cover. A card that
+    /// catches up with the dismissed prompt becomes the one to compare with.
+    private func chatMovedOn(from dismissed: DismissedBlocked, for id: ConsoleAgent.ID) -> Bool {
+        guard let card = chatFingerprint(for: id) else { return false }
+        let known = [dismissed.fingerprint, seededCards[id]].compactMap(\.self)
+        if known.isEmpty || dismissed.fingerprint.map(card.matches) == true {
+            seededCards[id] = card
+            return false
+        }
+        return !known.contains(where: card.matches)
+    }
+
     @discardableResult
     private func seedPromptFromExistingChatIfAvailable(for agent: ConsoleAgent, at date: Date) -> Bool {
         let canWrite = io.canWriteInline(agent)
@@ -773,6 +825,7 @@ final class ActionQueueStore {
                 readAt: date,
                 agyProjectContext: io.saveAgyProjectPermissionRules != nil ? io.agyProjectContext(agent) : nil,
                 request: card.request)
+            seededCards[agent.id] = card.dialog.fingerprint
             lastReadMonotonic[agent.id] = clock.now()
             return true
         }
