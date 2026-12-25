@@ -851,13 +851,16 @@ def replay_of(surface, **sizing):
     return dict(LIVE_SCREEN, surface_id=surface, **sizing)
 
 
-def restore(call, surface, participant, fresh=False, reset_policy=False):
+def restore(call, state, surface, participant, fresh=False, policy_held=False):
     """Gives a pane back the size cmux holds for `participant`, or held and let lapse.
+
+    The size policy belongs to the pane, not to one viewer, so it stays when another viewer has
+    taken the pane since: a replaced loop that leaves late must not undo its successor.
 
     Clearing a name cmux has forgotten changes nothing, so one not renewed lately is named
     again first, at the size the pane has now: nothing moves if cmux already gave it back.
     """
-    if reset_policy:
+    if policy_held:
         try:
             call("terminal.size_counts.set", {
                 "surface_id": surface,
@@ -866,10 +869,11 @@ def restore(call, surface, participant, fresh=False, reset_policy=False):
             })
         except Failure:
             pass
-        try:
-            call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
-        except Failure:
-            pass
+        if state.read("claim-" + surface) in (None, participant):
+            try:
+                call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
+            except Failure:
+                pass
     if not fresh:
         # Refused for a viewer the Mac disconnected, which must not be sized again.
         call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
@@ -925,7 +929,7 @@ def give_back_held(held, connect, timing, state, client, policy_held=None):
         cmux = Cmux(connection, timing["call"])
         for key in list(held):
             try:
-                restore(cmux.call, *key, reset_policy=(key in policy_held))
+                restore(cmux.call, state, *key, policy_held=(key in policy_held))
             except Failure as error:
                 if error.code not in GONE:
                     continue
@@ -1130,6 +1134,15 @@ class Attachment:
         self.wire_scrollback = None
         self.wire_meta = None
         self.wire_rows = None
+
+    def resume(self, now):
+        """Ends a pause. cmux may have dropped the size meanwhile, so it is asked for again at
+        once, and gets the usual time to apply it before the first nudge."""
+        if self.paused:
+            self.paused = False
+            self.size_changed_at = now
+            self.mismatch_nudges = 0
+            self.renew_at = 0.0
 
 
 def participant_of(client, identifier):
@@ -2208,6 +2221,9 @@ class Loop:
                 })
             except Failure:
                 return
+            # cmux resizes the pane only from here, so a stall is counted from here.
+            attachment.size_changed_at = now
+            attachment.mismatch_nudges = 0
         attachment.policy_set = True
         self.policy_held.add(key)
         self.tell_guard({"hold_policy": list(key)})
@@ -2500,7 +2516,7 @@ class Loop:
 
     def give_back(self, key):
         try:
-            restore(self.call, key[0], key[1], self.fresh(key), reset_policy=(key in self.policy_held))
+            restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
         except Failure as error:
             if error.code == "detached":
                 self.disconnected_size(*key)
@@ -2629,7 +2645,7 @@ class Loop:
             self.summaries_checked_at = -math.inf
             self.statuses_checked_at = -math.inf
         if attachment.paused:
-            attachment.paused = False
+            attachment.resume(time.monotonic())
             attachment.forced = True
             if boost:
                 self.boost(attachment)
@@ -2748,7 +2764,7 @@ class Loop:
         attachment.wire_scrollback = None
         attachment.wire_meta = None
         attachment.wire_rows = None
-        attachment.paused = False
+        attachment.resume(time.monotonic())
         attachment.forced = True
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
@@ -2781,7 +2797,7 @@ class Loop:
             # Another may have taken it while cmux answered.
             self.require_owner(attachment)
         now = time.monotonic()
-        attachment.paused = False
+        attachment.resume(now)
         if attachment.nudge_target == target and now < attachment.nudge_deadline:
             attachment.forced = True
             attachment.poll_at = 0.0
@@ -2844,7 +2860,7 @@ class Loop:
         if key not in self.held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
         try:
-            restore(self.call, key[0], key[1], self.fresh(key), reset_policy=(key in self.policy_held))
+            restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
         except Failure as error:
             if error.code == "detached":
                 # The disconnect dropped the size, so it is as clear as was asked.
@@ -2862,11 +2878,12 @@ class Loop:
         paused = command.get("paused")
         if type(paused) is not bool:
             raise Failure("invalid", "paused must be a boolean")
-        attachment.paused = paused
         if paused:
+            attachment.paused = True
             attachment.boost_until = 0.0
             attachment.poll_at = math.inf
         else:
+            attachment.resume(time.monotonic())
             attachment.forced = True
             attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "paused": paused}
