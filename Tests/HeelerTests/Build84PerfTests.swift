@@ -1,8 +1,8 @@
 import Foundation
 import Observation
-import os
 import Synchronization
 import Testing
+import os
 
 @testable import Heeler
 
@@ -322,4 +322,626 @@ extension Build84PerfTests {
         })
         #expect(evaluated == 1)
     }
+
+    @Test func spuriousDetailDisappearPreservesHangContextUntilRealExit() async throws {
+        let state = DetailVisibilityBox()
+        let mount = AgentDetailMount()
+        let activity = AppActivityCoordinator()
+        let owner = UUID()
+        let agentID = ConsoleAgent.ID(hostID: UUID(), paneID: "p1")
+        HangContext.set(.tab, "Agents")
+        defer {
+            AgentDetailHangContext.clear(owner: owner)
+            HangContext.set(.detail, nil)
+            HangContext.set(.tab, nil)
+        }
+
+        mount.appear(
+            activity: activity,
+            state: {
+                AgentFocusCoordinator.ViewingState(
+                    agentID: agentID,
+                    terminalID: "t1",
+                    transportGeneration: 1,
+                    status: .working,
+                    isHostReady: true,
+                    isSceneActive: true,
+                    isOnStage: state.isVisible,
+                    showsShellTerminal: false)
+            },
+            onUpdate: {})
+        AgentDetailHangContext.set("AgentChat", owner: owner)
+        #expect(HangContext.get() == "Agents › AgentChat")
+
+        mount.scheduleExit(isVisible: { state.isVisible }) {
+            AgentDetailHangContext.clear(owner: owner)
+        }
+        await Task.yield()
+        #expect(HangContext.get() == "Agents › AgentChat")
+
+        state.isVisible = false
+        for _ in 0..<20 where HangContext.get() != "Agents" {
+            await Task.yield()
+        }
+        #expect(HangContext.get() == "Agents")
+    }
+
+    @Test func switchingDetailAgentDoesNotClearNewerDetailHangContext() {
+        let ownerA = UUID()
+        let ownerB = UUID()
+        HangContext.set(.tab, "Agents")
+        defer {
+            AgentDetailHangContext.clear(owner: ownerA)
+            AgentDetailHangContext.clear(owner: ownerB)
+            HangContext.set(.detail, nil)
+            HangContext.set(.tab, nil)
+        }
+
+        AgentDetailHangContext.set("AgentTerminal", owner: ownerA)
+        #expect(HangContext.get() == "Agents › AgentTerminal")
+
+        AgentDetailHangContext.set("AgentChat", owner: ownerB)
+        #expect(HangContext.get() == "Agents › AgentChat")
+
+        AgentDetailHangContext.clear(owner: ownerA)
+        #expect(HangContext.get() == "Agents › AgentChat")
+
+        AgentDetailHangContext.clear(owner: ownerB)
+        #expect(HangContext.get() == "Agents")
+    }
+
+    @Test func sidebarListShownFactorsSidebarVisibilityAndActiveTab() {
+        #expect(ConsoleView.isSidebarListShown(
+            list: .agents, showingTab: .agents, visibilityTab: .agents,
+            currentTab: .agents, isSidebarVisible: true))
+        #expect(!ConsoleView.isSidebarListShown(
+            list: .agents, showingTab: .agents, visibilityTab: .agents,
+            currentTab: .agents, isSidebarVisible: false))
+        #expect(ConsoleView.isSidebarListShown(
+            list: .agents, showingTab: .agents, visibilityTab: .agents,
+            currentTab: .agents, isSidebarVisible: nil))
+        #expect(!ConsoleView.isSidebarListShown(
+            list: .terminals, showingTab: .agents, visibilityTab: .agents,
+            currentTab: .agents, isSidebarVisible: true))
+        #expect(!ConsoleView.isSidebarListShown(
+            list: .agents, showingTab: .agents, visibilityTab: .agents,
+            currentTab: .queue, isSidebarVisible: true))
+        #expect(ConsoleView.isSidebarListShown(
+            list: .agents, showingTab: .agents, visibilityTab: .coordinator,
+            currentTab: .coordinator, isSidebarVisible: true))
+        #expect(!ConsoleView.isSidebarListShown(
+            list: .agents, showingTab: .agents, visibilityTab: .coordinator,
+            currentTab: .coordinator, isSidebarVisible: false))
+        #expect(!ConsoleView.isSidebarListShown(
+            list: .agents, showingTab: .agents, visibilityTab: .coordinator,
+            currentTab: .agents, isSidebarVisible: true))
+    }
+
+    @Test func detailHangContextTracksPushedShellRouteAndReturn() {
+        let owner = UUID()
+        HangContext.set(.tab, "Agents")
+        defer {
+            AgentDetailHangContext.clear(owner: owner)
+            HangContext.set(.detail, nil)
+            HangContext.set(.tab, nil)
+        }
+
+        let chatLabel = AgentDetailView.detailHangContextLabel(
+            hasShellRoute: false, showsOpenTerminal: false, effectiveSurface: .chat)
+        #expect(chatLabel == "AgentChat")
+        AgentDetailHangContext.set(chatLabel, owner: owner)
+        #expect(HangContext.get() == "Agents › AgentChat")
+
+        // Compact Open Terminal pushes shellRoute while openTerminal stays idle.
+        let pushedShellLabel = AgentDetailView.detailHangContextLabel(
+            hasShellRoute: true, showsOpenTerminal: false, effectiveSurface: .chat)
+        #expect(pushedShellLabel == "ShellTerminal")
+        AgentDetailHangContext.set(pushedShellLabel, owner: owner)
+        #expect(HangContext.get() == "Agents › ShellTerminal")
+
+        // Surface updates while the pushed shell stands over Chat keep ShellTerminal.
+        #expect(AgentDetailView.detailHangContextLabel(
+            hasShellRoute: true, showsOpenTerminal: false, effectiveSurface: .terminal) == "ShellTerminal")
+
+        // Back from the pushed shell restores the underlying Agent surface.
+        let returnedLabel = AgentDetailView.detailHangContextLabel(
+            hasShellRoute: false, showsOpenTerminal: false, effectiveSurface: .chat)
+        #expect(returnedLabel == "AgentChat")
+        AgentDetailHangContext.set(returnedLabel, owner: owner)
+        #expect(HangContext.get() == "Agents › AgentChat")
+
+        AgentDetailHangContext.clear(owner: owner)
+        #expect(HangContext.get() == "Agents")
+    }
+
+    @Test func hiddenChatStoreEvictionCapsSoftProtectedStoresAndSweepsOnMemoryWarning() {
+        let hostID = UUID()
+        func agentID(_ name: String) -> ConsoleAgent.ID {
+            ConsoleAgent.ID(hostID: hostID, paneID: name)
+        }
+
+        let visible = agentID("visible")
+        let sending = agentID("sending")
+        // Older backlog entries must outlast newer non-backlog entries in both pools.
+        let regularBacklogOld = agentID("reg-backlog-old")
+        let regularNew = agentID("reg-new")
+        let regularNewest = agentID("reg-newest")
+        let softBacklogOld = (0..<2).map { agentID("soft-backlog-\($0)") }
+        let softNonBacklogNew = (0..<5).map { agentID("soft-\($0)") }
+
+        var candidates: [ConsoleStore.HiddenChatStoreCandidate] = [
+            .init(id: visible, isHardProtected: true, isSoftProtected: false, isBacklog: false, recency: 100),
+            .init(id: sending, isHardProtected: true, isSoftProtected: true, isBacklog: false, recency: 101),
+            .init(id: regularBacklogOld, isHardProtected: false, isSoftProtected: false, isBacklog: true, recency: 1),
+            .init(id: regularNew, isHardProtected: false, isSoftProtected: false, isBacklog: false, recency: 50),
+            .init(id: regularNewest, isHardProtected: false, isSoftProtected: false, isBacklog: false, recency: 51),
+        ]
+        for (idx, id) in softBacklogOld.enumerated() {
+            candidates.append(.init(
+                id: id, isHardProtected: false, isSoftProtected: true,
+                isBacklog: true, recency: UInt64(1 + idx)))
+        }
+        for (idx, id) in softNonBacklogNew.enumerated() {
+            candidates.append(.init(
+                id: id, isHardProtected: false, isSoftProtected: true,
+                isBacklog: false, recency: UInt64(20 + idx)))
+        }
+
+        let normalEvicted = Set(ConsoleStore.hiddenChatStoreIDsToEvict(
+            candidates: candidates, limit: 2, hardLimit: 6))
+        #expect(!normalEvicted.contains(visible))
+        #expect(!normalEvicted.contains(sending))
+        #expect(!normalEvicted.contains(regularBacklogOld))
+        #expect(normalEvicted.contains(regularNew))
+        #expect(!normalEvicted.contains(regularNewest))
+        // 2 regular remain -> softBudget = 4 -> 3 oldest non-backlog soft stores evicted,
+        // while older softBacklogOld[0..1] survive.
+        #expect(normalEvicted.contains(softNonBacklogNew[0]))
+        #expect(normalEvicted.contains(softNonBacklogNew[1]))
+        #expect(normalEvicted.contains(softNonBacklogNew[2]))
+        #expect(!normalEvicted.contains(softNonBacklogNew[3]))
+        #expect(!normalEvicted.contains(softNonBacklogNew[4]))
+        #expect(!normalEvicted.contains(softBacklogOld[0]))
+        #expect(!normalEvicted.contains(softBacklogOld[1]))
+
+        let warningEvicted = Set(ConsoleStore.hiddenChatStoreIDsToEvict(
+            candidates: candidates,
+            limit: 0,
+            hardLimit: ConsoleStore.memoryWarningMaximumBackgroundWorkStores))
+        #expect(!warningEvicted.contains(visible))
+        #expect(!warningEvicted.contains(sending))
+        #expect(warningEvicted.contains(regularBacklogOld))
+        #expect(warningEvicted.contains(regularNew))
+        #expect(warningEvicted.contains(regularNewest))
+        #expect(!warningEvicted.contains(softBacklogOld[0]))
+        #expect(!warningEvicted.contains(softBacklogOld[1]))
+        #expect(warningEvicted.contains(softNonBacklogNew[0]))
+        #expect(warningEvicted.contains(softNonBacklogNew[1]))
+        #expect(warningEvicted.contains(softNonBacklogNew[2]))
+        #expect(!warningEvicted.contains(softNonBacklogNew[3]))
+        #expect(!warningEvicted.contains(softNonBacklogNew[4]))
+    }
+
+    @Test func concurrentPrefetchesAcrossEightHostsCompleteWithBoundedRequests() async throws {
+        let hostCount = 8
+        let hosts = (0..<hostCount).map { Host(address: "prefetch-\($0).example", username: "dev") }
+        let concurrency = OSAllocatedUnfairLock(initialState: (active: 0, peak: 0, completedReads: 0))
+        var transports: [Host.ID: ScriptedTransport] = [:]
+        var expectedKeys: [ChatCacheKey] = []
+
+        for (index, host) in hosts.enumerated() {
+            let sessionID = String(format: "00000000-0000-4000-8000-%012d", index + 1)
+            let session = AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: sessionID)
+            let info = AgentInfo(
+                agentStatus: .idle, focused: false, paneID: "w1:p1", revision: 1,
+                tabID: "t1", terminalID: "term-1", workspaceID: "w1", agent: "claude",
+                agentSession: session, cwd: "/home/dev/proj")
+            let transport = ScriptedTransport(snapshot: .fixture(agents: [info]))
+            let files = VirtualHostFiles()
+            let path = "/home/dev/.claude/projects/-home-dev-proj/\(sessionID).jsonl"
+            await files.write(NumberedChatReducer.lines(0..<3), at: path)
+            let base = files.hostFiles()
+            let delayedFiles = ChatHostFiles(
+                status: base.status,
+                list: base.list,
+                read: { range in
+                    concurrency.withLock { state in
+                        state.active += 1
+                        state.peak = max(state.peak, state.active)
+                    }
+                    defer {
+                        concurrency.withLock { state in
+                            state.active -= 1
+                            state.completedReads += 1
+                        }
+                    }
+                    try await Task.sleep(for: .milliseconds(80))
+                    return try await base.read(range)
+                },
+                home: base.home,
+                queryDevin: base.queryDevin,
+                queryOpenCode: base.queryOpenCode,
+                accountDirectories: base.accountDirectories)
+            await transport.scriptChat(files: delayedFiles, agent: Agent(info))
+            transports[host.id] = transport
+            expectedKeys.append(ChatCacheKey(
+                hostID: host.id, herdrSession: "", program: .claude, conversationID: sessionID))
+        }
+
+        let transportsByHost = transports
+        let cache = VolatileChatTranscriptCache()
+        let console = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            chatPrefetchRetryDelay: .milliseconds(20),
+            chatCache: cache,
+            makeSession: { host, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: {
+                        guard let transport = transportsByHost[host.id] else {
+                            throw TransportError.sshUnreachable(detail: "unscripted")
+                        }
+                        return transport
+                    },
+                    keepalive: nil)
+            },
+            chatAdapter: { _ in NumberedChatReducer.adapter() })
+        defer { console.setHosts([]) }
+
+        console.setHosts(hosts)
+        await console.resume()
+
+        for _ in 0..<400 {
+            let doneReads = concurrency.withLock { $0.completedReads }
+            if console.agents.count == hostCount,
+               doneReads >= hostCount,
+               !console.hasActiveChatPrefetchForTesting
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(console.agents.count == hostCount)
+        #expect(!console.hasActiveChatPrefetchForTesting)
+
+        for key in expectedKeys {
+            let outcome = await cache.load(key)
+            if case .hit = outcome {} else {
+                Issue.record("Expected prefetched transcript cache hit for \(key.conversationID)")
+            }
+        }
+
+        let stats = concurrency.withLock { $0 }
+        #expect(stats.peak <= ConsoleStore.maximumConcurrentChatPrefetches)
+        #expect(stats.completedReads >= hostCount)
+
+        var totalAgentGets = 0
+        for transport in transports.values {
+            totalAgentGets += await transport.chatAgentReads.count
+        }
+        #expect(totalAgentGets <= hostCount * 2)
+    }
+
+    @Test func queuedFifthHostPrefetchYieldsToForegroundChatOpenedDuringSlotWait() async throws {
+        let satCount = ConsoleStore.maximumConcurrentChatPrefetches
+        let satHosts = (0..<satCount).map { Host(address: "sat-\($0).example", username: "dev") }
+        let fifthHost = Host(address: "fifth.example", username: "dev")
+        let satGate = ScriptedTransportCallGate()
+        let p2Gate = ScriptedTransportCallGate()
+        defer {
+            Task {
+                await satGate.open()
+                await p2Gate.open()
+            }
+        }
+        let satCompleted = OSAllocatedUnfairLock(initialState: 0)
+        let p1State = OSAllocatedUnfairLock(initialState: (reads: 0, readWhileP2Held: false))
+        let p2Held = OSAllocatedUnfairLock(initialState: false)
+        var transports: [Host.ID: ScriptedTransport] = [:]
+
+        for (index, host) in satHosts.enumerated() {
+            let sessionID = String(format: "10000000-0000-4000-8000-%012d", index + 1)
+            let session = AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: sessionID)
+            let info = AgentInfo(
+                agentStatus: .idle, focused: false, paneID: "w1:p1", revision: 1,
+                tabID: "t1", terminalID: "term-1", workspaceID: "w1", agent: "claude",
+                agentSession: session, cwd: "/home/dev/proj")
+            let transport = ScriptedTransport(snapshot: .fixture(agents: [info]))
+            let files = VirtualHostFiles()
+            let path = "/home/dev/.claude/projects/-home-dev-proj/\(sessionID).jsonl"
+            await files.write(NumberedChatReducer.lines(0..<3), at: path)
+            let base = files.hostFiles()
+            let gatedFiles = ChatHostFiles(
+                status: base.status,
+                list: base.list,
+                read: { range in
+                    await satGate.waitUntilOpen()
+                    defer { satCompleted.withLock { $0 += 1 } }
+                    return try await base.read(range)
+                },
+                home: base.home,
+                queryDevin: base.queryDevin,
+                queryOpenCode: base.queryOpenCode,
+                accountDirectories: base.accountDirectories)
+            await transport.scriptChat(files: gatedFiles, agent: Agent(info))
+            transports[host.id] = transport
+        }
+
+        let p1SessionID = "20000000-0000-4000-8000-000000000001"
+        let p2SessionID = "20000000-0000-4000-8000-000000000002"
+        let p1Info = AgentInfo(
+            agentStatus: .idle, focused: false, paneID: "w1:p1", revision: 1,
+            tabID: "t1", terminalID: "term-1", workspaceID: "w1", agent: "claude",
+            agentSession: AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: p1SessionID),
+            cwd: "/home/dev/proj")
+        let p2Info = AgentInfo(
+            agentStatus: .idle, focused: false, paneID: "w1:p2", revision: 1,
+            tabID: "t2", terminalID: "term-2", workspaceID: "w1", agent: "claude",
+            agentSession: AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: p2SessionID),
+            cwd: "/home/dev/proj")
+        let fifthTransport = ScriptedTransport(snapshot: .fixture(agents: [p1Info, p2Info]))
+        let fifthFiles = VirtualHostFiles()
+        let p1Path = "/home/dev/.claude/projects/-home-dev-proj/\(p1SessionID).jsonl"
+        let p2Path = "/home/dev/.claude/projects/-home-dev-proj/\(p2SessionID).jsonl"
+        await fifthFiles.write(NumberedChatReducer.lines(0..<3), at: p1Path)
+        await fifthFiles.write(NumberedChatReducer.lines(0..<3), at: p2Path)
+        let fifthBase = fifthFiles.hostFiles()
+        let fifthGatedFiles = ChatHostFiles(
+            status: fifthBase.status,
+            list: fifthBase.list,
+            read: { range in
+                if range.path == p2Path {
+                    p2Held.withLock { $0 = true }
+                    await p2Gate.waitUntilOpen()
+                    p2Held.withLock { $0 = false }
+                } else if range.path == p1Path {
+                    let held = p2Held.withLock { $0 }
+                    p1State.withLock { state in
+                        state.reads += 1
+                        if held { state.readWhileP2Held = true }
+                    }
+                }
+                return try await fifthBase.read(range)
+            },
+            home: fifthBase.home,
+            queryDevin: fifthBase.queryDevin,
+            queryOpenCode: fifthBase.queryOpenCode,
+            accountDirectories: fifthBase.accountDirectories)
+        await fifthTransport.scriptChat(files: fifthGatedFiles, agent: Agent(p2Info))
+        transports[fifthHost.id] = fifthTransport
+
+        let transportsByHost = transports
+        let console = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            chatPrefetchRetryDelay: .milliseconds(20),
+            chatCache: VolatileChatTranscriptCache(),
+            makeSession: { host, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: {
+                        guard let transport = transportsByHost[host.id] else {
+                            throw TransportError.sshUnreachable(detail: "unscripted")
+                        }
+                        return transport
+                    },
+                    keepalive: nil)
+            },
+            chatAdapter: { _ in NumberedChatReducer.adapter() })
+        defer { console.setHosts([]) }
+
+        // Saturate all 4 global prefetch slots first.
+        console.setHosts(satHosts)
+        await console.resume()
+        await satGate.waitForEntry(count: satCount)
+
+        // Add the 5th host so its w1:p1 prefetch queues on the admission semaphore.
+        console.setHosts(satHosts + [fifthHost])
+        for _ in 0..<200 where console.agents.count < satCount + 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(console.agents.count == satCount + 2)
+        try await Task.sleep(for: .milliseconds(60))
+
+        // Open w1:p2 in the foreground while w1:p1 waits for a slot, and hold p2's initial read.
+        let p2ID = ConsoleAgent.ID(hostID: fifthHost.id, paneID: "w1:p2")
+        let p2Row = try #require(console.agents.first(where: { $0.id == p2ID }))
+        let p2Store = try #require(console.chatStore(for: p2Row, program: .claude))
+        let viewer = UUID()
+        p2Store.show(viewer)
+        defer { p2Store.hide(viewer) }
+        await p2Gate.waitForEntry(count: 1)
+        #expect(console.hasForegroundChatInitialLoad(on: fifthHost.id))
+
+        // Switch scripted agentInfo to p1 so p1 would succeed immediately if not yielded, then free all 4 slots.
+        await fifthTransport.scriptChat(files: fifthGatedFiles, agent: Agent(p1Info))
+        await satGate.open()
+        for _ in 0..<200 where satCompleted.withLock({ $0 }) < satCount {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(console.hasForegroundChatInitialLoad(on: fifthHost.id))
+        #expect(p1State.withLock { $0.reads } == 0)
+        #expect(!p1State.withLock { $0.readWhileP2Held })
+
+        // Releasing p2's foreground load lets p1 resume and complete cleanly.
+        await p2Gate.open()
+        for _ in 0..<300 where p1State.withLock({ $0.reads }) == 0 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(p1State.withLock { $0.reads } >= 1)
+        #expect(!p1State.withLock { $0.readWhileP2Held })
+    }
+
+    @Test func memoryWarningPreservesRunningBackgroundWorkPromotionAcrossFullRebuild() async throws {
+        let host = Host.fixture()
+        let agySessionID = "92f562e4-129f-4e43-87dc-be2f661d5633"
+        let subID = "22222222-2222-4000-8000-000000000001"
+        let claudeInfo = AgentInfo(
+            agentStatus: .idle, focused: false, paneID: "w1:p1", revision: 1,
+            tabID: "t1", terminalID: "term-1", workspaceID: "w1", agent: "claude",
+            agentSession: AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: "e951205e-24af-4a5e-baa7-3ccbebd2de2c"),
+            cwd: "/home/dev/proj")
+        let agyInfo = AgentInfo(
+            agentStatus: .idle, focused: false, paneID: "w1:p2", revision: 1,
+            tabID: "t1", terminalID: "term-2", workspaceID: "w1", agent: "agy",
+            agentSession: AgentSessionInfo(
+                agent: ChatProgram.agy.sessionNaming.agent,
+                kind: .id,
+                source: ChatProgram.agy.sessionNaming.source,
+                value: agySessionID),
+            cwd: "/home/dev/proj")
+        let transport = ScriptedTransport(snapshot: .fixture(agents: [claudeInfo, agyInfo]))
+        let files = VirtualHostFiles()
+        let agyPath = "/home/dev/.gemini/antigravity-cli/brain/\(agySessionID)/.system_generated/logs/transcript_full.jsonl"
+        let initialSteps: [JSONValue] = [
+            AgyToolActivityTests.step(
+                0, "USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nAudit router\n</USER_REQUEST>"),
+            AgyToolActivityTests.step(
+                1, "MODEL", "PLANNER_RESPONSE",
+                calls: [
+                    "invoke_subagent": .object([
+                        "TypeName": .string("research"),
+                        "Role": .string("Codebase Researcher"),
+                        "Prompt": .string("Inspect Router.swift"),
+                    ])
+                ]),
+            AgyToolActivityTests.step(
+                2, "MODEL", "GENERIC", content: AgyTranscriptReducerTests.launchedSubagentResult(subID)),
+            AgyToolActivityTests.step(
+                3, "MODEL", "PLANNER_RESPONSE", content: "Launched subagent; standing by."),
+        ]
+        await files.write(AgyToolActivityTests.jsonl(initialSteps), at: agyPath)
+        await transport.scriptChat(files: files.hostFiles(), agent: Agent(agyInfo))
+        let fixedNow = try #require(ISO8601DateFormatter().date(from: "2026-11-07T16:25:00Z"))
+        let store = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            chatPrefetchRetryDelay: .milliseconds(10),
+            chatCache: VolatileChatTranscriptCache(),
+            makeSession: { _, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions, connect: { transport },
+                    keepalive: nil)
+            },
+            chatTiming: AgentChatStore.Timing(activeInterval: .milliseconds(15), idleInterval: .milliseconds(15)),
+            chatNow: { fixedNow })
+        defer { store.setHosts([]) }
+        let agyID = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p2")
+
+        store.setHosts([host])
+        await store.resume()
+
+        for _ in 0..<300 where store.agents.first(where: { $0.id == agyID })?.agent.status != .working {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try #require(store.agents.first(where: { $0.id == agyID })?.agent.status == .working)
+        let agyRow = try #require(store.agents.first(where: { $0.id == agyID }))
+        let chat = try #require(store.chatStore(for: agyRow, program: .agy))
+        #expect(chat.hasRunningBackgroundWork)
+
+        // Memory warning sheds inactive memory without dropping active background-work tracking.
+        store.handleMemoryWarning()
+        #expect(chat.hasRunningBackgroundWork)
+
+        // Trigger a full order rebuild via a sibling event and verify Working survives.
+        _ = await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: .done))
+        for _ in 0..<100 where store.agents.first(where: { $0.agent.paneID == "w1:p1" })?.agent.status != .done {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(store.agents.first(where: { $0.id == agyID })?.agent.status == .working)
+
+        // Completion clears the promotion back to Idle once the hidden watcher reads it.
+        let completionSteps: [JSONValue] = [
+            AgyToolActivityTests.step(
+                4, "SYSTEM_SDK", "SYSTEM_MESSAGE",
+                content: AgyTranscriptReducerTests.systemMessage(
+                    timestamp: "2026-11-07T16:26:00Z", sender: subID,
+                    content: "Found 3 callers.")),
+            AgyToolActivityTests.step(5, "MODEL", "PLANNER_RESPONSE", content: "All callers verified."),
+        ]
+        await files.append(AgyToolActivityTests.jsonl(completionSteps), to: agyPath)
+
+        for _ in 0..<300 where store.agents.first(where: { $0.id == agyID })?.agent.status != .idle {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(store.agents.first(where: { $0.id == agyID })?.agent.status == .idle)
+    }
+
+    @Test func sessionUsageStoresBoundedByCapAndTrimmedOnMemoryWarning() async throws {
+        let host = Host(address: "usage.example", username: "dev")
+        let count = ConsoleStore.maximumSessionUsageStores + 6
+        let agentInfos = (0..<count).map { index in
+            AgentInfo.fixture(
+                paneID: "w1:p\(index)",
+                status: .idle,
+                workspaceID: "w1",
+                kind: "omp",
+                title: "Agent \(index)")
+        }
+        let panes = (0..<count).map { index in
+            PaneInfo(
+                agentStatus: .idle, focused: index == 0, paneID: "w1:p\(index)", revision: 1,
+                tabID: "w1:t\(index)", terminalID: "term_w1:p\(index)", workspaceID: "w1")
+        }
+        let snapshot = SessionSnapshot(
+            agents: agentInfos,
+            layouts: [],
+            panes: panes,
+            protocolVersion: 17,
+            tabs: [],
+            version: "0.7.5-fake",
+            workspaces: [.fixture(workspaceID: "w1", label: "Proj")])
+        let transport = ScriptedTransport(snapshot: snapshot)
+        let console = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            prefetchesProcessBoundChats: false,
+            chatCache: VolatileChatTranscriptCache(),
+            makeSession: { _, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: { transport },
+                    keepalive: nil)
+            })
+        defer { console.setHosts([]) }
+
+        console.setHosts([host])
+        await console.resume()
+        for _ in 0..<200 where console.agents.count < count {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(console.agents.count == count)
+
+        let viewedID = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p0")
+        let viewer = UUID()
+        let viewedStore = console.sessionUsageStore(for: viewedID)
+        console.setAgentShown(viewedID, viewer: viewer, scene: UUID())
+
+        for index in 1..<count {
+            let id = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p\(index)")
+            _ = console.sessionUsageStore(for: id)
+            #expect(console.liveSessionUsageStoreCountForTesting <= ConsoleStore.maximumSessionUsageStores)
+        }
+
+        #expect(console.liveSessionUsageStoreCountForTesting == ConsoleStore.maximumSessionUsageStores)
+        #expect(console.liveSessionUsageStoreIDsForTesting.contains(viewedID))
+        #expect(console.sessionUsageStore(for: viewedID) === viewedStore)
+
+        _ = AgentKindMark(kind: .claude).menuImage(style: .dark)
+        #expect(!AgentKindMenuGlyphCache.images.isEmpty)
+
+        console.handleMemoryWarning()
+        #expect(AgentKindMenuGlyphCache.images.isEmpty)
+        #expect(console.liveSessionUsageStoreIDsForTesting == [viewedID])
+        #expect(console.sessionUsageStore(for: viewedID) === viewedStore)
+    }
+}
+
+@MainActor
+@Observable
+private final class DetailVisibilityBox {
+    var isVisible = true
 }

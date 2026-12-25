@@ -2725,8 +2725,10 @@ struct AgentBottomControlBar: View {
 
     @State private var barWidth: CGFloat = 0
     @State private var isShowingSessionSheet = false
+    @State private var isOnScreen = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private var hairline: CGFloat { 1 / max(displayScale, 1) }
 
@@ -2940,14 +2942,17 @@ struct AgentBottomControlBar: View {
                 .frame(width: 12, height: 12)
                 .accessibilityHidden(true)
         } else if model.isQuietlyReconnecting {
-            TimelineView(.animation(minimumInterval: 1.0 / 8.0, paused: reduceMotion)) { context in
-                let opacity = reduceMotion
+            let isPaused = reduceMotion || scenePhase != .active || !isOnScreen
+            TimelineView(.animation(minimumInterval: 1.0 / 8.0, paused: isPaused)) { context in
+                let opacity = isPaused
                     ? 0.72
                     : 0.42 + 0.58 * (0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 4.2))
                 Circle()
                     .fill(Color(uiColor: model.status.inkUIColor).opacity(opacity))
                     .frame(width: 7, height: 7)
             }
+            .onAppear { isOnScreen = true }
+            .onDisappear { isOnScreen = false }
             .accessibilityHidden(true)
         } else if model.catchUp == .upToDate {
             Image(systemName: "checkmark")

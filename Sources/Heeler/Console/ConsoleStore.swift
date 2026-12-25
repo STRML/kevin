@@ -369,7 +369,13 @@ final class ConsoleStore {
     @ObservationIgnored private var chatStoreRecency: [ConsoleAgent.ID: UInt64] = [:]
     @ObservationIgnored private var chatStoreAccessSequence: UInt64 = 0
     static let defaultMaximumHiddenChatStores = 2
+    static let defaultHardMaximumHiddenChatStores = 6
+    static let memoryWarningMaximumBackgroundWorkStores = 4
+    static let maximumConcurrentChatPrefetches = 4
+    static let maximumSessionUsageStores = 24
     @ObservationIgnored private let maximumHiddenChatStores: Int
+    @ObservationIgnored private var activeChatPrefetchSlots: Set<UUID> = []
+    @ObservationIgnored private var chatPrefetchSlotWaiters: [(id: UUID, continuation: CheckedContinuation<UUID?, Never>)] = []
     @ObservationIgnored private var prioritizedColdOpenAgentID: ConsoleAgent.ID?
     @ObservationIgnored private var projectedTranscriptClients: [Host.ID: ProjectedTranscriptClient] = [:]
     @ObservationIgnored private var projectedTranscriptClientTasks: [Host.ID: (token: UUID, task: Task<ProjectedTranscriptClient?, Never>)] = [:]
@@ -380,6 +386,8 @@ final class ConsoleStore {
     #if DEBUG
     var liveChatStoreCountForTesting: Int { chatStores.count }
     var liveChatStoreIDsForTesting: Set<ConsoleAgent.ID> { Set(chatStores.keys) }
+    var liveSessionUsageStoreCountForTesting: Int { sessionUsageStores.count }
+    var liveSessionUsageStoreIDsForTesting: Set<ConsoleAgent.ID> { Set(sessionUsageStores.keys) }
     var hasActiveChatPrefetchForTesting: Bool { !chatPrefetchTasks.isEmpty }
     func existingChatStoreForTesting(_ id: ConsoleAgent.ID) -> AgentChatStore? { chatStores[id] }
     #endif
@@ -871,6 +879,7 @@ final class ConsoleStore {
             sessionUsageStores = sessionUsageStores.filter {
                 $0.key.hostID != id
             }
+            sessionUsageStoreOrder.removeAll { $0.hostID == id }
             chatCacheValidatedGenerations[id] = nil
         }
         for id in projections.keys where incoming[id] == nil {
@@ -1009,6 +1018,7 @@ final class ConsoleStore {
             reconcileBackgroundAgentsRefresh()
             networkPausedHostIDs.removeAll()
             resumeAllForegroundChatLoadWaiters()
+            cancelAllChatPrefetchSlotWaiters()
             coreHostMemory.flush()
             for refresh in widgetUsageRefreshes.values { refresh.task.cancel() }
             widgetUsageRefreshes.removeAll()
@@ -1047,16 +1057,24 @@ final class ConsoleStore {
     }
 
     func handleMemoryWarning() {
-        pruneHiddenChatStores(limit: 0)
+        pruneHiddenChatStores(
+            limit: 0,
+            hardLimit: Self.memoryWarningMaximumBackgroundWorkStores,
+            evictsActivePrefetch: true)
         for store in chatStores.values where !store.isVisible {
             store.shedInactiveMemory()
         }
+        let activeAgentIDs = Set(agentViewers.values.map(\.agent))
+            .union(chatStores.compactMap { $0.value.isVisible ? $0.key : nil })
+        sessionUsageStores = sessionUsageStores.filter { activeAgentIDs.contains($0.key) }
+        sessionUsageStoreOrder.removeAll { sessionUsageStores[$0] == nil }
         fastOpenTailCache.removeAll()
         fastOpenTailOrder.removeAll()
         skillsCache.removeAll()
         agyModelsCache.removeAll()
         accountDirectoriesCache.removeAll()
         ChatMarkdownRenderCache.shared.removeAll()
+        AgentKindMenuGlyphCache.images.removeAll()
         Task { @MainActor [weak self] in
             await self?.terminalBudget.evictAllIdle()
         }
@@ -1403,20 +1421,32 @@ final class ConsoleStore {
     /// switching away from an omp terminal and returning does not restart
     /// folding from byte 0.
     @ObservationIgnored private var sessionUsageStores: [ConsoleAgent.ID: AgentSessionUsageStore] = [:]
+    @ObservationIgnored private var sessionUsageStoreOrder: [ConsoleAgent.ID] = []
 
     func sessionUsageStore(for agentID: ConsoleAgent.ID) -> AgentSessionUsageStore {
         if let existing = sessionUsageStores[agentID] {
+            sessionUsageStoreOrder.removeAll { $0 == agentID }
+            sessionUsageStoreOrder.append(agentID)
             return existing
         }
-        if sessionUsageStores.count >= 64 {
+        if sessionUsageStores.count >= Self.maximumSessionUsageStores {
+            let shownIDs = Set(agentViewers.values.map(\.agent))
             let liveIDs = Set(agents.map(\.id))
-            sessionUsageStores = sessionUsageStores.filter { liveIDs.contains($0.key) }
-            if sessionUsageStores.count >= 64, let dropKey = sessionUsageStores.keys.first {
+            sessionUsageStores = sessionUsageStores.filter {
+                liveIDs.contains($0.key) || shownIDs.contains($0.key)
+            }
+            sessionUsageStoreOrder.removeAll { sessionUsageStores[$0] == nil }
+            if sessionUsageStores.count >= Self.maximumSessionUsageStores,
+               let dropIndex = sessionUsageStoreOrder.firstIndex(where: { !shownIDs.contains($0) })
+                   ?? sessionUsageStoreOrder.indices.first
+            {
+                let dropKey = sessionUsageStoreOrder.remove(at: dropIndex)
                 sessionUsageStores.removeValue(forKey: dropKey)
             }
         }
         let store = AgentSessionUsageStore()
         sessionUsageStores[agentID] = store
+        sessionUsageStoreOrder.append(agentID)
         return store
     }
 
@@ -2375,8 +2405,39 @@ final class ConsoleStore {
         }
     }
 
+    struct HiddenChatStoreCandidate: Equatable, Sendable {
+        let id: ConsoleAgent.ID
+        let isHardProtected: Bool
+        let isSoftProtected: Bool
+        let isBacklog: Bool
+        let recency: UInt64
+    }
+
+    nonisolated static func hiddenChatStoreIDsToEvict(
+        candidates: [HiddenChatStoreCandidate],
+        limit: Int,
+        hardLimit: Int
+    ) -> [ConsoleAgent.ID] {
+        let regularCap = max(0, min(limit, hardLimit))
+        let totalCap = max(0, hardLimit)
+        let eligible = candidates
+            .filter { !$0.isHardProtected }
+            .sorted { lhs, rhs in
+                if lhs.isBacklog != rhs.isBacklog { return !lhs.isBacklog }
+                return lhs.recency < rhs.recency
+            }
+        let regular = eligible.filter { !$0.isSoftProtected }
+        let softProtected = eligible.filter(\.isSoftProtected)
+        let softBudget = max(0, totalCap - min(regular.count, regularCap))
+        return Array(regular.prefix(max(0, regular.count - regularCap)).map(\.id))
+            + Array(softProtected.prefix(max(0, softProtected.count - softBudget)).map(\.id))
+    }
+
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {
         chatStores[id] = nil
+        if chatPrefetchActiveAgent[id.hostID] == id {
+            chatPrefetchActiveAgent[id.hostID] = nil
+        }
         visibleClaudeDialogs[id] = nil
         visibleAgyDialogs.remove(id)
         agyDialogObservationTokens[id] = nil
@@ -2389,27 +2450,83 @@ final class ConsoleStore {
         store.shedInactiveMemory()
     }
 
-    private func pruneHiddenChatStores(limit: Int, excluding excludedID: ConsoleAgent.ID? = nil) {
+    private func pruneHiddenChatStores(
+        limit: Int,
+        hardLimit: Int? = nil,
+        evictsActivePrefetch: Bool = false,
+        excluding excludedID: ConsoleAgent.ID? = nil
+    ) {
         let shownIDs = Set(agentViewers.values.map(\.agent))
         let backlogIDs = Set(actionQueue.items.map(\.id))
-        let eligible = chatStores.compactMap { id, store -> (id: ConsoleAgent.ID, store: AgentChatStore, isBacklog: Bool, recency: UInt64)? in
-            guard id != excludedID,
-                !store.isVisible,
-                !shownIDs.contains(id),
-                chatPrefetchActiveAgent[id.hostID] != id,
-                !store.hasRunningBackgroundWork,
-                !hasInFlightSendOrPendingEcho(for: id, store: store)
-            else { return nil }
-            return (id, store, backlogIDs.contains(id), chatStoreRecency[id] ?? 0)
+        let effectiveHardLimit = hardLimit ?? max(limit, Self.defaultHardMaximumHiddenChatStores)
+        let candidates = chatStores.map { id, store in
+            let isActivePrefetch = chatPrefetchActiveAgent[id.hostID] == id
+            let isHardProtected = id == excludedID
+                || store.isVisible
+                || shownIDs.contains(id)
+                || hasInFlightSendOrPendingEcho(for: id, store: store)
+                || (!evictsActivePrefetch && isActivePrefetch)
+            let isSoftProtected = store.hasRunningBackgroundWork
+            return HiddenChatStoreCandidate(
+                id: id,
+                isHardProtected: isHardProtected,
+                isSoftProtected: isSoftProtected,
+                isBacklog: backlogIDs.contains(id),
+                recency: chatStoreRecency[id] ?? 0)
         }
-        guard eligible.count > limit else { return }
-        // Evict non-backlog chats first so stepping through the Action Queue hits warm stores.
-        let ordered = eligible.sorted { lhs, rhs in
-            if lhs.isBacklog != rhs.isBacklog { return !lhs.isBacklog }
-            return lhs.recency < rhs.recency
+        for id in Self.hiddenChatStoreIDsToEvict(
+            candidates: candidates,
+            limit: limit,
+            hardLimit: effectiveHardLimit
+        ) {
+            if let store = chatStores[id] {
+                shedHiddenChatStore(id, store: store)
+            }
         }
-        for entry in ordered.prefix(eligible.count - limit) {
-            shedHiddenChatStore(entry.id, store: entry.store)
+    }
+
+    private func acquireChatPrefetchSlot() async -> UUID? {
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || !isActive {
+                    continuation.resume(returning: nil)
+                } else if activeChatPrefetchSlots.count < Self.maximumConcurrentChatPrefetches {
+                    activeChatPrefetchSlots.insert(waiterID)
+                    continuation.resume(returning: waiterID)
+                } else {
+                    chatPrefetchSlotWaiters.append((id: waiterID, continuation: continuation))
+                }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.cancelChatPrefetchSlotWaiter(waiterID)
+            }
+        }
+    }
+
+    private func cancelChatPrefetchSlotWaiter(_ waiterID: UUID) {
+        guard let index = chatPrefetchSlotWaiters.firstIndex(where: { $0.id == waiterID }) else { return }
+        let waiter = chatPrefetchSlotWaiters.remove(at: index)
+        waiter.continuation.resume(returning: nil)
+    }
+
+    private func cancelAllChatPrefetchSlotWaiters() {
+        let waiters = chatPrefetchSlotWaiters
+        chatPrefetchSlotWaiters.removeAll()
+        for waiter in waiters {
+            waiter.continuation.resume(returning: nil)
+        }
+    }
+
+    private func releaseChatPrefetchSlot(_ token: UUID) {
+        guard activeChatPrefetchSlots.remove(token) != nil else { return }
+        while activeChatPrefetchSlots.count < Self.maximumConcurrentChatPrefetches,
+              !chatPrefetchSlotWaiters.isEmpty
+        {
+            let next = chatPrefetchSlotWaiters.removeFirst()
+            activeChatPrefetchSlots.insert(next.id)
+            next.continuation.resume(returning: next.id)
         }
     }
 
@@ -6120,22 +6237,36 @@ final class ConsoleStore {
                         projection.status == .connected, !projection.isAwaitingSnapshot,
                         projection.transportGeneration == generation, projection.chatCacheScope == scope else { break }
                     guard let program = ChatProgram(rawValue: agent.agent.kind) else { continue }
-                    if processBound, chatStores[agent.id]?.isVisible != true {
-                        await yieldToForegroundChatLoad(on: host.id)
+                    var acquiredSlot: UUID?
+                    while acquiredSlot == nil {
+                        if chatStores[agent.id]?.isVisible != true {
+                            await yieldToForegroundChatLoad(on: host.id)
+                            guard !Task.isCancelled, isActive, projections[host.id] === projection,
+                                projection.status == .connected, !projection.isAwaitingSnapshot,
+                                projection.transportGeneration == generation, projection.chatCacheScope == scope,
+                                !processBound || backgroundChatProgram(for: agent) == program else { break }
+                        }
+                        guard let token = await acquireChatPrefetchSlot() else { break }
                         guard !Task.isCancelled, isActive, projections[host.id] === projection,
                             projection.status == .connected, !projection.isAwaitingSnapshot,
                             projection.transportGeneration == generation, projection.chatCacheScope == scope,
-                            backgroundChatProgram(for: agent) == program else { break }
+                            !processBound || backgroundChatProgram(for: agent) == program else {
+                            releaseChatPrefetchSlot(token)
+                            break
+                        }
+                        if chatStores[agent.id]?.isVisible != true,
+                           hasForegroundChatInitialLoad(on: host.id)
+                        {
+                            releaseChatPrefetchSlot(token)
+                            continue
+                        }
+                        acquiredSlot = token
                     }
+                    guard let slotToken = acquiredSlot else { break }
+                    defer { releaseChatPrefetchSlot(slotToken) }
                     guard projection.agentsByPane[agent.agent.paneID]?.agent.kind == agent.agent.kind else { continue }
                     let existing = chatStores[agent.id]
                     guard let chat = chatStore(for: agent, program: program) else { continue }
-                    if !processBound, !chat.isVisible {
-                        await yieldToForegroundChatLoad(on: host.id)
-                        guard !Task.isCancelled, isActive, projections[host.id] === projection,
-                            projection.status == .connected, !projection.isAwaitingSnapshot,
-                            projection.transportGeneration == generation else { break }
-                    }
                     let key = chatPrefetchKey(agent, generation: generation, scope: scope)
                     chatPrefetched[agent.id] = key
                     chatPrefetchActiveAgent[host.id] = agent.id
@@ -6156,6 +6287,7 @@ final class ConsoleStore {
                     }
                     guard chatStores[agent.id] === chat else {
                         chatPrefetched[agent.id] = nil
+                        needsRetry = true
                         continue
                     }
                     let prefetched: Bool?

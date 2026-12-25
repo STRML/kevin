@@ -466,7 +466,7 @@ struct AgentKindMenuLabel: View {
 }
 
 @MainActor
-private enum AgentKindMenuGlyphCache {
+enum AgentKindMenuGlyphCache {
     struct Key: Hashable {
         let label: String
         let artwork: AgentKindMark.Artwork?

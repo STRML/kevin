@@ -734,6 +734,7 @@ struct AgentDetailView: View {
             complete: completeDeparture))
         .onAppear {
             mount.appear(activity: activity, state: { focusViewingState }, onUpdate: { updateFocus() })
+            AgentDetailHangContext.set(detailHangContextLabel, owner: presenceToken)
             // A detail mounted afresh covers nothing, whatever the last one
             // in this window left behind.
             sceneRouting?.agentCoverDidChange(agent: shellRoute == nil ? nil : agent.id)
@@ -784,6 +785,7 @@ struct AgentDetailView: View {
                 console.setAgentShown(nil, viewer: viewer, scene: sceneID)
                 console.agentTerminals.release(agentID: agentID, ownerID: ownerID)
                 session.detailDidDisappear(key)
+                AgentDetailHangContext.clear(owner: viewer)
             }
         }
         .onChange(of: console.hostConnectionGenerations[agent.hostID]) { _, generation in
@@ -841,6 +843,7 @@ struct AgentDetailView: View {
         .onChange(of: shellRoute == nil) { _, showsAgent in
             onShowsChat?(effectiveSurface == .chat && showsAgent)
             sceneRouting?.agentCoverDidChange(agent: showsAgent ? nil : agent.id)
+            AgentDetailHangContext.set(detailHangContextLabel, owner: presenceToken)
             if showsAgent { applyTerminalAccess() }
         }
         // A notification for this Agent, tapped while its Shell Terminal is
@@ -860,17 +863,13 @@ struct AgentDetailView: View {
         .onChange(of: openTerminal.shell != nil || openTerminal.isOpening, initial: true) {
             _, showsShellTerminal in
             sceneRouting?.shellTerminalDidChange(agent: showsShellTerminal ? agent.id : nil)
-            HangContext.set(.detail, showsShellTerminal ? "ShellTerminal" : (effectiveSurface == .chat ? "AgentChat" : "AgentTerminal"))
+            AgentDetailHangContext.set(detailHangContextLabel, owner: presenceToken)
             // Access that changed while a Shell Terminal was opening applies
             // once the detail is back on the Agent.
             applyTerminalAccess()
         }
-        .onChange(of: effectiveSurface) { _, surface in
-            guard openTerminal.shell == nil && !openTerminal.isOpening else { return }
-            HangContext.set(.detail, surface == .chat ? "AgentChat" : "AgentTerminal")
-        }
-        .onDisappear {
-            HangContext.set(.detail, nil)
+        .onChange(of: effectiveSurface) { _, _ in
+            AgentDetailHangContext.set(detailHangContextLabel, owner: presenceToken)
         }
         .alert(
             "Couldn't Open Terminal",
@@ -896,6 +895,24 @@ struct AgentDetailView: View {
             agentID: agent.id,
             isPresenting: openTerminal.failure != nil || openTerminal.closeFailureMessage != nil
                 || terminalOpenFailure != nil || isChoosingTerminal))
+    }
+
+    nonisolated static func detailHangContextLabel(
+        hasShellRoute: Bool,
+        showsOpenTerminal: Bool,
+        effectiveSurface: AgentDetailSurface
+    ) -> String {
+        if hasShellRoute || showsOpenTerminal {
+            return "ShellTerminal"
+        }
+        return effectiveSurface == .chat ? "AgentChat" : "AgentTerminal"
+    }
+
+    private var detailHangContextLabel: String {
+        Self.detailHangContextLabel(
+            hasShellRoute: shellRoute != nil,
+            showsOpenTerminal: openTerminal.shell != nil || openTerminal.isOpening,
+            effectiveSurface: effectiveSurface)
     }
 
     /// Routes a departure of the Agent's terminal page once the keyboard has
@@ -1299,6 +1316,22 @@ final class AgentDetailMount {
                 self.track(generation: generation)
             }
         }
+    }
+}
+
+@MainActor
+enum AgentDetailHangContext {
+    private static var activeOwner: UUID?
+
+    static func set(_ place: String, owner: UUID) {
+        activeOwner = owner
+        HangContext.set(.detail, place)
+    }
+
+    static func clear(owner: UUID) {
+        guard activeOwner == owner else { return }
+        activeOwner = nil
+        HangContext.set(.detail, nil)
     }
 }
 

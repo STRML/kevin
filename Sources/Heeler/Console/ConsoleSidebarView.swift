@@ -266,7 +266,7 @@ extension ConsoleView {
                 NavigationSplitView(
                     columnVisibility: splitVisibilityBinding(for: .coordinator, presentation: presentation)
                 ) {
-                    sidebarLists(showing: .agents)
+                    sidebarLists(showing: .agents, splitTab: .coordinator)
                         .environment(\.isSidebarColumn, presentation.usesRegularColumns)
                         .environment(\.consoleListShowsDisclosure, !presentation.usesRegularColumns)
                         .navigationTitle(ConsoleTab.agents.title)
@@ -461,13 +461,33 @@ extension ConsoleView {
         .toolbarVisibility(hidesTabBar ? .hidden : .automatic, for: .tabBar)
     }
 
+    nonisolated static func isSidebarListShown(
+        list: ConsoleTab,
+        showingTab tab: ConsoleTab,
+        visibilityTab: ConsoleTab,
+        currentTab: ConsoleTab,
+        isSidebarVisible: Bool?
+    ) -> Bool {
+        guard tab == list, isSidebarVisible != false else { return false }
+        return visibilityTab == .coordinator ? currentTab == .coordinator : currentTab.isList
+    }
+
     @ViewBuilder
-    func sidebarLists(showing tab: ConsoleTab) -> some View {
+    func sidebarLists(showing tab: ConsoleTab, splitTab: ConsoleTab? = nil) -> some View {
+        let visibilityTab = splitTab ?? tab
         if usesSidebarNavigation {
+            let isSidebarVisible = splitVisibility(for: visibilityTab).isSidebarVisible
             ZStack {
                 ForEach([ConsoleTab.agents, .terminals], id: \.self) { @Sendable list in
                     MainActorContent {
+                        let isShown = Self.isSidebarListShown(
+                            list: list,
+                            showingTab: tab,
+                            visibilityTab: visibilityTab,
+                            currentTab: currentTab,
+                            isSidebarVisible: isSidebarVisible)
                         sidebar(for: list)
+                            .environment(\.isSidebarListShown, isShown)
                             .modifier(SidebarListShown(isShown: tab == list))
                     }
                 }
@@ -502,8 +522,10 @@ extension ConsoleView {
             let isCompactDetailOpen = horizontalSizeClass != .regular
                 && ((tab == .agents && !notificationRouter.path.isEmpty)
                     || (tab == .terminals && selectedTerminal != nil))
+            let isRegularSidebarHidden = horizontalSizeClass == .regular
+                && splitVisibility(for: visibilityTab).isSidebarVisible == false
             sidebar(for: tab)
-                .environment(\.isSidebarListShown, isTabShown && !isCompactDetailOpen)
+                .environment(\.isSidebarListShown, isTabShown && !isCompactDetailOpen && !isRegularSidebarHidden)
         }
     }
 
