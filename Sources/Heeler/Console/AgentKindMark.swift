@@ -61,6 +61,7 @@ struct AgentKindMark: Equatable, Sendable {
     /// its template mark in the label color, or its initial in a circle.
     @MainActor
     func menuImage(style: UIUserInterfaceStyle) -> UIImage {
+        AgentKindMenuGlyphCache.ensureMemoryWarningObserver()
         let resolved: UIUserInterfaceStyle = style == .dark ? .dark : .light
         let key = AgentKindMenuGlyphCache.Key(label: label, artwork: artwork, style: resolved)
         if let cached = AgentKindMenuGlyphCache.images[key] { return cached }
@@ -466,7 +467,7 @@ struct AgentKindMenuLabel: View {
 }
 
 @MainActor
-private enum AgentKindMenuGlyphCache {
+enum AgentKindMenuGlyphCache {
     struct Key: Hashable {
         let label: String
         let artwork: AgentKindMark.Artwork?
@@ -474,6 +475,20 @@ private enum AgentKindMenuGlyphCache {
     }
 
     static var images: [Key: UIImage] = [:]
+    private static var memoryWarningObserver: NSObjectProtocol?
+
+    static func ensureMemoryWarningObserver() {
+        guard memoryWarningObserver == nil else { return }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                images.removeAll()
+            }
+        }
+    }
 }
 
 extension UIColor {
