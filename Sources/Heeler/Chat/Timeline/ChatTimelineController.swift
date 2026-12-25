@@ -1308,6 +1308,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             shownRows = result.shownRows
             let paths = reconfigure.compactMap { shownIndexByID[$0].map { IndexPath(item: $0, section: 0) } }
             guard !paths.isEmpty else { return }
+            layout.invalidateEstimatedHeights(for: reconfigure)
             PerfTrace.span("chat.apply.diff") {
                 collectionView.reconfigureItems(at: paths)
             }
@@ -1320,6 +1321,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             shownRows = result.shownRows
             let paths = reconfigure.compactMap { shownIndexByID[$0].map { IndexPath(item: $0, section: 0) } }
             if !paths.isEmpty {
+                layout.invalidateEstimatedHeights(for: reconfigure)
                 PerfTrace.span("chat.apply.diff") { collectionView.reconfigureItems(at: paths) }
             }
         case .reload:
@@ -1335,6 +1337,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                 return
             }
             PerfTrace.span("chat.apply.diff") {
+                layout.markReconfigured(reconfigure)
                 collectionView.performBatchUpdates {
                     self.shownIDs = result.shownIDs
                     self.shownRows = result.shownRows

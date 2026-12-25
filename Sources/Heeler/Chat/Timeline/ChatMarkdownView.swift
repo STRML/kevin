@@ -2733,6 +2733,7 @@ private enum ChatMarkdownNativeTableRenderer {
         raisedColor: UIColor,
         backgroundColor: UIColor,
         clipsRoundedBorder: Bool,
+        visibleXRange: Range<CGFloat>? = nil,
         visibleYRange: Range<CGFloat>? = nil
     ) {
         let colCount = prepared.columns.count
@@ -2741,6 +2742,18 @@ private enum ChatMarkdownNativeTableRenderer {
         let tableRect = CGRect(x: origin.x, y: origin.y, width: totalWidth, height: totalHeight)
         let colWidth = totalWidth / CGFloat(colCount)
 
+        let colLower: Int
+        let colUpper: Int
+        if let visibleXRange {
+            colLower = max(0, Int(floor((visibleXRange.lowerBound - origin.x) / colWidth)))
+            colUpper = min(colCount, Int(ceil((visibleXRange.upperBound - origin.x) / colWidth)))
+        } else {
+            colLower = 0
+            colUpper = colCount
+        }
+        let fillMinX = visibleXRange.map { max(origin.x, $0.lowerBound) } ?? origin.x
+        let fillMaxX = visibleXRange.map { min(origin.x + totalWidth, $0.upperBound) } ?? (origin.x + totalWidth)
+
         context.saveGState()
         if clipsRoundedBorder {
             let clipPath = UIBezierPath(roundedRect: tableRect, cornerRadius: 8)
@@ -2748,72 +2761,80 @@ private enum ChatMarkdownNativeTableRenderer {
         }
 
         backgroundColor.setFill()
-        if let visibleYRange {
-            let fillMinY = max(origin.y, visibleYRange.lowerBound)
-            let fillMaxY = min(origin.y + totalHeight, visibleYRange.upperBound)
-            if fillMaxY > fillMinY {
-                context.fill(CGRect(x: origin.x, y: fillMinY, width: totalWidth, height: fillMaxY - fillMinY))
+        if visibleXRange != nil || visibleYRange != nil {
+            let fillMinY = visibleYRange.map { max(origin.y, $0.lowerBound) } ?? origin.y
+            let fillMaxY = visibleYRange.map { min(origin.y + totalHeight, $0.upperBound) } ?? (origin.y + totalHeight)
+            if fillMaxX > fillMinX, fillMaxY > fillMinY {
+                context.fill(CGRect(x: fillMinX, y: fillMinY, width: fillMaxX - fillMinX, height: fillMaxY - fillMinY))
             }
         } else {
             context.fill(tableRect)
         }
 
         if let firstRowHeight = rowHeights.first,
+           fillMaxX > fillMinX,
            visibleYRange.map({ (origin.y + firstRowHeight) > $0.lowerBound }) ?? true
         {
             raisedColor.setFill()
-            context.fill(CGRect(x: origin.x, y: origin.y, width: totalWidth, height: firstRowHeight))
+            context.fill(CGRect(x: fillMinX, y: origin.y, width: fillMaxX - fillMinX, height: firstRowHeight))
         }
 
         var rowY = origin.y
-        for (rowIndex, row) in prepared.rows.enumerated() {
-            let rowHeight = rowHeights[rowIndex]
-            let rowMaxY = rowY + rowHeight
-            if let visibleYRange {
-                if rowMaxY <= visibleYRange.lowerBound {
-                    rowY = rowMaxY
-                    continue
+        if colLower < colUpper {
+            for (rowIndex, row) in prepared.rows.enumerated() {
+                let rowHeight = rowHeights[rowIndex]
+                let rowMaxY = rowY + rowHeight
+                if let visibleYRange {
+                    if rowMaxY <= visibleYRange.lowerBound {
+                        rowY = rowMaxY
+                        continue
+                    }
+                    if rowY >= visibleYRange.upperBound {
+                        break
+                    }
                 }
-                if rowY >= visibleYRange.upperBound {
-                    break
+                let cellHeight = max(1, rowHeight - 16)
+                for col in colLower..<colUpper where row.indices.contains(col) {
+                    let cell = row[col]
+                    guard cell.text.length > 0 else { continue }
+                    let cellRect = CGRect(
+                        x: origin.x + CGFloat(col) * colWidth + 8,
+                        y: rowY + 8,
+                        width: max(1, colWidth - 16),
+                        height: cellHeight)
+                    cell.text.draw(
+                        with: cellRect,
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        context: nil)
                 }
+                rowY = rowMaxY
             }
-            let cellHeight = max(1, rowHeight - 16)
-            for col in 0..<colCount where row.indices.contains(col) {
-                let cell = row[col]
-                guard cell.text.length > 0 else { continue }
-                let cellRect = CGRect(
-                    x: origin.x + CGFloat(col) * colWidth + 8,
-                    y: rowY + 8,
-                    width: max(1, colWidth - 16),
-                    height: cellHeight)
-                cell.text.draw(
-                    with: cellRect,
-                    options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    context: nil)
-            }
-            rowY = rowMaxY
         }
 
         context.setStrokeColor(UIColor.separator.cgColor)
         context.setLineWidth(0.5)
         context.beginPath()
-        var gridY = origin.y
-        for rowHeight in rowHeights {
-            gridY += rowHeight
-            let lineY = gridY - 0.25
-            if let visibleYRange {
-                if lineY < visibleYRange.lowerBound - 1 { continue }
-                if lineY > visibleYRange.upperBound + 1 { break }
+        if fillMaxX > fillMinX {
+            var gridY = origin.y
+            for rowHeight in rowHeights {
+                gridY += rowHeight
+                let lineY = gridY - 0.25
+                if let visibleYRange {
+                    if lineY < visibleYRange.lowerBound - 1 { continue }
+                    if lineY > visibleYRange.upperBound + 1 { break }
+                }
+                context.move(to: CGPoint(x: fillMinX, y: lineY))
+                context.addLine(to: CGPoint(x: fillMaxX, y: lineY))
             }
-            context.move(to: CGPoint(x: origin.x, y: lineY))
-            context.addLine(to: CGPoint(x: origin.x + totalWidth, y: lineY))
         }
         let colStartY = visibleYRange.map { max(origin.y, $0.lowerBound) } ?? origin.y
         let colEndY = visibleYRange.map { min(origin.y + totalHeight, $0.upperBound) } ?? (origin.y + totalHeight)
-        if colEndY > colStartY {
-            for col in 1...colCount {
+        if colEndY > colStartY, colLower < colUpper {
+            for col in max(1, colLower)...min(colCount, colUpper + 1) {
                 let lineX = origin.x + CGFloat(col) * colWidth - 0.25
+                if let visibleXRange, (lineX < visibleXRange.lowerBound - 1 || lineX > visibleXRange.upperBound + 1) {
+                    continue
+                }
                 context.move(to: CGPoint(x: lineX, y: colStartY))
                 context.addLine(to: CGPoint(x: lineX, y: colEndY))
             }
@@ -2832,11 +2853,24 @@ private enum ChatMarkdownNativeTableRenderer {
 
 @MainActor
 class ChatMarkdownStripCanvasView: UIView {
+    static let maxTileWidth: CGFloat = 512
     static let maxStripHeight: CGFloat = 512
-    private static let maxRetainedHiddenStrips = 4
+    private static let tileOverscan: CGFloat = 256
+    private static let maxViewportWidthCap: CGFloat = 1_536
+    private static let maxViewportHeightCap: CGFloat = 1_536
+    private static let maxRetainedHiddenTiles = 6
 
-    private var stripLayers: [ChatMarkdownBlockLayer] = []
-    private var activeStripCount = 0
+    private struct TileKey: Hashable {
+        let col: Int
+        let row: Int
+    }
+
+    private var activeTiles: [TileKey: ChatMarkdownBlockLayer] = [:]
+    private var tilePool: [ChatMarkdownBlockLayer] = []
+    private var contentVersion: UInt64 = 0
+    private var lastRenderedContentVersion: UInt64 = 0
+    private var observedScrollViewIDs: [ObjectIdentifier] = []
+    private var scrollObservations: [NSKeyValueObservation] = []
 
     var stripsOpaque: Bool { false }
 
@@ -2852,109 +2886,251 @@ class ChatMarkdownStripCanvasView: UIView {
     }
 
     var activeStripFrames: [CGRect] {
-        stripLayers.prefix(activeStripCount).map(\.frame)
+        activeTiles.values
+            .map(\.frame)
+            .sorted { lhs, rhs in
+                if lhs.minY != rhs.minY { return lhs.minY < rhs.minY }
+                return lhs.minX < rhs.minX
+            }
     }
 
     var hasAnyStripContents: Bool {
-        stripLayers.contains { $0.contents != nil }
+        activeTiles.values.contains { $0.contents != nil }
+            || tilePool.contains { $0.contents != nil }
+    }
+
+    func displayActiveTilesIfNeeded() {
+        for tile in activeTiles.values {
+            tile.displayIfNeeded()
+        }
     }
 
     private var resolvedContentsScale: CGFloat {
         max(window?.screen.scale ?? 0, traitCollection.displayScale, 2.0)
     }
 
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        refreshScrollObservationsIfNeeded()
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard activeStripCount > 0 else { return }
+        refreshScrollObservationsIfNeeded()
+        guard !activeTiles.isEmpty else { return }
         let scale = resolvedContentsScale
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        for index in 0..<activeStripCount where stripLayers[index].contentsScale != scale {
-            stripLayers[index].contentsScale = scale
-            stripLayers[index].invalidateRenderedContent()
+        for tile in activeTiles.values where tile.contentsScale != scale {
+            tile.contentsScale = scale
+            tile.invalidateRenderedContent()
         }
     }
 
+    func markContentDirty() {
+        contentVersion &+= 1
+        setNeedsLayout()
+    }
+
     func invalidateRenderedStrips() {
-        guard activeStripCount > 0 else { return }
+        guard !activeTiles.isEmpty else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        for index in 0..<activeStripCount {
-            stripLayers[index].invalidateRenderedContent()
+        for tile in activeTiles.values {
+            tile.invalidateRenderedContent()
         }
     }
 
     func resetStripsForPool() {
-        activeStripCount = 0
+        observedScrollViewIDs.removeAll()
+        scrollObservations.removeAll()
+        contentVersion &+= 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for strip in stripLayers {
-            strip.resetForPool()
+        for tile in activeTiles.values {
+            tile.resetForPool()
+            if tilePool.count < Self.maxRetainedHiddenTiles {
+                tilePool.append(tile)
+            } else {
+                tile.removeFromSuperlayer()
+            }
         }
-        trimExcessStrips(keeping: Self.maxRetainedHiddenStrips)
+        activeTiles.removeAll(keepingCapacity: true)
+        for tile in tilePool {
+            tile.resetForPool()
+        }
         CATransaction.commit()
         layer.contents = nil
         frame = .zero
     }
 
-    fileprivate func layoutStrips(
-        makePayload: (_ stripOffsetY: CGFloat, _ stripHeight: CGFloat) -> ChatMarkdownBlockLayer.Payload?
-    ) {
+    fileprivate func makeTilePayload(rect: CGRect) -> ChatMarkdownBlockLayer.Payload? {
+        nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        refreshScrollObservationsIfNeeded()
+        updateVisibleTiles()
+    }
+
+    func updateVisibleTiles() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        let totalWidth = bounds.width
         let totalHeight = bounds.height
-        let width = bounds.width
-        guard width > 0, totalHeight > 0 else {
-            for index in 0..<activeStripCount {
-                stripLayers[index].resetForPool()
-            }
-            activeStripCount = 0
+        guard totalWidth > 0, totalHeight > 0 else {
+            recycleAllActiveTiles()
             return
         }
 
-        let stripCount = Int(ceil(totalHeight / Self.maxStripHeight))
+        let visible = visibleViewportRect()
+        guard !visible.isNull, visible.width > 0, visible.height > 0 else {
+            recycleAllActiveTiles()
+            return
+        }
+
+        let expanded = visible
+            .insetBy(dx: -Self.tileOverscan, dy: -Self.tileOverscan)
+            .intersection(bounds)
+        guard !expanded.isNull, expanded.width > 0, expanded.height > 0 else {
+            recycleAllActiveTiles()
+            return
+        }
+
+        let minCol = max(0, Int(floor(expanded.minX / Self.maxTileWidth)))
+        let maxCol = max(minCol, Int(floor(max(expanded.minX, expanded.maxX - 0.5) / Self.maxTileWidth)))
+        let minRow = max(0, Int(floor(expanded.minY / Self.maxStripHeight)))
+        let maxRow = max(minRow, Int(floor(max(expanded.minY, expanded.maxY - 0.5) / Self.maxStripHeight)))
+
+        var neededKeys = Set<TileKey>()
+        neededKeys.reserveCapacity((maxCol - minCol + 1) * (maxRow - minRow + 1))
+        for row in minRow...maxRow {
+            for col in minCol...maxCol {
+                neededKeys.insert(TileKey(col: col, row: row))
+            }
+        }
+
+        for (key, tile) in activeTiles where !neededKeys.contains(key) {
+            activeTiles.removeValue(forKey: key)
+            tile.resetForPool()
+            if tilePool.count < Self.maxRetainedHiddenTiles {
+                tilePool.append(tile)
+            } else {
+                tile.removeFromSuperlayer()
+            }
+        }
+
+        let contentChanged = (lastRenderedContentVersion != contentVersion)
         let scale = resolvedContentsScale
         let opaque = stripsOpaque
-        var used = 0
-        for stripIndex in 0..<stripCount {
-            let stripOffsetY = CGFloat(stripIndex) * Self.maxStripHeight
-            let stripHeight = min(Self.maxStripHeight, totalHeight - stripOffsetY)
-            guard let payload = makePayload(stripOffsetY, stripHeight) else { break }
 
-            let strip: ChatMarkdownBlockLayer
-            if used < stripLayers.count {
-                strip = stripLayers[used]
-            } else {
-                strip = ChatMarkdownBlockLayer()
-                stripLayers.append(strip)
-                layer.addSublayer(strip)
+        for row in minRow...maxRow {
+            let y = CGFloat(row) * Self.maxStripHeight
+            let height = min(Self.maxStripHeight, totalHeight - y)
+            guard height > 0 else { continue }
+            for col in minCol...maxCol {
+                let x = CGFloat(col) * Self.maxTileWidth
+                let width = min(Self.maxTileWidth, totalWidth - x)
+                guard width > 0 else { continue }
+                let key = TileKey(col: col, row: row)
+                let tileRect = CGRect(x: x, y: y, width: width, height: height)
+
+                if let existing = activeTiles[key] {
+                    if contentChanged || existing.frame != tileRect || existing.contentsScale != scale || existing.isOpaque != opaque {
+                        guard let payload = makeTilePayload(rect: tileRect) else {
+                            recycleAllActiveTiles()
+                            return
+                        }
+                        existing.configure(
+                            renderKey: nil,
+                            payload: payload,
+                            frame: tileRect,
+                            contentsScale: scale,
+                            isOpaque: opaque)
+                    }
+                    continue
+                }
+
+                guard let payload = makeTilePayload(rect: tileRect) else {
+                    recycleAllActiveTiles()
+                    return
+                }
+                let tile: ChatMarkdownBlockLayer
+                if let pooled = tilePool.popLast() {
+                    tile = pooled
+                } else {
+                    tile = ChatMarkdownBlockLayer()
+                    layer.addSublayer(tile)
+                }
+                tile.configure(
+                    renderKey: nil,
+                    payload: payload,
+                    frame: tileRect,
+                    contentsScale: scale,
+                    isOpaque: opaque)
+                activeTiles[key] = tile
             }
-            strip.configure(
-                renderKey: nil,
-                payload: payload,
-                frame: CGRect(x: 0, y: stripOffsetY, width: width, height: stripHeight),
-                contentsScale: scale,
-                isOpaque: opaque)
-            used += 1
         }
-
-        for index in used..<stripLayers.count {
-            stripLayers[index].resetForPool()
-        }
-        trimExcessStrips(keeping: max(Self.maxRetainedHiddenStrips, used))
-        activeStripCount = used
+        lastRenderedContentVersion = contentVersion
     }
 
-    private func trimExcessStrips(keeping limit: Int) {
-        guard stripLayers.count > limit else { return }
-        for extra in stripLayers[limit...] {
-            extra.removeFromSuperlayer()
+    private func visibleViewportRect() -> CGRect {
+        var visible = bounds
+        var ancestor = superview
+        while let view = ancestor {
+            if view is UIScrollView || view.clipsToBounds || view is UIWindow {
+                let converted = convert(view.bounds, from: view)
+                visible = visible.intersection(converted)
+                if visible.isNull || visible.isEmpty { return .null }
+            }
+            ancestor = view.superview
         }
-        stripLayers.removeSubrange(limit...)
+        if visible.width > Self.maxViewportWidthCap || visible.height > Self.maxViewportHeightCap {
+            visible = CGRect(
+                x: visible.minX,
+                y: visible.minY,
+                width: min(visible.width, Self.maxViewportWidthCap),
+                height: min(visible.height, Self.maxViewportHeightCap))
+        }
+        return visible
+    }
+
+    private func recycleAllActiveTiles() {
+        for tile in activeTiles.values {
+            tile.resetForPool()
+            if tilePool.count < Self.maxRetainedHiddenTiles {
+                tilePool.append(tile)
+            } else {
+                tile.removeFromSuperlayer()
+            }
+        }
+        activeTiles.removeAll(keepingCapacity: true)
+    }
+
+    private func refreshScrollObservationsIfNeeded() {
+        var scrollViews: [UIScrollView] = []
+        var ancestor = superview
+        while let view = ancestor {
+            if let scrollView = view as? UIScrollView {
+                scrollViews.append(scrollView)
+            }
+            ancestor = view.superview
+        }
+        let ids = scrollViews.map(ObjectIdentifier.init)
+        guard ids != observedScrollViewIDs else { return }
+        observedScrollViewIDs = ids
+        scrollObservations = scrollViews.map { scrollView in
+            scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    self?.updateVisibleTiles()
+                }
+            }
+        }
     }
 }
 
@@ -2987,7 +3163,7 @@ final class ChatMarkdownTableGridUIView: ChatMarkdownStripCanvasView {
         self.raisedColor = raisedColor
         self.tableBackgroundColor = backgroundColor
         self.colorScheme = colorScheme
-        setNeedsLayout()
+        markContentDirty()
     }
 
     func resetForPool() {
@@ -2997,32 +3173,23 @@ final class ChatMarkdownTableGridUIView: ChatMarkdownStripCanvasView {
         resetStripsForPool()
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard let prepared else {
-            layoutStrips { _, _ in nil }
-            return
-        }
-        let totalWidth = self.totalWidth
-        let rowHeights = self.rowHeights
-        let raisedColor = self.raisedColor
-        let bgColor = self.tableBackgroundColor
-        let colorScheme = self.colorScheme
-        layoutStrips { stripOffsetY, stripHeight in
-            ChatMarkdownBlockLayer.Payload(
-                colorScheme: colorScheme,
-                stripOffsetY: stripOffsetY,
-                localQuoteBars: [],
-                kind: .inlineTable(
-                    prepared: prepared,
-                    totalWidth: totalWidth,
-                    rowHeights: rowHeights,
-                    origin: .zero,
-                    raisedColor: raisedColor,
-                    backgroundColor: bgColor,
-                    clipsRoundedBorder: false,
-                    visibleYRange: stripOffsetY..<(stripOffsetY + stripHeight)))
-        }
+    fileprivate override func makeTilePayload(rect: CGRect) -> ChatMarkdownBlockLayer.Payload? {
+        guard let prepared else { return nil }
+        return ChatMarkdownBlockLayer.Payload(
+            colorScheme: colorScheme,
+            stripOffsetX: rect.minX,
+            stripOffsetY: rect.minY,
+            localQuoteBars: [],
+            kind: .inlineTable(
+                prepared: prepared,
+                totalWidth: totalWidth,
+                rowHeights: rowHeights,
+                origin: .zero,
+                raisedColor: raisedColor,
+                backgroundColor: tableBackgroundColor,
+                clipsRoundedBorder: false,
+                visibleXRange: rect.minX..<rect.maxX,
+                visibleYRange: rect.minY..<rect.maxY))
     }
 }
 
@@ -3246,7 +3413,7 @@ final class ChatMarkdownCodeCanvasUIView: ChatMarkdownStripCanvasView {
         self.horizontalPadding = horizontalPadding
         self.verticalPadding = verticalPadding
         self.colorScheme = colorScheme
-        setNeedsLayout()
+        markContentDirty()
     }
 
     func resetForPool() {
@@ -3255,25 +3422,19 @@ final class ChatMarkdownCodeCanvasUIView: ChatMarkdownStripCanvasView {
         resetStripsForPool()
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard let attributedCode else {
-            layoutStrips { _, _ in nil }
-            return
-        }
+    fileprivate override func makeTilePayload(rect: CGRect) -> ChatMarkdownBlockLayer.Payload? {
+        guard let attributedCode else { return nil }
         let drawRect = CGRect(
             x: horizontalPadding,
             y: verticalPadding,
             width: codeSize.width,
             height: codeSize.height)
-        let colorScheme = self.colorScheme
-        layoutStrips { stripOffsetY, _ in
-            ChatMarkdownBlockLayer.Payload(
-                colorScheme: colorScheme,
-                stripOffsetY: stripOffsetY,
-                localQuoteBars: [],
-                kind: .text(attributedCode, drawRect))
-        }
+        return ChatMarkdownBlockLayer.Payload(
+            colorScheme: colorScheme,
+            stripOffsetX: rect.minX,
+            stripOffsetY: rect.minY,
+            localQuoteBars: [],
+            kind: .text(attributedCode, drawRect))
     }
 }
 
@@ -3694,6 +3855,7 @@ private final class ChatMarkdownBlockLayer: CALayer {
             raisedColor: UIColor,
             backgroundColor: UIColor,
             clipsRoundedBorder: Bool = true,
+            visibleXRange: Range<CGFloat>? = nil,
             visibleYRange: Range<CGFloat>? = nil)
         case thematicBreak(CGRect)
         case quoteBarsOnly
@@ -3701,9 +3863,24 @@ private final class ChatMarkdownBlockLayer: CALayer {
 
     struct Payload {
         let colorScheme: ColorScheme
+        let stripOffsetX: CGFloat
         let stripOffsetY: CGFloat
         let localQuoteBars: [CGRect]
         let kind: PayloadKind
+
+        init(
+            colorScheme: ColorScheme,
+            stripOffsetX: CGFloat = 0,
+            stripOffsetY: CGFloat,
+            localQuoteBars: [CGRect],
+            kind: PayloadKind
+        ) {
+            self.colorScheme = colorScheme
+            self.stripOffsetX = stripOffsetX
+            self.stripOffsetY = stripOffsetY
+            self.localQuoteBars = localQuoteBars
+            self.kind = kind
+        }
     }
 
     // Accessed exclusively on @MainActor (`ChatMarkdownDocumentUIView` and `drawOnMainActor`).
@@ -3790,8 +3967,8 @@ private final class ChatMarkdownBlockLayer: CALayer {
             UIGraphicsPushContext(ctx)
             defer { UIGraphicsPopContext() }
 
-            if payload.stripOffsetY != 0 {
-                ctx.translateBy(x: 0, y: -payload.stripOffsetY)
+            if payload.stripOffsetX != 0 || payload.stripOffsetY != 0 {
+                ctx.translateBy(x: -payload.stripOffsetX, y: -payload.stripOffsetY)
             }
 
             if !payload.localQuoteBars.isEmpty {
@@ -3811,7 +3988,7 @@ private final class ChatMarkdownBlockLayer: CALayer {
 
             case .inlineTable(
                 let prepared, let totalWidth, let rowHeights, let origin,
-                let raisedColor, let bgColor, let clipsRoundedBorder, let visibleYRange):
+                let raisedColor, let bgColor, let clipsRoundedBorder, let visibleXRange, let visibleYRange):
                 ChatMarkdownNativeTableRenderer.draw(
                     prepared,
                     totalWidth: totalWidth,
@@ -3821,6 +3998,7 @@ private final class ChatMarkdownBlockLayer: CALayer {
                     raisedColor: raisedColor,
                     backgroundColor: bgColor,
                     clipsRoundedBorder: clipsRoundedBorder,
+                    visibleXRange: visibleXRange,
                     visibleYRange: visibleYRange)
 
             case .thematicBreak(let frame):

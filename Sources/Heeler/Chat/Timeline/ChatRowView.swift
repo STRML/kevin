@@ -479,18 +479,33 @@ private struct ChatAsyncMarkdown: View {
     let source: String
     let isMuted: Bool
     let forcesSecondaryFallback: Bool
+    @State private var renderedSource: String
     @State private var blocks: [ChatMarkdownBlock]
 
     init(source: String, isMuted: Bool, forcesSecondaryFallback: Bool = false) {
         self.source = source
         self.isMuted = isMuted
         self.forcesSecondaryFallback = forcesSecondaryFallback
-        _blocks = State(initialValue: ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) ?? [])
+        if let cached = ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) {
+            _renderedSource = State(initialValue: source)
+            _blocks = State(initialValue: cached)
+        } else {
+            _renderedSource = State(initialValue: "")
+            _blocks = State(initialValue: [])
+        }
+    }
+
+    private var activeBlocks: [ChatMarkdownBlock] {
+        if renderedSource == source, !blocks.isEmpty {
+            return blocks
+        }
+        return ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) ?? []
     }
 
     var body: some View {
+        let currentBlocks = activeBlocks
         Group {
-            if blocks.isEmpty {
+            if currentBlocks.isEmpty {
                 if forcesSecondaryFallback {
                     Text(verbatim: source)
                         .font(chatFonts.footnote)
@@ -500,13 +515,14 @@ private struct ChatAsyncMarkdown: View {
                         .font(chatFonts.footnote)
                 }
             } else {
-                ChatMarkdownView(blocks: blocks, isMuted: isMuted, usesFootnoteScale: true)
+                ChatMarkdownView(blocks: currentBlocks, isMuted: isMuted, usesFootnoteScale: true)
             }
         }
         .task(id: source) {
             let parsed = await ChatReasoningMarkdownCache.shared.blocks(for: source)
             guard !Task.isCancelled else { return }
-            if blocks != parsed {
+            if renderedSource != source || blocks != parsed {
+                renderedSource = source
                 blocks = parsed
             }
         }

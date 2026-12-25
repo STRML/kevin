@@ -88,6 +88,7 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     }
 
     private var held: [ChatRowID: CGFloat] = [:]
+    private var pendingReconfiguredIDs: [ChatRowID] = []
     private var width: CGFloat = 0
     private var metricsKey: MetricsKey?
     private var lastStructureGeneration = -1
@@ -142,6 +143,20 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         onForgetMeasurements?(kept)
     }
 
+    /// Marks rows whose content revision changed in place so `prepare()`
+    /// refreshes their estimated heights on both same-structure and tail-append
+    /// fast paths without an O(N) rebuild.
+    func markReconfigured(_ ids: [ChatRowID]) {
+        guard !ids.isEmpty else { return }
+        pendingReconfiguredIDs.append(contentsOf: ids)
+    }
+
+    func invalidateEstimatedHeights(for ids: [ChatRowID]) {
+        guard !ids.isEmpty else { return }
+        markReconfigured(ids)
+        invalidateLayout()
+    }
+
     override func prepare() {
         super.prepare()
         guard let collectionView else { return }
@@ -162,6 +177,7 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         let metricsUnchanged = (nextKey == metricsKey)
         let generation = structureGeneration()
         if metricsUnchanged, generation > 0, generation == lastStructureGeneration {
+            applyPendingReconfiguredHeights()
             geometry.visibleHeight = Self.visibleHeight(of: collectionView)
             return
         }
@@ -173,6 +189,7 @@ final class ChatTimelineLayout: UICollectionViewLayout {
             let oldCount = self.ids.count
             self.ids = ids
             lastStructureGeneration = generation
+            applyPendingReconfiguredHeights(limit: oldCount)
             var extraHeights: [CGFloat] = []
             extraHeights.reserveCapacity(ids.count - oldCount)
             for index in oldCount..<ids.count {
@@ -182,6 +199,7 @@ final class ChatTimelineLayout: UICollectionViewLayout {
             }
             geometry.appendHeights(extraHeights)
         } else if !metricsUnchanged || ids != self.ids {
+            pendingReconfiguredIDs.removeAll(keepingCapacity: true)
             self.ids = ids
             self.width = width
             if !metricsUnchanged {
@@ -200,8 +218,20 @@ final class ChatTimelineLayout: UICollectionViewLayout {
             geometry.setHeights(ids.map(estimatedHeight))
         } else {
             lastStructureGeneration = generation
+            applyPendingReconfiguredHeights()
         }
         geometry.visibleHeight = Self.visibleHeight(of: collectionView)
+    }
+
+    private func applyPendingReconfiguredHeights(limit: Int? = nil) {
+        guard !pendingReconfiguredIDs.isEmpty else { return }
+        let ids = pendingReconfiguredIDs
+        pendingReconfiguredIDs.removeAll(keepingCapacity: true)
+        let maxIndex = limit ?? geometry.count
+        for id in ids {
+            guard let index = indexByID[id], index < maxIndex else { continue }
+            _ = geometry.setHeight(estimatedHeight(for: id), at: index)
+        }
     }
 
     override var collectionViewContentSize: CGSize {

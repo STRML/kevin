@@ -451,36 +451,30 @@ struct ChatTimelineGeometryTests {
         layout.rowRevision = { _ in revision }
         layout.rowInfo = { _ in (.assistant, extent, revision) }
 
-        // Initial prepare captures the exact contentSizeCategory key format for width 390, .large, 100%.
         layout.prepare()
         let initialEstimated = layout.geometry.height(at: 0)
         #expect(initialEstimated > 0)
 
-        // Seed a distinct measured height at the current width, traits, and revision via self-sizing.
         let attrs = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
         let preferred = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
         preferred.size = CGSize(width: 390, height: 333)
         _ = layout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: attrs)
         #expect(layout.geometry.height(at: 0) == 333)
 
-        // Matching width, traits, and revision returns the cached measured height.
         generation += 1
         layout.prepare()
         #expect(layout.geometry.height(at: 0) == 333)
 
-        // 1. Width change (390 -> 834): must recompute instead of returning stale 333.
         collection.frame = CGRect(x: 0, y: 0, width: 834, height: 600)
         layout.prepare()
         let wideHeight = layout.geometry.height(at: 0)
         #expect(wideHeight != 333)
         #expect(wideHeight < initialEstimated)
 
-        // Restore width 390 -> exact match again returns cached 333.
         collection.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
         layout.prepare()
         #expect(layout.geometry.height(at: 0) == 333)
 
-        // 2. Dynamic Type change (.large -> .accessibilityExtraLarge): must recompute taller height.
         owner.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
         window.updateTraitsIfNeeded()
         layout.prepare()
@@ -488,26 +482,38 @@ struct ChatTimelineGeometryTests {
         #expect(largeTypeHeight != 333)
         #expect(largeTypeHeight > initialEstimated)
 
-        // Restore .large -> exact match again returns cached 333.
         owner.traitOverrides.preferredContentSizeCategory = .large
         window.updateTraitsIfNeeded()
         layout.prepare()
         #expect(layout.geometry.height(at: 0) == 333)
 
-        // 3. Revision change with larger extent: must recompute instead of returning stale 333.
-        var activeIDs: [ChatRowID] = []
-        layout.itemIDs = { activeIDs }
-        generation += 1
-        layout.prepare()
-
         revision = 2
         extent = ChatRowExtent(textBytes: 4_800, blocks: 8, chrome: 8)
-        activeIDs = [rowID]
-        generation += 1
+        layout.markReconfigured([rowID])
         layout.prepare()
-        let editedHeight = layout.geometry.height(at: 0)
-        #expect(editedHeight != 333)
-        #expect(editedHeight > initialEstimated)
+        let inPlaceEditedHeight = layout.geometry.height(at: 0)
+        #expect(inPlaceEditedHeight != 333)
+        #expect(inPlaceEditedHeight > initialEstimated)
+
+        let rowB = ChatRowID.entry(ChatEntryID("appended-row"))
+        let editedExtent = ChatRowExtent(textBytes: 4_800, blocks: 8, chrome: 8)
+        revision = 2
+        preferred.size = CGSize(width: 390, height: 333)
+        _ = layout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: attrs)
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        let activeIDs: [ChatRowID] = [rowID, rowB]
+        revision = 3
+        layout.itemIDs = { activeIDs }
+        layout.rowRevision = { id in id == rowID ? revision : 1 }
+        layout.rowInfo = { id in (.assistant, editedExtent, id == rowID ? revision : 1) }
+        generation += 1
+        layout.markReconfigured([rowID])
+        layout.prepare()
+        let editedPrefixHeight = layout.geometry.height(at: 0)
+        let appendedHeight = layout.geometry.height(at: 1)
+        #expect(editedPrefixHeight != 333)
+        #expect(editedPrefixHeight == appendedHeight)
     }
 }
 
