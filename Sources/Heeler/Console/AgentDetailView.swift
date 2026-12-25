@@ -843,6 +843,7 @@ struct AgentDetailView: View {
         .onChange(of: shellRoute == nil) { _, showsAgent in
             onShowsChat?(effectiveSurface == .chat && showsAgent)
             sceneRouting?.agentCoverDidChange(agent: showsAgent ? nil : agent.id)
+            AgentDetailHangContext.set(detailHangContextLabel, owner: presenceToken)
             if showsAgent { applyTerminalAccess() }
         }
         // A notification for this Agent, tapped while its Shell Terminal is
@@ -868,7 +869,6 @@ struct AgentDetailView: View {
             applyTerminalAccess()
         }
         .onChange(of: effectiveSurface) { _, _ in
-            guard openTerminal.shell == nil && !openTerminal.isOpening else { return }
             AgentDetailHangContext.set(detailHangContextLabel, owner: presenceToken)
         }
         .alert(
@@ -897,11 +897,22 @@ struct AgentDetailView: View {
                 || terminalOpenFailure != nil || isChoosingTerminal))
     }
 
-    private var detailHangContextLabel: String {
-        if openTerminal.shell != nil || openTerminal.isOpening {
+    nonisolated static func detailHangContextLabel(
+        hasShellRoute: Bool,
+        showsOpenTerminal: Bool,
+        effectiveSurface: AgentDetailSurface
+    ) -> String {
+        if hasShellRoute || showsOpenTerminal {
             return "ShellTerminal"
         }
         return effectiveSurface == .chat ? "AgentChat" : "AgentTerminal"
+    }
+
+    private var detailHangContextLabel: String {
+        Self.detailHangContextLabel(
+            hasShellRoute: shellRoute != nil,
+            showsOpenTerminal: openTerminal.shell != nil || openTerminal.isOpening,
+            effectiveSurface: effectiveSurface)
     }
 
     /// Routes a departure of the Agent's terminal page once the keyboard has
