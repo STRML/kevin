@@ -179,8 +179,22 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var interruptionObserver: CoordinatorNotificationToken?
     private var configurationObserver: CoordinatorNotificationToken?
 
+    @MainActor
+    private final class RecognizerCallbackRouter {
+        var handler: ((VoiceHeard) -> Void)?
+
+        func deliver(_ heard: VoiceHeard) {
+            handler?(heard)
+        }
+
+        func invalidate() {
+            handler = nil
+        }
+    }
+
     private var recognizerGeneration = 0
     private var activeRecognizer: (any VoiceStreamRecognizer)?
+    private var activeRecognizerRouter: RecognizerCallbackRouter?
     private var activeSink: VoiceAudioSink?
     private var recognizerPendingPCM: [Data] = []
     private var latestRecognizerText = ""
@@ -192,8 +206,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var prewarmGeneration = 0
     private var prewarmTask: Task<Void, Never>?
     private var prewarmedRecognizer: (any VoiceStreamRecognizer)?
+    private var prewarmedRouter: RecognizerCallbackRouter?
     private var prewarmedSink: VoiceAudioSink?
-    private var prewarmedTextHandler: ((VoiceHeard) -> Void)?
     private var utterancePCM = Data()
 
     init(
@@ -903,6 +917,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             let generation = recognizerGeneration
             recognizerStartTask?.cancel()
             recognizerStartTask = nil
+            activeRecognizerRouter?.invalidate()
+            activeRecognizerRouter = nil
             latestRecognizerText = ""
             latestRecognizerHasRevising = false
             utteranceEnded = false
@@ -910,13 +926,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
             // Fast path 1: adopt an already-ready pre-warmed SpeechAnalyzer (0ms startup lag).
             if let warmRecognizer = prewarmedRecognizer, let warmSink = prewarmedSink {
+                let router = prewarmedRouter
                 prewarmedRecognizer = nil
+                prewarmedRouter = nil
                 prewarmedSink = nil
                 prewarmTask = nil
                 activeRecognizer = warmRecognizer
+                activeRecognizerRouter = router
                 activeSink = warmSink
                 recognizerPendingPCM = []
-                prewarmedTextHandler = { [weak self] heard in
+                router?.handler = { [weak self] heard in
                     self?.handleRecognizerText(heard, generation: generation)
                 }
                 if !prefix.isEmpty, let buffer = Self.pcmBuffer(from: prefix) {
@@ -927,13 +946,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
             // Fast path 2: adopt an in-flight pre-warm without cancelling or duplicating SpeechAnalyzer.
             if let inFlightRecognizer = prewarmedRecognizer, prewarmTask != nil {
+                let router = prewarmedRouter
                 prewarmedRecognizer = nil
+                prewarmedRouter = nil
                 prewarmTask = nil
                 prewarmGeneration += 1
                 activeRecognizer = inFlightRecognizer
+                activeRecognizerRouter = router
                 activeSink = nil
                 recognizerPendingPCM = prefix.isEmpty ? [] : [prefix]
-                prewarmedTextHandler = { [weak self] heard in
+                router?.handler = { [weak self] heard in
                     self?.handleRecognizerText(heard, generation: generation)
                 }
                 return true
@@ -945,11 +967,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 onEvent?(.failed(Self.failClosedMessage))
                 return false
             }
+            let router = RecognizerCallbackRouter()
+            router.handler = { [weak self] heard in
+                self?.handleRecognizerText(heard, generation: generation)
+            }
             activeRecognizer = recognizer
+            activeRecognizerRouter = router
             activeSink = nil
             recognizerPendingPCM = prefix.isEmpty ? [] : [prefix]
             recognizerStartTask = Task { @MainActor [weak self] in
-                await self?.startRecognizer(recognizer, generation: generation)
+                await self?.startRecognizer(recognizer, router: router, generation: generation)
             }
             return true
         case .studioWAV:
@@ -986,14 +1013,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         else { return }
         prewarmGeneration += 1
         let gen = prewarmGeneration
+        let router = RecognizerCallbackRouter()
         prewarmedRecognizer = recognizer
-        prewarmedTextHandler = nil
+        prewarmedRouter = router
         prewarmTask = Task { @MainActor [weak self] in
             do {
-                let sink = try await recognizer.start { [weak self] heard in
-                    self?.prewarmedTextHandler?(heard)
+                let sink = try await recognizer.start { heard in
+                    router.deliver(heard)
                 }
                 guard let self else {
+                    router.invalidate()
                     recognizer.cancel()
                     return
                 }
@@ -1014,6 +1043,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                     return
                 }
                 guard self.prewarmGeneration == gen, self.isListening else {
+                    router.invalidate()
                     recognizer.cancel()
                     return
                 }
@@ -1029,6 +1059,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                     return
                 }
                 guard self.prewarmGeneration == gen else { return }
+                router.invalidate()
+                self.prewarmedRouter = nil
                 self.prewarmedRecognizer = nil
                 self.prewarmTask = nil
             }
@@ -1039,7 +1071,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         prewarmGeneration += 1
         prewarmTask?.cancel()
         prewarmTask = nil
-        prewarmedTextHandler = nil
+        prewarmedRouter?.invalidate()
+        prewarmedRouter = nil
         prewarmedSink = nil
         prewarmedRecognizer?.cancel()
         prewarmedRecognizer = nil
@@ -1080,12 +1113,17 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         }
     }
 
-    private func startRecognizer(_ recognizer: any VoiceStreamRecognizer, generation: Int) async {
+    private func startRecognizer(
+        _ recognizer: any VoiceStreamRecognizer,
+        router: RecognizerCallbackRouter,
+        generation: Int
+    ) async {
         do {
-            let sink = try await recognizer.start { [weak self] heard in
-                self?.handleRecognizerText(heard, generation: generation)
+            let sink = try await recognizer.start { heard in
+                router.deliver(heard)
             }
             guard recognizerGeneration == generation else {
+                router.invalidate()
                 recognizer.cancel()
                 return
             }
@@ -1323,9 +1361,10 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     }
 
     private func clearRecognizer() {
+        activeRecognizerRouter?.invalidate()
+        activeRecognizerRouter = nil
         activeRecognizer = nil
         activeSink = nil
-        prewarmedTextHandler = nil
         latestRecognizerText = ""
         latestRecognizerHasRevising = false
         recognizerPendingPCM.removeAll()

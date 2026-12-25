@@ -2390,4 +2390,116 @@ struct CoordinatorAudioTests {
         repeatTranscriber.releaseFinish()
         await settle()
     }
+
+    @Test func vadPreservesCandidateBargeInPCMAcrossEndSpeakingAndEchoTailExpiry() throws {
+        for chunkSamples in [1_600, 1_365] {
+            // Case A: TTS starts at 0, ends at 0.31s while frame 1 (at 0.30s) is an unconfirmed candidate,
+            // then frames 2 & 3 confirm barge-in inside the echo tail (0.40s, 0.50s).
+            var vadA = CoordinatorVAD(configuration: .init(
+                silenceDuration: 0.5,
+                preSpeechDuration: 0.5,
+                echoTailDuration: 0.3,
+                speechThreshold: 0.02,
+                allowsVoiceBargeIn: true))
+            vadA.beginListening()
+            vadA.beginSpeaking(at: 0.0)
+
+            let f1 = sinePCM(samples: chunkSamples, frequency: 800, amplitude: 0.12)
+            let f2 = sinePCM(samples: chunkSamples, frequency: 1_000, amplitude: 0.11)
+            let f3 = sinePCM(samples: chunkSamples, frequency: 1_200, amplitude: 0.10)
+
+            var capturedA = Data()
+            var triggeredA = false
+            let out1 = vadA.process(pcm: f1, at: 0.30)
+            #expect(!out1.bargeInTriggered)
+            vadA.endSpeaking(at: 0.31)
+            for (chunk, timestamp) in [(f2, 0.40), (f3, 0.50)] {
+                let out = vadA.process(pcm: chunk, at: timestamp)
+                if out.bargeInTriggered { triggeredA = true }
+                if let pcm = out.utterancePCM { capturedA.append(pcm) }
+            }
+            #expect(triggeredA)
+            #expect(capturedA == f1 + f2 + f3)
+
+            // Case B: Frame 1 at 0.59s (inside echo tail ending at 0.61s), frame 2 at 0.69s (ungated onset).
+            var vadB = CoordinatorVAD(configuration: .init(
+                silenceDuration: 0.5,
+                preSpeechDuration: 0.5,
+                echoTailDuration: 0.3,
+                speechThreshold: 0.02,
+                allowsVoiceBargeIn: true))
+            vadB.beginListening()
+            vadB.beginSpeaking(at: 0.0)
+            vadB.endSpeaking(at: 0.31)
+
+            #expect(!vadB.process(pcm: f1, at: 0.59).bargeInTriggered)
+            let onsetB = vadB.process(pcm: f2, at: 0.69)
+            #expect(onsetB.speechStarted)
+            #expect(onsetB.utterancePCM == f1 + f2)
+        }
+    }
+
+    @Test func pipelineIsolatesLateCallbackFromTimedOutPrewarmedRecognizer() async throws {
+        let transcriberA = FakeTranscriber()
+        transcriberA.holdFinish = true
+        let transcriberB = FakeTranscriber()
+        transcriberB.holdFinish = true
+        var queue: [FakeTranscriber] = [transcriberA, transcriberB]
+
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: {
+                guard !queue.isEmpty else { return FakeTranscriber() }
+                return queue.removeFirst()
+            })
+        harness.pipeline.setVoiceBargeInEnabled(true)
+
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.65))
+        let engine = try #require(harness.factory.engines.first)
+        #expect(await waitUntil { transcriberA.started })
+
+        let speech = pcm(samples: 1_600, value: 12_000)
+        let silence = pcm(samples: 1_600, value: 0)
+
+        // Turn 1 adopts prewarmed recognizer A and hits fast-close grace timeout with "skip".
+        engine.emit(speech)
+        transcriberA.emit(VoiceHeard(settled: "skip", revising: ""))
+        for _ in 0..<4 {
+            engine.emit(silence)
+        }
+        #expect(await waitUntil { transcriberA.finishCallCount == 1 })
+        #expect(await waitUntil(timeout: .seconds(1)) {
+            harness.events.events.contains(.utteranceFinished(settledText: "skip", wavData: nil))
+        })
+        #expect(!transcriberA.finishReturned)
+
+        // Recognizer B prewarms and is adopted by Turn 2.
+        #expect(await waitUntil { transcriberB.started })
+        harness.events.events.removeAll()
+        engine.emit(speech)
+        transcriberB.emit(VoiceHeard(settled: "check the build", revising: ""))
+
+        // Late callback from timed-out recognizer A must NOT overwrite B's live caption or fallback.
+        transcriberA.emit(VoiceHeard(settled: "skip paragraph", revising: ""))
+        await settle()
+        #expect(!harness.events.events.contains(.transcriptUpdated(settled: "skip paragraph", revising: "")))
+        #expect(harness.events.events.contains(.transcriptUpdated(settled: "check the build", revising: "")))
+
+        for _ in 0..<7 {
+            engine.emit(silence)
+        }
+        #expect(await waitUntil { transcriberB.finishCallCount == 1 })
+        #expect(
+            await waitUntil(timeout: .seconds(2)) {
+                harness.events.events.contains(.utteranceFinished(settledText: "check the build", wavData: nil))
+            },
+            "late callback from recognizer A must never poison recognizer B's fallback")
+        #expect(!harness.events.events.contains(.utteranceFinished(settledText: "skip paragraph", wavData: nil)))
+
+        transcriberA.releaseFinish()
+        transcriberB.releaseFinish()
+        await harness.pipeline.cancelAllAudio()
+    }
 }

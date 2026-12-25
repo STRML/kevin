@@ -102,28 +102,39 @@ struct CoordinatorVAD: Sendable {
         isMuted || now < muteUntil
     }
 
+    private mutating func resetBargeInTracking(preserveCandidateInRing: Bool) {
+        if preserveCandidateInRing, !bargeInCandidatePCM.isEmpty {
+            appendToRingBuffer(bargeInCandidatePCM)
+        }
+        bargeInCandidatePCM.removeAll(keepingCapacity: true)
+        bargeInSpeechDuration = 0
+        bargeInSpeechFrames = 0
+        bargeInQuietFrames = 0
+        lastBargeInNeuralSequence = nil
+    }
+
+    private mutating func resetNeuralTracking() {
+        lastNeuralSequence = nil
+        consecutiveNegativeNeuralReadings = 0
+        repeatedLowNeuralDuration = 0
+    }
+
     mutating func beginListening() {
         phase = .listening
         listenedDuration = 0
         trailingSilence = 0
-        lastBargeInNeuralSequence = nil
-        lastNeuralSequence = nil
-        consecutiveNegativeNeuralReadings = 0
-        repeatedLowNeuralDuration = 0
+        resetBargeInTracking(preserveCandidateInRing: false)
+        resetNeuralTracking()
         ringBuffer.removeAll(keepingCapacity: true)
-        bargeInCandidatePCM.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
 
     mutating func stopListening() {
         phase = .idle
         trailingSilence = 0
-        lastBargeInNeuralSequence = nil
-        lastNeuralSequence = nil
-        consecutiveNegativeNeuralReadings = 0
-        repeatedLowNeuralDuration = 0
+        resetBargeInTracking(preserveCandidateInRing: false)
+        resetNeuralTracking()
         ringBuffer.removeAll(keepingCapacity: true)
-        bargeInCandidatePCM.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
 
@@ -134,33 +145,21 @@ struct CoordinatorVAD: Sendable {
         listenedDuration = 0
         trailingSilence = 0
         speakingStartedAt = 0
-        bargeInSpeechDuration = 0
-        bargeInSpeechFrames = 0
-        bargeInQuietFrames = 0
-        lastBargeInNeuralSequence = nil
-        lastNeuralSequence = nil
-        consecutiveNegativeNeuralReadings = 0
-        repeatedLowNeuralDuration = 0
         noiseFloorRMS = 0
+        resetBargeInTracking(preserveCandidateInRing: false)
+        resetNeuralTracking()
         ringBuffer.removeAll(keepingCapacity: true)
-        bargeInCandidatePCM.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
 
     mutating func beginSpeaking(at now: TimeInterval) {
         isMuted = true
         speakingStartedAt = now
-        bargeInSpeechDuration = 0
-        bargeInSpeechFrames = 0
-        bargeInQuietFrames = 0
-        lastBargeInNeuralSequence = nil
-        lastNeuralSequence = nil
-        consecutiveNegativeNeuralReadings = 0
-        repeatedLowNeuralDuration = 0
+        resetBargeInTracking(preserveCandidateInRing: false)
+        resetNeuralTracking()
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
         trailingSilence = 0
         ringBuffer.removeAll(keepingCapacity: true)
-        bargeInCandidatePCM.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
         if phase == .speech {
             phase = .listening
@@ -169,11 +168,9 @@ struct CoordinatorVAD: Sendable {
 
     mutating func endSpeaking(at now: TimeInterval) {
         isMuted = false
-        bargeInSpeechDuration = 0
-        bargeInSpeechFrames = 0
-        bargeInQuietFrames = 0
-        lastBargeInNeuralSequence = nil
-        bargeInCandidatePCM.removeAll(keepingCapacity: true)
+        if !configuration.allowsVoiceBargeIn {
+            resetBargeInTracking(preserveCandidateInRing: false)
+        }
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
     }
 
@@ -181,20 +178,14 @@ struct CoordinatorVAD: Sendable {
     /// non-speech noise (e.g. a road bump in the car) while TTS is still playing.
     mutating func resumeSpeakingMute(at now: TimeInterval) {
         isMuted = true
-        bargeInSpeechDuration = 0
-        bargeInSpeechFrames = 0
-        bargeInQuietFrames = 0
-        lastBargeInNeuralSequence = nil
-        lastNeuralSequence = nil
-        consecutiveNegativeNeuralReadings = 0
-        repeatedLowNeuralDuration = 0
+        resetBargeInTracking(preserveCandidateInRing: false)
+        resetNeuralTracking()
         trailingSilence = 0
         if phase == .speech {
             phase = .listening
         }
         utterance.removeAll(keepingCapacity: true)
         ringBuffer.removeAll(keepingCapacity: true)
-        bargeInCandidatePCM.removeAll(keepingCapacity: true)
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
     }
 
@@ -450,10 +441,6 @@ struct CoordinatorVAD: Sendable {
                 {
                     isMuted = false
                     muteUntil = 0
-                    bargeInSpeechDuration = 0
-                    bargeInSpeechFrames = 0
-                    bargeInQuietFrames = 0
-                    lastBargeInNeuralSequence = nil
                     consecutiveNegativeNeuralReadings = 0
                     repeatedLowNeuralDuration = 0
                     phase = .speech
@@ -462,7 +449,7 @@ struct CoordinatorVAD: Sendable {
                     utterance = ringBuffer
                     utterance.append(bargeInCandidatePCM)
                     ringBuffer.removeAll(keepingCapacity: true)
-                    bargeInCandidatePCM.removeAll(keepingCapacity: true)
+                    resetBargeInTracking(preserveCandidateInRing: false)
                     let decibels = rms > 0 ? Float(20 * log10(rms)) : -160
                     output.level = SystemVoiceRecorder.level(decibels: decibels)
                     output.isGated = false
@@ -476,12 +463,7 @@ struct CoordinatorVAD: Sendable {
                     bargeInQuietFrames += 1
                     appendToBargeInCandidate(pcm)
                     if bargeInQuietFrames > 1 {
-                        appendToRingBuffer(bargeInCandidatePCM)
-                        bargeInCandidatePCM.removeAll(keepingCapacity: true)
-                        bargeInSpeechDuration = 0
-                        bargeInSpeechFrames = 0
-                        bargeInQuietFrames = 0
-                        lastBargeInNeuralSequence = nil
+                        resetBargeInTracking(preserveCandidateInRing: true)
                     }
                 } else {
                     appendToRingBuffer(pcm)
@@ -548,17 +530,27 @@ struct CoordinatorVAD: Sendable {
 
         switch phase {
         case .listening:
-            appendToRingBuffer(pcm)
             if hasSpeech {
                 phase = .speech
                 listenedDuration = 0
                 trailingSilence = 0
                 consecutiveNegativeNeuralReadings = 0
                 repeatedLowNeuralDuration = 0
-                utterance = ringBuffer
+                if bargeInCandidatePCM.isEmpty {
+                    appendToRingBuffer(pcm)
+                    utterance = ringBuffer
+                } else {
+                    utterance = ringBuffer
+                    utterance.append(bargeInCandidatePCM)
+                    utterance.append(pcm)
+                }
                 ringBuffer.removeAll(keepingCapacity: true)
+                resetBargeInTracking(preserveCandidateInRing: false)
                 output.speechStarted = true
                 output.utterancePCM = utterance
+            } else {
+                resetBargeInTracking(preserveCandidateInRing: true)
+                appendToRingBuffer(pcm)
             }
         case .speech:
             utterance.append(pcm)
