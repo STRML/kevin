@@ -470,8 +470,7 @@ struct TerminalRowStore: Sendable {
         let newPlain = live.map { Self.rowMatchKey($0, columns: nextMatchCols) }
         if topPadding != lastLiveTopPadding {
             sourceColumns = nextMatchCols
-            return realignAfterPaddingChange(
-                old: oldPlain, new: newPlain, newKeyColumns: nextMatchCols, live: live)
+            return realignAfterPaddingChange(old: oldPlain, new: newPlain, live: live)
                 ?? ingestUnmatched(
                     grid: grid, cols: cols, rows: rows, live: live, newPlain: newPlain,
                     preserveHistory: preserveHistoryOnUnmatched)
@@ -492,8 +491,7 @@ struct TerminalRowStore: Sendable {
                 shift: detected.shift,
                 bands: detected.bands,
                 live: live,
-                newPlainKeys: newPlain,
-                newKeyColumns: nextMatchCols)
+                newPlainKeys: newPlain)
         }
 
         let oldDock = Self.bottomInputDock(in: oldPlain)
@@ -556,16 +554,14 @@ struct TerminalRowStore: Sendable {
                 shift: shift,
                 bands: newEffectiveBands,
                 live: live,
-                newPlainKeys: newPlain,
-                newKeyColumns: nextMatchCols)
+                newPlainKeys: newPlain)
         case .shift:
             if newEffectiveBands != activeBands && (!activeBands.isEmpty || hasLiveDockChange) {
                 return applyAlternateShift(
                     shift: 0,
                     bands: newEffectiveBands,
                     live: live,
-                    newPlainKeys: newPlain,
-                    newKeyColumns: nextMatchCols)
+                    newPlainKeys: newPlain)
             }
             return patchAlternateInPlace(live: live, plainKeys: newPlain, keyColumns: nextMatchCols)
         case .ambiguous, .unmatched:
@@ -598,8 +594,7 @@ struct TerminalRowStore: Sendable {
                             shift: shift,
                             bands: candidateBands,
                             live: live,
-                            newPlainKeys: newPlain,
-                            newKeyColumns: nextMatchCols)
+                            newPlainKeys: newPlain)
                     }
                     return patchAlternateInPlace(live: live, plainKeys: newPlain, keyColumns: nextMatchCols)
                 }
@@ -615,7 +610,6 @@ struct TerminalRowStore: Sendable {
     private mutating func realignAfterPaddingChange(
         old: [String],
         new: [String],
-        newKeyColumns: Int,
         live: [TerminalStyledRow]
     ) -> TerminalRowStoreUpdate? {
         let headerCount = max(0, activeBands.top - lastLiveTopPadding)
@@ -637,8 +631,7 @@ struct TerminalRowStore: Sendable {
             shift: liveWindowStart - windowStart + bands.top - activeBands.top,
             bands: bands,
             live: live,
-            newPlainKeys: new,
-            newKeyColumns: newKeyColumns)
+            newPlainKeys: new)
     }
 
     /// Starts the canvas over from a frame nothing stored matches. With `preserveHistory` the user's
@@ -691,7 +684,11 @@ struct TerminalRowStore: Sendable {
         pinnedBottomRows = []
         bodyRows = live.map { Self.sanitizeBodyRow($0, columns: cols) }
         liveWindowStart = 0
-        setLastLiveRows(live, plainKeys: nil, keyColumns: matchColumns)
+        let keyCols = matchColumns
+        setLastLiveRows(
+            live,
+            plainKeys: live.map { Self.rowMatchKey($0, columns: keyCols) },
+            keyColumns: keyCols)
         lastLiveTopPadding = liveTopPadding
         return TerminalRowStoreUpdate(
             dirtyRowRange: 0..<bodyRows.count,
@@ -750,8 +747,7 @@ struct TerminalRowStore: Sendable {
         shift: Int,
         bands: TerminalPinnedBands,
         live: [TerminalStyledRow],
-        newPlainKeys: [String],
-        newKeyColumns: Int
+        newPlainKeys: [String]
     ) -> TerminalRowStoreUpdate {
         var update = TerminalRowStoreUpdate()
         let staysAtLiveBottom = distanceFromLiveBottom == 0
@@ -768,9 +764,7 @@ struct TerminalRowStore: Sendable {
             let deltaTop = bands.top - activeBands.top
             var removedAtLiveStart = 0
             let oldKeys = cachedLastLivePlainKeys(forColumns: matchColumns)
-            let newKeys = newKeyColumns == matchColumns
-                ? newPlainKeys
-                : live.map { Self.rowMatchKey($0, columns: matchColumns) }
+            let newKeys = newPlainKeys
             let oldStickyTop = Self.stickyTopHeaderRowCount(in: oldKeys)
             let oldDockRowCount = Self.bottomInputDock(in: oldKeys)?.rowCount ?? 0
             func wasTopChrome(_ r: Int) -> Bool {
@@ -1044,7 +1038,7 @@ struct TerminalRowStore: Sendable {
                 update.dirtyRowRange = clampedStart..<clampedEnd
             }
         }
-        setLastLiveRows(live, plainKeys: newPlainKeys, keyColumns: newKeyColumns)
+        setLastLiveRows(live, plainKeys: newPlainKeys, keyColumns: matchColumns)
         lastLiveTopPadding = liveTopPadding
         return update
     }
@@ -1053,17 +1047,12 @@ struct TerminalRowStore: Sendable {
 
     private mutating func setLastLiveRows(
         _ rows: [TerminalStyledRow],
-        plainKeys: [String]?,
+        plainKeys: [String],
         keyColumns: Int
     ) {
         lastLiveRows = rows
-        if let plainKeys, plainKeys.count == rows.count {
-            lastLivePlainKeys = plainKeys
-            lastLivePlainKeysColumns = keyColumns
-        } else {
-            lastLivePlainKeys = rows.map { Self.rowMatchKey($0, columns: keyColumns) }
-            lastLivePlainKeysColumns = keyColumns
-        }
+        lastLivePlainKeys = plainKeys
+        lastLivePlainKeysColumns = keyColumns
     }
 
     private func cachedLastLivePlainKeys(forColumns targetColumns: Int) -> [String] {

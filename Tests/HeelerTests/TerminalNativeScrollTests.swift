@@ -2473,18 +2473,15 @@ struct TerminalNativeScrollTests {
         host.directModeNow = { now }
         host.isDirectMode = true
 
-        // First frame must ingest synchronously with zero added latency.
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-0"], scrollback: [], historyRows: 0))
         #expect(host.store.bodyRows.first?.plainText == "frame-0")
 
-        // Burst within the ~33ms coalescing window keeps only the latest pending frame.
         now += 0.010
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-1"], scrollback: [], historyRows: 0))
         now += 0.010
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-2"], scrollback: [], historyRows: 0))
         #expect(host.store.bodyRows.first?.plainText == "frame-0")
 
-        // Coalesced flush timer delivers the latest frame ("frame-2").
         now += 0.040
         let deadline = ContinuousClock.now + .seconds(2)
         while host.store.bodyRows.first?.plainText != "frame-2", ContinuousClock.now < deadline {
@@ -2492,7 +2489,6 @@ struct TerminalNativeScrollTests {
         }
         #expect(host.store.bodyRows.first?.plainText == "frame-2")
 
-        // Sparse frame past the coalescing window ingests synchronously again.
         now += 0.050
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-3"], scrollback: [], historyRows: 0))
         #expect(host.store.bodyRows.first?.plainText == "frame-3")

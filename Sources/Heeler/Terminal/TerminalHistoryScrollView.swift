@@ -93,7 +93,6 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     /// Coalescing window for direct-mode `ingestLive(_:)` bursts (~30 Hz cap).
     /// First and sparse frames past this interval ingest immediately with zero latency.
     var directModeCoalesceInterval: CFTimeInterval = 1.0 / 30.0
-    /// Monotonic clock for direct-mode coalescing (injectable in tests).
     var directModeNow: () -> CFTimeInterval = { CACurrentMediaTime() }
     private var lastDirectIngestAt: CFTimeInterval = -.greatestFiniteMagnitude
     private var directCoalesceTask: Task<Void, Never>?
@@ -385,7 +384,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         fontFamily: String?,
         theme: TerminalTheme
     ) {
-        let fontChanged = self.cellSize != cellSize
+        let clampedCellSize = CGSize(width: max(1, cellSize.width), height: max(1, cellSize.height))
+        let fontChanged = self.cellSize != clampedCellSize
             || self.fontSize != fontSize
             || self.fontFamily != fontFamily
         let paletteChanged = self.fallbackTheme != theme
@@ -393,7 +393,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let gridSizeChanged = self.localGridSize.columns != max(1, columns)
             || self.localGridSize.rows != max(1, rows)
         self.gridOrigin = gridOrigin
-        self.cellSize = CGSize(width: max(1, cellSize.width), height: max(1, cellSize.height))
+        self.cellSize = clampedCellSize
         self.localGridSize = (max(1, columns), max(1, rows))
         self.fontSize = fontSize
         self.fontFamily = fontFamily
@@ -460,16 +460,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             pendingLiveGrid = grid
             return
         }
-        if isDirectMode, directModeCoalesceInterval > 0 {
-            let now = directModeNow()
-            let elapsed = now - lastDirectIngestAt
-            if elapsed >= directModeCoalesceInterval {
-                directCoalesceTask?.cancel()
-                directCoalesceTask = nil
-                pendingLiveGrid = nil
-                ingest(grid)
-                return
-            }
+        let elapsed = directModeNow() - lastDirectIngestAt
+        if isDirectMode, elapsed < directModeCoalesceInterval {
             if grid.activeScreen == .primary,
                !store.isEmpty,
                store.mode == .primary,
@@ -481,17 +473,13 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                incomingTotal > storedTotal,
                incomingTotal - storedTotal > UInt64(grid.scrollbackRows)
             {
-                directCoalesceTask?.cancel()
-                directCoalesceTask = nil
-                pendingLiveGrid = nil
                 ingest(previous)
                 ingest(grid)
                 return
             }
             pendingLiveGrid = grid
             if directCoalesceTask == nil {
-                let remaining = max(0, directModeCoalesceInterval - elapsed)
-                let delayNs = UInt64(max(1, (remaining * 1_000_000_000).rounded(.up)))
+                let delayNs = UInt64(max(1, ((directModeCoalesceInterval - elapsed) * 1_000_000_000).rounded(.up)))
                 directCoalesceTask = Task { @MainActor [weak self] in
                     guard (try? await Task.sleep(nanoseconds: delayNs)) != nil, let self else { return }
                     self.directCoalesceTask = nil
@@ -500,9 +488,6 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             }
             return
         }
-        directCoalesceTask?.cancel()
-        directCoalesceTask = nil
-        pendingLiveGrid = nil
         ingest(grid)
     }
 
@@ -527,7 +512,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         return incomingTotal - storedTotal >= threshold
     }
 
-    func flushPendingLiveGridIfNeeded() {
+    private func flushPendingLiveGridIfNeeded() {
         directCoalesceTask?.cancel()
         directCoalesceTask = nil
         if let grid = pendingLiveGrid {
@@ -1370,7 +1355,6 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             reusableContextLRU.removeAll { $0 == key }
         } else {
             reusableContexts[key] = bucket
-            touchReusableContextKey(key)
         }
         return ctx
     }

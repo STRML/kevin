@@ -2040,7 +2040,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// How long a cmux terminal's height must hold before its grid is
     /// forwarded: longer than the gap between wrapped composer lines or a
     /// keyboard animation, and short enough that a settled change stays quick.
-    nonisolated static let heightSettleDelay: TimeInterval = 0.35
+    private static let heightSettleDelay: TimeInterval = 0.35
     private var windowResizeTracker = TerminalWindowResizeTracker()
     private var lastLaidOutSize: CGSize?
     private var surfaceScaleSettle = TerminalSurfaceScaleSettle()
@@ -2082,23 +2082,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let localRows: Int
     }
 
-    private struct HistoryScrollMetricsSnapshot: Equatable {
-        let boundsSize: CGSize
-        let cellSize: CGSize
-        let columns: Int
-        let rows: Int
-        let scale: CGFloat
-        let fontSize: Float
-        let fontFamily: String?
-        let theme: TerminalTheme
-    }
-
     let historyScrollView = TerminalHistoryScrollView()
     private let cmuxSizeBadge = UIButton(type: .system)
     private var cmuxSizeBadgeTask: Task<Void, Never>?
     private var lastCmuxServerSize: (columns: Int, rows: Int)?
     private var lastCmuxSizeBadgePair: CmuxSizeBadgePair?
-    private var lastSyncedHistoryScrollMetrics: HistoryScrollMetricsSnapshot?
     private weak var observedCmuxPane: CmuxPaneAttach?
     private var isPausedOffscreen = false
     /// Whether Ghostty draws: only on screen, and only where the direct cmux
@@ -4536,7 +4524,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         observedCmuxPane = pane
         historyScrollView.isDirectMode = (pane != nil)
         historyScrollView.reset()
-        lastSyncedHistoryScrollMetrics = nil
         hideCmuxSizeBadge()
         guard let pane else { return }
         syncHistoryScrollMetrics()
@@ -4623,15 +4610,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             guard self.historyScrollView.isDirectMode,
                   self.hasTerminalGridMetrics,
                   let currentServer = self.lastCmuxServerSize
-            else {
-                self.lastCmuxSizeBadgePair = nil
-                return
-            }
+            else { return }
             let currentLocal = self.terminalGridSize
-            guard currentServer.columns != currentLocal.columns || currentServer.rows != currentLocal.rows else {
-                self.lastCmuxSizeBadgePair = nil
-                return
-            }
+            guard currentServer.columns != currentLocal.columns || currentServer.rows != currentLocal.rows else { return }
             self.lastCmuxSizeBadgePair = CmuxSizeBadgePair(
                 serverColumns: currentServer.columns,
                 serverRows: currentServer.rows,
@@ -4646,7 +4627,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private func hideCmuxSizeBadge() {
         cmuxSizeBadgeTask?.cancel()
         cmuxSizeBadgeTask = nil
-        lastCmuxSizeBadgePair = nil
         cmuxSizeBadge.isHidden = true
     }
 
@@ -4656,33 +4636,15 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     private func syncHistoryScrollMetrics() {
-        let scale = window?.screen.nativeScale ?? traitCollection.displayScale
-        let fontSize = fittedFontSize ?? appliedFontSize
-        let snapshot = HistoryScrollMetricsSnapshot(
-            boundsSize: bounds.size,
-            cellSize: terminalCellSize,
-            columns: terminalGridSize.columns,
-            rows: terminalGridSize.rows,
-            scale: scale,
-            fontSize: fontSize,
-            fontFamily: appliedFontFamily,
-            theme: appliedTheme)
-        guard snapshot != lastSyncedHistoryScrollMetrics else { return }
-        lastSyncedHistoryScrollMetrics = snapshot
-        let mapper = TerminalGridPointMapper(
-            viewSize: snapshot.boundsSize,
-            cellSize: snapshot.cellSize,
-            columns: snapshot.columns,
-            rows: snapshot.rows,
-            scale: snapshot.scale)
+        let mapper = gridPointMapper
         historyScrollView.updateMetrics(
             gridOrigin: mapper.gridOrigin,
             cellSize: mapper.cellSize,
-            columns: snapshot.columns,
-            rows: snapshot.rows,
-            fontSize: snapshot.fontSize,
-            fontFamily: snapshot.fontFamily,
-            theme: snapshot.theme)
+            columns: terminalGridSize.columns,
+            rows: terminalGridSize.rows,
+            fontSize: fittedFontSize ?? appliedFontSize,
+            fontFamily: appliedFontFamily,
+            theme: appliedTheme)
     }
 
     /// Stops Ghostty's display link while nobody can see what it draws. The
@@ -4711,7 +4673,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         observedCmuxPane = nil
         historyScrollView.isDirectMode = false
         historyScrollView.reset()
-        lastSyncedHistoryScrollMetrics = nil
         hideCmuxSizeBadge()
         lastCmuxServerSize = nil
         stopTouchScrollMomentum()
