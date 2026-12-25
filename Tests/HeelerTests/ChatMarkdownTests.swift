@@ -1311,6 +1311,70 @@ struct ChatMarkdownTests {
         #expect(!tableScroll.gridView.hasAnyStripContents)
     }
 
+    @MainActor
+    @Test("Moving an ancestor cell at fixed scroll offset refreshes visible tile coverage for code and tables")
+    func ancestorPlacementChangeAtFixedOffsetRefreshesTileCoverage() throws {
+        let typography = ChatMarkdownNativeTypography(
+            size: .large,
+            percent: 100,
+            reading: .inherited,
+            chatFont: .system,
+            colorScheme: .dark,
+            density: AgentDisplayDensity.defaultValue,
+            themeColors: .system,
+            displayScale: 3,
+            isMuted: false,
+            usesFootnoteScale: false,
+            nextLineGap: 2,
+            blankLineGap: 10,
+            aboveHeadingGap: 14,
+            belowHeadingGap: 6,
+            standardIndent: 16,
+            minimumColumnWidth: 72)
+
+        func verifyPlacementRefresh(blocks: [ChatMarkdownBlock], canvas: (ChatMarkdownDocumentUIView) throws -> ChatMarkdownStripCanvasView) throws {
+            let viewport = UIScrollView(frame: CGRect(x: 0, y: 0, width: 360, height: 850))
+            let cellContainer = UIView(frame: CGRect(x: 0, y: 740, width: 360, height: 100))
+            let docView = ChatMarkdownDocumentUIView(frame: CGRect(x: 0, y: 0, width: 360, height: 100))
+            cellContainer.addSubview(docView)
+            viewport.addSubview(cellContainer)
+
+            docView.apply(blocks: blocks, typography: typography)
+            let docSize = docView.resolveLayout(forWidth: 360)
+            cellContainer.frame = CGRect(x: 0, y: 740, width: 360, height: docSize.height)
+            docView.frame = CGRect(origin: .zero, size: docSize)
+            viewport.contentSize = CGSize(width: 360, height: 740 + docSize.height)
+            docView.layoutIfNeeded()
+
+            let targetCanvas = try canvas(docView)
+            targetCanvas.superview?.superview?.layoutIfNeeded()
+            targetCanvas.layoutIfNeeded()
+
+            let initialMaxY = targetCanvas.activeStripFrames.map(\.maxY).max() ?? 0
+            #expect(initialMaxY > 0)
+            #expect(initialMaxY <= ChatMarkdownStripCanvasView.maxStripHeight)
+
+            cellContainer.frame.origin.y = 40
+            #expect(viewport.contentOffset == .zero)
+            let refreshedMaxY = targetCanvas.activeStripFrames.map(\.maxY).max() ?? 0
+            #expect(refreshedMaxY >= 810)
+        }
+
+        let codeBlocks = ChatMarkdown.blocks(
+            from: "```swift\n" + (1...120).map { "let row\($0) = \($0)" }.joined(separator: "\n") + "\n```")
+        try verifyPlacementRefresh(blocks: codeBlocks) { docView in
+            try #require(docView.codeCardPool.first).canvasView
+        }
+
+        let header = "| " + (1...8).map { "C\($0)" }.joined(separator: " | ") + " |"
+        let sep = "| " + Array(repeating: "---", count: 8).joined(separator: " | ") + " |"
+        let rows = (1...60).map { r in "| " + (1...8).map { c in "r\(r)c\(c)" }.joined(separator: " | ") + " |" }
+        let tableBlocks = ChatMarkdown.blocks(from: ([header, sep] + rows).joined(separator: "\n"))
+        try verifyPlacementRefresh(blocks: tableBlocks) { docView in
+            try #require(docView.tableScrollPool.first).gridView
+        }
+    }
+
     /// A run's text and inline intent.
     struct Styled: Equatable, CustomStringConvertible {
         let text: String

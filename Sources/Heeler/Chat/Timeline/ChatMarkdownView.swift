@@ -2868,8 +2868,8 @@ class ChatMarkdownStripCanvasView: UIView {
     private var activeTiles: [TileKey: ChatMarkdownBlockLayer] = [:]
     private var tilePool: [ChatMarkdownBlockLayer] = []
     private var contentDirty = false
-    private var observedScrollViewIDs: [ObjectIdentifier] = []
-    private var scrollObservations: [NSKeyValueObservation] = []
+    private var observedAncestorIDs: [ObjectIdentifier] = []
+    private var viewportObservations: [NSKeyValueObservation] = []
 
     var stripsOpaque: Bool { false }
 
@@ -2943,8 +2943,8 @@ class ChatMarkdownStripCanvasView: UIView {
     }
 
     func resetStripsForPool() {
-        observedScrollViewIDs.removeAll()
-        scrollObservations.removeAll()
+        observedAncestorIDs.removeAll()
+        viewportObservations.removeAll()
         contentDirty = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -3098,24 +3098,40 @@ class ChatMarkdownStripCanvasView: UIView {
     }
 
     private func refreshScrollObservationsIfNeeded() {
-        var scrollViews: [UIScrollView] = []
+        var ancestors: [UIView] = []
         var ancestor = superview
         while let view = ancestor {
-            if let scrollView = view as? UIScrollView {
-                scrollViews.append(scrollView)
-            }
+            ancestors.append(view)
             ancestor = view.superview
         }
-        let ids = scrollViews.map(ObjectIdentifier.init)
-        guard ids != observedScrollViewIDs else { return }
-        observedScrollViewIDs = ids
-        scrollObservations = scrollViews.map { scrollView in
-            scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated {
-                    self?.updateVisibleTiles()
-                }
+        let ids = ancestors.map(ObjectIdentifier.init)
+        guard ids != observedAncestorIDs else { return }
+        observedAncestorIDs = ids
+
+        var observations: [NSKeyValueObservation] = []
+        let lastScrollIndex = ancestors.lastIndex { $0 is UIScrollView }
+        for (index, view) in ancestors.enumerated() {
+            if let scrollView = view as? UIScrollView {
+                observations.append(scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                    MainActor.assumeIsolated {
+                        self?.updateVisibleTiles()
+                    }
+                })
+                observations.append(scrollView.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                    MainActor.assumeIsolated {
+                        self?.updateVisibleTiles()
+                    }
+                })
+            }
+            if let lastScrollIndex, index < lastScrollIndex {
+                observations.append(view.layer.observe(\.position, options: [.new]) { [weak self] _, _ in
+                    MainActor.assumeIsolated {
+                        self?.updateVisibleTiles()
+                    }
+                })
             }
         }
+        viewportObservations = observations
     }
 }
 
