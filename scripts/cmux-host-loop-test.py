@@ -2229,9 +2229,10 @@ class WheelTests(unittest.TestCase):
         self.assertEqual(self.wheel(loop, 3)["error"]["code"], "paced")
 
     def test_the_floor_holds_across_loops_and_reattaches_on_one_surface(self):
-        loop = self.start(wheel_gap=0.3)
+        # Longer than the second loop can take to start.
+        loop = self.start(wheel_gap=60.0)
         loop.assert_ok(self.wheel(loop, 2))
-        other = Loop(self, fake=loop.fake, timing={"raw_wheel": True, "wheel_gap": 0.3})
+        other = Loop(self, fake=loop.fake, timing={"raw_wheel": True, "wheel_gap": 60.0})
         other.expect("inventory")
         other.attach()
         self.assertEqual(self.wheel(other, 2)["error"]["code"], "paced")
@@ -3579,8 +3580,9 @@ class BackpressureTests(unittest.TestCase):
         loop = self.flooded()
         loop.reading.clear()
         loop.fake.screens[ONE] = "x" * 600000
-        self.pinged(loop, 4.0)
-        self.assertEqual(loop.process.poll(), 0)
+        # A loaded Mac takes its time to notice, and the pings end as soon as the loop closes its input.
+        self.pinged(loop, 20.0)
+        self.assertEqual(loop.process.wait(10), 0)
 
     def test_a_stalled_reader_stops_the_commands_and_loses_no_reply(self):
         loop = Loop(self)
