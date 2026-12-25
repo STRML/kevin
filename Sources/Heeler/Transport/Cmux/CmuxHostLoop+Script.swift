@@ -1,6 +1,7 @@
 extension CmuxHostLoop {
     /// Runs under macOS's own Python 3.9 with the standard library alone.
     static let program = #"""
+import contextlib
 import ctypes
 import errno
 import fcntl
@@ -214,6 +215,9 @@ def host_now():
 class State:
     """What the loops of one Mac tell each other, in a directory only its user reads."""
 
+    # Outlasts the one request to cmux that a holder of `policy_lock` makes.
+    policy_wait = TIMING["call"] + 1.0
+
     def __init__(self, directory):
         self.directory = directory
 
@@ -239,11 +243,7 @@ class State:
         bounds when wheels are dispatched, not the order they reach cmux in. The file is one of a
         few bytes a terminal and is never removed: removing it while another loop holds it open
         would let a third loop lock a new file and bypass the stamp."""
-        path = os.path.join(self.directory, "wheel-" + surface)
-        try:
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        except OSError as error:
-            raise Failure("host_state", str(error))
+        descriptor = self.open_lock("wheel-" + surface)
         try:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -263,6 +263,33 @@ class State:
                 os.write(descriptor, repr(now).encode("ascii"))
             except OSError as error:
                 raise Failure("host_state", str(error))
+        finally:
+            os.close(descriptor)
+
+    def open_lock(self, name):
+        try:
+            return os.open(
+                os.path.join(self.directory, name), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError as error:
+            raise Failure("host_state", str(error))
+
+    @contextlib.contextmanager
+    def policy_lock(self, surface):
+        """Held from reading whose claim a pane is under until the size policy that follows from it
+        is set. A successor claims before it asks for the lock, so its policy always lands last.
+        Never fork inside it: the child would keep it. The file stays, as the wheel's does."""
+        descriptor = self.open_lock("policy-" + surface)
+        try:
+            deadline = time.monotonic() + self.policy_wait
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise Failure("host_state", "Another connection is changing this terminal's size policy")
+                    time.sleep(0.01)
+            yield
         finally:
             os.close(descriptor)
 
@@ -851,13 +878,16 @@ def replay_of(surface, **sizing):
     return dict(LIVE_SCREEN, surface_id=surface, **sizing)
 
 
-def restore(call, surface, participant, fresh=False, reset_policy=False):
+def restore(call, state, surface, participant, fresh=False, policy_held=False):
     """Gives a pane back the size cmux holds for `participant`, or held and let lapse.
+
+    The size policy belongs to the pane, not to one viewer, so it stays when another viewer has
+    taken the pane since: a replaced loop that leaves late must not undo its successor.
 
     Clearing a name cmux has forgotten changes nothing, so one not renewed lately is named
     again first, at the size the pane has now: nothing moves if cmux already gave it back.
     """
-    if reset_policy:
+    if policy_held:
         try:
             call("terminal.size_counts.set", {
                 "surface_id": surface,
@@ -866,10 +896,12 @@ def restore(call, surface, participant, fresh=False, reset_policy=False):
             })
         except Failure:
             pass
-        try:
-            call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
-        except Failure:
-            pass
+        with state.policy_lock(surface):
+            if state.read("claim-" + surface) in (None, participant):
+                try:
+                    call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
+                except Failure:
+                    pass
     if not fresh:
         # Refused for a viewer the Mac disconnected, which must not be sized again.
         call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
@@ -925,7 +957,7 @@ def give_back_held(held, connect, timing, state, client, policy_held=None):
         cmux = Cmux(connection, timing["call"])
         for key in list(held):
             try:
-                restore(cmux.call, *key, reset_policy=(key in policy_held))
+                restore(cmux.call, state, *key, policy_held=(key in policy_held))
             except Failure as error:
                 if error.code not in GONE:
                     continue
@@ -1130,6 +1162,15 @@ class Attachment:
         self.wire_scrollback = None
         self.wire_meta = None
         self.wire_rows = None
+
+    def resume(self, now):
+        """Ends a pause. cmux may have dropped the size meanwhile, so it is asked for again at
+        once, and gets the usual time to apply it before the first nudge."""
+        if self.paused:
+            self.paused = False
+            self.size_changed_at = now
+            self.mismatch_nudges = 0
+            self.renew_at = 0.0
 
 
 def participant_of(client, identifier):
@@ -2129,7 +2170,8 @@ class Loop:
         want_cols, want_rows = attachment.size
         got_cols, got_rows = grid.get("columns"), grid.get("rows")
         if got_cols == want_cols and got_rows == want_rows:
-            attachment.mismatch_nudges = 0
+            if attachment.nudge_target is None:
+                attachment.mismatch_nudges = 0
             return
         # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
@@ -2145,23 +2187,7 @@ class Loop:
             attachment.renew_at = min(attachment.renew_at, now + 0.25)
         size_state = result.get("size_state")
         if not isinstance(size_state, dict):
-            is_omp = self.is_omp_surface(surface)
-            stall_threshold = 2.0 if is_omp else 1.2
-            max_nudges = 1 if is_omp else 4
-            if (attachment.nudge_target is None
-                    and attachment.mismatch_nudges < max_nudges
-                    and now - attachment.size_changed_at >= stall_threshold
-                    and (want_rows > 10 if is_omp else want_cols > 20)
-                    and (got_cols != want_cols if is_omp else True)):
-                attachment.mismatch_nudges += 1
-                attachment.size = (want_cols, want_rows - 1) if is_omp else (want_cols - 1, want_rows)
-                attachment.nudge_target = (want_cols, want_rows)
-                attachment.nudge_restore_at = None
-                attachment.nudge_deadline = now + 2.0
-                attachment.size_changed_at = now
-                attachment.renew_at = attachment.poll_at = 0.0
-                attachment.forced = True
-                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            self.nudge_stalled_size(surface, attachment, now)
             return
         participants = size_state.get("participants")
         if not isinstance(participants, list):
@@ -2196,27 +2222,10 @@ class Loop:
                 attachment.forced = True
                 attachment.poll_at = 0.0
                 attachment.renew_at = 0.0
-            elif attachment.nudge_target is None:
-                is_omp = self.is_omp_surface(surface)
-                stall_threshold = 2.0 if is_omp else 1.2
-                max_nudges = 1 if is_omp else 4
-                if (attachment.mismatch_nudges < max_nudges
-                        and now - attachment.size_changed_at >= stall_threshold
-                        and (want_rows > 10 if is_omp else want_cols > 20)
-                        and (got_cols != want_cols if is_omp else True)):
-                    # Priority is already held, yet cmux kept returning an older grid size
-                    # (e.g. after a viewport_transition or governor drop). On OMP, use a single
-                    # row-only nudge (want_cols, want_rows - 1) when width is wrong so cmux
-                    # applies the exact width without triggering horizontal column re-wrap.
-                    attachment.mismatch_nudges += 1
-                    attachment.size = (want_cols, want_rows - 1) if is_omp else (want_cols - 1, want_rows)
-                    attachment.nudge_target = (want_cols, want_rows)
-                    attachment.nudge_restore_at = None
-                    attachment.nudge_deadline = now + 2.0
-                    attachment.size_changed_at = now
-                    attachment.renew_at = attachment.poll_at = 0.0
-                    attachment.forced = True
-                    attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            else:
+                # Priority is already held, yet cmux kept returning an older grid size
+                # (e.g. after a viewport_transition or governor drop).
+                self.nudge_stalled_size(surface, attachment, now)
             return
         if self.superseded() or self.leaving():
             self.stopping = True
@@ -2235,12 +2244,18 @@ class Loop:
                 pass
         if not has_priority:
             try:
-                self.call("terminal.size_policy.set", {
-                    "surface_id": surface,
-                    "policy": {"mode": "priority", "priority": [priority_key]},
-                })
+                with self.state.policy_lock(surface):
+                    if self.state.read("claim-" + surface) != attachment.participant:
+                        return
+                    self.call("terminal.size_policy.set", {
+                        "surface_id": surface,
+                        "policy": {"mode": "priority", "priority": [priority_key]},
+                    })
             except Failure:
                 return
+            # cmux resizes the pane only from here, so a stall is counted from here.
+            attachment.size_changed_at = now
+            attachment.mismatch_nudges = 0
         attachment.policy_set = True
         self.policy_held.add(key)
         self.tell_guard({"hold_policy": list(key)})
@@ -2249,6 +2264,30 @@ class Loop:
         attachment.poll_at = 0.0
         attachment.renew_at = 0.0
         return True
+
+    def nudge_stalled_size(self, surface, attachment, now):
+        """Asks for one cell less, then the exact size again, when cmux sits on an older grid.
+
+        OMP gets a single row-only nudge: a column less would re-wrap its whole transcript.
+        """
+        is_omp = self.is_omp_surface(surface)
+        stall_threshold = 2.0 if is_omp else 1.2
+        max_nudges = 1 if is_omp else 4
+        columns, rows = attachment.size
+        if (attachment.nudge_target is not None
+                or attachment.mismatch_nudges >= max_nudges
+                or now - attachment.size_changed_at < stall_threshold
+                or (rows <= 10 if is_omp else columns <= 20)):
+            return
+        attachment.mismatch_nudges += 1
+        attachment.nudge_target = (columns, rows)
+        attachment.size = (columns, rows - 1) if is_omp else (columns - 1, rows)
+        attachment.nudge_restore_at = None
+        attachment.nudge_deadline = now + 2.0
+        attachment.size_changed_at = now
+        attachment.renew_at = attachment.poll_at = 0.0
+        attachment.forced = True
+        attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
 
     def paint(self, surface, attachment, grid, scrollback_limit):
         if not isinstance(grid, dict):
@@ -2509,7 +2548,7 @@ class Loop:
 
     def give_back(self, key):
         try:
-            restore(self.call, key[0], key[1], self.fresh(key), reset_policy=(key in self.policy_held))
+            restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
         except Failure as error:
             if error.code == "detached":
                 self.disconnected_size(*key)
@@ -2638,7 +2677,7 @@ class Loop:
             self.summaries_checked_at = -math.inf
             self.statuses_checked_at = -math.inf
         if attachment.paused:
-            attachment.paused = False
+            attachment.resume(time.monotonic())
             attachment.forced = True
             if boost:
                 self.boost(attachment)
@@ -2757,7 +2796,7 @@ class Loop:
         attachment.wire_scrollback = None
         attachment.wire_meta = None
         attachment.wire_rows = None
-        attachment.paused = False
+        attachment.resume(time.monotonic())
         attachment.forced = True
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
@@ -2790,19 +2829,23 @@ class Loop:
             # Another may have taken it while cmux answered.
             self.require_owner(attachment)
         now = time.monotonic()
-        attachment.paused = False
+        attachment.resume(now)
         if attachment.nudge_target == target and now < attachment.nudge_deadline:
             attachment.forced = True
             attachment.poll_at = 0.0
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface}
-        if was_asserting and attachment.size == target and (now - attachment.size_changed_at) < 6.0:
-            # Convergence retries for the same target must not reset size_changed_at or
-            # mismatch_nudges, otherwise promote_mobile_size_policy's 1.2s stall-recovery
-            # nudge gets starved while cmux settles.
+        if was_asserting and attachment.size == target and (take or now - attachment.size_changed_at < 6.0):
+            # No retry for the same target may reset size_changed_at, and only a take may reset
+            # mismatch_nudges: otherwise the stall nudge starves while cmux settles.
             attachment.forced = True
             attachment.poll_at = 0.0
-            if (now - attachment.size_changed_at) >= 0.5:
+            if take:
+                # The holder re-asserts a size cmux is stuck on. The size, its policy and the
+                # stall clock stay, so the next mismatched poll may nudge again at once.
+                attachment.mismatch_nudges = 0
+                attachment.renew_at = 0.0
+            elif now - attachment.size_changed_at >= 0.5:
                 attachment.renew_at = min(attachment.renew_at, now)
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface}
@@ -2848,7 +2891,7 @@ class Loop:
         if key not in self.held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
         try:
-            restore(self.call, key[0], key[1], self.fresh(key), reset_policy=(key in self.policy_held))
+            restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
         except Failure as error:
             if error.code == "detached":
                 # The disconnect dropped the size, so it is as clear as was asked.
@@ -2866,11 +2909,12 @@ class Loop:
         paused = command.get("paused")
         if type(paused) is not bool:
             raise Failure("invalid", "paused must be a boolean")
-        attachment.paused = paused
         if paused:
+            attachment.paused = True
             attachment.boost_until = 0.0
             attachment.poll_at = math.inf
         else:
+            attachment.resume(time.monotonic())
             attachment.forced = True
             attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "paused": paused}

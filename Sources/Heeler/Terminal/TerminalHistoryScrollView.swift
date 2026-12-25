@@ -108,6 +108,9 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private var upwardBatchCap: Int?
     private var observedUpwardRowsPerLine: Double?
     private var needsHiddenGeometrySync = false
+    /// Whether the remote rows below the live window were put there by this
+    /// view's own upward wheel, so only a downward wheel brings them back.
+    private var hasScrolledRemoteUp = false
     /// When true, this view is the primary live renderer for a `cmux` pane:
     /// frames are never deferred, the view stays visible at the live bottom
     /// edge, and a lightweight cursor subview tracks `CmuxGrid.cursor`.
@@ -124,8 +127,18 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 cursorView.isHidden = true
                 updateVisibility()
             }
+            onCoverageChanged?()
         }
     }
+    override var isHidden: Bool {
+        didSet {
+            if isHidden != oldValue { onCoverageChanged?() }
+        }
+    }
+    /// Whether this view paints over the whole terminal below it.
+    var coversTerminal: Bool { isDirectMode && !isHidden }
+    /// Called when ``coversTerminal`` may have changed.
+    var onCoverageChanged: (() -> Void)?
     private var lastCursor: CmuxGrid.Cursor?
     private var lastCursorTopRow: Int = 0
     private var lastCursorTopPadding: Int = 0
@@ -614,6 +627,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
         if store.distanceFromLiveBottom == 0 && store.remoteScrollBackLines == nil {
             wantsLiveBottom = false
+            if !awaitingUpwardResponse { hasScrolledRemoteUp = false }
         }
 
         if isDirectMode && isHidden && !store.isEmpty {
@@ -666,6 +680,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         cancelRemoteSync()
         observedUpwardRowsPerLine = nil
         needsHiddenGeometrySync = false
+        hasScrolledRemoteUp = false
         isUserDragging = false
         lastDragDirectionDown = false
         wantsLiveBottom = false
@@ -717,6 +732,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             recycleTile(tile, keepBitmapContext: false)
         }
         activeTiles.removeAll(keepingCapacity: true)
+        for view in tilePool { view.removeFromSuperview() }
+        tilePool.removeAll()
         reusableContexts.removeAll(keepingCapacity: false)
         pinnedTopContext = nil
         pinnedBottomContext = nil
@@ -1139,21 +1156,24 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let downwardBottomStallLimit = (!request.older && atPhoneBottom && store.remoteScrollBackLines == nil)
             ? Self.maxStalledDownwardBottomSyncs
             : Self.maxStalledRemoteSyncs
-        if !isActivelyMoving,
-           lastSyncedWindowStart == store.liveWindowStart,
-           lastSyncedBodyCount == store.bodyRows.count,
-           lastSyncedRemoteScrollBack == store.remoteScrollBackLines,
-           consecutiveStalledSyncs >= downwardBottomStallLimit
-        {
+        let hasStalled = lastSyncedWindowStart == store.liveWindowStart
+            && lastSyncedBodyCount == store.bodyRows.count
+            && lastSyncedRemoteScrollBack == store.remoteScrollBackLines
+            && consecutiveStalledSyncs >= downwardBottomStallLimit
+        if !isActivelyMoving, hasStalled || (!request.older && atPhoneBottom && isGridMismatchDrift) {
             if !request.older && atPhoneBottom && store.remoteScrollBackLines == nil && store.distanceFromLiveBottom > 0 {
                 let staleDistance = store.distanceFromLiveBottom
+                let preSnapBodyRows = store.bodyRows.count
+                let preSnapWindowStart = store.liveWindowStart
                 let snap = store.snapToLiveBottom()
                 AppLog.event(
                     .info, .terminal, "Snapped stalled native scroll overlay back to live bottom",
                     fields: [
                         "staleDistance": "\(staleDistance)",
-                        "bodyRows": "\(store.bodyRows.count)",
-                        "liveWindowStart": "\(store.liveWindowStart)",
+                        "preSnapBodyRows": "\(preSnapBodyRows)",
+                        "preSnapWindowStart": "\(preSnapWindowStart)",
+                        "localRows": "\(localGridSize.rows)",
+                        "gridRows": "\(lastCursorGridRows)",
                         "pinnedTop": "\(store.pinnedTopRows.count)",
                         "pinnedBottom": "\(store.pinnedBottomRows.count)",
                     ])
@@ -1202,6 +1222,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         lastRemoteScrollAt = now
         if request.older {
             awaitingUpwardResponse = true
+            hasScrolledRemoteUp = true
             lastRequestedUpwardLines = request.lines
         }
         if !isActivelyMoving {
@@ -1221,6 +1242,14 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         lastSyncedRemoteScrollBack = store.remoteScrollBackLines
         onRequestRemoteScroll?(request.older, request.lines)
         scheduleRemoteSyncFollowUp(after: Self.remoteSyncFollowUpDelay)
+    }
+
+    /// Rows below the live window that come only from a server grid still at
+    /// another height than this view. No wheel can clear them.
+    private var isGridMismatchDrift: Bool {
+        guard lastCursorGridRows > 0, !hasScrolledRemoteUp, store.remoteScrollBackLines == nil else { return false }
+        let drift = store.distanceFromLiveBottom
+        return drift > 0 && drift <= abs(localGridSize.rows - lastCursorGridRows)
     }
 
     private func scheduleRemoteSyncFollowUp(after delay: Duration) {

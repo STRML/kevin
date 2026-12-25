@@ -522,9 +522,9 @@ final class CmuxPaneAttach {
         let changed = grid != size
         let serverMismatch = report.server != nil && report.server != grid
         size = grid
+        let previousRetries = convergenceRetries
         if changed {
             convergenceRetries = 0
-            autoResyncedForSize = nil
             cancelAutoResync()
             wheel.rebase()
             prediction?.reset()
@@ -537,7 +537,7 @@ final class CmuxPaneAttach {
                 "server": report.server.map { "\($0.columns)x\($0.rows)" } ?? "nil",
                 "asked": asked.map { "\($0.columns)x\($0.rows)" } ?? "nil",
                 "holdsSize": "\(holdsSize)",
-                "retries": "\(convergenceRetries)",
+                "retries": "\(previousRetries)",
             ])
         }
         if (changed || (serverMismatch && settling == nil)), holdsSize, rows >= 2 {
@@ -563,10 +563,17 @@ final class CmuxPaneAttach {
         autoResyncTask = nil
     }
 
+    /// A width cmux already refused once stays refused while only the rows
+    /// change, so a keyboard moving up and down asks for no further resyncs.
+    private func hasAutoResynced(for target: TerminalSizeReport.Grid, server: TerminalSizeReport.Grid) -> Bool {
+        guard let resynced = autoResyncedForSize else { return false }
+        return resynced == target || (resynced.columns == target.columns && server.columns != target.columns)
+    }
+
     private func scheduleAutoResyncIfNeeded(for target: TerminalSizeReport.Grid) {
         guard !closed, holdsSize, target.rows >= 2,
-              autoResyncedForSize != target,
               let server = report.server, server != target,
+              !hasAutoResynced(for: target, server: server),
               autoResyncTask == nil
         else { return }
         if let last = lastAutoResyncAt, now() - last < autoResyncCooldown {
@@ -578,8 +585,8 @@ final class CmuxPaneAttach {
             guard (try? await Task.sleep(for: delay)) != nil else { return }
             self.autoResyncTask = nil
             guard !self.closed, self.holdsSize, self.size == target,
-                  self.autoResyncedForSize != target,
-                  let currentServer = self.report.server, currentServer != target
+                  let currentServer = self.report.server, currentServer != target,
+                  !self.hasAutoResynced(for: target, server: currentServer)
             else { return }
             if let last = self.lastAutoResyncAt, self.now() - last < self.autoResyncCooldown {
                 return
@@ -590,9 +597,9 @@ final class CmuxPaneAttach {
         }
     }
 
-    /// Breaks cmux's stale `mobileViewportCellLimit` / `MobileViewportApplyGovernor`
-    /// short-circuit by issuing `.clearViewport` followed immediately by a fresh
-    /// `.viewport(..., take: true)` cold-attach claim.
+    /// Takes the size again while still holding it. The Host loop keeps the
+    /// size policy and nudges cmux off its stale grid; a clear first would hand
+    /// the pane back to the Mac's own width in between.
     func forceResyncSize(reason: String = "tap") {
         guard !closed, holdsSize, let target = size, target.rows >= 2 else { return }
         settling?.cancel()
@@ -612,14 +619,8 @@ final class CmuxPaneAttach {
 
     private func performForceResync(_ target: TerminalSizeReport.Grid) async {
         guard !closed, holdsSize, size == target else { return }
-        let cleared = await clearsSize()
-        guard !closed, holdsSize, size == target else { return }
-        _ = cleared
-        do {
-            _ = try await ask(target, take: true)
-        } catch {
-            // Non-fatal: keep the live session running; the next resize or tap can retry.
-        }
+        // A lost answer keeps the live session running; the next resize or tap can retry.
+        _ = try? await ask(target, take: true)
     }
 
     private func askSettled(after delay: Duration, fatalOnError: Bool) async {

@@ -225,6 +225,9 @@ class FakeCmux:
         # The terminal modes every pane reports; its program reads the mouse unless a test says not.
         self.modes = [mode(1000), mode(1006)]
         self.active_screen = "alternate"
+        # The Mac's own split of a pane, which clamps it unless the size policy ranks a phone first.
+        self.mac_split: dict = {}
+        self.policies: dict = {}
         # A cmux from before replays took an anchor reads the viewport and says nothing of it.
         self.ignores_anchor = False
         # Methods on which cmux drops the connection.
@@ -322,6 +325,25 @@ class FakeCmux:
         with self.lock:
             return self.panes.get(surface)
 
+    def shown_size(self, surface=ONE):
+        """The grid cmux draws: a ranked phone's own size, else the smallest viewer's."""
+        with self.lock:
+            size, split = self.panes.get(surface), self.mac_split.get(surface)
+            if split is None:
+                return size or (80, 24)
+            for ranked in self.policies.get(surface, {}).get("priority", []):
+                held = self.viewports.get(surface, {}).get(ranked[len("mobile:"):])
+                if held:
+                    return held
+            return (min(size[0], split[0]), min(size[1], split[1])) if size else split
+
+    def _terminal_size_policy_set(self, params):
+        self.policies[params["surface_id"]] = params["policy"]
+        return ok({})
+
+    def _terminal_size_counts_set(self, params):
+        return ok({})
+
     def _surface(self, params):
         surface = params.get("surface_id")
         if surface is None:
@@ -365,7 +387,7 @@ class FakeCmux:
             return ok(result)
         self.revision += 1
         text = self.screens[surface]
-        columns, rows = self.panes.get(surface) or (80, 24)
+        columns, rows = self.shown_size(surface)
         result["render_grid"] = {
             "format": "cmux.render-grid.v1", "surface_id": surface, "columns": columns, "rows": rows,
             "render_revision": self.revision, "terminal_theme_revision": 1000 + self.revision,
@@ -386,6 +408,8 @@ class FakeCmux:
                 {"id": "mobile:" + client, "viewport": {"cols": size[0], "rows": size[1]}}
                 for client, size in self.viewports[surface].items()
             ]}
+            if surface in self.policies:
+                result["size_state"]["policy"] = self.policies[surface]
         return ok(result)
 
     def _mobile_terminal_viewport(self, params):
@@ -2205,9 +2229,10 @@ class WheelTests(unittest.TestCase):
         self.assertEqual(self.wheel(loop, 3)["error"]["code"], "paced")
 
     def test_the_floor_holds_across_loops_and_reattaches_on_one_surface(self):
-        loop = self.start(wheel_gap=0.3)
+        # Longer than the second loop can take to start.
+        loop = self.start(wheel_gap=60.0)
         loop.assert_ok(self.wheel(loop, 2))
-        other = Loop(self, fake=loop.fake, timing={"raw_wheel": True, "wheel_gap": 0.3})
+        other = Loop(self, fake=loop.fake, timing={"raw_wheel": True, "wheel_gap": 60.0})
         other.expect("inventory")
         other.attach()
         self.assertEqual(self.wheel(other, 2)["error"]["code"], "paced")
@@ -2598,26 +2623,33 @@ class ReplacedExecTests(unittest.TestCase):
                 "policy": {"mode": "priority", "priority": [target_id]},
             }
         }
-        # Branch A (no size_state) and Branch B (priority already held) on primary and alternate.
+
+        def poll_mismatched(result, screen, columns, rows, stalled_for):
+            attachment.size_changed_at = time.monotonic() - stalled_for
+            loop.promote_mobile_size_policy(
+                ONE, attachment, result, {"active_screen": screen, "columns": columns, "rows": rows}, time.monotonic()
+            )
+
+        # A stall in height alone or in width gets ONE row-only nudge, never cols-1, whether cmux
+        # reports no size_state or a priority already held.
         for screen in ("primary", "alternate"):
             for result in ({}, priority_state):
-                attachment.policy_set = (result is priority_state)
-                attachment.size_changed_at = time.monotonic() - 5.0
-                loop.promote_mobile_size_policy(
-                    ONE, attachment, result, {"active_screen": screen, "columns": 80, "rows": 11}, time.monotonic()
-                )
-                self.assertEqual(attachment.size, (80, 33))
-                self.assertIsNone(attachment.nudge_target)
-                self.assertEqual(attachment.mismatch_nudges, 0)
-        # Genuine width mismatch after >=2.0s triggers ONE row-only nudge (never cols-1).
-        attachment.policy_set = True
-        attachment.size_changed_at = time.monotonic() - 5.0
-        loop.promote_mobile_size_policy(
-            ONE, attachment, priority_state, {"active_screen": "primary", "columns": 60, "rows": 33}, time.monotonic()
-        )
-        self.assertEqual(attachment.size, (80, 32))
-        self.assertEqual(attachment.nudge_target, (80, 33))
-        self.assertEqual(attachment.mismatch_nudges, 1)
+                for columns, rows in ((80, 11), (60, 33)):
+                    with self.subTest(screen=screen, held=result is priority_state, got=(columns, rows)):
+                        attachment.policy_set = result is priority_state
+                        attachment.size = (80, 33)
+                        attachment.nudge_target = None
+                        attachment.mismatch_nudges = 0
+                        poll_mismatched(result, screen, columns, rows, stalled_for=1.5)
+                        self.assertEqual((attachment.size, attachment.mismatch_nudges), ((80, 33), 0))
+                        poll_mismatched(result, screen, columns, rows, stalled_for=5.0)
+                        self.assertEqual(attachment.size, (80, 32))
+                        self.assertEqual(attachment.nudge_target, (80, 33))
+                        self.assertEqual(attachment.mismatch_nudges, 1)
+                        # The exact size is back and cmux still sits on the old grid: no second nudge.
+                        attachment.size, attachment.nudge_target = (80, 33), None
+                        poll_mismatched(result, screen, columns, rows, stalled_for=5.0)
+                        self.assertEqual((attachment.size, attachment.mismatch_nudges), ((80, 33), 1))
 
     def test_vertical_only_alternate_growth_applies_target_directly_and_recovers_on_stall(self):
         loop = self.start()
@@ -2691,6 +2723,208 @@ class ReplacedExecTests(unittest.TestCase):
         loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": False})
         self.assertEqual(attachment.size_changed_at, earlier)
         self.assertEqual(attachment.mismatch_nudges, 1)
+
+    def test_taking_the_same_size_again_keeps_the_policy_and_rearms_the_nudge(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
+        loop.poll(ONE)
+        attachment = loop.attached[ONE]
+        stalled_since = attachment.size_changed_at = time.monotonic() - 30.0
+        attachment.mismatch_nudges = 4
+        attachment.policy_set = True
+        calls_before = len(self.fake.calls)
+
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
+        self.assertEqual(attachment.size, (120, 40))
+        self.assertTrue(attachment.policy_set)
+        self.assertEqual(attachment.size_changed_at, stalled_since)
+        self.assertEqual((attachment.mismatch_nudges, attachment.renew_at), (0, 0.0))
+        released = [(method, params) for method, params in self.fake.calls[calls_before:]
+                    if method == "terminal.size_policy.set" or params.get("clear")]
+        self.assertEqual(released, [])
+
+        loop.promote_mobile_size_policy(
+            ONE, attachment, {}, {"active_screen": "alternate", "columns": 120, "rows": 24}, time.monotonic()
+        )
+        self.assertEqual((attachment.size, attachment.nudge_target), ((119, 40), (120, 40)))
+
+    def narrow_split(self):
+        """A phone that fills a pane whose Mac split is only 25 columns wide."""
+        self.fake.mac_split[ONE] = (25, 49)
+        loop = self.start()
+        self.take(loop)
+        self.settle(loop)
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+        return loop
+
+    def take(self, loop):
+        if ONE not in loop.attached:
+            loop.attach({"surface_id": ONE})
+        loop.viewport({"surface_id": ONE, "attachment": loop.attached[ONE].identifier,
+                       "columns": 116, "rows": 49, "take": True})
+
+    def settle(self, loop):
+        for _ in range(3):
+            loop.attached[ONE].renew_at = 0.0
+            loop.poll(ONE)
+
+    def policy_resets(self):
+        return [p for p in self.fake.called("terminal.size_policy.set") if p["policy"]["mode"] == "smallest"]
+
+    def test_taking_the_size_again_never_shows_the_narrow_mac_split(self):
+        loop = self.narrow_split()
+        self.take(loop)
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+        self.settle(loop)
+        self.assertEqual((self.fake.shown_size(), self.policy_resets()), ((116, 49), []))
+
+    def test_a_replaced_loop_leaving_late_keeps_its_successors_policy(self):
+        first = self.narrow_split()
+        second = self.start()
+        self.take(second)
+        self.settle(second)
+        first.give_back_all()
+        self.assertEqual((self.fake.shown_size(), self.policy_resets()), ((116, 49), []))
+        second.give_back_all()
+        self.assertEqual((self.fake.shown_size(), len(self.policy_resets())), ((25, 49), 1))
+
+    def interrupted(self, loop, mode, leave, successor):
+        """Stops `leave` on `loop` just before it sets the policy `mode`, has the successor take and
+        fill the pane there, and lets both finish."""
+        call, reached, resume = loop.call, threading.Event(), threading.Event()
+
+        def pausing(method, params, *arguments, **options):
+            if method == "terminal.size_policy.set" and params["policy"]["mode"] == mode:
+                reached.set()
+                resume.wait(5)
+            return call(method, params, *arguments, **options)
+
+        def succeed():
+            self.take(successor)
+            self.settle(successor)
+
+        loop.call = pausing
+        leaving, taking = threading.Thread(target=leave), threading.Thread(target=succeed)
+        leaving.start()
+        self.assertTrue(reached.wait(5))
+        taking.start()
+        taking.join(0.3)
+        resume.set()
+        for thread in (leaving, taking):
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+        loop.call = call
+
+    def test_a_take_during_a_late_restore_ends_with_the_successors_policy(self):
+        first = self.narrow_split()
+        second = self.start()
+        self.interrupted(first, "smallest", first.give_back_all, second)
+        changes = self.fake.called("terminal.size_policy.set")
+        self.assertEqual([p["policy"]["mode"] for p in changes], ["priority", "smallest", "priority"])
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+
+    def test_a_take_during_a_guards_restore_ends_with_the_successors_policy(self):
+        first = self.narrow_split()
+        second = self.start()
+        key = (ONE, first.attached[ONE].participant)
+        restore = self.namespace["restore"]
+        self.interrupted(first, "smallest", lambda: restore(first.call, first.state, *key, policy_held=True), second)
+        changes = self.fake.called("terminal.size_policy.set")
+        self.assertEqual([p["policy"]["mode"] for p in changes], ["priority", "smallest", "priority"])
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+
+    def test_a_take_during_a_late_promotion_ends_with_the_successors_policy(self):
+        self.fake.mac_split[ONE] = (25, 49)
+        first = self.start()
+        self.take(first)
+        second = self.start()
+        first.superseded = lambda: False
+        self.interrupted(first, "priority", lambda: first.poll(ONE), second)
+        ranked = self.fake.policies[ONE]["priority"]
+        self.assertEqual(ranked, ["mobile:" + second.attached[ONE].participant])
+
+    def test_a_loop_that_loses_its_claim_while_promoting_sets_no_policy(self):
+        self.fake.mac_split[ONE] = (25, 49)
+        first = self.start()
+        self.take(first)
+        second = self.start()
+        first.superseded = lambda: False
+        call = first.call
+
+        def overtaken(method, params, *arguments, **options):
+            if method == "terminal.size_counts.set" and params["counts"]:
+                self.take(second)
+                self.settle(second)
+            return call(method, params, *arguments, **options)
+
+        first.call = overtaken
+        first.poll(ONE)
+        ranked = self.fake.policies[ONE]["priority"]
+        self.assertEqual(ranked, ["mobile:" + second.attached[ONE].participant])
+
+    def test_a_policy_lock_that_stays_taken_leaves_the_policy_for_the_guard(self):
+        first = self.narrow_split()
+        first.state.policy_wait = 0.1
+        with self.namespace["State"](self.fake.state.name).policy_lock(ONE):
+            first.give_back_all()
+        self.assertEqual(self.policy_resets(), [])
+        self.assertIn((ONE, first.attached[ONE].participant), first.held)
+        first.give_back_all()
+        self.assertEqual((self.fake.shown_size(), len(self.policy_resets())), ((25, 49), 1))
+
+    def test_reaching_the_nudged_size_does_not_grant_omp_another_nudge(self):
+        loop = self.start()
+        loop.omp_surfaces.add(ONE)
+        self.fake.shown_size = lambda surface=ONE: (80, 32)
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": True})
+        attachment = loop.attached[ONE]
+        self.settle(loop)
+        sizes = []
+        for _ in range(3):
+            attachment.size_changed_at -= 2.1
+            for _ in range(2):
+                loop.poll(ONE)
+                sizes.append(attachment.size)
+            if attachment.nudge_restore_at is not None:
+                attachment.nudge_restore_at = 0.0
+            loop.poll(ONE)
+            sizes.append(attachment.size)
+        self.assertEqual(sizes, [(80, 32), (80, 32)] + [(80, 33)] * 7)
+        del self.fake.shown_size
+        self.settle(loop)
+        self.assertEqual((self.fake.shown_size(), attachment.mismatch_nudges), ((80, 33), 0))
+
+    def test_resuming_takes_the_pane_back_from_a_narrow_mac_split_without_a_nudge(self):
+        loop = self.narrow_split()
+        attachment = loop.attached[ONE]
+        loop.set_paused({"surface_id": ONE, "attachment": attachment.identifier, "paused": True})
+        attachment.size_changed_at = time.monotonic() - 60.0
+        attachment.renew_at = time.monotonic() + 60.0
+        attachment.mismatch_nudges = 1
+        self.fake.viewports[ONE].clear()
+        self.fake.policies[ONE] = {"mode": "smallest"}
+        self.assertEqual(self.fake.shown_size(), (25, 49))
+
+        loop.set_paused({"surface_id": ONE, "attachment": attachment.identifier, "paused": False})
+        loop.poll(ONE)
+        loop.poll(ONE)
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+        self.assertEqual((attachment.size, attachment.nudge_target), ((116, 49), None))
+
+    def test_a_policy_lost_long_after_the_resize_is_set_again_before_any_nudge(self):
+        loop = self.narrow_split()
+        attachment = loop.attached[ONE]
+        attachment.size_changed_at = time.monotonic() - 60.0
+        self.fake.policies[ONE] = {"mode": "smallest"}
+        self.settle(loop)
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+        loop.promote_mobile_size_policy(
+            ONE, attachment, {"size_state": {"participants": [{"id": "mobile:" + attachment.participant}],
+                                             "policy": self.fake.policies[ONE]}},
+            {"active_screen": "alternate", "columns": 25, "rows": 49}, time.monotonic())
+        self.assertIsNone(attachment.nudge_target)
 
     def test_omp_surface_skips_vertical_nudge_and_holds_transient_alt_resize_borrow(self):
         self.fake.workspaces = [workspace(WORKSPACE, [terminal(ONE, "π kevin", agent_source="omp"), terminal(TWO, "two")])]
@@ -3346,8 +3580,9 @@ class BackpressureTests(unittest.TestCase):
         loop = self.flooded()
         loop.reading.clear()
         loop.fake.screens[ONE] = "x" * 600000
-        self.pinged(loop, 4.0)
-        self.assertEqual(loop.process.poll(), 0)
+        # A loaded Mac takes its time to notice, and the pings end as soon as the loop closes its input.
+        self.pinged(loop, 20.0)
+        self.assertEqual(loop.process.wait(10), 0)
 
     def test_a_stalled_reader_stops_the_commands_and_loses_no_reply(self):
         loop = Loop(self)
@@ -3858,6 +4093,11 @@ class ProbeTests(unittest.TestCase):
 
 DRIVER = """
 import Foundation
+
+// CmuxWire.swift compares inventory rows through the app's own type, which no script needs.
+enum CmuxOrganization {
+    static func effectiveStatus<Row>(for _: Row) -> Bool { true }
+}
 
 let arguments = CommandLine.arguments
 let mode: CmuxHostLoop.Mode = arguments[1] == "probe" ? .probe : .loop

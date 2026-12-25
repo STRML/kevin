@@ -155,6 +155,11 @@ struct TerminalRowStore: Sendable {
     // Alternate-screen frame stitching state.
     private var lastLiveRows: [TerminalStyledRow] = []
     private var activeBands = TerminalPinnedBands()
+    /// Blank rows above a server grid shorter than the local viewport. They are
+    /// filler, never transcript.
+    private var liveTopPadding = 0
+    /// The padding `lastLiveRows` was laid out with.
+    private var lastLiveTopPadding = 0
 
     init(maxRows: Int = defaultMaxRows) {
         self.maxRows = max(64, maxRows)
@@ -259,6 +264,8 @@ struct TerminalRowStore: Sendable {
         historyTotal = nil
         lastLiveRows = []
         activeBands = TerminalPinnedBands()
+        liveTopPadding = 0
+        lastLiveTopPadding = 0
     }
 
     /// Ingests one `CmuxGrid` frame into the local row canvas.
@@ -312,6 +319,7 @@ struct TerminalRowStore: Sendable {
                 cols: targetCols,
                 rows: targetRows,
                 live: clippedLive,
+                topPadding: padCount,
                 geometryChanged: geometryChanged,
                 preserveHistoryOnUnmatched: preserveHistoryOnUnmatched)
         }
@@ -424,16 +432,25 @@ struct TerminalRowStore: Sendable {
         cols: Int,
         rows: Int,
         live: [TerminalStyledRow],
+        topPadding: Int,
         geometryChanged: Bool,
         preserveHistoryOnUnmatched: Bool
     ) -> TerminalRowStoreUpdate {
         remoteScrollBackLines = Self.detectRemoteScrollBackLines(in: live)
+        liveTopPadding = topPadding
         if geometryChanged || bodyRows.isEmpty || lastLiveRows.count != live.count {
             return resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
         }
 
         let oldPlain = lastLiveRows.map { Self.rowMatchKey($0, columns: matchColumns) }
         let newPlain = live.map { Self.rowMatchKey($0, columns: min(cols, grid.columns)) }
+        if topPadding != lastLiveTopPadding {
+            sourceColumns = min(cols, grid.columns)
+            return realignAfterPaddingChange(old: oldPlain, new: newPlain, live: live)
+                ?? ingestUnmatched(
+                    grid: grid, cols: cols, rows: rows, live: live, newPlain: newPlain,
+                    preserveHistory: preserveHistoryOnUnmatched)
+        }
         if oldPlain == newPlain {
             // Only styles/cursor changed: patch in place without moving the canvas.
             return patchAlternateInPlace(live: live)
@@ -443,7 +460,8 @@ struct TerminalRowStore: Sendable {
         if let detected = Self.detectShiftAndBands(
             old: oldPlain,
             new: newPlain,
-            currentBands: activeBands)
+            currentBands: activeBands,
+            topPadding: topPadding)
         {
             return applyAlternateShift(
                 shift: detected.shift,
@@ -553,28 +571,69 @@ struct TerminalRowStore: Sendable {
                     return patchAlternateInPlace(live: live)
                 }
             }
-            if preserveHistoryOnUnmatched && bodyRows.count > visibleBodyRowCount {
-                // Keep the user's scrolled history canvas AND `lastLiveRows` anchor intact
-                // (never move `lastLiveRows` without moving `liveWindowStart`, or the next
-                // frame would stitch onto the wrong offset and overwrite/drop rows).
-                var update = TerminalRowStoreUpdate(unmatched: true)
-                let nextTop = Array(live.prefix(activeBands.top))
-                let nextBottom = activeBands.bottom > 0 ? Array(live.suffix(activeBands.bottom)) : []
-                let keepTopUpdate = activeBands.top == 0
-                    || nextTop == pinnedTopRows
-                    || Self.stickyTopHeaderRowCount(in: newPlain) == activeBands.top
-                let resolvedTop = keepTopUpdate ? nextTop : pinnedTopRows
-                if resolvedTop != pinnedTopRows || nextBottom != pinnedBottomRows {
-                    pinnedTopRows = resolvedTop
-                    pinnedBottomRows = nextBottom
-                    update.pinnedBandsChanged = true
-                }
-                return update
-            }
-            var resetUpdate = resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
-            resetUpdate.unmatched = true
-            return resetUpdate
+            return ingestUnmatched(
+                grid: grid, cols: cols, rows: rows, live: live, newPlain: newPlain,
+                preserveHistory: preserveHistoryOnUnmatched)
         }
+    }
+
+    /// Finds the transcript of a frame whose top padding changed in the stored canvas. Padding
+    /// that comes or goes moves rows without a scroll, so the two screens cannot be compared.
+    private mutating func realignAfterPaddingChange(
+        old: [String],
+        new: [String],
+        live: [TerminalStyledRow]
+    ) -> TerminalRowStoreUpdate? {
+        let headerCount = max(0, activeBands.top - lastLiveTopPadding)
+        let newDockCount = Self.bottomInputDock(in: new)?.rowCount ?? 0
+        let dockChanged = newDockCount != (Self.bottomInputDock(in: old)?.rowCount ?? 0)
+        let bands = TerminalPinnedBands(
+            top: headerCount > 0 ? liveTopPadding + headerCount : 0,
+            bottom: dockChanged && activeBands.bottom > 0 ? newDockCount : activeBands.bottom)
+        let transcriptStart = max(liveTopPadding, bands.top)
+        guard transcriptStart + bands.bottom <= new.count - 2,
+              let anchoredStart = Self.matchWindowStart(
+                  newBody: Array(new[transcriptStart..<(new.count - bands.bottom)]),
+                  in: bodyRows,
+                  columns: columns,
+                  near: liveWindowStart)
+        else { return nil }
+        let windowStart = anchoredStart - (transcriptStart - bands.top)
+        return applyAlternateShift(
+            shift: liveWindowStart - windowStart + bands.top - activeBands.top,
+            bands: bands,
+            live: live)
+    }
+
+    /// Starts the canvas over from a frame nothing stored matches. With `preserveHistory` the user's
+    /// scrolled canvas and its `lastLiveRows` anchor stay instead: moving `lastLiveRows` without
+    /// `liveWindowStart` would stitch the next frame at the wrong offset.
+    private mutating func ingestUnmatched(
+        grid: CmuxGrid,
+        cols: Int,
+        rows: Int,
+        live: [TerminalStyledRow],
+        newPlain: [String],
+        preserveHistory: Bool
+    ) -> TerminalRowStoreUpdate {
+        guard preserveHistory, bodyRows.count > visibleBodyRowCount else {
+            var update = resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
+            update.unmatched = true
+            return update
+        }
+        var update = TerminalRowStoreUpdate(unmatched: true)
+        let nextTop = Array(live.prefix(activeBands.top))
+        let nextBottom = activeBands.bottom > 0 ? Array(live.suffix(activeBands.bottom)) : []
+        let keepTopUpdate = activeBands.top == 0
+            || nextTop == pinnedTopRows
+            || Self.stickyTopHeaderRowCount(in: newPlain) == activeBands.top
+        let resolvedTop = keepTopUpdate ? nextTop : pinnedTopRows
+        if resolvedTop != pinnedTopRows || nextBottom != pinnedBottomRows {
+            pinnedTopRows = resolvedTop
+            pinnedBottomRows = nextBottom
+            update.pinnedBandsChanged = true
+        }
+        return update
     }
 
     private mutating func resetAlternate(
@@ -597,6 +656,7 @@ struct TerminalRowStore: Sendable {
         bodyRows = live.map { Self.sanitizeBodyRow($0, columns: cols) }
         liveWindowStart = 0
         lastLiveRows = live
+        lastLiveTopPadding = liveTopPadding
         return TerminalRowStoreUpdate(
             dirtyRowRange: 0..<bodyRows.count,
             pinnedBandsChanged: hadPinned,
@@ -626,6 +686,7 @@ struct TerminalRowStore: Sendable {
             let incomingIsBadge = Self.isTransientScrollIndicator(incomingKey)
             // Never stamp an ephemeral `↓ NN lines` scroll badge into `bodyRows`.
             if incomingIsBadge { continue }
+            if incomingKey.isEmpty, isCoveredByBlankRow(existing, at: offset) { continue }
             if isScrolledBack {
                 let existingKey = Self.rowMatchKey(existing, columns: columns)
                 let existingIsBadge = Self.isTransientScrollIndicator(existingKey)
@@ -641,6 +702,7 @@ struct TerminalRowStore: Sendable {
             update.dirtyRowRange = firstDirty..<lastDirty
         }
         lastLiveRows = live
+        lastLiveTopPadding = liveTopPadding
         return update
     }
 
@@ -650,6 +712,8 @@ struct TerminalRowStore: Sendable {
         live: [TerminalStyledRow]
     ) -> TerminalRowStoreUpdate {
         var update = TerminalRowStoreUpdate()
+        let staysAtLiveBottom = distanceFromLiveBottom == 0
+            && (shift <= max(0, liveTopPadding - lastLiveTopPadding) || shift == bottomDockShrinkage(to: live))
 
         var topBandTargetAdjust = 0
 
@@ -771,6 +835,10 @@ struct TerminalRowStore: Sendable {
         }
 
         let requiredEnd = liveWindowStart + newBody.count
+        if staysAtLiveBottom, remoteScrollBackLines == nil, bodyRows.count > requiredEnd {
+            // A bottom dock that changed height left these rows. Nothing lies below the live bottom.
+            bodyRows.removeSubrange(requiredEnd...)
+        }
         let newlyAppendedStart: Int
         if requiredEnd > bodyRows.count {
             newlyAppendedStart = bodyRows.count
@@ -833,6 +901,12 @@ struct TerminalRowStore: Sendable {
                 continue
             }
             let existing = bodyRows[idx]
+            if !isNewlyAppended, !hasSubstantiveOverlapMismatch, incomingKey.isEmpty,
+               isCoveredByBlankRow(existing, at: offset),
+               !pinnedPlainSet.contains(Self.rowMatchKey(existing, columns: columns))
+            {
+                continue
+            }
             if isNewlyAppended {
                 if existing != incoming {
                     bodyRows[idx] = incoming
@@ -877,6 +951,16 @@ struct TerminalRowStore: Sendable {
             }
         }
 
+        let paddingInBody = max(0, max(liveTopPadding, lastLiveTopPadding) - activeBands.top)
+        if paddingInBody > 0, shift < 0, liveWindowStart == -shift {
+            // The rows just pushed out of the window start with what is left of its padding.
+            let filler = bodyRows.prefix(min(paddingInBody, liveWindowStart))
+                .prefix { Self.rowMatchKey($0, columns: columns).isEmpty }.count
+            bodyRows.removeFirst(filler)
+            liveWindowStart -= filler
+            update.trimmedTopRows = filler
+        }
+
         // Cap total stored canvas rows by trimming the end farthest from `liveWindowStart`.
         if bodyRows.count > maxRows {
             let excess = bodyRows.count - maxRows
@@ -887,7 +971,7 @@ struct TerminalRowStore: Sendable {
                 if trim > 0 {
                     bodyRows.removeFirst(trim)
                     liveWindowStart -= trim
-                    update.trimmedTopRows = trim
+                    update.trimmedTopRows += trim
                 }
                 let remaining = bodyRows.count - maxRows
                 if remaining > 0 {
@@ -903,7 +987,7 @@ struct TerminalRowStore: Sendable {
                     let trimTop = min(remaining, liveWindowStart)
                     bodyRows.removeFirst(trimTop)
                     liveWindowStart -= trimTop
-                    update.trimmedTopRows = trimTop
+                    update.trimmedTopRows += trimTop
                 }
             }
         }
@@ -916,10 +1000,33 @@ struct TerminalRowStore: Sendable {
             }
         }
         lastLiveRows = live
+        lastLiveTopPadding = liveTopPadding
         return update
     }
 
     // MARK: - Helpers
+
+    /// Whether a blank screen row is padding, or was blank in the last frame counted from either end
+    /// of the server grid. The transcript scrolls under such a row, which never erases a captured one.
+    private func isCoveredByBlankRow(_ captured: TerminalStyledRow, at bodyOffset: Int) -> Bool {
+        let row = activeBands.top + bodyOffset
+        let staysBlank = [row, row - liveTopPadding + lastLiveTopPadding].contains { lastRow in
+            lastLiveRows.indices.contains(lastRow)
+                && Self.rowMatchKey(lastLiveRows[lastRow], columns: columns).isEmpty
+        }
+        guard row < liveTopPadding || staysBlank else { return false }
+        let capturedKey = Self.rowMatchKey(captured, columns: columns)
+        return !capturedKey.isEmpty && !Self.isTransientScrollIndicator(capturedKey)
+    }
+
+    /// How many rows the bottom input dock gave back to the transcript since the
+    /// last frame. The transcript moves down by as many, which is no scroll.
+    private func bottomDockShrinkage(to live: [TerminalStyledRow]) -> Int {
+        func dockRowCount(_ rows: [TerminalStyledRow]) -> Int {
+            Self.bottomInputDock(in: rows.map { Self.rowMatchKey($0, columns: matchColumns) })?.rowCount ?? 0
+        }
+        return dockRowCount(lastLiveRows) - dockRowCount(live)
+    }
 
     private struct DetectedShiftAndBands {
         let shift: Int
@@ -936,7 +1043,8 @@ struct TerminalRowStore: Sendable {
     private static func detectShiftAndBands(
         old: [String],
         new: [String],
-        currentBands: TerminalPinnedBands
+        currentBands: TerminalPinnedBands,
+        topPadding: Int
     ) -> DetectedShiftAndBands? {
         let count = old.count
         guard count == new.count, count >= 4 else { return nil }
@@ -1161,7 +1269,7 @@ struct TerminalRowStore: Sendable {
         //   `movedNewMin`, its closing rule marks the exact bottom of the top band so a shrinking
         //   header (e.g. 3 -> 2) drops freed rows back to the body immediately and a transcript
         //   rule directly underneath cannot be swallowed into `pinnedTopRows`.
-        // - Otherwise include contiguous stationary top chrome starting from row 0 (never
+        // - Otherwise include contiguous stationary top chrome starting below the padding (never
         //   jumping over non-stationary transcript/spinner/badge rows).
         var newTop: Int
         if newStickyTop > 0, newStickyTop <= movedNewMin {
@@ -1169,7 +1277,7 @@ struct TerminalRowStore: Sendable {
         } else {
             var stationaryTop = 0
             if movedNewMin > 0 {
-                var r = 0
+                var r = topPadding
                 if !isStationaryChrome(0, inExistingBand: 0 < currentBands.top),
                    movedNewMin >= 3,
                    !isLiveSpinnerStatusRow(old[0]), !isLiveSpinnerStatusRow(new[0]),
@@ -1257,7 +1365,8 @@ struct TerminalRowStore: Sendable {
     static func detectAlternateScrollShift(old: [String], new: [String], maximumShift: Int) -> Int? {
         let normalizedOld = old.map { stripTrailingScrollbarGlyph($0) }
         let normalizedNew = new.map { stripTrailingScrollbarGlyph($0) }
-        guard let detected = detectShiftAndBands(old: normalizedOld, new: normalizedNew, currentBands: TerminalPinnedBands()),
+        guard let detected = detectShiftAndBands(
+                  old: normalizedOld, new: normalizedNew, currentBands: TerminalPinnedBands(), topPadding: 0),
               abs(detected.shift) <= maximumShift
         else { return nil }
         return detected.shift

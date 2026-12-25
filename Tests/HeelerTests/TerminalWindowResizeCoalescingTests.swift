@@ -848,6 +848,110 @@ struct TerminalWindowResizeCoalescingTests {
         try? await rotateScene(to: originalOrientation)
     }
 
+    /// A view bound to a live cmux pane, in a window of its own.
+    @MainActor
+    private final class CmuxBoundTerminal {
+        private(set) var reports: [TerminalGridSize] = []
+        let pane = CmuxPaneAttach(surfaceID: "surface-bound", write: { _ in }, release: {})
+        let controller = TerminalInputController()
+        let session: TerminalAttachSession
+        let view: HeelerTerminalView
+        private let window: UIWindow
+        private let appWindow: UIWindow?
+
+        init(scene: UIWindowScene) {
+            appWindow = scene.keyWindow
+            let session = pane.open()
+            self.session = session
+            window = UIWindow(windowScene: scene)
+            view = TerminalScreenView.makeConfiguredTerminal(fontSize: 12)
+            let generation = controller.beginSession(writer: { session.send($0) }, cmuxPane: pane)
+            controller.sessionDidBecomeLive(generation)
+            let owner = UIViewController()
+            window.rootViewController = owner
+            window.makeKeyAndVisible()
+            view.frame = CGRect(x: 0, y: 0, width: 360, height: 600)
+            owner.view.addSubview(view)
+            view.updateCallbacks(
+                onSizeChanged: { [weak self] in self?.reports.append(TerminalGridSize(columns: $0, rows: $1)) },
+                onViewportTextChanged: nil, onSend: nil, onScroll: nil, onPaste: nil)
+            view.inputController = controller
+        }
+
+        func paint() {
+            pane.receive(
+                CmuxGrid(
+                    surfaceID: "surface-bound", columns: 40, rows: 12, activeScreen: .alternate,
+                    rowSpans: (0..<12).map { .init(row: $0, column: 0, text: "row \($0)") }),
+                sequence: 1)
+        }
+
+        /// Waits until a grid was reported and none has followed for half a second.
+        func settledReports() async throws -> [TerminalGridSize] {
+            let deadline = ContinuousClock.now + .seconds(10)
+            var seen = -1
+            while ContinuousClock.now < deadline, reports.isEmpty || seen != reports.count {
+                seen = reports.count
+                view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            return reports
+        }
+
+        func close() async {
+            window.isHidden = true
+            appWindow?.makeKeyAndVisible()
+            await session.end()
+        }
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func aHeightAnimationOverACmuxPaneReportsOnlyTheGridItSettlesOn() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let terminal = CmuxBoundTerminal(scene: scene)
+        let opening = try await terminal.settledReports()
+        let tall = try #require(opening.last)
+
+        for height in stride(from: 580, through: 300, by: -20) {
+            terminal.view.frame.size.height = CGFloat(height)
+            terminal.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        let animated = try await terminal.settledReports().dropFirst(opening.count)
+        let short = try #require(animated.first)
+        #expect(short.columns == tall.columns)
+        #expect(short.rows < tall.rows)
+        #expect(short == terminal.view.measuredGrid)
+        #expect(Set(animated.map(\.rows)) == [short.rows], "reported \(animated.map(\.rows))")
+        await terminal.close()
+    }
+
+    @MainActor
+    @Test func ghosttyDrawsOnlyWhereItIsSeen() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let terminal = CmuxBoundTerminal(scene: scene)
+        let view = terminal.view
+        view.layoutIfNeeded()
+        #expect(view.isGhosttyVisible)
+
+        terminal.paint()
+        #expect(!view.isGhosttyVisible)
+
+        view.pauseOffscreenResources()
+        #expect(!view.isGhosttyVisible)
+        view.resumeOnscreenResources()
+        #expect(view.isGhosttyVisible)
+
+        // The pane binds again, covers Ghostty again, and uncovers it when it goes.
+        view.inputController = nil
+        view.inputController = terminal.controller
+        #expect(!view.isGhosttyVisible)
+        view.inputController = nil
+        #expect(view.isGhosttyVisible)
+        await terminal.close()
+    }
+
     @MainActor
     @Test func blockedSizeDeliveryClearsLastDeliveredSoReappearingViewDelivers() {
         var delivered: [TerminalGridSize] = []
