@@ -852,6 +852,32 @@ class ForegroundTests(unittest.TestCase):
         loop.table.write_text("205 200 200 ttys001 Wed Jan 01 00:00:00 2020 node\n201 200 200 ttys001 Wed Jan 01 00:00:00 2020 tee\n", encoding="utf-8")
         self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 201, "tee"))
 
+    def test_a_child_numbered_below_the_agent_after_pids_wrap_is_not_the_foreground(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.table.write_text(
+            "500 500 500 ttys001 Wed Jan 01 09:00:00 2020 /usr/bin/login\n"
+            "501 500 500 ttys001 Wed Jan 01 09:00:00 2020 claude\n"
+            "120 500 500 ttys001 Wed Jan 01 10:30:00 2020 caffeinate\n", encoding="utf-8")
+        self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 501, "claude"))
+
+    def test_start_times_order_by_date_not_by_their_text(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.table.write_text(
+            "500 500 500 ttys001 Wed Dec 31 23:59:00 2025 /usr/bin/login\n"
+            "501 500 500 ttys001 Wed Dec 31 23:59:00 2025 claude\n"
+            "120 500 500 ttys001 Thu Jan  1 00:01:00 2026 caffeinate\n", encoding="utf-8")
+        self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 501, "claude"))
+
+    def test_a_start_that_does_not_read_as_a_date_ranks_last(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.table.write_text(
+            "120 500 500 ttys001 - - - - - caffeinate\n"
+            "501 500 500 ttys001 Wed Jan 01 09:00:00 2020 claude\n", encoding="utf-8")
+        self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 501, "claude"))
+
     def test_a_host_that_hides_its_processes_still_lists_terminals(self):
         loop = Loop(self)
         loop.expect("inventory")
