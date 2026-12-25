@@ -1988,18 +1988,20 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func sliverOpeningFitIsIgnoredUntilValidResize() async throws {
+    @Test(.timeLimit(.minutes(1))) func sliverOpeningFitDefersAutomaticallyUntilFirstValidResize() async throws {
         let pane = UUID().uuidString
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(10), write: { writes.append($0) }, release: {})
         let session = attach.open(columns: 8, rows: 1, fitting: true)
         let ownership = try #require(session.sizeOwnership)
-        #expect(await ownership.opened() == .refused)
+        // Opening on a sliver sends no viewport RPC and keeps automatic fitting enabled.
+        #expect(await ownership.opened() == .taken)
         #expect(writes.isEmpty)
 
+        // First valid resize automatically takes the size without any manual ownership.fit() tap.
         session.resize(cols: 81, rows: 39)
-        #expect(await ownership.fit() == .taken)
         try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        #expect(!writes.contains(.viewport(8, 1, take: true)))
         await session.end()
     }
 }

@@ -1131,7 +1131,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let user = UUID()
         if request.userAskedAgain { reattaches[request.target.identifier] = nil }
         let fitsAtAttach = surfaces[pane] == nil && inventory?.attachViewport == true && handler.takesSizeOnOpen()
-        let viewport = fitsAtAttach ? CmuxGrid.Size(columns: request.cols, rows: request.rows) : nil
+        let viewport = fitsAtAttach && CmuxPaneAttach.isUsableSize(request.cols, request.rows)
+            ? CmuxGrid.Size(columns: request.cols, rows: request.rows) : nil
         let surface = try await openSurface(pane, user: user, reopen: request.userAskedAgain, viewport: viewport)
         // The Host may have listed another agent while the attach was out.
         guard handler.admitsAgent(agentsByPane[pane]?.agent.kind, at: pane, askedAgain: false) else {

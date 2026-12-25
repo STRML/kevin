@@ -123,6 +123,7 @@ final class CmuxPaneAttach {
     private var convergenceRetries = 0
     private static let maxConvergenceRetries = 8
     private var openingOutcome: TerminalSizeTake?
+    private var deferredOpeningFit = false
     /// Whether the Host may hold a size of this view's: from the moment one is
     /// asked for until a clear is answered or another viewer takes it.
     private var sizeMayBeHeld = false
@@ -204,7 +205,8 @@ final class CmuxPaneAttach {
                 report.local = size
                 reports.continuation.yield(report)
             } else {
-                openingOutcome = .refused
+                deferredOpeningFit = true
+                openingOutcome = .taken
             }
         }
         inputTask = Task {
@@ -218,7 +220,7 @@ final class CmuxPaneAttach {
             }
         }
         // Queued before the view can leave, so a leave's clear goes out behind it.
-        if fitting && openingFit == nil { input.perform { await self.takeAsOpened() } }
+        if fitting && openingFit == nil && !deferredOpeningFit { input.perform { await self.takeAsOpened() } }
         return TerminalAttachSession(
             output: { AsyncThrowingStream(unfolding: { try await self.next() }) },
             input: input, inputBeginsWithOutput: true,
@@ -527,7 +529,7 @@ final class CmuxPaneAttach {
         try await write(intent)
     }
 
-    private static func isUsableSize(_ columns: Int, _ rows: Int) -> Bool {
+    static func isUsableSize(_ columns: Int, _ rows: Int) -> Bool {
         columns >= 10 && rows >= 2
     }
 
@@ -558,6 +560,11 @@ final class CmuxPaneAttach {
                 "holdsSize": "\(holdsSize)",
                 "retries": "\(previousRetries)",
             ])
+        }
+        if deferredOpeningFit {
+            deferredOpeningFit = false
+            input.perform { await self.takeAsOpened() }
+            return
         }
         if (changed || (serverMismatch && settling == nil)), holdsSize {
             settle(after: sizeSettle, fatalOnError: changed)
@@ -771,6 +778,7 @@ final class CmuxPaneAttach {
     }
 
     private func leaveView() async {
+        deferredOpeningFit = false
         dropWheel()
         clearing?.cancel()
         if holdsSize { releaseSizeClaim() }

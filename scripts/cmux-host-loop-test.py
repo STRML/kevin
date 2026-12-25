@@ -2815,28 +2815,74 @@ class ReplacedExecTests(unittest.TestCase):
         loop = self.start()
         identifier = loop.attach({"surface_id": ONE})["attachment"]
         loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
-        emitted = []
+        timeline = []
         original_emit = loop.emit
+        original_call = loop.call
 
-        def capture(kind, **fields):
-            emitted.append(kind)
+        def capture_emit(kind, **fields):
+            timeline.append(("emit", kind))
             return original_emit(kind, **fields)
 
-        loop.emit = capture
-        self.fake.slow["terminal.size_counts.set"] = 0.12
-        self.fake.slow["terminal.size_policy.set"] = 0.12
+        def capture_call(method, params):
+            result = original_call(method, params)
+            timeline.append(("rpc", method))
+            return result
+
+        loop.emit = capture_emit
+        loop.call = capture_call
+        self.fake.slow["mobile.terminal.viewport"] = 0.08
+        self.fake.slow["terminal.size_counts.set"] = 0.08
+        self.fake.slow["terminal.size_policy.set"] = 0.08
         loop.deadline = host_now() + 5.0
         reply = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
         self.assertTrue(reply["policy_set"])
-        self.assertIn("alive", emitted)
+        # Exact ordering: authorize -> alive -> size_counts.set -> alive -> size_policy.set.
+        self.assertEqual(
+            timeline,
+            [
+                ("rpc", "mobile.terminal.viewport"),
+                ("emit", "alive"),
+                ("rpc", "terminal.size_counts.set"),
+                ("emit", "alive"),
+                ("rpc", "terminal.size_policy.set"),
+            ],
+        )
 
-        # If deadline expires during the first slow RPC, abort before starting the second RPC.
+        # If deadline expires during the first slow RPC, abort before starting size_policy.set.
         calls_before = len(self.fake.called("terminal.size_policy.set"))
-        loop.deadline = host_now() + 0.05
+        loop.deadline = host_now() + 0.12
         with self.assertRaises(self.namespace["Failure"]) as ctx:
             loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
         self.assertEqual(ctx.exception.code, "expired")
         self.assertEqual(len(self.fake.called("terminal.size_policy.set")), calls_before)
+
+        # If policy_lock contention outlasts the command deadline, recheck after acquiring the
+        # lock and raise expired without calling terminal.size_policy.set.
+        self.fake.slow.clear()
+        calls_before = len(self.fake.called("terminal.size_policy.set"))
+        lock_acquired = threading.Event()
+        release_lock = threading.Event()
+
+        def hold_policy_lock():
+            with loop.state.policy_lock(ONE):
+                lock_acquired.set()
+                release_lock.wait(2.0)
+
+        holder = threading.Thread(target=hold_policy_lock)
+        holder.start()
+        try:
+            self.assertTrue(lock_acquired.wait(2.0))
+            timer = threading.Timer(0.18, release_lock.set)
+            timer.start()
+            loop.deadline = host_now() + 0.06
+            with self.assertRaises(self.namespace["Failure"]) as ctx:
+                loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+            self.assertEqual(ctx.exception.code, "expired")
+            self.assertEqual(len(self.fake.called("terminal.size_policy.set")), calls_before)
+            timer.cancel()
+        finally:
+            release_lock.set()
+            holder.join(timeout=2.0)
 
     def test_repeated_take_then_clear_before_first_poll_restores_priority_policy(self):
         loop = self.start()

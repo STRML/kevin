@@ -2814,6 +2814,10 @@ class Loop:
                 or error.code == "unknown_delivery"
             )
 
+        if propagate_disconnect:
+            # Flush liveness after authorize() before starting counts/policy RPCs.
+            self.emit("alive", now=host_now())
+            self.still_wanted()
         try:
             self.call("terminal.size_counts.set", {
                 "surface_id": surface,
@@ -2838,6 +2842,8 @@ class Loop:
             return False
         try:
             with self.state.policy_lock(surface):
+                if propagate_disconnect:
+                    self.still_wanted()
                 if self.state.read("claim-" + surface) != attachment.participant:
                     attachment.policy_set = False
                     return False
@@ -2847,7 +2853,10 @@ class Loop:
                 })
         except Failure as error:
             attachment.policy_set = False
-            if propagate_disconnect and is_disconnect(error):
+            if propagate_disconnect and (
+                is_disconnect(error)
+                or error.code in ("expired", "superseded", "disconnected", "host_state")
+            ):
                 raise
             return False
         key = (surface, attachment.participant)
