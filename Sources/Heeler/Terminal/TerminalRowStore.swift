@@ -635,6 +635,7 @@ struct TerminalRowStore: Sendable {
             let incomingIsBadge = Self.isTransientScrollIndicator(incomingKey)
             // Never stamp an ephemeral `↓ NN lines` scroll badge into `bodyRows`.
             if incomingIsBadge { continue }
+            if incomingKey.isEmpty, isCoveredByBlankRow(existing, at: offset) { continue }
             if isScrolledBack {
                 let existingKey = Self.rowMatchKey(existing, columns: columns)
                 let existingIsBadge = Self.isTransientScrollIndicator(existingKey)
@@ -848,6 +849,12 @@ struct TerminalRowStore: Sendable {
                 continue
             }
             let existing = bodyRows[idx]
+            if !isNewlyAppended, !hasSubstantiveOverlapMismatch, incomingKey.isEmpty,
+               isCoveredByBlankRow(existing, at: offset),
+               !pinnedPlainSet.contains(Self.rowMatchKey(existing, columns: columns))
+            {
+                continue
+            }
             if isNewlyAppended {
                 if existing != incoming {
                     bodyRows[idx] = incoming
@@ -894,8 +901,9 @@ struct TerminalRowStore: Sendable {
 
         let paddingInBody = max(0, liveTopPadding - activeBands.top)
         if paddingInBody > 0, shift < 0, liveWindowStart == -shift {
-            // The rows just pushed out of the window start with its padding.
-            let filler = min(paddingInBody, liveWindowStart)
+            // The rows just pushed out of the window start with what is left of its padding.
+            let filler = bodyRows.prefix(min(paddingInBody, liveWindowStart))
+                .prefix { Self.rowMatchKey($0, columns: columns).isEmpty }.count
             bodyRows.removeFirst(filler)
             liveWindowStart -= filler
             update.trimmedTopRows = filler
@@ -944,6 +952,16 @@ struct TerminalRowStore: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// Whether a screen row that is blank now was blank in the last frame too, over a captured
+    /// transcript row. Such a row is the program's own spacing: the transcript scrolls under it,
+    /// so it never erases what it covers.
+    private func isCoveredByBlankRow(_ captured: TerminalStyledRow, at bodyOffset: Int) -> Bool {
+        let row = activeBands.top + bodyOffset
+        guard row < lastLiveRows.count, Self.rowMatchKey(lastLiveRows[row], columns: columns).isEmpty else { return false }
+        let capturedKey = Self.rowMatchKey(captured, columns: columns)
+        return !capturedKey.isEmpty && !Self.isTransientScrollIndicator(capturedKey)
+    }
 
     /// How many rows the bottom input dock gave back to the transcript since the
     /// last frame. The transcript moves down by as many, which is no scroll.

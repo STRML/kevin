@@ -214,14 +214,14 @@ struct TerminalNativeScrollTests {
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
 
+        var backdropFrame: CGRect?
         let view = Color.black
             .ignoresSafeArea()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
                     AgentDetailHeaderBackdrop(color: .gray, top: 20)
-                        .accessibilityElement()
-                        .accessibilityLabel("HeaderBackdropProbe")
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { backdropFrame = $0 }
                     VStack {
                         Text("Kevin")
                         Spacer()
@@ -238,28 +238,11 @@ struct TerminalNativeScrollTests {
             previousKey?.makeKey()
         }
 
-        window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(40))
-        window.layoutIfNeeded()
-
-        var backdropFrame: CGRect?
-        func find(_ obj: NSObject) {
-            if obj.accessibilityLabel == "HeaderBackdropProbe", let view = obj as? UIView {
-                backdropFrame = view.convert(view.bounds, to: window)
-                return
-            }
-            if let els = obj.accessibilityElements {
-                for case let child as NSObject in els {
-                    if child.accessibilityLabel == "HeaderBackdropProbe" {
-                        backdropFrame = child.accessibilityFrame
-                        return
-                    }
-                    find(child)
-                }
-            }
-            (obj as? UIView)?.subviews.forEach(find)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while backdropFrame == nil, ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(40))
         }
-        find(window)
 
         let frame = try #require(backdropFrame)
         let maxTop = window.safeAreaInsets.top + 8
@@ -1979,7 +1962,27 @@ struct TerminalNativeScrollTests {
         let streamed = blankRowsAfterIngest(10..<22, localRows: 22)
         let caughtUp = blankRowsAfterIngest(4..<22, localRows: 22)
         let blankRows: [Int] = [matching, padded, streamed, caughtUp]
-        #expect(blankRows == [0, 6, 6, 0])
+        // The two lines that streamed out take the place of two padding rows.
+        #expect(blankRows == [0, 6, 4, 0])
+        #expect(store.distanceFromLiveBottom == 0)
+    }
+
+    @Test("A screen row that stays blank never erases the transcript scrolling under it")
+    func blankScreenRowsKeepCapturedLines() {
+        let lines = (0..<40).map { "line-\($0)-unique-content" }
+        var store = TerminalRowStore()
+        // The program keeps its first row and the row above its dock blank.
+        func transcriptAfterIngest(_ body: Range<Int>) -> [String] {
+            _ = store.ingest(Self.alternateFrame([""] + lines[body] + [""]))
+            return store.bodyRows.map(\.plainText).filter { $0.hasPrefix("line-") }
+        }
+        _ = transcriptAfterIngest(18..<28)
+        let streamed = transcriptAfterIngest(20..<30)
+        #expect(streamed == Array(lines[18..<30]))
+        let scrolledUp = transcriptAfterIngest(17..<27)
+        #expect(scrolledUp == Array(lines[17..<30]))
+        let returned = transcriptAfterIngest(20..<30)
+        #expect(returned == Array(lines[17..<30]))
         #expect(store.distanceFromLiveBottom == 0)
     }
 
