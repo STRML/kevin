@@ -10,7 +10,9 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
     private(set) var written: [Data] = []
     private(set) var isClosed = false
     private(set) var isClosing = false
+    private(set) var closeCount = 0
     private var holdsClose = false
+    private var leavesReadPendingOnClose = false
     private var closes: [CheckedContinuation<Void, Never>] = []
     private var failsWrites = false
     private var holdsWrites = false
@@ -74,6 +76,10 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
         }
     }
 
+    func leaveReadPendingOnClose() {
+        leavesReadPendingOnClose = true
+    }
+
     func failReadsOnClose(with error: any Error) {
         closeReadError = error
     }
@@ -106,6 +112,10 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
         isClosing = true
         if holdsClose { await withCheckedContinuation { closes.append($0) } }
         isClosed = true
+        closeCount += 1
+        if leavesReadPendingOnClose {
+            return
+        }
         if let closeReadError {
             if let waiting = reader {
                 silence?.cancel()
@@ -1439,10 +1449,7 @@ final class SteppedClock: Sendable {
         await started.session.stop()
 
         #expect(try await started.next() == nil)
-        let entries = try await loggedEntries(from: spool)
-        #expect(!entries.contains { $0.msg == "cmux host loop stream ended with error" })
-        #expect(!entries.contains { $0.msg == "cmux host loop stream dropped (suspension/channel closed)" })
-        #expect(!entries.contains { $0.lvl >= .error })
+        #expect(try await loggedEntries(from: spool).isEmpty)
     }
 
     @Test(arguments: StreamDropError.allCases)
@@ -1465,10 +1472,7 @@ final class SteppedClock: Sendable {
         #expect(!(await second.isClosed))
 
         try await connect(later)
-        let entries = try await loggedEntries(from: spool)
-        #expect(!entries.contains { $0.msg == "cmux host loop stream ended with error" })
-        #expect(!entries.contains { $0.msg == "cmux host loop stream dropped (suspension/channel closed)" })
-        #expect(!entries.contains { $0.lvl >= .error })
+        #expect(try await loggedEntries(from: spool).isEmpty)
 
         await session.stop()
     }
@@ -1499,7 +1503,6 @@ final class SteppedClock: Sendable {
         }
         _ = await pending.value
 
-        #expect(caught != nil)
         if closeThrowsInvalidated {
             #expect(caught as? SSHError == .connectionInvalidated)
         } else {
@@ -1507,14 +1510,13 @@ final class SteppedClock: Sendable {
         }
 
         let entries = try await loggedEntries(from: spool)
-        let errorEntry = entries.first {
+        let errorEntry = try #require(entries.first {
             $0.lvl == .error
                 && $0.cat == .cmux
                 && $0.msg == "cmux host loop stream ended with error"
-        }
-        #expect(errorEntry != nil)
-        #expect(errorEntry?.fields?["outboundExpired"] == "true")
-        #expect(errorEntry?.fields?["error"]?.isEmpty == false)
+        })
+        #expect(errorEntry.fields?["outboundExpired"] == "true")
+        #expect(errorEntry.fields?["error"]?.isEmpty == false)
     }
 
     @Test(arguments: StreamDropError.allCases)
@@ -1535,7 +1537,6 @@ final class SteppedClock: Sendable {
             caught = error
         }
 
-        #expect(caught != nil)
         switch drop {
         case .connectionInvalidated:
             #expect(caught as? SSHError == .connectionInvalidated)
@@ -1546,14 +1547,110 @@ final class SteppedClock: Sendable {
         }
 
         let entries = try await loggedEntries(from: spool)
-        let dropEntry = entries.first {
-            $0.lvl == .info
-                && $0.cat == .cmux
-                && $0.msg == "cmux host loop stream dropped (suspension/channel closed)"
+        #expect(entries.count == 1)
+        let dropEntry = try #require(entries.first)
+        #expect(dropEntry.lvl == .info)
+        #expect(dropEntry.cat == .cmux)
+        #expect(dropEntry.msg == "cmux host loop stream dropped (suspension/channel closed)")
+        #expect(dropEntry.fields?["error"]?.isEmpty == false)
+    }
+
+    @Test func delayedReadCallbackAfterStopAndOwnerReleaseCompletesCleanlyWithoutErrorLog() async throws {
+        let (spool, dir) = makeLogSpool()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = ScriptedCmuxChannel()
+        await channel.leaveReadPendingOnClose()
+
+        var session: CmuxHostLoopSession? = CmuxHostLoopSession(
+            exec: ScriptedCmuxExec([channel]), logSpool: spool)
+        weak var weakSession = session
+
+        var iterator = try await #require(session).events().makeAsyncIterator()
+        await channel.emit(Self.connected)
+        #expect(try await iterator.next() == .connected(generation: 1, socket: "/s"))
+        try await drained(channel)
+
+        await session?.stop()
+        #expect(await channel.isClosed)
+        session = nil
+        try await eventually("session released") { weakSession == nil }
+
+        await channel.failRead(with: TransportError.sshUnreachable(detail: "Operation canceled"))
+        #expect(try await iterator.next() == nil)
+        #expect(try await loggedEntries(from: spool).isEmpty)
+    }
+
+    @Test func cancelledConsumerStopAndOwnerReleaseWithDelayedReadCallbackSuppressesErrorLog() async throws {
+        let (spool, dir) = makeLogSpool()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = ScriptedCmuxChannel()
+        await channel.leaveReadPendingOnClose()
+
+        var session: CmuxHostLoopSession? = CmuxHostLoopSession(
+            exec: ScriptedCmuxExec([channel]), logSpool: spool)
+        weak var weakSession = session
+
+        let events = try await #require(session).events()
+        let connectedSeen = Outcome()
+        let reading = Task {
+            for try await event in events {
+                if case .connected = event { connectedSeen.record("connected") }
+            }
         }
-        #expect(dropEntry != nil)
-        #expect(dropEntry?.fields?["error"]?.isEmpty == false)
-        #expect(!entries.contains { $0.msg == "cmux host loop stream ended with error" })
-        #expect(!entries.contains { $0.lvl >= .error })
+        defer { reading.cancel() }
+
+        await channel.emit(Self.connected)
+        try await eventually("consumer saw connected") { connectedSeen.value == "connected" }
+        try await drained(channel)
+
+        reading.cancel()
+        await session?.stop()
+        _ = await reading.result
+        try await eventually("stop and lease closed channel") { await channel.closeCount >= 2 }
+
+        session = nil
+        try await eventually("session released") { weakSession == nil }
+
+        let closesBeforeFail = await channel.closeCount
+        await channel.failRead(with: TransportError.sshUnreachable(detail: "Operation canceled"))
+        try await eventually("reader task finished after delayed callback") {
+            await channel.closeCount > closesBeforeFail
+        }
+
+        #expect(try await loggedEntries(from: spool).isEmpty)
+        _ = events
+    }
+
+    @Test(arguments: StreamDropError.allCases)
+    func cancellingReaderWithoutStopSuppressesReadErrorLog(drop: StreamDropError) async throws {
+        let (spool, dir) = makeLogSpool()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = ScriptedCmuxChannel()
+        let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([channel]), logSpool: spool)
+        let events = try await session.events()
+        let connectedSeen = Outcome()
+        let reading = Task {
+            for try await event in events {
+                if case .connected = event { connectedSeen.record("connected") }
+            }
+        }
+        defer { reading.cancel() }
+
+        await channel.emit(Self.connected)
+        try await eventually("consumer saw connected") { connectedSeen.value == "connected" }
+        try await drained(channel)
+        await channel.failReadsOnClose(with: drop.error)
+
+        reading.cancel()
+        _ = await reading.result
+        try await eventually("reader task finished after cancellation") {
+            await channel.closeCount >= 3
+        }
+
+        #expect(try await loggedEntries(from: spool).isEmpty)
+        _ = (session, events)
     }
 }

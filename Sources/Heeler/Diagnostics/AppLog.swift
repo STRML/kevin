@@ -76,11 +76,12 @@ enum AppLog {
         _ message: String,
         fields: [String: String] = [:],
         file: String = #fileID,
-        line: Int = #line
+        line: Int = #line,
+        to spool: AppLogSpool = .shared
     ) {
         let shortFile = (file as NSString).lastPathComponent
         let src = "\(shortFile):\(line)"
-        AppLogSpool.shared.record(
+        spool.record(
             level: level,
             category: category,
             message: message,

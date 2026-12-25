@@ -99,6 +99,7 @@ actor CmuxHostLoopSession {
     private final class Live {
         let id = UUID()
         let channel: any WindowsTerminalExecChannel
+        let disposition = CmuxStreamDisposition()
         /// Nil while cmux is not answering the loop.
         var generation: Int?
         /// As the least delayed line of late gave it.
@@ -151,8 +152,6 @@ actor CmuxHostLoopSession {
     private(set) var smoothedRTT: Duration?
     private nonisolated let latencyBox = Mutex<Duration?>(nil)
     private let logSpool: AppLogSpool
-    private var expiredOutboundLivenessSessions: Set<UUID> = []
-    private var intentionallyClosedSessions: Set<UUID> = []
 
     /// Most recent smoothed round-trip latency observed on the active loop.
     nonisolated var latency: Duration? { latencyBox.withLock { $0 } }
@@ -209,7 +208,7 @@ actor CmuxHostLoopSession {
         }
         let next = Live(channel: channel)
         live = next
-        return stream(from: channel, id: next.id)
+        return stream(from: channel, id: next.id, disposition: next.disposition)
     }
 
     /// Ends the loop. Commands already written end as unknown.
@@ -254,7 +253,7 @@ actor CmuxHostLoopSession {
 
     private func closeIntentionally(_ session: UUID) async {
         guard let current = live, current.id == session else { return }
-        intentionallyClosedSessions.insert(session)
+        current.disposition.markIntentionallyClosed()
         await close(session)
     }
 
@@ -276,28 +275,6 @@ actor CmuxHostLoopSession {
 
     private func shut(_ channel: any WindowsTerminalExecChannel) async {
         await beginShut(channel).value
-    }
-
-    private static func log(
-        to spool: AppLogSpool,
-        _ level: AppLog.Level,
-        _ message: String,
-        fields: [String: String] = [:],
-        file: String = #fileID,
-        line: Int = #line
-    ) {
-        if spool === AppLogSpool.shared {
-            AppLog.event(level, .cmux, message, fields: fields, file: file, line: line)
-        } else {
-            let shortFile = (file as NSString).lastPathComponent
-            spool.record(
-                level: level,
-                category: .cmux,
-                message: message,
-                fields: fields,
-                src: "\(shortFile):\(line)",
-                synchronous: level == .fault)
-        }
     }
 
     /// Sends one command and waits for the loop's answer. `generation` pins it
@@ -523,20 +500,19 @@ actor CmuxHostLoopSession {
     }
 
     private func stream(
-        from channel: any WindowsTerminalExecChannel, id: UUID
+        from channel: any WindowsTerminalExecChannel, id: UUID, disposition: CmuxStreamDisposition
     ) -> AsyncThrowingStream<CmuxEvent, any Error> {
         let queue = CmuxEventQueue()
         let logSpool = self.logSpool
-        Task { [weak self, silenceLimit, logSpool] in
+        Task { [weak self, silenceLimit, logSpool, disposition] in
             var reader = CmuxHostLoop.Reader(gridDecoder: { line, previous in
                 do {
                     return try CmuxGrid.decodeWireEnvelope(from: line, previous: previous as? CmuxGrid)
                 } catch {
-                    Self.log(
-                        to: logSpool,
-                        .warn,
-                        "cmux grid wire envelope decode failed",
-                        fields: ["error": AppLog.describeError(error)])
+                    AppLog.event(
+                        .warn, .cmux, "cmux grid wire envelope decode failed",
+                        fields: ["error": AppLog.describeError(error)],
+                        to: logSpool)
                     return nil
                 }
             })
@@ -565,9 +541,8 @@ actor CmuxHostLoopSession {
             } catch {
                 failure = error
             }
-            let outcome = await self?.finishStream(of: id)
-            let outboundExpired = outcome?.outboundExpired == true
-            let intentionallyClosed = outcome?.intentionallyClosed == true
+            let closingTask = await self?.finishStream(of: id)
+            let (outboundExpired, intentionallyClosed) = disposition.take()
             if failure == nil, outboundExpired {
                 failure = TransportError.timedOut
             }
@@ -575,34 +550,36 @@ actor CmuxHostLoopSession {
                 failure = nil
             } else if let streamFailure = failure, !(streamFailure is CancellationError) {
                 if !outboundExpired && Self.isExpectedSuspensionDrop(streamFailure) {
-                    Self.log(
-                        to: logSpool,
-                        .info,
-                        "cmux host loop stream dropped (suspension/channel closed)",
+                    AppLog.event(
+                        .info, .cmux, "cmux host loop stream dropped (suspension/channel closed)",
                         fields: [
                             "error": AppLog.describeError(streamFailure),
-                        ])
+                        ],
+                        to: logSpool)
                 } else {
-                    Self.log(
-                        to: logSpool,
-                        .error,
-                        "cmux host loop stream ended with error",
+                    AppLog.event(
+                        .error, .cmux, "cmux host loop stream ended with error",
                         fields: [
                             "outboundExpired": "\(outboundExpired)",
                             "error": AppLog.describeError(streamFailure),
-                        ])
+                        ],
+                        to: logSpool)
                 }
             }
-            if let closingTask = outcome?.closingTask {
+            if let closingTask {
                 await closingTask.value
             } else {
                 try? await channel.close(timeout: Self.closeTimeout)
             }
             await queue.finish(throwing: failure)
         }
-        let lease = CmuxStreamLease { [weak self] in
+        let lease = CmuxStreamLease { [weak self, disposition] in
             Task {
-                await self?.closeIntentionally(id)
+                if let self {
+                    await self.closeIntentionally(id)
+                } else {
+                    disposition.markIntentionallyClosed()
+                }
                 // A read in flight ends with its channel.
                 try? await channel.close(timeout: Self.closeTimeout)
                 await queue.finish(throwing: nil)
@@ -688,29 +665,14 @@ actor CmuxHostLoopSession {
         guard let current = live, current.id == session,
             current.awaitingOutboundResponseSince != nil
         else { return }
-        expiredOutboundLivenessSessions.insert(session)
+        current.disposition.markOutboundExpired()
         await close(session)
     }
 
-    private func takeOutboundLivenessExpired(of session: UUID) -> Bool {
-        expiredOutboundLivenessSessions.remove(session) != nil
-    }
-
-    private func takeIntentionallyClosed(of session: UUID) -> Bool {
-        intentionallyClosedSessions.remove(session) != nil
-    }
-
-    private func finishStream(
-        of session: UUID
-    ) -> (outboundExpired: Bool, intentionallyClosed: Bool, closingTask: Task<Void, Never>?) {
-        let outboundExpired = takeOutboundLivenessExpired(of: session)
-        let intentionallyClosed = takeIntentionallyClosed(of: session)
-        var closingTask: Task<Void, Never>?
-        if let current = live, current.id == session {
-            end(session)
-            closingTask = beginShut(current.channel)
-        }
-        return (outboundExpired, intentionallyClosed, closingTask)
+    private func finishStream(of session: UUID) -> Task<Void, Never>? {
+        guard let current = live, current.id == session else { return nil }
+        end(session)
+        return beginShut(current.channel)
     }
 
     private func observe(hostTime: Double, of session: UUID) {
@@ -944,6 +906,31 @@ private final class CmuxStreamLease: Sendable {
 
     deinit {
         release()
+    }
+}
+
+private final class CmuxStreamDisposition: Sendable {
+    private struct State {
+        var outboundExpired = false
+        var intentionallyClosed = false
+    }
+
+    private let state = Mutex(State())
+
+    func markOutboundExpired() {
+        state.withLock { $0.outboundExpired = true }
+    }
+
+    func markIntentionallyClosed() {
+        state.withLock { $0.intentionallyClosed = true }
+    }
+
+    func take() -> (outboundExpired: Bool, intentionallyClosed: Bool) {
+        state.withLock { current in
+            let result = (current.outboundExpired, current.intentionallyClosed)
+            current = State()
+            return result
+        }
     }
 }
 
