@@ -13,12 +13,12 @@ struct DialogParserPropertyTests {
         var command: [String]
         var rule: [String]
 
-        init(_ rng: inout SplitMix64) {
+        init(_ rng: inout SeededSplitMix64) {
             command = (0..<rng.nextInt(in: 1...14)).map { _ in rng.pick(from: PropertyAlphabet.words) }
             rule = (0..<rng.nextInt(in: 1...8)).map { _ in rng.pick(from: PropertyAlphabet.words) }
         }
 
-        func render(_ rng: inout SplitMix64) -> ANSIScreen {
+        func render(_ rng: inout SeededSplitMix64) -> ANSIScreen {
             let width = rng.nextInt(in: 40...120)
             let ink = rng.nextBool() ? SGR.fg(rng.nextInt(in: 1...255), 200, 90) : ""
             let focused = rng.nextInt(in: 1...3)
@@ -55,13 +55,13 @@ struct DialogParserPropertyTests {
         var command: String
         var session: String
 
-        init(_ rng: inout SplitMix64) {
+        init(_ rng: inout SeededSplitMix64) {
             tool = rng.pick(from: PropertyAlphabet.words)
             command = rng.words(1...5)
             session = rng.words(1...2)
         }
 
-        func render(_ rng: inout SplitMix64) -> ANSIScreen {
+        func render(_ rng: inout SeededSplitMix64) -> ANSIScreen {
             let hasDraft = rng.nextBool(probability: 0.3)
             let focused = hasDraft ? 2 : rng.nextInt(in: 0...2)
             let pointer = rng.pick(from: ["❯", "›", ">", "\u{F054}"])
@@ -111,7 +111,7 @@ struct DialogParserPropertyTests {
         "> ", "❯ ", "› ", "! ls",
     ]
 
-    private static func fuzzedRow(_ rng: inout SplitMix64, width: Int) -> String {
+    private static func fuzzedRow(_ rng: inout SeededSplitMix64, width: Int) -> String {
         switch rng.nextInt(in: 0...9) {
         case 0: ""
         case 1: rng.pick(from: PropertyAlphabet.sgr) + String(repeating: rng.pick(from: ["─", "━", "╌"]), count: width)
@@ -120,7 +120,7 @@ struct DialogParserPropertyTests {
         }
     }
 
-    private static func fuzzedScreen(_ rng: inout SplitMix64) -> ANSIScreen {
+    private static func fuzzedScreen(_ rng: inout SeededSplitMix64) -> ANSIScreen {
         let width = rng.nextInt(in: 1...120)
         let height = rng.nextInt(in: 0...60)
         guard height > 0 else { return ANSIScreen(rows: []) }
@@ -135,7 +135,7 @@ struct DialogParserPropertyTests {
     /// A real dialog. Each tear loses, repeats or swaps a row, as a read
     /// during a redraw can.
     private static func dialogScreen(
-        _ program: ChatProgram, tears: Int, _ rng: inout SplitMix64
+        _ program: ChatProgram, tears: Int, _ rng: inout SeededSplitMix64
     ) -> ANSIScreen {
         let whole = program == .agy ? AgyCommandPrompt(&rng).render(&rng) : OMPApproval(&rng).render(&rng)
         var runs = whole.rows.map(\.runs)
@@ -152,7 +152,7 @@ struct DialogParserPropertyTests {
 
     // MARK: Parsing
 
-    private static func actions(for dialog: BlockedDialog, _ rng: inout SplitMix64) -> [DialogAction] {
+    private static func actions(for dialog: BlockedDialog, _ rng: inout SeededSplitMix64) -> [DialogAction] {
         let text = rng.string(from: PropertyAlphabet.terminal + PropertyAlphabet.words, count: 0...4)
         let ordinals = Array(-1...(dialog.options.count + 2))
         return ordinals.flatMap { ordinal -> [DialogAction] in
@@ -167,7 +167,7 @@ struct DialogParserPropertyTests {
     }
 
     private static func requireSafePlans(
-        for dialog: BlockedDialog, _ rng: inout SplitMix64, _ run: PropertyRun
+        for dialog: BlockedDialog, _ rng: inout SeededSplitMix64, _ run: PropertyRun
     ) throws {
         for action in actions(for: dialog, &rng) {
             guard let plan = try? DialogActionPlanner.plan(action, for: dialog, toolUseID: "call") else { continue }
@@ -200,7 +200,7 @@ struct DialogParserPropertyTests {
 
     @Test("Every program reads any screen, and a dialog on it holds sending", arguments: UInt64(1)...60)
     func anyScreenParsesAndDialogsHoldSending(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         var dialogs: Set<ChatProgram> = []
         for step in 1...12 {
@@ -245,7 +245,7 @@ struct DialogParserPropertyTests {
 
     @Test("An agy command keeps its fingerprint across redraws and loses it with its content", arguments: UInt64(1)...80)
     func agyFingerprintFollowsContent(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let run = PropertyRun(seed: seed)
         let prompt = AgyCommandPrompt(&rng)
         let first = try #require(AgyDialogParser.parse(prompt.render(&rng)).dialog, "seed=\(seed)")
@@ -265,7 +265,7 @@ struct DialogParserPropertyTests {
 
     @Test("An Oh My Pi approval keeps its fingerprint across redraws and loses it with its content", arguments: UInt64(1)...80)
     func ompFingerprintFollowsContent(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let run = PropertyRun(seed: seed)
         let approval = OMPApproval(&rng)
         let first = try #require(OMPDialogParser.parse(approval.render(&rng)).dialog, "seed=\(seed)")
@@ -285,7 +285,7 @@ struct DialogParserPropertyTests {
 
     @Test("An excerpt's fingerprint ignores spacing and the pointer only", arguments: UInt64(1)...80)
     func excerptFingerprintIgnoresPointer(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let run = PropertyRun(seed: seed)
         let rows = (0..<rng.nextInt(in: 1...12)).map { _ in rng.words(1...5) }
         let plain = DialogFingerprint(program: .claude, excerptRows: rows)
@@ -304,7 +304,7 @@ struct DialogParserPropertyTests {
 
     @Test("Partial reads match symmetrically and merge once", arguments: UInt64(1)...150)
     func fingerprintAlgebra(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let run = PropertyRun(seed: seed)
         struct Read {
             let title: String
@@ -342,7 +342,7 @@ struct DialogParserPropertyTests {
 
     @Test("Field text is one clean line, taken whole or refused", arguments: UInt64(1)...150)
     func fieldTextIsClean(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         for step in 1...20 {
             run.step = step
@@ -390,7 +390,7 @@ struct DialogParserPropertyTests {
 
     @Test("A digit is never pressed while a text field has the cursor", arguments: UInt64(1)...80)
     func digitsStayOutOfTextFields(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let run = PropertyRun(seed: seed)
         let count = rng.nextInt(in: 1...9)
         let options = (1...count).map { "  \($0). " + rng.words(1...3) }

@@ -1,9 +1,9 @@
 import Foundation
 import Testing
 
-/// SplitMix64: the same seed gives the same sequence on every platform and
+/// SeededSplitMix64: the same seed gives the same sequence on every platform and
 /// toolchain, unlike `Int.random(in:using:)`, whose mapping may change.
-struct SplitMix64: Sendable {
+struct SeededSplitMix64: Sendable {
     private var state: UInt64
 
     init(seed: UInt64) {

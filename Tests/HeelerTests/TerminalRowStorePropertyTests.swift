@@ -17,7 +17,7 @@ struct TerminalRowStorePropertyTests {
         text.isEmpty ? [] : [CmuxGrid.Span(row: 0, column: 0, text: text, style: style)]
     }
 
-    private static func randomLine(_ rng: inout SplitMix64, serial: Int) -> Line {
+    private static func randomLine(_ rng: inout SeededSplitMix64, serial: Int) -> Line {
         guard rng.nextBool(probability: 0.9) else { return [] }
         let label = "row \(serial) \(rng.pick(from: PropertyAlphabet.words))"
         var spans = line(label, style: rng.pick(from: styles))
@@ -79,7 +79,7 @@ struct TerminalRowStorePropertyTests {
         var columns = 40
         var serial = 0
 
-        mutating func push(_ count: Int, _ rng: inout SplitMix64) {
+        mutating func push(_ count: Int, _ rng: inout SeededSplitMix64) {
             for _ in 0..<count {
                 remembered.append(live.removeFirst())
                 live.append(newLine(&rng))
@@ -87,12 +87,12 @@ struct TerminalRowStorePropertyTests {
             total += UInt64(count)
         }
 
-        mutating func newLine(_ rng: inout SplitMix64) -> Line {
+        mutating func newLine(_ rng: inout SeededSplitMix64) -> Line {
             serial += 1
             return TerminalRowStorePropertyTests.randomLine(&rng, serial: serial)
         }
 
-        mutating func restyle(row: Int, _ rng: inout SplitMix64) {
+        mutating func restyle(row: Int, _ rng: inout SeededSplitMix64) {
             live[row] = live[row].map { span in
                 var styled = span
                 styled.style = rng.pick(from: styles)
@@ -101,12 +101,12 @@ struct TerminalRowStorePropertyTests {
         }
 
         /// Older scrollback the client had not read yet.
-        mutating func reveal(_ count: Int, _ rng: inout SplitMix64) {
+        mutating func reveal(_ count: Int, _ rng: inout SeededSplitMix64) {
             let unread = Int(total) - remembered.count
             remembered = (0..<min(count, unread)).map { _ in newLine(&rng) } + remembered
         }
 
-        mutating func resize(rows: Int, columns: Int, _ rng: inout SplitMix64) {
+        mutating func resize(rows: Int, columns: Int, _ rng: inout SeededSplitMix64) {
             self.columns = columns
             live = (0..<rows).map { _ in newLine(&rng) }
         }
@@ -125,7 +125,7 @@ struct TerminalRowStorePropertyTests {
     }
 
     private static func apply(
-        _ change: PrimaryChange, to terminal: inout PrimaryTerminal, _ rng: inout SplitMix64
+        _ change: PrimaryChange, to terminal: inout PrimaryTerminal, _ rng: inout SeededSplitMix64
     ) {
         switch change {
         case .none: break
@@ -168,7 +168,7 @@ struct TerminalRowStorePropertyTests {
 
     @Test("Incremental primary frames equal one full rebuild", arguments: UInt64(1)...24)
     func primaryIngestMatchesFullRebuild(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         let maxRows = rng.pick(from: [64, 100, 400])
         var store = TerminalRowStore(maxRows: maxRows)
@@ -254,7 +254,7 @@ struct TerminalRowStorePropertyTests {
 
     @Test("Scrolling up and back down stitches each transcript line once", arguments: UInt64(1)...40)
     func alternateScrollRoundTrip(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         var tui = AlternateTUI(
             bodyHeight: rng.nextInt(in: 12...24), hasStickyHeader: rng.nextBool(),
@@ -297,7 +297,7 @@ struct TerminalRowStorePropertyTests {
 
     @Test("Any alternate or primary frame sequence keeps the store in bounds", arguments: UInt64(1)...40)
     func arbitraryFramesStayInBounds(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         var store = TerminalRowStore(maxRows: 64)
         var rows = rng.nextInt(in: 1...30)
@@ -320,7 +320,7 @@ struct TerminalRowStorePropertyTests {
 
     // MARK: Chrome detection
 
-    private static func chromeRow(_ rng: inout SplitMix64) -> String {
+    private static func chromeRow(_ rng: inout SeededSplitMix64) -> String {
         switch rng.nextInt(in: 0...8) {
         case 0: ""
         case 1: String(repeating: "─", count: 40)
@@ -334,7 +334,7 @@ struct TerminalRowStorePropertyTests {
 
     @Test("Pinned bands and docks always leave a body", arguments: UInt64(1)...200)
     func chromeDetectionLeavesABody(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         for step in 1...20 {
             run.step = step

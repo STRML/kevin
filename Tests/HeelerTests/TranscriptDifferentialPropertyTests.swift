@@ -14,7 +14,7 @@ struct TranscriptDifferentialPropertyTests {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func text(_ rng: inout SplitMix64) -> String {
+    private static func text(_ rng: inout SeededSplitMix64) -> String {
         rng.nextBool(probability: 0.2)
             ? "x" + rng.string(from: PropertyAlphabet.jsonHostile, count: 1...12) : rng.words(1...8)
     }
@@ -43,7 +43,7 @@ struct TranscriptDifferentialPropertyTests {
         ]
     }
 
-    private static func claudeLines(_ rng: inout SplitMix64) -> [ChatLine] {
+    private static func claudeLines(_ rng: inout SeededSplitMix64) -> [ChatLine] {
         var lines: [String] = []
         var chain: [String] = []
         var openCall: String?
@@ -86,7 +86,7 @@ struct TranscriptDifferentialPropertyTests {
         return frame(lines)
     }
 
-    private static func claudeMetadata(_ rng: inout SplitMix64) -> String {
+    private static func claudeMetadata(_ rng: inout SeededSplitMix64) -> String {
         switch rng.nextInt(in: 0...5) {
         case 0: json(["type": "queue-operation", "operation": "enqueue", "content": rng.words(1...3), "sessionId": "s1"])
         case 1: json(["type": "queue-operation", "operation": "remove", "sessionId": "s1"])
@@ -97,7 +97,7 @@ struct TranscriptDifferentialPropertyTests {
         }
     }
 
-    private static func piLines(_ rng: inout SplitMix64) -> [ChatLine] {
+    private static func piLines(_ rng: inout SeededSplitMix64) -> [ChatLine] {
         var lines = [json(["type": "session", "version": 3, "id": "s1", "cwd": "/work"])]
         var chain: [String] = []
         var openCall: String?
@@ -140,11 +140,11 @@ struct TranscriptDifferentialPropertyTests {
         return frame(lines)
     }
 
-    private static func codexLines(_ rng: inout SplitMix64) -> [ChatLine] {
+    private static func codexLines(_ rng: inout SeededSplitMix64) -> [ChatLine] {
         rng.nextBool() ? paginatedCodexLines(&rng) : legacyCodexLines(&rng)
     }
 
-    private static func paginatedCodexLines(_ rng: inout SplitMix64) -> [ChatLine] {
+    private static func paginatedCodexLines(_ rng: inout SeededSplitMix64) -> [ChatLine] {
         var builder = CodexRolloutBuilder(.paginated)
         for turn in 1...rng.nextInt(in: 1...6) {
             let turnID = "turn\(turn)"
@@ -170,7 +170,7 @@ struct TranscriptDifferentialPropertyTests {
         return builder.chatLines
     }
 
-    private static func legacyCodexLines(_ rng: inout SplitMix64) -> [ChatLine] {
+    private static func legacyCodexLines(_ rng: inout SeededSplitMix64) -> [ChatLine] {
         var builder = CodexRolloutBuilder(.legacy)
         for serial in 1...rng.nextInt(in: 4...40) {
             switch rng.nextInt(in: 0...8) {
@@ -216,7 +216,7 @@ struct TranscriptDifferentialPropertyTests {
             }
         }
 
-        func streamsLineByLine(_ rng: inout SplitMix64) throws {
+        func streamsLineByLine(_ rng: inout SeededSplitMix64) throws {
             var reducer = open()
             for (index, line) in lines.enumerated() {
                 reducer.append([line])
@@ -226,7 +226,7 @@ struct TranscriptDifferentialPropertyTests {
             try requireEqual(reducer, 0..<lines.count, "streamed")
         }
 
-        func pagesFromTheTail(_ rng: inout SplitMix64) throws {
+        func pagesFromTheTail(_ rng: inout SeededSplitMix64) throws {
             var start = rng.nextInt(in: 0...(lines.count - 1))
             var end = rng.nextInt(in: (start + 1)...lines.count)
             var reducer = fed(lines[start..<end])
@@ -244,7 +244,7 @@ struct TranscriptDifferentialPropertyTests {
             }
         }
 
-        func ignoresResentLines(_ rng: inout SplitMix64) throws {
+        func ignoresResentLines(_ rng: inout SeededSplitMix64) throws {
             var reducer = open()
             var end = 0
             while end < lines.count {
@@ -255,7 +255,7 @@ struct TranscriptDifferentialPropertyTests {
             }
         }
 
-        func recoversFromDrops(_ rng: inout SplitMix64) throws {
+        func recoversFromDrops(_ rng: inout SeededSplitMix64) throws {
             var reducer = fed(lines[...])
             for _ in 0..<4 {
                 let cut = rng.nextInt(in: 0...(lines.count - 1))
@@ -272,7 +272,7 @@ struct TranscriptDifferentialPropertyTests {
             }
         }
 
-        func dropLeavesNoTrace(_ rng: inout SplitMix64) throws {
+        func dropLeavesNoTrace(_ rng: inout SeededSplitMix64) throws {
             var reducer = fed(lines[...])
             var end = lines.count
             while end > 1 {
@@ -285,7 +285,7 @@ struct TranscriptDifferentialPropertyTests {
 
     @Test("Claude records converge however they are fed", arguments: UInt64(1)...40)
     func claudeFeedsConverge(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let lines = Self.claudeLines(&rng)
         guard lines.count > 1 else { return }
         let subject = Subject(lines: lines, run: PropertyRun(seed: seed)) { _ in ClaudeTranscriptReducer(role: .main) }
@@ -297,7 +297,7 @@ struct TranscriptDifferentialPropertyTests {
 
     @Test("Codex rollouts converge however they are fed", arguments: UInt64(1)...40)
     func codexFeedsConverge(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let lines = Self.codexLines(&rng)
         let subject = Subject(lines: lines, run: PropertyRun(seed: seed)) { head in
             var reducer = CodexRolloutReducer(rolloutID: "rollout")
@@ -311,7 +311,7 @@ struct TranscriptDifferentialPropertyTests {
 
     @Test("Pi sessions converge however they are fed", arguments: UInt64(1)...40)
     func piFeedsConverge(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         let lines = Self.piLines(&rng)
         let program: ChatProgram = rng.nextBool() ? .pi : .omp
         let subject = Subject(lines: lines, run: PropertyRun(seed: seed)) { _ in PiTranscriptReducer(program: program) }
@@ -369,7 +369,7 @@ struct TranscriptDifferentialPropertyTests {
         var document = TranscriptDifferentialPropertyTests.document()
         private var serial = 0
 
-        private mutating func entry(_ rng: inout SplitMix64, padding: Int = 0) -> ChatEntry {
+        private mutating func entry(_ rng: inout SeededSplitMix64, padding: Int = 0) -> ChatEntry {
             serial += 1
             let text = TranscriptDifferentialPropertyTests.text(&rng) + String(repeating: "x", count: padding)
             let content: ChatEntry.Content = switch rng.nextInt(in: 0...2) {
@@ -380,11 +380,11 @@ struct TranscriptDifferentialPropertyTests {
             return ChatEntry(id: ChatEntryID(rawValue: "entry\(serial)"), sourceOffset: UInt64(serial * 100), content: content)
         }
 
-        mutating func append(_ count: Int, _ rng: inout SplitMix64, padding: Int = 0) {
+        mutating func append(_ count: Int, _ rng: inout SeededSplitMix64, padding: Int = 0) {
             for _ in 0..<count { document.entries.append(entry(&rng, padding: padding)) }
         }
 
-        private mutating func changeTurns(_ rng: inout SplitMix64) {
+        private mutating func changeTurns(_ rng: inout SeededSplitMix64) {
             guard var turns = document.turns, !rng.nextBool(probability: 0.2) else {
                 document.turns = document.turns == nil ? [] : nil
                 return
@@ -400,7 +400,7 @@ struct TranscriptDifferentialPropertyTests {
             document.turns = turns
         }
 
-        private func backgroundWork(_ rng: inout SplitMix64) -> [ChatBackgroundWorkItem]? {
+        private func backgroundWork(_ rng: inout SeededSplitMix64) -> [ChatBackgroundWorkItem]? {
             guard rng.nextBool(probability: 0.7) else { return nil }
             return (0..<rng.nextInt(in: 0...3)).map { index in
                 ChatBackgroundWorkItem(
@@ -409,7 +409,7 @@ struct TranscriptDifferentialPropertyTests {
             }
         }
 
-        mutating func apply(_ change: CacheChange, _ rng: inout SplitMix64) {
+        mutating func apply(_ change: CacheChange, _ rng: inout SeededSplitMix64) {
             document.savedAt += TimeInterval(rng.nextInt(in: 0...90))
             document.coverageEnd += UInt64(rng.nextInt(in: 0...500))
             switch change {
@@ -437,7 +437,7 @@ struct TranscriptDifferentialPropertyTests {
 
     @Test("Incremental saves load as full snapshots do", arguments: UInt64(1)...10)
     func deltaSavesMatchFullSnapshots(seed: UInt64) async throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         let (incremental, full) = (CacheRig(), CacheRig())
         defer {
@@ -478,7 +478,7 @@ struct TranscriptDifferentialPropertyTests {
 
     @Test("A long run of small saves compacts without losing any")
     func longSidecarCompacts() async throws {
-        var rng = SplitMix64(seed: 200)
+        var rng = SeededSplitMix64(seed: 200)
         var run = PropertyRun(seed: 200)
         let rig = CacheRig()
         defer { rig.remove() }

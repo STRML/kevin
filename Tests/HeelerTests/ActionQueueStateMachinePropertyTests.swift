@@ -86,7 +86,7 @@ struct ActionQueueStateMachinePropertyTests {
 
         /// Moves the outside world. A reconnecting Host reports nothing new:
         /// its Agents can only drop out and come back as they were.
-        func advance(_ rng: inout SplitMix64) {
+        func advance(_ rng: inout SeededSplitMix64) {
             now += TimeInterval(rng.nextInt(in: 1...600))
             if rng.nextBool(probability: 0.15) {
                 reconnecting = reconnecting.isEmpty ? [flakyHost] : []
@@ -248,7 +248,7 @@ struct ActionQueueStateMachinePropertyTests {
 
     // MARK: Machine
 
-    private static func dismissAll(_ store: ActionQueueStore, _ world: World, _ rng: inout SplitMix64) {
+    private static func dismissAll(_ store: ActionQueueStore, _ world: World, _ rng: inout SeededSplitMix64) {
         let filter = Set(world.hostIDs.filter { _ in rng.nextBool(probability: 0.4) })
         let dismissable = world.agents.filter { agent in
             world.visible.contains(agent.id) && agent.tier != .blocked
@@ -258,7 +258,7 @@ struct ActionQueueStateMachinePropertyTests {
         for agent in dismissable { world.expectDismissal(of: agent.id) }
     }
 
-    private static func restore(_ store: ActionQueueStore, _ world: World, _ rng: inout SplitMix64) {
+    private static func restore(_ store: ActionQueueStore, _ world: World, _ rng: inout SeededSplitMix64) {
         let id = rng.pick(from: world.agents).id
         store.clearLocalDismissal(id)
         guard let expected = world.expected[id], expected.isRead else { return }
@@ -268,7 +268,7 @@ struct ActionQueueStateMachinePropertyTests {
         world.restored.insert(id)
     }
 
-    private static func takeStep(_ store: ActionQueueStore, _ world: World, _ rng: inout SplitMix64) {
+    private static func takeStep(_ store: ActionQueueStore, _ world: World, _ rng: inout SeededSplitMix64) {
         switch rng.nextInt(in: 0...9) {
         case 0...5:
             world.advance(&rng)
@@ -284,7 +284,7 @@ struct ActionQueueStateMachinePropertyTests {
 
     @Test("The queue follows its rules through any run of syncs and dismissals", arguments: UInt64(1)...10)
     func queueFollowsModel(seed: UInt64) throws {
-        var rng = SplitMix64(seed: seed)
+        var rng = SeededSplitMix64(seed: seed)
         var run = PropertyRun(seed: seed)
         let world = World()
         let store = Self.makeStore(world)
