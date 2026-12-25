@@ -2072,7 +2072,6 @@ struct TerminalNativeScrollTests {
         let lines = (0..<24).map { "line-\($0)-unique-content" }
         let host = Self.makeScrollView(rows: 20)
         host.isDirectMode = true
-        host.directModeCoalesceInterval = 0
         var requests: [(older: Bool, lines: Int)] = []
         host.onRequestRemoteScroll = { requests.append(($0, $1)) }
 
@@ -2090,7 +2089,6 @@ struct TerminalNativeScrollTests {
         let lines = (0..<40).map { "line-\($0)-unique-content" }
         let host = Self.makeScrollView(rows: 22)
         host.isDirectMode = true
-        host.directModeCoalesceInterval = 0
         var requests: [(older: Bool, lines: Int)] = []
         host.onRequestRemoteScroll = { requests.append(($0, $1)) }
         func ingest(_ body: Range<Int>) { host.ingestLive(Self.alternateFrame(Array(lines[body]))) }
@@ -2492,6 +2490,59 @@ struct TerminalNativeScrollTests {
         now += 0.050
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-3"], scrollback: [], historyRows: 0))
         #expect(host.store.bodyRows.first?.plainText == "frame-3")
+    }
+
+    @MainActor
+    @Test("Direct-mode overdue timer preserves bridging primary-screen history checkpoint")
+    func directModeOverdueTimerPreservesPrimaryHistoryBridge() {
+        var now: CFTimeInterval = 100.0
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 480))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 60,
+            rows: 30,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+        host.directModeNow = { now }
+        host.isDirectMode = true
+
+        let live = (0..<30).map { "live-\($0)" }
+        let sb0 = (0..<2000).map { "line-\($0)" }
+        let sb1 = (1910..<2150).map { "line-\($0)" }
+        let sb2 = (2060..<2300).map { "line-\($0)" }
+
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live, scrollback: sb0, historyRows: 2000))
+        now += 0.020
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live, scrollback: sb1, historyRows: 2150))
+        now += 0.020
+        host.ingestLive(Self.makeGrid(screen: .primary, rows: live, scrollback: sb2, historyRows: 2300))
+
+        host.scrollViewWillBeginDragging(host.scrollView)
+        #expect(host.store.bodyRows.count == 2330)
+        #expect(host.store.bodyRows.first?.plainText == "line-0")
+        #expect(host.store.bodyRows[2299].plainText == "line-2299")
+    }
+
+    @MainActor
+    @Test("Direct-mode alternate-screen burst preserves intermediate stitching frames at default interval")
+    func directModeAlternateBurstPreservesRowStitching() {
+        var now: CFTimeInterval = 100.0
+        let lines = (0..<24).map { "line-\($0)-unique-content" }
+        let host = Self.makeScrollView(rows: 16)
+        host.directModeNow = { now }
+        host.isDirectMode = true
+
+        host.ingestLive(Self.alternateFrame(Array(lines[0..<12])))
+        now += 0.012
+        host.ingestLive(Self.alternateFrame(Array(lines[6..<18])))
+        now += 0.012
+        host.ingestLive(Self.alternateFrame(Array(lines[12..<24])))
+
+        host.scrollViewWillBeginDragging(host.scrollView)
+        let stitched = host.store.bodyRows.map(\.plainText)
+        #expect(stitched == lines)
     }
 
     @Test("Primary-screen delta == 0 computes minimal dirtyRowRange and stays nil on no-op")

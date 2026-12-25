@@ -96,6 +96,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     var directModeNow: () -> CFTimeInterval = { CACurrentMediaTime() }
     private var lastDirectIngestAt: CFTimeInterval = -.greatestFiniteMagnitude
     private var directCoalesceTask: Task<Void, Never>?
+    private var hasPendingDirectRender = false
+    private var pendingForcePinnedRender = false
     private var lastRenderScale: CGFloat = 0
     private var isAdjustingOffset = false
     private var isUserDragging = false
@@ -134,6 +136,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                 directCoalesceTask?.cancel()
                 directCoalesceTask = nil
                 lastDirectIngestAt = -.greatestFiniteMagnitude
+                hasPendingDirectRender = false
+                pendingForcePinnedRender = false
                 stopCursorBlink()
                 cursorView.isHidden = true
                 updateVisibility()
@@ -431,15 +435,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             if grid.activeScreen == .primary, shouldCheckpointPrimaryHistory(for: grid) {
                 onWillFlushPendingGrid?()
                 let oldTheme = store.theme
-                if !store.isEmpty,
-                   store.mode == .primary,
-                   let previous = pendingLiveGrid,
-                   previous.activeScreen == .primary,
-                   previous.scrollbackRows > 0,
-                   let storedTotal = store.historyTotal,
-                   let incomingTotal = grid.historyRows,
-                   incomingTotal > storedTotal,
-                   incomingTotal - storedTotal > UInt64(grid.scrollbackRows)
+                if let previous = pendingLiveGrid,
+                   needsPendingPrimaryBridge(previous: previous, incoming: grid)
                 {
                     _ = store.ingest(
                         previous,
@@ -460,35 +457,47 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             pendingLiveGrid = grid
             return
         }
-        let elapsed = directModeNow() - lastDirectIngestAt
-        if isDirectMode, elapsed < directModeCoalesceInterval {
-            if grid.activeScreen == .primary,
-               !store.isEmpty,
-               store.mode == .primary,
-               let previous = pendingLiveGrid,
-               previous.activeScreen == .primary,
-               previous.scrollbackRows > 0,
-               let storedTotal = store.historyTotal,
-               let incomingTotal = grid.historyRows,
-               incomingTotal > storedTotal,
-               incomingTotal - storedTotal > UInt64(grid.scrollbackRows)
+        if isDirectMode {
+            let elapsed = directModeNow() - lastDirectIngestAt
+            if let previous = pendingLiveGrid,
+               needsPendingPrimaryBridge(previous: previous, incoming: grid)
             {
-                ingest(previous)
-                ingest(grid)
+                ingest(previous, deferRender: true)
+            }
+            if elapsed < directModeCoalesceInterval {
+                if grid.activeScreen == .alternate {
+                    ingest(grid, deferRender: true)
+                } else {
+                    pendingLiveGrid = grid
+                }
+                armDirectCoalesceTask(remaining: directModeCoalesceInterval - elapsed)
                 return
             }
-            pendingLiveGrid = grid
-            if directCoalesceTask == nil {
-                let delayNs = UInt64(max(1, ((directModeCoalesceInterval - elapsed) * 1_000_000_000).rounded(.up)))
-                directCoalesceTask = Task { @MainActor [weak self] in
-                    guard (try? await Task.sleep(nanoseconds: delayNs)) != nil, let self else { return }
-                    self.directCoalesceTask = nil
-                    self.flushPendingLiveGridIfNeeded()
-                }
-            }
-            return
         }
         ingest(grid)
+    }
+
+    private func needsPendingPrimaryBridge(previous: CmuxGrid, incoming: CmuxGrid) -> Bool {
+        guard incoming.activeScreen == .primary,
+              !store.isEmpty,
+              store.mode == .primary,
+              previous.activeScreen == .primary,
+              previous.scrollbackRows > 0,
+              let storedTotal = store.historyTotal,
+              let incomingTotal = incoming.historyRows,
+              incomingTotal > storedTotal
+        else { return false }
+        return incomingTotal - storedTotal > UInt64(max(0, incoming.scrollbackRows))
+    }
+
+    private func armDirectCoalesceTask(remaining: CFTimeInterval) {
+        guard directCoalesceTask == nil else { return }
+        let delayNs = UInt64(max(1, (remaining * 1_000_000_000).rounded(.up)))
+        directCoalesceTask = Task { @MainActor [weak self] in
+            guard (try? await Task.sleep(nanoseconds: delayNs)) != nil, let self else { return }
+            self.directCoalesceTask = nil
+            self.flushPendingLiveGridIfNeeded()
+        }
     }
 
     private func shouldCheckpointPrimaryHistory(for grid: CmuxGrid) -> Bool {
@@ -520,6 +529,18 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             needsHiddenGeometrySync = false
             onWillFlushPendingGrid?()
             ingest(grid)
+        } else if hasPendingDirectRender {
+            hasPendingDirectRender = false
+            let forcePinned = pendingForcePinnedRender
+            pendingForcePinnedRender = false
+            if isDirectMode {
+                lastDirectIngestAt = directModeNow()
+            }
+            if !isHidden {
+                renderVisibleTiles()
+                renderPinnedStripsIfNeeded(force: forcePinned)
+                layoutCursorView()
+            }
         } else if needsHiddenGeometrySync {
             needsHiddenGeometrySync = false
             onWillFlushPendingGrid?()
@@ -529,10 +550,18 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func ingest(_ grid: CmuxGrid) {
-        directCoalesceTask?.cancel()
-        directCoalesceTask = nil
-        if isDirectMode {
-            lastDirectIngestAt = directModeNow()
+        ingest(grid, deferRender: false)
+    }
+
+    private func ingest(_ grid: CmuxGrid, deferRender: Bool) {
+        if !deferRender {
+            directCoalesceTask?.cancel()
+            directCoalesceTask = nil
+            hasPendingDirectRender = false
+            pendingForcePinnedRender = false
+            if isDirectMode {
+                lastDirectIngestAt = directModeNow()
+            }
         }
         let hadPendingHiddenGeometrySync = needsHiddenGeometrySync
         pendingLiveGrid = nil
@@ -688,9 +717,16 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
         updateVisibility()
         if !isHidden {
-            renderVisibleTiles()
-            renderPinnedStripsIfNeeded(force: update.pinnedBandsChanged || update.reset)
-            layoutCursorView()
+            if deferRender {
+                hasPendingDirectRender = true
+                if update.pinnedBandsChanged || update.reset {
+                    pendingForcePinnedRender = true
+                }
+            } else {
+                renderVisibleTiles()
+                renderPinnedStripsIfNeeded(force: update.pinnedBandsChanged || update.reset)
+                layoutCursorView()
+            }
             syncRemoteScrollIfNeeded()
         } else if wantsLiveBottom && (store.distanceFromLiveBottom > 0 || store.remoteScrollBackLines != nil) {
             syncRemoteScrollIfNeeded()
@@ -733,6 +769,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         directCoalesceTask?.cancel()
         directCoalesceTask = nil
         lastDirectIngestAt = -.greatestFiniteMagnitude
+        hasPendingDirectRender = false
+        pendingForcePinnedRender = false
         cancelRemoteSync()
         observedUpwardRowsPerLine = nil
         needsHiddenGeometrySync = false
