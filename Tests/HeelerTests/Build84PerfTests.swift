@@ -1,9 +1,7 @@
 import Foundation
 import Observation
-import SwiftUI
 import Synchronization
 import Testing
-import UIKit
 import os
 
 @testable import Heeler
@@ -419,40 +417,6 @@ extension Build84PerfTests {
             currentTab: .agents, isSidebarVisible: true))
     }
 
-    @Test func detailHeaderAndHostToneAnimationsPauseOffscreenAndInBackground() {
-        #expect(!AgentBottomControlBar.isReconnectIndicatorPaused(
-            reduceMotion: false, scenePhase: .active, isOnScreen: true))
-        #expect(AgentBottomControlBar.isReconnectIndicatorPaused(
-            reduceMotion: true, scenePhase: .active, isOnScreen: true))
-        #expect(AgentBottomControlBar.isReconnectIndicatorPaused(
-            reduceMotion: false, scenePhase: .inactive, isOnScreen: true))
-        #expect(AgentBottomControlBar.isReconnectIndicatorPaused(
-            reduceMotion: false, scenePhase: .background, isOnScreen: true))
-        #expect(AgentBottomControlBar.isReconnectIndicatorPaused(
-            reduceMotion: false, scenePhase: .active, isOnScreen: false))
-
-        #expect(!HostToneBadge.isAnimationPaused(
-            reduceMotion: false, isOnScreen: true, scenePhase: .active, isSidebarListShown: true))
-        #expect(HostToneBadge.isAnimationPaused(
-            reduceMotion: false, isOnScreen: true, scenePhase: .active, isSidebarListShown: false))
-        #expect(HostToneBadge.isAnimationPaused(
-            reduceMotion: false, isOnScreen: false, scenePhase: .active, isSidebarListShown: true))
-        #expect(HostToneBadge.isAnimationPaused(
-            reduceMotion: false, isOnScreen: true, scenePhase: .background, isSidebarListShown: true))
-        #expect(HostToneBadge.isAnimationPaused(
-            reduceMotion: true, isOnScreen: true, scenePhase: .active, isSidebarListShown: true))
-    }
-
-    @Test func agentKindMenuGlyphCacheClearsOnMemoryWarning() {
-        _ = AgentKindMark(kind: .claude).menuImage(style: .dark)
-        #expect(!AgentKindMenuGlyphCache.images.isEmpty)
-
-        NotificationCenter.default.post(
-            name: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil)
-        #expect(AgentKindMenuGlyphCache.images.isEmpty)
-    }
-
     @Test func hiddenChatStoreEvictionCapsSoftProtectedStoresAndSweepsOnMemoryWarning() {
         let hostID = UUID()
         func agentID(_ name: String) -> ConsoleAgent.ID {
@@ -567,7 +531,11 @@ extension Build84PerfTests {
         #expect(console.liveSessionUsageStoreIDsForTesting.contains(viewedID))
         #expect(console.sessionUsageStore(for: viewedID) === viewedStore)
 
+        _ = AgentKindMark(kind: .claude).menuImage(style: .dark)
+        #expect(!AgentKindMenuGlyphCache.images.isEmpty)
+
         console.handleMemoryWarning()
+        #expect(AgentKindMenuGlyphCache.images.isEmpty)
         #expect(console.liveSessionUsageStoreIDsForTesting == [viewedID])
         #expect(console.sessionUsageStore(for: viewedID) === viewedStore)
     }

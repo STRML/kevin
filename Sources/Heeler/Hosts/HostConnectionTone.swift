@@ -80,15 +80,6 @@ struct HostToneBadge: View {
     @Environment(\.isSidebarListShown) private var isSidebarListShown
     @State private var isOnScreen = false
 
-    nonisolated static func isAnimationPaused(
-        reduceMotion: Bool,
-        isOnScreen: Bool,
-        scenePhase: ScenePhase,
-        isSidebarListShown: Bool
-    ) -> Bool {
-        reduceMotion || !isOnScreen || scenePhase != .active || !isSidebarListShown
-    }
-
     var body: some View {
         switch tone {
         case .reconnecting:
@@ -96,11 +87,7 @@ struct HostToneBadge: View {
             // leaks into a List's row insertions and removals.
             TimelineView(.animation(
                 minimumInterval: 1.0 / 8,
-                paused: Self.isAnimationPaused(
-                    reduceMotion: reduceMotion,
-                    isOnScreen: isOnScreen,
-                    scenePhase: scenePhase,
-                    isSidebarListShown: isSidebarListShown)
+                paused: reduceMotion || !isOnScreen || scenePhase != .active || !isSidebarListShown
             )) { context in
                 // Inset by half the line so the arc stays inside the badge.
                 Circle()

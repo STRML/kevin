@@ -875,9 +875,7 @@ final class ConsoleStore {
             sessionUsageStores = sessionUsageStores.filter {
                 $0.key.hostID != id
             }
-            sessionUsageStoreRecency = sessionUsageStoreRecency.filter {
-                $0.key.hostID != id
-            }
+            sessionUsageStoreOrder.removeAll { $0.hostID == id }
             chatCacheValidatedGenerations[id] = nil
         }
         for id in projections.keys where incoming[id] == nil {
@@ -1061,13 +1059,14 @@ final class ConsoleStore {
         let activeAgentIDs = Set(agentViewers.values.map(\.agent))
             .union(chatStores.compactMap { $0.value.isVisible ? $0.key : nil })
         sessionUsageStores = sessionUsageStores.filter { activeAgentIDs.contains($0.key) }
-        sessionUsageStoreRecency = sessionUsageStoreRecency.filter { sessionUsageStores[$0.key] != nil }
+        sessionUsageStoreOrder.removeAll { sessionUsageStores[$0] == nil }
         fastOpenTailCache.removeAll()
         fastOpenTailOrder.removeAll()
         skillsCache.removeAll()
         agyModelsCache.removeAll()
         accountDirectoriesCache.removeAll()
         ChatMarkdownRenderCache.shared.removeAll()
+        AgentKindMenuGlyphCache.images.removeAll()
         Task { @MainActor [weak self] in
             await self?.terminalBudget.evictAllIdle()
         }
@@ -1414,13 +1413,12 @@ final class ConsoleStore {
     /// switching away from an omp terminal and returning does not restart
     /// folding from byte 0.
     @ObservationIgnored private var sessionUsageStores: [ConsoleAgent.ID: AgentSessionUsageStore] = [:]
-    @ObservationIgnored private var sessionUsageStoreRecency: [ConsoleAgent.ID: UInt64] = [:]
-    @ObservationIgnored private var sessionUsageStoreAccessSequence: UInt64 = 0
+    @ObservationIgnored private var sessionUsageStoreOrder: [ConsoleAgent.ID] = []
 
     func sessionUsageStore(for agentID: ConsoleAgent.ID) -> AgentSessionUsageStore {
-        sessionUsageStoreAccessSequence &+= 1
-        sessionUsageStoreRecency[agentID] = sessionUsageStoreAccessSequence
         if let existing = sessionUsageStores[agentID] {
+            sessionUsageStoreOrder.removeAll { $0 == agentID }
+            sessionUsageStoreOrder.append(agentID)
             return existing
         }
         if sessionUsageStores.count >= Self.maximumSessionUsageStores {
@@ -1429,23 +1427,18 @@ final class ConsoleStore {
             sessionUsageStores = sessionUsageStores.filter {
                 liveIDs.contains($0.key) || shownIDs.contains($0.key)
             }
-            sessionUsageStoreRecency = sessionUsageStoreRecency.filter {
-                sessionUsageStores[$0.key] != nil || $0.key == agentID
-            }
-            while sessionUsageStores.count >= Self.maximumSessionUsageStores {
-                let dropKey = sessionUsageStores.keys
-                    .filter { !shownIDs.contains($0) }
-                    .min { (sessionUsageStoreRecency[$0] ?? 0) < (sessionUsageStoreRecency[$1] ?? 0) }
-                    ?? sessionUsageStores.keys.min {
-                        (sessionUsageStoreRecency[$0] ?? 0) < (sessionUsageStoreRecency[$1] ?? 0)
-                    }
-                guard let dropKey else { break }
+            sessionUsageStoreOrder.removeAll { sessionUsageStores[$0] == nil }
+            if sessionUsageStores.count >= Self.maximumSessionUsageStores,
+               let dropIndex = sessionUsageStoreOrder.firstIndex(where: { !shownIDs.contains($0) })
+                   ?? sessionUsageStoreOrder.indices.first
+            {
+                let dropKey = sessionUsageStoreOrder.remove(at: dropIndex)
                 sessionUsageStores.removeValue(forKey: dropKey)
-                sessionUsageStoreRecency.removeValue(forKey: dropKey)
             }
         }
         let store = AgentSessionUsageStore()
         sessionUsageStores[agentID] = store
+        sessionUsageStoreOrder.append(agentID)
         return store
     }
 
@@ -2419,31 +2412,17 @@ final class ConsoleStore {
     ) -> [ConsoleAgent.ID] {
         let regularCap = max(0, min(limit, hardLimit))
         let totalCap = max(0, hardLimit)
-        let evictOrder: (HiddenChatStoreCandidate, HiddenChatStoreCandidate) -> Bool = { lhs, rhs in
-            if lhs.isBacklog != rhs.isBacklog { return !lhs.isBacklog }
-            return lhs.recency < rhs.recency
-        }
-        var regular: [HiddenChatStoreCandidate] = []
-        var softProtected: [HiddenChatStoreCandidate] = []
-        for candidate in candidates where !candidate.isHardProtected {
-            if candidate.isSoftProtected {
-                softProtected.append(candidate)
-            } else {
-                regular.append(candidate)
+        let eligible = candidates
+            .filter { !$0.isHardProtected }
+            .sorted { lhs, rhs in
+                if lhs.isBacklog != rhs.isBacklog { return !lhs.isBacklog }
+                return lhs.recency < rhs.recency
             }
-        }
-        var evicted: [ConsoleAgent.ID] = []
-        if regular.count > regularCap {
-            let ordered = regular.sorted(by: evictOrder)
-            evicted.append(contentsOf: ordered.prefix(regular.count - regularCap).map(\.id))
-        }
-        let remainingRegular = min(regular.count, regularCap)
-        let softBudget = max(0, totalCap - remainingRegular)
-        if softProtected.count > softBudget {
-            let ordered = softProtected.sorted(by: evictOrder)
-            evicted.append(contentsOf: ordered.prefix(softProtected.count - softBudget).map(\.id))
-        }
-        return evicted
+        let regular = eligible.filter { !$0.isSoftProtected }
+        let softProtected = eligible.filter(\.isSoftProtected)
+        let softBudget = max(0, totalCap - min(regular.count, regularCap))
+        return Array(regular.prefix(max(0, regular.count - regularCap)).map(\.id))
+            + Array(softProtected.prefix(max(0, softProtected.count - softBudget)).map(\.id))
     }
 
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {

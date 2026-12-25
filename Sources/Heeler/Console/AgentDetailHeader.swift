@@ -2730,14 +2730,6 @@ struct AgentBottomControlBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
-    nonisolated static func isReconnectIndicatorPaused(
-        reduceMotion: Bool,
-        scenePhase: ScenePhase,
-        isOnScreen: Bool
-    ) -> Bool {
-        reduceMotion || scenePhase != .active || !isOnScreen
-    }
-
     private var hairline: CGFloat { 1 / max(displayScale, 1) }
 
     private var details: [AgentDetailHeaderDetails.Line] {
@@ -2950,10 +2942,7 @@ struct AgentBottomControlBar: View {
                 .frame(width: 12, height: 12)
                 .accessibilityHidden(true)
         } else if model.isQuietlyReconnecting {
-            let isPaused = Self.isReconnectIndicatorPaused(
-                reduceMotion: reduceMotion,
-                scenePhase: scenePhase,
-                isOnScreen: isOnScreen)
+            let isPaused = reduceMotion || scenePhase != .active || !isOnScreen
             TimelineView(.animation(minimumInterval: 1.0 / 8.0, paused: isPaused)) { context in
                 let opacity = isPaused
                     ? 0.72
