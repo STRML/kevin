@@ -2473,12 +2473,16 @@ struct TerminalNativeScrollTests {
 
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-0"], scrollback: [], historyRows: 0))
         #expect(host.store.bodyRows.first?.plainText == "frame-0")
+        let initialTiles = host.activeTileCountForTesting
+        #expect(initialTiles > 0)
 
         now += 0.010
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-1"], scrollback: [], historyRows: 0))
+        #expect(host.activeTileCountForTesting == initialTiles)
         now += 0.010
         host.ingestLive(Self.makeGrid(screen: .primary, rows: ["frame-2"], scrollback: [], historyRows: 0))
         #expect(host.store.bodyRows.first?.plainText == "frame-0")
+        #expect(host.activeTileCountForTesting == initialTiles)
 
         now += 0.040
         let deadline = ContinuousClock.now + .seconds(2)
@@ -2535,10 +2539,14 @@ struct TerminalNativeScrollTests {
         host.isDirectMode = true
 
         host.ingestLive(Self.alternateFrame(Array(lines[0..<12])))
+        let initialTiles = host.activeTileCountForTesting
+        #expect(initialTiles > 0)
         now += 0.012
         host.ingestLive(Self.alternateFrame(Array(lines[6..<18])))
+        #expect(host.activeTileCountForTesting >= initialTiles)
         now += 0.012
         host.ingestLive(Self.alternateFrame(Array(lines[12..<24])))
+        #expect(host.activeTileCountForTesting >= initialTiles)
 
         host.scrollViewWillBeginDragging(host.scrollView)
         let stitched = host.store.bodyRows.map(\.plainText)
