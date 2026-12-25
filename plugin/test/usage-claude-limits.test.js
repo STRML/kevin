@@ -88,6 +88,8 @@ const read=fs.readFileSync;fs.readFileSync=function(path,...args){if(String(path
   writeFileSync(node, `#!/bin/sh\nexec ${quote(process.execPath)} --import ${quote(preload)} "$@"\n`, { mode: 0o755 });
   const runtimePath = join(env.HERDR_PLUGIN_CONFIG_DIR, "runtime.json");
   const runtime = JSON.parse(readFileSync(runtimePath)); runtime.node = node;
+  // The search path always includes Homebrew. A real `agy` there, signed out under this HOME, opens a browser to sign in.
+  runtime.agy = null;
   writeFileSync(runtimePath, JSON.stringify(runtime));
   writeFileSync(join(env.HERDR_PLUGIN_CONFIG_DIR, "runtime-node"), node + "\n");
   const query = (enabled = true, extra = {}) => {
