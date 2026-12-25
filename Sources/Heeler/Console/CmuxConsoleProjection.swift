@@ -1278,7 +1278,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var answer: CmuxReply?
         do {
             switch input {
-            case .viewport, .clearViewport: try await deliver(command, to: surface)
+            case .viewport, .clearViewport: answer = try await deliver(command, to: surface)
             case .text, .paste, .key:
                 answer = try await surface.writes.inTurn {
                     try self.require(surface, user: user)

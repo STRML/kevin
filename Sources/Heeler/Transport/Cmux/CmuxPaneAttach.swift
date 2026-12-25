@@ -191,16 +191,21 @@ final class CmuxPaneAttach {
     /// `fitting` takes the size as it opens, for a view that shows the terminal.
     func open(columns: Int? = nil, rows: Int? = nil, fitting: Bool = false, openingFit: TerminalSizeTake? = nil) -> TerminalAttachSession {
         if let columns, let rows {
-            size = .init(columns: columns, rows: rows)
-            openingOutcome = openingFit
-            if openingFit == .taken {
-                asked = size
-                holdsSize = true
-                sizeMayBeHeld = true
-                report.owner = report.client
+            let isSliver = columns < 10 || rows < 2
+            if !isSliver || !fitting {
+                size = .init(columns: columns, rows: rows)
+                openingOutcome = isSliver ? .refused : openingFit
+                if openingFit == .taken, !isSliver {
+                    asked = size
+                    holdsSize = true
+                    sizeMayBeHeld = true
+                    report.owner = report.client
+                }
+                report.local = size
+                reports.continuation.yield(report)
+            } else {
+                openingOutcome = .refused
             }
-            report.local = size
-            reports.continuation.yield(report)
         }
         inputTask = Task {
             do {
@@ -658,13 +663,15 @@ final class CmuxPaneAttach {
     /// False when the Host refused for now and took nothing. Throws when its
     /// answer was lost.
     private func ask(_ grid: TerminalSizeReport.Grid, take: Bool) async throws -> Bool {
+        guard !closed else { throw TerminalAttachInputError.sessionEnded }
         let held = sizeMayBeHeld
         let before = asked
         sizeMayBeHeld = true
         sizesAsked += 1
         asked = grid
+        let reply: CmuxReply?
         do {
-            try await send(.viewport(grid.columns, grid.rows, take: take))
+            reply = try await writeTyped(.viewport(grid.columns, grid.rows, take: take))
         } catch is SizeLost {
             if holdsSize { lostSize() }
             return false
@@ -673,14 +680,28 @@ final class CmuxPaneAttach {
             asked = before
             return false
         }
+        if reply?.viewportClamped == true || reply?.viewportNudgesExhausted == true {
+            let clampedServer = reply?.viewportServerSize.map {
+                TerminalSizeReport.Grid(columns: $0.columns, rows: $0.rows)
+            } ?? report.server
+            if let clampedServer, clampedServer != grid,
+               !hasAutoResynced(for: grid, server: clampedServer)
+            {
+                if autoResyncAttempts.count >= Self.maxAutoResyncAttempts {
+                    autoResyncAttempts.removeFirst()
+                }
+                autoResyncAttempts.append(AutoResyncKey(columns: grid.columns, server: clampedServer))
+                cancelAutoResync()
+            }
+        }
         return true
     }
 
     private func takeSize(onItsOwn: Bool) async -> TerminalSizeTake {
-        guard !closed, size != nil else { return .notSent }
+        guard !closed else { return .notSent }
         do {
             try await input.performAcknowledged { try await self.claim(onItsOwn: onItsOwn) }
-            return holdsSize ? .taken : .refused
+            return holdsSize ? .taken : (size == nil ? .notSent : .refused)
         } catch { return .unknown }
     }
 
@@ -702,7 +723,7 @@ final class CmuxPaneAttach {
     /// size. One refused or never answered leaves the view claiming nothing.
     private func claim(onItsOwn: Bool) async throws {
         clearing?.cancel()
-        guard let size, !(onItsOwn && holdsSize) else { return }
+        guard let size, size.columns >= 10, size.rows >= 2, !(onItsOwn && holdsSize) else { return }
         settling?.cancel()
         settling = nil
         convergenceRetries = 0

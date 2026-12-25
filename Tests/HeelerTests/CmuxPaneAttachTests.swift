@@ -1858,8 +1858,6 @@ extension CmuxPaneAttachTests {
         let mismatchReport = try #require(await sizes.next())
         #expect(mismatchReport.local == .init(columns: 81, rows: 39))
 
-        // Transient sliver resizes (rows < 2 or cols < 10) must be ignored completely:
-        // no local size overwrite, no viewport write, and auto-resync still fires for 81x39.
         session.resize(cols: 81, rows: 1)
         session.resize(cols: 8, rows: 39)
         try await settles { writes.contains(.viewport(81, 39, take: true)) }
@@ -1948,6 +1946,62 @@ extension CmuxPaneAttachTests {
         attach.receive(third, sequence: 3)
         try await settles { emitted.count == 2 }
         #expect(String(decoding: emitted[1], as: UTF8.self).contains("\u{1B}[?1000l"))
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func clampedViewportReplyDecodesAndSuppressesAutoResyncWhileAllowingManualTap() async throws {
+        let line = Data(#"{"t":"result","id":7,"ok":true,"now":500,"surface_id":"S1","policy_set":true,"clamped":true,"nudges_exhausted":true,"server_size":[81,33]}"#.utf8)
+        let event = try #require(CmuxEvent(line: line))
+        guard case .result(7, .success(let decodedReply)) = event else {
+            Issue.record("Expected ok result event")
+            return
+        }
+        #expect(decodedReply.viewportPolicySet == true)
+        #expect(decodedReply.viewportClamped == true)
+        #expect(decodedReply.viewportNudgesExhausted == true)
+        #expect(decodedReply.viewportServerSize == CmuxReply.ViewportSize(columns: 81, rows: 33))
+
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(
+            surfaceID: pane,
+            sizeSettle: .milliseconds(10),
+            write: { writes.append($0) },
+            typedWrite: { input in
+                writes.append(input)
+                if case .viewport = input { return decodedReply }
+                return nil
+            },
+            release: {})
+        attach.autoResyncDelay = .milliseconds(25)
+        attach.autoResyncCooldown = .zero
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        writes.removeAll()
+
+        // Host already reported clamped/nudges_exhausted at 81x33: even the first auto-resync is suppressed.
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: 1)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!writes.contains(.viewport(81, 39, take: true)))
+
+        // Manual tap still forces a resync immediately.
+        attach.forceResyncSize(reason: "tap")
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sliverOpeningFitIsIgnoredUntilValidResize() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(10), write: { writes.append($0) }, release: {})
+        let session = attach.open(columns: 8, rows: 1, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .refused)
+        #expect(writes.isEmpty)
+
+        session.resize(cols: 81, rows: 39)
+        #expect(await ownership.fit() == .taken)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
         await session.end()
     }
 }

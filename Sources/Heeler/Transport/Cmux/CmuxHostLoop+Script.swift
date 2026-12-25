@@ -946,7 +946,7 @@ def watch(lines, connect, timing, state, client):
 def give_back_held(held, connect, timing, state, client, policy_held=None):
     policy_held = set(policy_held) if policy_held else set()
     for delay in timing["guard"]:
-        if not held:
+        if not held and not policy_held:
             return
         # Long enough for cmux to finish whatever the loop last asked of it.
         time.sleep(delay)
@@ -955,7 +955,7 @@ def give_back_held(held, connect, timing, state, client, policy_held=None):
         except (OSError, Unavailable):
             continue
         cmux = Cmux(connection, timing["call"])
-        for key in list(held):
+        for key in list(held | policy_held):
             try:
                 restore(cmux.call, state, *key, policy_held=(key in policy_held))
             except Failure as error:
@@ -2800,7 +2800,7 @@ class Loop:
             raise Failure("invalid", "columns and rows must be positive integers")
         return (min(max(columns, 20), 300), min(max(rows, 5), 120))
 
-    def reapply_mobile_size_policy(self, attachment):
+    def reapply_mobile_size_policy(self, attachment, propagate_disconnect=False):
         """Re-applies size_counts and priority policy under policy_lock without clearing
         the viewport or resetting to `smallest`."""
         surface = attachment.surface
@@ -2812,17 +2812,43 @@ class Loop:
                 "participant_id": target_id,
                 "counts": True,
             })
+        except Failure as error:
+            if propagate_disconnect and (
+                self.cmux is None
+                or self.attached.get(surface) is not attachment
+                or error.code == "unknown_delivery"
+            ):
+                attachment.policy_set = False
+                raise
+        # Emit liveness between the two potentially slow RPCs so outbound liveness does
+        # not expire across back-to-back calls, and abort if the deadline already passed.
+        self.emit("alive", now=host_now())
+        if propagate_disconnect:
+            self.still_wanted()
+        try:
+            self.hold(attachment)
         except Failure:
-            pass
+            attachment.policy_set = False
+            if propagate_disconnect:
+                raise
+            return False
         try:
             with self.state.policy_lock(surface):
                 if self.state.read("claim-" + surface) != attachment.participant:
+                    attachment.policy_set = False
                     return False
                 self.call("terminal.size_policy.set", {
                     "surface_id": surface,
                     "policy": {"mode": "priority", "priority": [priority_key]},
                 })
-        except Failure:
+        except Failure as error:
+            attachment.policy_set = False
+            if propagate_disconnect and (
+                self.cmux is None
+                or self.attached.get(surface) is not attachment
+                or error.code == "unknown_delivery"
+            ):
+                raise
             return False
         key = (surface, attachment.participant)
         attachment.policy_set = True
@@ -2883,10 +2909,17 @@ class Loop:
                 # counts/priority non-destructively so the holder keeps the pane.
                 attachment.mismatch_nudges = 0
                 attachment.renew_at = 0.0
-                self.reapply_mobile_size_policy(attachment)
+                self.reapply_mobile_size_policy(attachment, propagate_disconnect=True)
                 attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             elif now - attachment.size_changed_at >= 0.5:
                 attachment.renew_at = min(attachment.renew_at, now)
+            return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
+        if was_asserting and attachment.size == target:
+            # Late duplicate non-take retry (>= 6.0s): preserve stall clock, exhausted
+            # nudge budget, and boost_until while still scheduling a fresh poll/renew.
+            attachment.forced = True
+            attachment.poll_at = 0.0
+            attachment.renew_at = min(attachment.renew_at, now)
             return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
         attachment.nudge_target = None
         attachment.nudge_restore_at = None
@@ -2929,7 +2962,7 @@ class Loop:
                 attachment.boost_until = 0.0
                 attachment.poll_at = math.inf
         key = (surface, participant_of(self.client, identifier))
-        if key not in self.held and self.state.read(size_record(*key)) is None:
+        if key not in self.held and key not in self.policy_held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
         try:
             restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
