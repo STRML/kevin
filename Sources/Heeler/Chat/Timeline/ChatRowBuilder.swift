@@ -72,7 +72,7 @@ actor ChatRowBuilder {
     private var cachedEntryRows: [ChatRow] = []
     private var lastRevision = 0
 
-    func rows(for input: ChatTimelineInput) -> [ChatRow] {
+    func rows(for input: ChatTimelineInput) async -> [ChatRow] {
         let hasOlderRow = input.older != .reachedStart
 
         // Zero-copy fast path when there is no Load Earlier row and no pending
@@ -135,7 +135,7 @@ actor ChatRowBuilder {
             entryRows.reserveCapacity(input.entries.count)
             var seenEntryIDs = Set<ChatRowID>(minimumCapacity: input.entries.count)
             var previousContent = rows.last?.content
-            let parsed = parseMissingMarkdown(in: input.entries)
+            let parsed = await parseMissingMarkdown(in: input.entries)
 
             for entry in input.entries {
                 let id = ChatRowID.entry(entry.id)
@@ -290,13 +290,9 @@ actor ChatRowBuilder {
         cachedEntryRows = []
     }
 
-    private struct ParseSlots: @unchecked Sendable {
-        let base: UnsafeMutablePointer<[ChatMarkdownBlock]>
-    }
-
-    /// Entries with no memo at all, parsed on every core at once: parsing is pure, and a conversation opened
-    /// cold is all of them. An edited entry has a memo and is parsed alone when its row is built.
-    private func parseMissingMarkdown(in entries: [ChatEntry]) -> [ChatEntryID: [ChatMarkdownBlock]] {
+    /// Entries with no memo at all, parsed across a bounded Swift concurrency
+    /// task group so the actor yields instead of blocking cooperative threads.
+    private func parseMissingMarkdown(in entries: [ChatEntry]) async -> [ChatEntryID: [ChatMarkdownBlock]] {
         var missing: [(id: ChatEntryID, text: String)] = []
         var seen = Set<ChatEntryID>(minimumCapacity: entries.count)
         for entry in entries {
@@ -306,21 +302,42 @@ actor ChatRowBuilder {
             missing.append((id: entry.id, text: text))
         }
         guard missing.count >= Self.parallelParseThreshold else { return [:] }
-        var results = [[ChatMarkdownBlock]](repeating: [], count: missing.count)
-        let texts = missing.map(\.text)
-        results.withUnsafeMutableBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            let slots = ParseSlots(base: base)
-            DispatchQueue.concurrentPerform(iterations: texts.count) { index in
-                slots.base[index] = autoreleasepool {
-                    ChatMarkdown.blocks(from: texts[index])
+        return await Self.parseInParallel(missing)
+    }
+
+    private nonisolated static func parseInParallel(
+        _ missing: [(id: ChatEntryID, text: String)]
+    ) async -> [ChatEntryID: [ChatMarkdownBlock]] {
+        let maxConcurrency = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        return await withTaskGroup(
+            of: (ChatEntryID, [ChatMarkdownBlock]).self,
+            returning: [ChatEntryID: [ChatMarkdownBlock]].self
+        ) { group in
+            var nextIndex = 0
+            func addNext() {
+                guard nextIndex < missing.count else { return }
+                let item = missing[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    let blocks = autoreleasepool {
+                        ChatMarkdown.blocks(from: item.text)
+                    }
+                    return (item.id, blocks)
                 }
             }
+
+            for _ in 0..<min(maxConcurrency, missing.count) {
+                addNext()
+            }
+
+            var parsed: [ChatEntryID: [ChatMarkdownBlock]] = [:]
+            parsed.reserveCapacity(missing.count)
+            for await (id, blocks) in group {
+                parsed[id] = blocks
+                addNext()
+            }
+            return parsed
         }
-        var parsed: [ChatEntryID: [ChatMarkdownBlock]] = [:]
-        parsed.reserveCapacity(missing.count)
-        for (entry, blocks) in zip(missing, results) { parsed[entry.id] = blocks }
-        return parsed
     }
 
     private static let parallelParseThreshold = 8

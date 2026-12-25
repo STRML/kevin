@@ -417,31 +417,53 @@ private struct ChatPendingBubble: View {
 }
 
 @MainActor
-private final class ChatReasoningMarkdownCache {
+final class ChatReasoningMarkdownCache {
     static let shared = ChatReasoningMarkdownCache()
-    private var entries: [String: [ChatMarkdownBlock]] = [:]
-    private var sourceBytes = 0
-    private let maximumSourceBytes = 2 * 1_024 * 1_024
 
-    private init() {
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(clear), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    private var entries: ChatBoundedLRUCache<String, (blocks: [ChatMarkdownBlock], bytes: Int)>
+    private var sourceBytes = 0
+    private let maximumEntries: Int
+    private let maximumSourceBytes: Int
+
+    init(
+        maximumEntries: Int = 256,
+        maximumSourceBytes: Int = 2 * 1_024 * 1_024,
+        observesMemoryWarning: Bool = true
+    ) {
+        let cappedEntries = max(1, maximumEntries)
+        self.maximumEntries = cappedEntries
+        self.maximumSourceBytes = max(1, maximumSourceBytes)
+        self.entries = ChatBoundedLRUCache(capacity: cappedEntries)
+        if observesMemoryWarning {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(clear), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        }
     }
 
-    @objc private func clear() {
+    var count: Int { entries.count }
+
+    @objc func clear() {
         entries.removeAll()
         sourceBytes = 0
     }
 
+    func cachedBlocks(for source: String) -> [ChatMarkdownBlock]? {
+        entries.value(for: source)?.blocks
+    }
+
     func blocks(for source: String) async -> [ChatMarkdownBlock] {
-        if let cached = entries[source] { return cached }
+        if let cached = cachedBlocks(for: source) { return cached }
         let parsed = await Self.parse(source)
         guard !Task.isCancelled else { return [] }
         let bytes = source.utf8.count
         guard bytes <= maximumSourceBytes else { return parsed }
-        if let cached = entries[source] { return cached }
-        if entries.count >= 256 || sourceBytes + bytes > maximumSourceBytes { clear() }
-        entries[source] = parsed
+        if let cached = cachedBlocks(for: source) { return cached }
+        while (entries.count >= maximumEntries || sourceBytes + bytes > maximumSourceBytes),
+              let evicted = entries.removeLeastRecent()
+        {
+            sourceBytes = max(0, sourceBytes - evicted.bytes)
+        }
+        entries.insert((blocks: parsed, bytes: bytes), for: source)
         sourceBytes += bytes
         return parsed
     }
@@ -452,29 +474,41 @@ private final class ChatReasoningMarkdownCache {
     }
 }
 
-private struct ChatReasoningMarkdown: View {
+private struct ChatAsyncMarkdown: View {
     @Environment(\.chatFonts) private var chatFonts
     let source: String
-    @State private var blocks: [ChatMarkdownBlock] = []
+    let isMuted: Bool
+    let forcesSecondaryFallback: Bool
+    @State private var blocks: [ChatMarkdownBlock]
 
-    init(source: String) {
+    init(source: String, isMuted: Bool, forcesSecondaryFallback: Bool = false) {
         self.source = source
+        self.isMuted = isMuted
+        self.forcesSecondaryFallback = forcesSecondaryFallback
+        _blocks = State(initialValue: ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) ?? [])
     }
 
     var body: some View {
         Group {
             if blocks.isEmpty {
-                Text(verbatim: source)
-                    .font(chatFonts.footnote)
-                    .foregroundStyle(.secondary)
+                if forcesSecondaryFallback {
+                    Text(verbatim: source)
+                        .font(chatFonts.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: source)
+                        .font(chatFonts.footnote)
+                }
             } else {
-                ChatMarkdownView(blocks: blocks, isMuted: true, usesFootnoteScale: true)
+                ChatMarkdownView(blocks: blocks, isMuted: isMuted, usesFootnoteScale: true)
             }
         }
-        .task {
+        .task(id: source) {
             let parsed = await ChatReasoningMarkdownCache.shared.blocks(for: source)
             guard !Task.isCancelled else { return }
-            blocks = parsed
+            if blocks != parsed {
+                blocks = parsed
+            }
         }
     }
 }
@@ -519,7 +553,7 @@ private struct ChatReasoningRow: View {
                         .fill(ChatVisualStyle.reasoningRail)
                         .frame(width: 1.5)
                         .accessibilityHidden(true)
-                    ChatReasoningMarkdown(source: reasoning.text)
+                    ChatAsyncMarkdown(source: reasoning.text, isMuted: true, forcesSecondaryFallback: true)
                         .id(reasoning.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1544,10 +1578,10 @@ private struct ChatNoticeRow: View {
                 let hasWebLink = detail.range(of: "https://", options: .caseInsensitive) != nil
                     || detail.range(of: "http://", options: .caseInsensitive) != nil
                 if notice.kind == .hook || hasWebLink {
-                    ChatMarkdownView(
-                        blocks: ChatMarkdown.blocks(from: detail),
-                        isMuted: notice.kind != .error,
-                        usesFootnoteScale: true)
+                    ChatAsyncMarkdown(
+                        source: detail,
+                        isMuted: notice.kind != .error)
+                        .id(detail)
                         .padding(.leading, isUserCommand ? 0 : ChatTimelineMetrics.inlineDetailLeadingIndent)
                 } else {
                     Text(verbatim: detail)

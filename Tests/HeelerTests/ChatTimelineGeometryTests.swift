@@ -1,5 +1,6 @@
 import CoreGraphics
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -419,6 +420,100 @@ struct ChatTimelineGeometryTests {
         ) { ids[$0] }
         #expect(tallAnchor?.index == 1)
         #expect(tallCandidates.map(\.0) == [ids[1]])
+    }
+
+    @MainActor
+    @Test("Timeline layout invalidates cached heights on width, Dynamic Type, and revision changes")
+    func layoutRecomputesEstimateOnWidthDynamicTypeAndRevisionChange() throws {
+        let owner = UIViewController()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let layout = ChatTimelineLayout()
+        let collection = UICollectionView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 600),
+            collectionViewLayout: layout)
+        collection.isHidden = true
+        owner.view.addSubview(collection)
+        owner.traitOverrides.preferredContentSizeCategory = .large
+        owner.traitOverrides[ChatPercentTrait.self] = 100
+        window.updateTraitsIfNeeded()
+
+        let rowID = ChatRowID.entry(ChatEntryID("cached-row"))
+        var revision = 1
+        var extent = ChatRowExtent(textBytes: 1_200, blocks: 3, chrome: 8)
+        var generation = 1
+        layout.itemIDs = { [rowID] }
+        layout.structureGeneration = { generation }
+        layout.rowRevision = { _ in revision }
+        layout.rowInfo = { _ in (.assistant, extent, revision) }
+
+        layout.prepare()
+        let initialEstimated = layout.geometry.height(at: 0)
+        #expect(initialEstimated > 0)
+
+        let attrs = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        let preferred = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        preferred.size = CGSize(width: 390, height: 333)
+        _ = layout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: attrs)
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        generation += 1
+        layout.prepare()
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        collection.frame = CGRect(x: 0, y: 0, width: 834, height: 600)
+        layout.prepare()
+        let wideHeight = layout.geometry.height(at: 0)
+        #expect(wideHeight != 333)
+        #expect(wideHeight < initialEstimated)
+
+        collection.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        layout.prepare()
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        owner.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        window.updateTraitsIfNeeded()
+        layout.prepare()
+        let largeTypeHeight = layout.geometry.height(at: 0)
+        #expect(largeTypeHeight != 333)
+        #expect(largeTypeHeight > initialEstimated)
+
+        owner.traitOverrides.preferredContentSizeCategory = .large
+        window.updateTraitsIfNeeded()
+        layout.prepare()
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        revision = 2
+        extent = ChatRowExtent(textBytes: 4_800, blocks: 8, chrome: 8)
+        layout.markReconfigured([rowID])
+        layout.prepare()
+        let inPlaceEditedHeight = layout.geometry.height(at: 0)
+        #expect(inPlaceEditedHeight != 333)
+        #expect(inPlaceEditedHeight > initialEstimated)
+
+        let rowB = ChatRowID.entry(ChatEntryID("appended-row"))
+        let editedExtent = ChatRowExtent(textBytes: 4_800, blocks: 8, chrome: 8)
+        revision = 2
+        preferred.size = CGSize(width: 390, height: 333)
+        _ = layout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: attrs)
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        let activeIDs: [ChatRowID] = [rowID, rowB]
+        revision = 3
+        layout.itemIDs = { activeIDs }
+        layout.rowRevision = { id in id == rowID ? revision : 1 }
+        layout.rowInfo = { id in (.assistant, editedExtent, id == rowID ? revision : 1) }
+        generation += 1
+        layout.markReconfigured([rowID])
+        layout.prepare()
+        let editedPrefixHeight = layout.geometry.height(at: 0)
+        let appendedHeight = layout.geometry.height(at: 1)
+        #expect(editedPrefixHeight != 333)
+        #expect(editedPrefixHeight == appendedHeight)
     }
 }
 
