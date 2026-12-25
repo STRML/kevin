@@ -471,4 +471,40 @@ struct TranscriptFollowerTests {
         }
         #expect(Self.texts(recovered) == Self.expected(4..<10))
     }
+
+    @Test func loadOlderMultiChunkLongLinesPreserveExactByteParity() async throws {
+        // Exercise multiple doubling iterations (olderPage=32 -> 64 -> 128 -> 256)
+        // across readChunk=16 boundaries, including lines right around doubling boundaries
+        // and a line exceeding maximumOlderPage.
+        let customLimits = TranscriptFollower.Limits(
+            tailWindow: 48, readChunk: 16, pollBudget: 1_024, olderPage: 32, maximumOlderPage: 256,
+            lineStartSearch: 2_048, anchorLength: 8, headLength: 32, lineCap: 4_096, prefixCap: 20)
+        let exactBoundaryLine = #"{"b":""# + String(repeating: "a", count: 24) + #""}"# // 32 bytes incl \n
+        let twoDoublingsLine = #"{"m":""# + String(repeating: "b", count: 95) + #""}"# // ~104 bytes (32->64->128)
+        let threeDoublingsLine = #"{"l":""# + String(repeating: "c", count: 190) + #""}"# // ~199 bytes (32->64->128->256)
+        let text = Self.lines(0..<3)
+            + exactBoundaryLine + "\n"
+            + twoDoublingsLine + "\n"
+            + threeDoublingsLine + "\n"
+            + Self.lines(3..<8)
+
+        let files = VirtualHostFiles()
+        await files.write(text, at: Self.path)
+        var follower = TranscriptFollower(path: Self.path, limits: customLimits)
+        let opened = try #require(try await follower.open(files.hostFiles()))
+        var all = opened
+
+        while follower.hasOlder {
+            guard case .lines(let older) = try await follower.loadOlder(files.hostFiles()) else {
+                Issue.record("expected older page for multi-chunk long lines")
+                return
+            }
+            all = older + all
+        }
+
+        let expected = JSONLLineFramer.lines(
+            in: Data(text.utf8), lineCap: customLimits.lineCap, prefixCap: customLimits.prefixCap)
+        #expect(all == expected)
+        #expect(try await follower.loadOlder(files.hostFiles()) == .headReached)
+    }
 }

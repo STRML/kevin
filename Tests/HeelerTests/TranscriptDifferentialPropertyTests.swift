@@ -501,4 +501,63 @@ struct TranscriptDifferentialPropertyTests {
         #expect(compactions == [201, 402])
         #expect(await rig.cache.load(key) == .hit(writer.document))
     }
+
+    // MARK: ChatMarkdown incremental unclosed code-fence fast path
+
+    @Test("Incremental streaming inside unclosed code fences matches full Markdown parse")
+    func incrementalUnclosedCodeFenceMatchesFullParse() {
+        let intro = String(repeating: "Intro paragraph with **bold** and `code` tokens. ", count: 12)
+        let scenarios: [[String]] = [
+            // Standard backtick fence with language, streaming tokens, then closing + follow-up
+            [
+                intro,
+                "\n\n```swift\n",
+                "func compute(_ n: Int) -> Int {\n",
+                "    var total = 0\n",
+                "    // image path line: /tmp/preview.png\n",
+                "    for i in 0..<n { total += i }\n",
+                "    return total\n",
+                "}\n",
+                "```",
+                "\n\nClosing paragraph after Swift block.",
+            ],
+            // Tilde fence with no language
+            [
+                intro,
+                "\n\n~~~\n",
+                "line one\n",
+                "```not-a-closing-fence\n",
+                "line three\n\n",
+                "~~~\n\nAfter tilde block.",
+            ],
+            // Nested 4-backtick fence containing a 3-backtick inner fence
+            [
+                intro,
+                "\n\n````markdown\n",
+                "```python\n",
+                "print('hello')\n",
+                "```\n",
+                "still inside outer fence\n",
+                "````\n\nDone.",
+            ],
+            // Cold-seed: entire message is a single >512 byte unclosed code fence (no intro paragraph)
+            [
+                "```rust\n" + String(repeating: "let value: usize = 42;\n", count: 30),
+                "println!(\"{}\", value);\n",
+                "```",
+            ],
+        ]
+
+        for chunks in scenarios {
+            var source = ""
+            var state: ChatMarkdown.IncrementalState? = nil
+            for chunk in chunks {
+                source += chunk
+                let (incremental, nextState) = ChatMarkdown.blocksIncremental(from: source, previousState: state)
+                let full = ChatMarkdown.blocks(from: source)
+                #expect(incremental == full, "Mismatch for streaming chunk: \(chunk.prefix(40))")
+                state = nextState
+            }
+        }
+    }
 }

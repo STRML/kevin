@@ -276,12 +276,18 @@ enum ChatMarkdown {
             let suffixStart = source.utf8.index(
                 source.utf8.startIndex, offsetBy: previousState.settledSource.utf8.count)
             let suffix = String(source[suffixStart...])
+            if let fastBlock = fastPathUnclosedFencedCodeBlock(from: suffix) {
+                let tailBlock = previousState.settledBlocks.isEmpty
+                    ? fastBlock
+                    : fastBlock.withBlankLineBefore(true)
+                return (previousState.settledBlocks + [tailBlock], previousState)
+            }
             if let splitOffset = lastSafeTopLevelSplitUTF8Offset(in: suffix) {
                 let midEnd = suffix.utf8.index(suffix.utf8.startIndex, offsetBy: splitOffset)
                 let midSource = String(suffix[..<midEnd])
                 let tailSource = String(suffix[midEnd...])
                 var midBlocks = blocks(from: midSource)
-                var tailBlocks = blocks(from: tailSource)
+                var tailBlocks = blocksOrUnclosedCodeFastPath(from: tailSource)
                 if !midBlocks.isEmpty, !tailBlocks.isEmpty {
                     if !previousState.settledBlocks.isEmpty {
                         midBlocks[0] = midBlocks[0].withBlankLineBefore(true)
@@ -311,7 +317,7 @@ enum ChatMarkdown {
             let prefixSource = String(source[..<splitIndex])
             let tailSource = String(source[splitIndex...])
             let prefixBlocks = blocks(from: prefixSource)
-            var tailBlocks = blocks(from: tailSource)
+            var tailBlocks = blocksOrUnclosedCodeFastPath(from: tailSource)
             if !prefixBlocks.isEmpty, !tailBlocks.isEmpty {
                 tailBlocks[0] = tailBlocks[0].withBlankLineBefore(true)
                 return (
@@ -320,7 +326,94 @@ enum ChatMarkdown {
                 )
             }
         }
+        if let fastBlock = fastPathUnclosedFencedCodeBlock(from: source) {
+            return ([fastBlock], nil)
+        }
         return (blocks(from: source), nil)
+    }
+
+    private static func blocksOrUnclosedCodeFastPath(from source: String) -> [ChatMarkdownBlock] {
+        if let fastBlock = fastPathUnclosedFencedCodeBlock(from: source) {
+            return [fastBlock]
+        }
+        return blocks(from: source)
+    }
+
+    /// Fast-paths a trailing unclosed top-level fenced code block (` ``` ` or `~~~`)
+    /// without invoking `AttributedString(markdown:)`, falling back on any ambiguous fence.
+    private static func fastPathUnclosedFencedCodeBlock(from source: String) -> ChatMarkdownBlock? {
+        let utf8 = source.utf8
+        guard let firstByte = utf8.first, firstByte == 0x60 || firstByte == 0x7E else {
+            return nil
+        }
+        var cursor = utf8.startIndex
+        var fenceCount = 0
+        while cursor < utf8.endIndex, utf8[cursor] == firstByte {
+            fenceCount += 1
+            cursor = utf8.index(after: cursor)
+        }
+        guard fenceCount >= 3 else { return nil }
+
+        let infoStart = cursor
+        while cursor < utf8.endIndex, utf8[cursor] != 0x0A {
+            let b = utf8[cursor]
+            if (firstByte == 0x60 && b == 0x60) || b == 0x5C || b == 0x26 || b == 0x00 {
+                return nil
+            }
+            cursor = utf8.index(after: cursor)
+        }
+        guard cursor < utf8.endIndex else { return nil }
+        let infoSlice = source[infoStart..<cursor]
+        let bodyStart = utf8.index(after: cursor)
+        guard bodyStart < utf8.endIndex else { return nil }
+
+        var lineStart = bodyStart
+        while lineStart < utf8.endIndex {
+            var lineEnd = lineStart
+            while lineEnd < utf8.endIndex, utf8[lineEnd] != 0x0A {
+                if utf8[lineEnd] == 0x00 { return nil }
+                lineEnd = utf8.index(after: lineEnd)
+            }
+            var scan = lineStart
+            var spaces = 0
+            while scan < lineEnd, utf8[scan] == 0x20, spaces < 4 {
+                spaces += 1
+                scan = utf8.index(after: scan)
+            }
+            if spaces <= 3, scan < lineEnd, utf8[scan] == firstByte {
+                var run = 0
+                while scan < lineEnd, utf8[scan] == firstByte {
+                    run += 1
+                    scan = utf8.index(after: scan)
+                }
+                if run >= fenceCount {
+                    var onlyTrailingWhitespace = true
+                    while scan < lineEnd {
+                        let b = utf8[scan]
+                        if b != 0x20 && b != 0x09 {
+                            onlyTrailingWhitespace = false
+                            break
+                        }
+                        scan = utf8.index(after: scan)
+                    }
+                    if onlyTrailingWhitespace {
+                        return nil
+                    }
+                }
+            }
+            lineStart = lineEnd < utf8.endIndex ? utf8.index(after: lineEnd) : utf8.endIndex
+        }
+
+        let language = infoSlice.split(whereSeparator: \.isWhitespace).first.map(String.init)
+        let body = source[bodyStart...]
+        let text = body.hasSuffix("\n") ? String(body.dropLast()) : String(body)
+        return ChatMarkdownBlock(
+            kind: .code(language: language),
+            content: ChatImageLink.markingLines(text),
+            text: text,
+            listDepth: 0,
+            quoteDepth: 0,
+            blankLineBefore: false)
     }
 
     /// Reference link definitions (`[id]: url`) and footnotes (`[^id]`) can

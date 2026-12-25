@@ -1319,4 +1319,330 @@ struct ProjectedTranscriptSourceTests {
         let afterSecondBeat = events.withLock { $0 }
         #expect(afterSecondBeat.contains("evidence"))
     }
+
+    @Test func abortedClaudeToolUseDoesNotPoisonSubsequentToolResultPairingAndBlobHydration() async throws {
+        let sftp = FakeSFTPFiles()
+        let secondFullOutput = "file-a.swift\nfile-b.swift\n"
+        let escapedOutput = secondFullOutput.replacingOccurrences(of: "\n", with: "\\n")
+        let rawSecondToolResult = Data(
+            """
+            {"type":"user","uuid":"raw-u-3","parentUuid":"raw-a-2","timestamp":"2026-12-03T01:00:05Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"server_real_second_call","content":"\(escapedOutput)"}]}}
+            """.utf8
+        )
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9100}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 2000,
+                      "totalRows": 4,
+                      "nextSeq": 4,
+                      "rows": [
+                        {
+                          "seq": 0,
+                          "byteOff": 100,
+                          "byteLen": 150,
+                          "type": "assistant",
+                          "role": "assistant",
+                          "ts": "2026-12-03T01:00:00Z",
+                          "text": "",
+                          "tools": [{"name": "Bash", "summary": "sleep 999"}]
+                        },
+                        {
+                          "seq": 1,
+                          "byteOff": 260,
+                          "byteLen": 100,
+                          "type": "user",
+                          "role": "user",
+                          "ts": "2026-12-03T01:00:02Z",
+                          "text": "Never mind, run ls instead"
+                        },
+                        {
+                          "seq": 2,
+                          "byteOff": 400,
+                          "byteLen": 150,
+                          "type": "assistant",
+                          "role": "assistant",
+                          "ts": "2026-12-03T01:00:03Z",
+                          "text": "",
+                          "tools": [{"name": "Bash", "summary": "ls -la"}]
+                        },
+                        {
+                          "seq": 3,
+                          "byteOff": 900,
+                          "byteLen": \(rawSecondToolResult.count),
+                          "type": "user",
+                          "role": "user",
+                          "ts": "2026-12-03T01:00:05Z",
+                          "text": "",
+                          "tools": [{"name": "tool_result", "summary": "file-a.swift"}]
+                        }
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    let offsetQuery = req.queryItems.first(where: { $0.name == "offset" })?.value
+                    if offsetQuery == "900" {
+                        return .init(statusCode: 200, body: rawSecondToolResult)
+                    }
+                    return .init(statusCode: 404, body: Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: client
+        )
+        let files = await sftp.hostFiles()
+        let lines = try #require(try await source.open(files))
+
+        var reducer = ClaudeTranscriptReducer(role: .main)
+        reducer.append(lines)
+        let transcript = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .idle))
+
+        let tools = transcript.entries.compactMap { entry -> ChatToolActivity? in
+            if case .tool(let activity) = entry.content { return activity }
+            return nil
+        }
+        #expect(tools.count == 2)
+        #expect(tools[0].status != .succeeded)
+        #expect(tools[0].output == nil)
+        #expect(tools[1].status == .succeeded)
+        #expect(tools[1].output?.offset == 900)
+
+        let hydratedLine = try #require(
+            try await source.line(
+                at: ChatOutputReference(offset: 900, length: rawSecondToolResult.count),
+                files: files
+            )
+        )
+        let hydratedObj = try #require(
+            try JSONSerialization.jsonObject(with: hydratedLine.data) as? [String: Any]
+        )
+        let message = try #require(hydratedObj["message"] as? [String: Any])
+        let content = try #require(message["content"] as? [[String: Any]])
+        #expect(content.first?["tool_use_id"] as? String == "proj-call-3-0")
+    }
+
+    @Test func claudeSeqJumpWindowResetsAndBoundedQueueClearOrCapPendingToolUseIDs() async throws {
+        var queue = ProjectedTranscriptSource.BoundedToolUseQueue(capacity: 256)
+        for i in 0..<300 {
+            queue.enqueue("call-\(i)")
+        }
+        #expect(queue.count == 256)
+        #expect(queue.dequeue() == "call-44")
+        #expect(queue.count == 255)
+        queue.removeAll()
+        #expect(queue.isEmpty)
+        #expect(queue.dequeue() == nil)
+
+        let sftp = FakeSFTPFiles()
+        let pollStep = Mutex(0)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9101}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 1000,
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 80, "type": "user", "role": "user", "text": "Start"},
+                        {"seq": 1, "byteOff": 100, "byteLen": 120, "type": "assistant", "role": "assistant", "text": "", "tools": [{"name": "Bash", "summary": "orphan-cmd"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let step = pollStep.withLock { v -> Int in v += 1; return v }
+                    if step == 1 {
+                        // Seq jumps from 1 to 5 (missing seq 2..4); pending ID from seq 1 must be cleared.
+                        let json = """
+                        {
+                          "path": "\(Self.claudePath)",
+                          "fileSize": 1500,
+                          "totalRows": 6,
+                          "nextSeq": 6,
+                          "reset": false,
+                          "rows": [
+                            {"seq": 5, "byteOff": 500, "byteLen": 100, "type": "user", "role": "user", "text": "", "tools": [{"name": "tool_result", "summary": "after-jump"}]}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
+                    return .init(statusCode: 200, body: Data(#"{"path":"\#(Self.claudePath)","fileSize":1500,"totalRows":6,"nextSeq":6,"reset":false,"rows":[]}"#.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: client
+        )
+        let files = await sftp.hostFiles()
+        _ = try #require(try await source.open(files))
+
+        if case .projected(let stateBeforeJump) = source.mode {
+            #expect(stateBeforeJump.pendingClaudeToolUseIDs.count == 1)
+        } else {
+            Issue.record("Expected projected mode")
+        }
+
+        guard case .appended(let appended) = try await source.poll(files) else {
+            Issue.record("Expected appended rows after seq jump")
+            return
+        }
+        let lineJSON = try #require(try JSONSerialization.jsonObject(with: appended[0].data) as? [String: Any])
+        let msg = try #require(lineJSON["message"] as? [String: Any])
+        let content = try #require(msg["content"] as? [[String: Any]])
+        #expect(content.first?["tool_use_id"] as? String == "proj-call-5-0")
+
+        var dropSource = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: client
+        )
+        _ = try #require(try await dropSource.open(files))
+        dropSource.dropWindow(before: 100)
+        if case .projected(let afterDrop) = dropSource.mode {
+            #expect(afterDrop.pendingClaudeToolUseIDs.isEmpty)
+        } else {
+            Issue.record("Expected projected mode after dropWindow")
+        }
+
+        var detachSource = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: client
+        )
+        _ = try #require(try await detachSource.open(files))
+        detachSource.detachTail(at: 100)
+        if case .projected(let afterDetach) = detachSource.mode {
+            #expect(afterDetach.pendingClaudeToolUseIDs.isEmpty)
+            #expect(afterDetach.lastTailConvertedSeq == nil)
+        } else {
+            Issue.record("Expected projected mode after detachTail")
+        }
+    }
+
+    @Test func projectedStateRetainsBoundedMetadataWithoutBreakingScrolledUpHistory() async throws {
+        let sftp = FakeSFTPFiles()
+        let makeRowsJSON: @Sendable (Range<Int>) -> String = { seqs in
+            seqs.map { seq in
+                let off = seq * 100
+                if seq % 2 == 0 {
+                    return #"{"seq":\#(seq),"byteOff":\#(off),"byteLen":80,"type":"assistant","role":"assistant","text":"","tools":[{"name":"Bash","summary":"cmd-\#(seq)"}]}"#
+                } else {
+                    return #"{"seq":\#(seq),"byteOff":\#(off),"byteLen":80,"type":"user","role":"user","text":"","tools":[{"name":"tool_result","summary":"out-\#(seq)"}]}"#
+                }
+            }.joined(separator: ",")
+        }
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9102}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 3000,
+                      "totalRows": 10,
+                      "nextSeq": 10,
+                      "hasMore": true,
+                      "rows": [\(makeRowsJSON(6..<10))]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 4000,
+                      "totalRows": 16,
+                      "nextSeq": 16,
+                      "reset": false,
+                      "rows": [\(makeRowsJSON(10..<16))]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/page":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 4000,
+                      "totalRows": 16,
+                      "before": 6,
+                      "hasMore": false,
+                      "rows": [\(makeRowsJSON(0..<6))]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: client,
+            maxRetainedRows: 6
+        )
+        let files = await sftp.hostFiles()
+        _ = try #require(try await source.open(files))
+        _ = try await source.poll(files)
+
+        // Forward polling evicts oldest rows once total exceeds maxRetainedRows (6).
+        if case .projected(let stateAfterPoll) = source.mode {
+            #expect(stateAfterPoll.rowsBySeq.count == 6)
+            #expect(stateAfterPoll.rawByteLengthsByOffset.count == 6)
+            #expect(stateAfterPoll.synthesizedToolUseIDsByOffset.count <= 6)
+            #expect(stateAfterPoll.rowsBySeq.keys.sorted() == [10, 11, 12, 13, 14, 15])
+        } else {
+            Issue.record("Expected projected mode after poll")
+        }
+
+        // Backward paging retains the scrolled-up older rows (0..<6) instead of evicting them.
+        guard case .lines(let older) = try await source.loadOlder(files, length: nil, limit: nil) else {
+            Issue.record("Expected older lines")
+            return
+        }
+        #expect(older.count == 6)
+        if case .projected(let stateAfterPage) = source.mode {
+            #expect(stateAfterPage.rowsBySeq.count == 6)
+            #expect(stateAfterPage.rawByteLengthsByOffset.count == 6)
+            #expect(stateAfterPage.synthesizedToolUseIDsByOffset.count <= 6)
+            #expect(stateAfterPage.rowsBySeq.keys.sorted() == [0, 1, 2, 3, 4, 5])
+            // Older tool_result at seq 1 (byteOff 100) still has its synthesized ID retained.
+            #expect(stateAfterPage.synthesizedToolUseIDsByOffset[100] == ["proj-call-1-0"])
+        } else {
+            Issue.record("Expected projected mode after loadOlder")
+        }
+    }
 }
