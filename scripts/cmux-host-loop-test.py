@@ -2735,19 +2735,46 @@ class ReplacedExecTests(unittest.TestCase):
         attachment.policy_set = True
         calls_before = len(self.fake.calls)
 
-        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
+        reply = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
         self.assertEqual(attachment.size, (120, 40))
         self.assertTrue(attachment.policy_set)
         self.assertEqual(attachment.size_changed_at, stalled_since)
         self.assertEqual((attachment.mismatch_nudges, attachment.renew_at), (0, 0.0))
+        self.assertTrue(reply["policy_set"])
+        self.assertFalse(reply["nudges_exhausted"])
         released = [(method, params) for method, params in self.fake.calls[calls_before:]
-                    if method == "terminal.size_policy.set" or params.get("clear")]
+                    if (method == "terminal.size_policy.set" and params.get("policy", {}).get("mode") == "smallest")
+                    or params.get("clear")]
         self.assertEqual(released, [])
+        reapplied = [(method, params) for method, params in self.fake.calls[calls_before:]
+                     if method == "terminal.size_policy.set" and params.get("policy", {}).get("mode") == "priority"]
+        self.assertEqual(len(reapplied), 1)
+        counts_reapplied = [params for method, params in self.fake.calls[calls_before:]
+                            if method == "terminal.size_counts.set" and params.get("counts") is True]
+        self.assertEqual(len(counts_reapplied), 1)
 
         loop.promote_mobile_size_policy(
             ONE, attachment, {}, {"active_screen": "alternate", "columns": 120, "rows": 24}, time.monotonic()
         )
         self.assertEqual((attachment.size, attachment.nudge_target), ((119, 40), (120, 40)))
+
+    def test_noop_viewport_retry_does_not_extend_boost_until_and_reports_clamped(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        attachment = loop.attached[ONE]
+        attachment.policy_set = True
+        attachment.last_grid_size = (81, 33)
+        attachment.mismatch_nudges = 4
+        attachment.boost_until = 1.0
+
+        reply = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": False})
+        self.assertEqual(attachment.boost_until, 1.0)
+        self.assertTrue(reply["policy_set"])
+        self.assertTrue(reply["clamped"])
+        self.assertTrue(reply["nudges_exhausted"])
+        self.assertEqual(reply["server_size"], [81, 33])
+        self.assertGreaterEqual(loop.timing["boost_emit"], 0.04)
 
     def narrow_split(self):
         """A phone that fills a pane whose Mac split is only 25 columns wide."""

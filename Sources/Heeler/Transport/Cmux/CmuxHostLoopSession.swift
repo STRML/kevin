@@ -52,7 +52,7 @@ actor CmuxHostLoopSession {
     /// The most commands that may await an answer at once.
     static let pendingLimit = 128
     private static let closeTimeout = Duration.seconds(2)
-    private static let outboundLivenessMin = Duration.milliseconds(3000)
+    private static let outboundLivenessMin = Duration.milliseconds(7000)
     private static let outboundLivenessMax = Duration.seconds(8)
     private static let defaultRTT = Duration.milliseconds(250)
     private static let maxRTTSample = Duration.seconds(60)
@@ -96,6 +96,11 @@ actor CmuxHostLoopSession {
         }
     }
 
+    private struct ProbeWaiter {
+        let continuation: CheckedContinuation<Bool, Never>
+        let timeout: Task<Void, Never>
+    }
+
     private final class Live {
         let id = UUID()
         let channel: any WindowsTerminalExecChannel
@@ -116,7 +121,7 @@ actor CmuxHostLoopSession {
         var isWriting = false
         var writing: (id: Int?, task: Task<Void, any Error>)?
         var pinging: Task<Void, Never>?
-        var probeWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+        var probeWaiters: [UUID: ProbeWaiter] = [:]
         var lastPingSentAt: ContinuousClock.Instant?
         var lastInboundAt: ContinuousClock.Instant?
         var awaitingOutboundResponseSince: ContinuousClock.Instant?
@@ -230,12 +235,12 @@ actor CmuxHostLoopSession {
                     continuation.resume(returning: false)
                     return
                 }
-                live.probeWaiters[waiterID] = continuation
-                self.ping(session)
-                Task { [weak self] in
+                let timeoutTask = Task { [weak self] in
                     guard (try? await Task.sleep(for: timeout)) != nil else { return }
                     await self?.expireProbe(waiterID, of: session)
                 }
+                live.probeWaiters[waiterID] = ProbeWaiter(continuation: continuation, timeout: timeoutTask)
+                self.ping(session)
             }
         } onCancel: {
             Task { await self.expireProbe(waiterID, of: session) }
@@ -243,8 +248,11 @@ actor CmuxHostLoopSession {
     }
 
     private func expireProbe(_ id: UUID, of session: UUID) {
-        guard let current = live, current.id == session else { return }
-        current.probeWaiters.removeValue(forKey: id)?.resume(returning: false)
+        guard let current = live, current.id == session,
+              let waiter = current.probeWaiters.removeValue(forKey: id)
+        else { return }
+        waiter.timeout.cancel()
+        waiter.continuation.resume(returning: false)
     }
 
     private func isWanted(_ opening: Int) -> Bool {
@@ -288,6 +296,9 @@ actor CmuxHostLoopSession {
     ) async throws -> CmuxReply {
         if !command.isRelease { try Task.checkCancellation() }
         guard let current = live, let now = current.generation else {
+            if case .clearViewport(let attachment) = command {
+                return CmuxReply(surfaceID: attachment.surfaceID)
+            }
             AppLog.event(.error, .cmux, "cmux command failed: host loop not connected", fields: ["command": "\(command)"])
             throw CmuxFailure.notConnected
         }
@@ -615,7 +626,10 @@ actor CmuxHostLoopSession {
         guard !current.probeWaiters.isEmpty else { return }
         let waiters = current.probeWaiters
         current.probeWaiters.removeAll()
-        for waiter in waiters.values { waiter.resume(returning: true) }
+        for waiter in waiters.values {
+            waiter.timeout.cancel()
+            waiter.continuation.resume(returning: true)
+        }
     }
 
     private func recordRTTSample(_ sample: Duration) {
@@ -693,6 +707,7 @@ actor CmuxHostLoopSession {
             current.attached = [:]
             current.gridResyncPending.removeAll()
             for attachment in viewports.attachments {
+                guard current.pending.count < Self.pendingLimit else { break }
                 enqueue(.clearViewport(attachment), id: current.nextID(), on: current, generation: generation)
             }
         case .unavailable:
@@ -777,8 +792,8 @@ actor CmuxHostLoopSession {
             current.forget(attachment)
             if reply?.sizeReleased == true { viewports.remove(attachment) }
         case .clearViewport(let attachment):
-            // Cleared, or the pane is gone and took the size with it.
-            if reply != nil || result.isNotFound { viewports.remove(attachment) }
+            // Cleared, or the host permanently rejected this attachment so retrying on reconnect is futile.
+            if reply != nil || result.isTerminalClearError { viewports.remove(attachment) }
         case .closeSurface(let attachment, _):
             guard reply != nil else { return }
             current.forget(attachment)
@@ -810,7 +825,10 @@ actor CmuxHostLoopSession {
         }
         current.pending = [:]
         current.unwritten = []
-        for waiter in current.probeWaiters.values { waiter.resume(returning: false) }
+        for waiter in current.probeWaiters.values {
+            waiter.timeout.cancel()
+            waiter.continuation.resume(returning: false)
+        }
         current.probeWaiters.removeAll()
     }
 }
@@ -942,9 +960,14 @@ extension CmuxEvent {
 }
 
 extension Result<CmuxReply, CmuxCommandError> {
-    fileprivate var isNotFound: Bool {
+    fileprivate var isTerminalClearError: Bool {
         guard case .failure(let error) = self else { return false }
-        return error.code == .notFound
+        switch error.code {
+        case .notFound, .stale, .revoked, .invalid:
+            return true
+        default:
+            return false
+        }
     }
 }
 

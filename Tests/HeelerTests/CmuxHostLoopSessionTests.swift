@@ -1653,4 +1653,85 @@ final class SteppedClock: Sendable {
         #expect(try await loggedEntries(from: spool).isEmpty)
         _ = (session, events)
     }
+
+    @Test func disconnectedClearViewportShortCircuitsCleanlyAndPreservesLedger() async throws {
+        let (spool, dir) = makeLogSpool()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ledger = CmuxViewportLedger()
+        ledger.insert(Self.first)
+        let started = try await start(viewports: ledger, logSpool: spool)
+
+        // Disconnected before `.connected`: `.clearViewport` returns cleanly without logging an error
+        // and keeps the attachment in `ledger` so `.connected` still cleans it up.
+        let reply = try await started.session.send(.clearViewport(Self.first))
+        #expect(reply.surfaceID == Self.first.surfaceID)
+        #expect(ledger.attachments == [Self.first])
+        #expect(try await loggedEntries(from: spool).isEmpty)
+
+        try await connect(started)
+        let commands = try await written(1, to: started.channel)
+        #expect(commands[0]["cmd"] == "clear_viewport")
+        #expect(commands[0]["attachment"] == Self.first.id)
+        await started.session.stop()
+    }
+
+    @Test(arguments: ["not_found", "stale", "revoked", "invalid"])
+    func terminalClearViewportErrorsEvictAttachmentFromLedger(code: String) async throws {
+        let ledger = CmuxViewportLedger()
+        ledger.insert(Self.first)
+        let started = try await start(viewports: ledger)
+        try await connect(started)
+        _ = try await written(1, to: started.channel)
+        await started.channel.emit(refused(1, code))
+        try await eventually("terminal error evicts stale clearViewport entry") {
+            ledger.attachments.isEmpty
+        }
+        await started.session.stop()
+    }
+
+    @Test func connectedClearViewportReenqueueIsBoundedByPendingLimit() async throws {
+        let ledger = CmuxViewportLedger()
+        for index in 0..<(CmuxHostLoopSession.pendingLimit + 10) {
+            ledger.insert(CmuxAttachment(surfaceID: Self.surface, id: String(format: "%032x", index + 1)))
+        }
+        let started = try await start(viewports: ledger)
+        try await connect(started)
+        let pending = await started.session.pendingCount
+        #expect(pending == CmuxHostLoopSession.pendingLimit)
+        await started.session.stop()
+    }
+
+    @Test func outboundLivenessSurvivesSlowSynchronousHostCallPastThreeSeconds() async throws {
+        let (spool, dir) = makeLogSpool()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let started = try await start(silenceLimit: .seconds(12), logSpool: spool)
+        try await connect(started)
+        try await drained(started.channel)
+
+        let session = started.session
+        let replyTask = Task { try await session.send(.createTerminal(workspaceID: nil)) }
+        _ = try await written(1, to: started.channel)
+
+        // Wait 3.5s (longer than the old 3.0s outboundLivenessMin, safely below 7.0s).
+        try await Task.sleep(for: .milliseconds(3500))
+        await started.channel.emit(ok(1, Self.first))
+        _ = try await replyTask.value
+
+        #expect(try await loggedEntries(from: spool).isEmpty)
+        await session.stop()
+    }
+
+    @Test func probeResolvesEarlyAndCancelsTimeoutCleanly() async throws {
+        let started = try await start(pingInterval: .seconds(60))
+        try await connect(started)
+
+        let session = started.session
+        let probing = Task { await session.probe(timeout: .seconds(60)) }
+        try await eventually("probe writes a ping") { await started.channel.pings() >= 1 }
+        await started.channel.emit(#"{"t":"alive","now":505}"#)
+        #expect(await probing.value == true)
+        await session.stop()
+    }
 }
