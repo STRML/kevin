@@ -550,10 +550,19 @@ struct AgentDetailView: View {
         ensureAttachReference().store = entry.attach
     }
 
+    nonisolated static func isPrivateAttachOnStage(
+        isOnStage: Bool,
+        hasSceneEnded: Bool,
+        terminalAccess: HostTerminalAccess
+    ) -> Bool {
+        isOnStage && !hasSceneEnded && terminalAccess == .holds
+    }
+
     private func makePrivateAttach() -> AgentAttachStore {
         let console = console
         let hostID = agent.hostID
         let paneID = agent.agent.paneID
+        let sceneRouting = sceneRouting
         let sceneID = sceneRouting?.sceneID
         let isOnStage = isOnStage
         let corePin = session.corePin
@@ -561,7 +570,14 @@ struct AgentDetailView: View {
             target: agent.agent.paneID,
             paneTitle: AgentTerminalView.displayTitle(for: agent),
             transportGeneration: console.hostConnectionGenerations[agent.hostID],
-            isOnStage: { isOnStage() && !console.hasSceneEnded(sceneID, on: hostID) },
+            isOnStage: {
+                let access = console.capabilities(for: hostID)
+                    .terminalAccess(sceneRouting?.terminalAccess(for: hostID))
+                return Self.isPrivateAttachOnStage(
+                    isOnStage: isOnStage(),
+                    hasSceneEnded: console.hasSceneEnded(sceneID, on: hostID),
+                    terminalAccess: access)
+            },
             runTerminal: console.terminalRunner(for: agent.hostID, keepingTo: corePin),
             closePane: { [weak console] in
                 guard let console else { throw CancellationError() }
@@ -687,7 +703,7 @@ struct AgentDetailView: View {
                     keyboardHandoff: keyboardHandoff,
                     keyboardInset: keyboardInset,
                     isOnStage: {
-                        isOnStage() && showsAgentTerminal
+                        isOnStage() && showsAgentTerminal && terminalAccess == .holds
                     },
                     // A detail that lost its Host channel to another window
                     // is still on screen, and its sheets still cover commands.

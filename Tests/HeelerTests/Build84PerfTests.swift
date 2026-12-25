@@ -939,7 +939,7 @@ extension Build84PerfTests {
         #expect(console.sessionUsageStore(for: viewedID) === viewedStore)
     }
 
-    @Test func terminalAccessMaterializesAttachWhenFlippingToTerminalLiveInAnotherWindow() {
+    @Test func terminalAccessMaterializesAttachWhenFlippingToTerminalLiveInAnotherWindow() async throws {
         #expect(
             AgentDetailView.terminalAccessAction(
                 access: .liveInAnotherWindow(canTakeOver: true), hasRetainedAgent: false, hasAttach: false)
@@ -956,6 +956,41 @@ extension Build84PerfTests {
             AgentDetailView.terminalAccessAction(
                 access: .holds, hasRetainedAgent: false, hasAttach: false)
                 == .prepareRetainedAndRejoin)
+
+        // Behavioral check: a private attach materialized under .liveInAnotherWindow must stay
+        // left/non-attached even when AgentTerminalView.onAppear subsequently calls rejoin(),
+        // and only replace/attach once terminalAccess becomes .holds.
+        var access: HostTerminalAccess = .liveInAnotherWindow(canTakeOver: true)
+        let runCalls = OSAllocatedUnfairLock(initialState: 0)
+        let attach = AgentAttachStore(
+            target: "w1:p1",
+            paneTitle: "Agent",
+            transportGeneration: 1,
+            isOnStage: {
+                AgentDetailView.isPrivateAttachOnStage(
+                    isOnStage: true, hasSceneEnded: false, terminalAccess: access)
+            },
+            runTerminal: { _, _ in
+                runCalls.withLock { $0 += 1 }
+            },
+            closePane: {})
+
+        let initialTerminalID = attach.terminal.surfaceID
+        await attach.leaveForTerminalHandoff().value
+        attach.rejoin()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(attach.terminal.surfaceID == initialTerminalID)
+        #expect(attach.publishedReplacementCount == 0)
+        #expect(runCalls.withLock { $0 } == 0)
+
+        access = .holds
+        attach.rejoin()
+        let deadline = ContinuousClock.now + .seconds(1)
+        while attach.terminal.surfaceID == initialTerminalID, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(attach.terminal.surfaceID != initialTerminalID)
+        #expect(attach.publishedReplacementCount == 1)
     }
 }
 
