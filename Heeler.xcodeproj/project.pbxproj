@@ -4166,7 +4166,6 @@
 			children = (
 				E21D81A4968978A358129216 /* ChatLineFramer.swift */,
 				89CECDD19118EEA250C34DCC /* ChatTranscript.swift */,
-				E84A0199FF208269B61A482F /* .claude */,
 				DAC9BF0CB837C97253D3B1E5 /* Agy */,
 				E123532E31CC25FA7D2AB2DB /* Amp */,
 				3DE682AF6FC99033D8618835 /* BackgroundWork */,
@@ -5527,13 +5526,6 @@
 				2F5E5C23CA859C65886C3FC4 /* AmpTranscriptReducer.swift */,
 			);
 			path = Amp;
-			sourceTree = "<group>";
-		};
-		E84A0199FF208269B61A482F /* .claude */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = .claude;
 			sourceTree = "<group>";
 		};
 		E8F5B9516C3E10514EEF94EC /* Settings */ = {

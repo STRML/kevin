@@ -1,4 +1,3 @@
-import Foundation
 import Testing
 
 /// SeededSplitMix64: the same seed gives the same sequence on every platform and
@@ -59,10 +58,6 @@ enum PropertyAlphabet {
 struct PropertyRun {
     let seed: UInt64
     var step = 0
-
-    init(seed: UInt64) {
-        self.seed = seed
-    }
 
     func require(
         _ condition: @autoclosure () throws -> Bool, _ detail: @autoclosure () -> String,

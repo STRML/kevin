@@ -280,7 +280,7 @@ struct TerminalRowStorePropertyTests {
             }
         }
         try run.require(store.distanceFromLiveBottom == 0, "\(store.distanceFromLiveBottom) rows from the live bottom")
-        try withKnownIssue("A blank first row erases a captured line (TerminalRowStore.swift:871, cmux-pane-scroll)") {
+        try withKnownIssue("A blank first row erases a captured line (TerminalRowStore.swift:871)") {
             try run.require(fault == nil, fault ?? "")
         } when: {
             tui.topPadding > 0 && !tui.hasStickyHeader
