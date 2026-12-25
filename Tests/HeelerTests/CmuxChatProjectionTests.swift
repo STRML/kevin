@@ -360,6 +360,13 @@ struct CmuxChatProjectionTests {
         try await waitForProjection("OMP output reaches the strip") { chips() == updated }
         #expect(flat() == recent)
         list.setScrollActive(false)
+        #expect(list.isOrderFrozen)
+        #expect(flat() == recent)
+        #expect(hostSection() == recent)
+        list.setScrollActive(true, userInitiated: true)
+        list.updateScrollOffsetFromTop(0)
+        list.setScrollActive(false)
+        #expect(!list.isOrderFrozen)
         #expect(flat() == updated)
         #expect(hostSection() == updated)
         let omp = try #require(store.switcherAgents.first { $0.id.paneID == panes[8] })

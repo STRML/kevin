@@ -794,6 +794,7 @@ final class ConsoleStore {
     /// turn — a pin must not wait on a reconnect to move.
     func togglePin(hostID: Host.ID, paneID: String) {
         pins.togglePin(hostID: hostID, paneID: paneID)
+        nextChatDisplayPublication = nil
         rebuild()
     }
 

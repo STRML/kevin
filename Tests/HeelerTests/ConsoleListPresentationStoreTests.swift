@@ -1403,6 +1403,610 @@ struct ConsoleListPresentationStoreTests {
         unreadKey.isUnread = true
         #expect(unreadKey != keysBefore[a1.id])
     }
+
+    private struct RecentActivityTestHarness {
+        let host = Host(address: "sort-stability-mac", username: "dev", serverKind: .cmux)
+        let link = RecordingCmuxTransport()
+        let pins: PinnedAgentsStore
+        let console: ConsoleStore
+        let w1 = UUID().uuidString
+        let w2 = UUID().uuidString
+        let w3 = UUID().uuidString
+        let w4 = UUID().uuidString
+        let p1 = UUID().uuidString
+        let p2 = UUID().uuidString
+        let p3 = UUID().uuidString
+        let p4 = UUID().uuidString
+        let now = 1_800_000_000_000
+
+        @MainActor
+        init(defaults: UserDefaults) {
+            let link = self.link
+            let pins = PinnedAgentsStore(defaults: defaults)
+            self.pins = pins
+            console = ConsoleStore(
+                prefetchesProcessBoundChats: false,
+                pins: pins,
+                rowLayouts: AgentRowLayoutStore(defaults: defaults),
+                connectCmux: { _, _ in link },
+                switcherDefaults: defaults)
+        }
+
+        func emitInventory(
+            p1AgeMin: Int = 1, p1State: String = "working", p1Title: String = "Charlie",
+            p2AgeMin: Int = 5, p2State: String = "idle", p2Title: String = "Bravo",
+            p3AgeMin: Int = 10, p3State: String = "idle", p3Title: String = "Alpha",
+            includeP4: Bool = false
+        ) throws {
+            var workspaces: [[String: Any]] = [
+                [
+                    "id": w1, "title": "ws-charlie",
+                    "terminals": [[
+                        "id": p1, "title": p1Title, "agent_source": "claude",
+                        "agent_state": p1State, "foreground_pid": 101,
+                        "summary": ["k": "said", "at": now - p1AgeMin * 60_000, "text": p1Title],
+                    ]],
+                ],
+                [
+                    "id": w2, "title": "ws-bravo",
+                    "terminals": [[
+                        "id": p2, "title": p2Title, "agent_source": "codex",
+                        "agent_state": p2State, "foreground_pid": 102,
+                        "summary": ["k": "said", "at": now - p2AgeMin * 60_000, "text": p2Title],
+                    ]],
+                ],
+                [
+                    "id": w3, "title": "ws-alpha",
+                    "terminals": [[
+                        "id": p3, "title": p3Title, "agent_source": "omp",
+                        "agent_state": p3State, "foreground_pid": 103,
+                        "summary": ["k": "said", "at": now - p3AgeMin * 60_000, "text": p3Title],
+                    ]],
+                ],
+            ]
+            if includeP4 {
+                workspaces.append([
+                    "id": w4, "title": "ws-delta",
+                    "terminals": [[
+                        "id": p4, "title": "Delta", "agent_source": "claude",
+                        "agent_state": "working", "foreground_pid": 104,
+                        "summary": ["k": "said", "at": now - 10_000, "text": "Delta"],
+                    ]],
+                ])
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["workspaces": workspaces, "groups": []])
+            let inventory = try JSONDecoder().decode(CmuxInventory.self, from: data)
+            link.eventsPipe.continuation.yield(.inventory(generation: 1, inventory))
+        }
+
+        @MainActor
+        func waitUntil(
+            _ expectedOrder: [String],
+            statusOf paneID: String? = nil,
+            expectedStatus: AgentStatus? = nil,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(5)
+            while clock.now < deadline {
+                let ids = console.switcherAgents.map(\.id.paneID)
+                let statusMatches: Bool =
+                    if let paneID, let expectedStatus {
+                        console.switcherAgents.first(where: { $0.id.paneID == paneID })?.agent.status == expectedStatus
+                    } else {
+                        true
+                    }
+                if ids == expectedOrder && statusMatches { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            Issue.record(
+                "Timed out waiting for switcherAgents=\(expectedOrder), got \(console.switcherAgents.map(\.id.paneID))",
+                sourceLocation: sourceLocation)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func recentActivityFreezesMidListUpdatesInPlaceAndFlushesOnReturnToTopAcrossAllModes() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        #expect(console.switcherOrder == .recentActivity)
+
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let flatStore = ConsoleListPresentationStore(defaults: defaults)
+        let groupedStore = ConsoleListPresentationStore(defaults: defaults)
+        let workspaceStore = ConsoleListPresentationStore(defaults: defaults)
+
+        #expect(flatStore.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console).visibleAgentIDs.map(\.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console).cards.map(\.id.workspaceID) == [harness.w1, harness.w2, harness.w3])
+
+        for store in [flatStore, groupedStore, workspaceStore] {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(156)
+            store.setScrollActive(false)
+            #expect(!store.isScrollActive)
+            #expect(store.isScrolledFromTop)
+            #expect(store.isOrderFrozen)
+        }
+
+        try harness.emitInventory(
+            p1AgeMin: 20, p1State: "idle", p1Title: "Charlie Updated",
+            p2AgeMin: 30, p2State: "idle", p2Title: "Bravo",
+            p3AgeMin: 1, p3State: "blocked", p3Title: "Alpha Needs Input",
+            includeP4: true)
+        try await harness.waitUntil([harness.p4, harness.p3, harness.p1, harness.p2], statusOf: harness.p3, expectedStatus: .blocked)
+
+        let frozenFlat = flatStore.filteredAgentSlice(in: console).filtered
+        #expect(frozenFlat.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3, harness.p4])
+        #expect(frozenFlat.map(\.agent.status) == [.idle, .idle, .blocked, .working])
+        #expect(frozenFlat[0].agent.title == "Charlie Updated")
+        #expect(frozenFlat[2].agent.title == "Alpha Needs Input")
+
+        let frozenGrouped = groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console)
+        #expect(frozenGrouped.visibleAgentIDs.map(\.paneID) == [harness.p1, harness.p2, harness.p3, harness.p4])
+        #expect(frozenGrouped.sections.first?.agents.map(\.agent.status) == [.idle, .idle, .blocked, .working])
+        #expect(frozenGrouped.sections.first?.statusCounts == .init(blocked: 1, working: 1))
+
+        let frozenWorkspaces = workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console)
+        #expect(frozenWorkspaces.cards.map(\.id.workspaceID) == [harness.w1, harness.w2, harness.w3, harness.w4])
+        #expect(frozenWorkspaces.visibleAgentIDs.map(\.paneID) == [harness.p1, harness.p2, harness.p3, harness.p4])
+        #expect(frozenWorkspaces.cards[2].primary.agents.first?.agent.status == .blocked)
+        #expect(frozenWorkspaces.cards[2].primary.agents.first?.agent.title == "Alpha Needs Input")
+
+        var flatFlushInvalidations = 0
+        withObservationTracking {
+            _ = flatStore.filteredAgentSlice(in: console)
+        } onChange: {
+            MainActor.assumeIsolated { flatFlushInvalidations += 1 }
+        }
+        for store in [flatStore, groupedStore, workspaceStore] {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(0)
+            #expect(store.isOrderFrozen)
+            store.setScrollActive(false)
+            #expect(!store.isOrderFrozen)
+        }
+        #expect(flatFlushInvalidations == 1)
+
+        #expect(flatStore.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p4, harness.p3, harness.p1, harness.p2])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console).visibleAgentIDs.map(\.paneID) == [harness.p4, harness.p3, harness.p1, harness.p2])
+        let flushedWorkspaces = workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console)
+        #expect(flushedWorkspaces.cards.map(\.id.workspaceID) == [harness.w4, harness.w3, harness.w1, harness.w2])
+        #expect(flushedWorkspaces.visibleAgentIDs.map(\.paneID) == [harness.p4, harness.p3, harness.p1, harness.p2])
+
+        var idleInvalidations = 0
+        withObservationTracking {
+            _ = flatStore.filteredAgentSlice(in: console)
+        } onChange: {
+            MainActor.assumeIsolated { idleInvalidations += 1 }
+        }
+        flatStore.setScrollActive(true, userInitiated: true)
+        flatStore.updateScrollOffsetFromTop(156)
+        flatStore.setScrollActive(false)
+        #expect(flatStore.isOrderFrozen)
+        _ = flatStore.filteredAgentSlice(in: console)
+        flatStore.setScrollActive(true, userInitiated: true)
+        flatStore.updateScrollOffsetFromTop(0)
+        flatStore.setScrollActive(false)
+        #expect(!flatStore.isOrderFrozen)
+        #expect(idleInvalidations == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func explicitSortOrderSwitchAppliesImmediatelyWhileScrolledMidListAcrossAllModes() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        #expect(console.switcherOrder == .recentActivity)
+
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let flatStore = ConsoleListPresentationStore(defaults: defaults)
+        let groupedStore = ConsoleListPresentationStore(defaults: defaults)
+        let workspaceStore = ConsoleListPresentationStore(defaults: defaults)
+
+        #expect(flatStore.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console).visibleAgentIDs.map(\.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console).cards.map(\.id.workspaceID) == [harness.w1, harness.w2, harness.w3])
+
+        for store in [flatStore, groupedStore, workspaceStore] {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(156)
+            store.setScrollActive(false)
+            #expect(store.isOrderFrozen)
+        }
+
+        console.setSwitcherOrder(.name)
+        try await harness.waitUntil([harness.p3, harness.p2, harness.p1])
+
+        #expect(flatStore.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p3, harness.p2, harness.p1])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console).visibleAgentIDs.map(\.paneID) == [harness.p3, harness.p2, harness.p1])
+        let namedWorkspaces = workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console)
+        #expect(namedWorkspaces.cards.map(\.id.workspaceID) == [harness.w3, harness.w2, harness.w1])
+        #expect(namedWorkspaces.visibleAgentIDs.map(\.paneID) == [harness.p3, harness.p2, harness.p1])
+
+        try harness.emitInventory(p1Title: "Aardvark", p2Title: "Bravo", p3Title: "Zebra")
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+        #expect(flatStore.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p3, harness.p2, harness.p1])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console).visibleAgentIDs.map(\.paneID) == [harness.p3, harness.p2, harness.p1])
+        #expect(workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console).cards.map(\.id.workspaceID) == [harness.w3, harness.w2, harness.w1])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func secondHostJoiningMidListDoesNotClearFrozenRanksWhileExplicitPinEditDoes() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let hostA = Host(id: UUID(), name: "Studio A", address: "studio-a.local", username: "dev", serverKind: .cmux)
+        let hostB = Host(id: UUID(), name: "Studio B", address: "studio-b.local", username: "dev", serverKind: .cmux)
+        let linkA = RecordingCmuxTransport()
+        let linkB = RecordingCmuxTransport()
+        let pins = PinnedAgentsStore(defaults: defaults)
+        let console = ConsoleStore(
+            prefetchesProcessBoundChats: false,
+            pins: pins,
+            rowLayouts: AgentRowLayoutStore(defaults: defaults),
+            connectCmux: { host, _ in host.id == hostA.id ? linkA : linkB },
+            switcherDefaults: defaults)
+        #expect(console.switcherOrder == .recentActivity)
+
+        let wA1 = UUID().uuidString
+        let wA2 = UUID().uuidString
+        let wA3 = UUID().uuidString
+        let wB1 = UUID().uuidString
+        let p1 = UUID().uuidString
+        let p2 = UUID().uuidString
+        let p3 = UUID().uuidString
+        let pX = UUID().uuidString
+        let now = 1_800_000_000_000
+
+        func emit(_ link: RecordingCmuxTransport, workspaces: [[String: Any]]) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["workspaces": workspaces, "groups": []])
+            let inventory = try JSONDecoder().decode(CmuxInventory.self, from: data)
+            link.eventsPipe.continuation.yield(.inventory(generation: 1, inventory))
+        }
+
+        func emitHostA(p1AgeMin: Int, p2AgeMin: Int, p3AgeMin: Int) throws {
+            try emit(linkA, workspaces: [
+                ["id": wA1, "title": "ws-a1", "terminals": [[
+                    "id": p1, "title": "One", "agent_source": "claude", "agent_state": "working",
+                    "foreground_pid": 301, "summary": ["k": "said", "at": now - p1AgeMin * 60_000, "text": "One"],
+                ]]],
+                ["id": wA2, "title": "ws-a2", "terminals": [[
+                    "id": p2, "title": "Two", "agent_source": "codex", "agent_state": "idle",
+                    "foreground_pid": 302, "summary": ["k": "said", "at": now - p2AgeMin * 60_000, "text": "Two"],
+                ]]],
+                ["id": wA3, "title": "ws-a3", "terminals": [[
+                    "id": p3, "title": "Three", "agent_source": "omp", "agent_state": "idle",
+                    "foreground_pid": 303, "summary": ["k": "said", "at": now - p3AgeMin * 60_000, "text": "Three"],
+                ]]],
+            ])
+        }
+
+        func waitUntil(_ expected: [String]) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(5)
+            while clock.now < deadline {
+                if console.switcherAgents.map(\.id.paneID) == expected { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            Issue.record("Timed out waiting for \(expected), got \(console.switcherAgents.map(\.id.paneID))")
+        }
+
+        console.setHosts([hostA, hostB])
+        defer { console.setHosts([]) }
+        linkA.eventsPipe.continuation.yield(.connected(generation: 1, socket: "a.sock"))
+        linkB.eventsPipe.continuation.yield(.connected(generation: 1, socket: "b.sock"))
+        try emitHostA(p1AgeMin: 1, p2AgeMin: 5, p3AgeMin: 10)
+        try emit(linkB, workspaces: [])
+        await console.reactivate()
+        try await waitUntil([p1, p2, p3])
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [p1, p2, p3])
+
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+
+        try emitHostA(p1AgeMin: 20, p2AgeMin: 30, p3AgeMin: 2)
+        try await waitUntil([p3, p1, p2])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [p1, p2, p3])
+
+        try emit(linkB, workspaces: [[
+            "id": wB1, "title": "ws-b1", "terminals": [[
+                "id": pX, "title": "Host B Agent", "agent_source": "claude", "agent_state": "working",
+                "foreground_pid": 401, "summary": ["k": "said", "at": now - 10_000, "text": "Host B Agent"],
+            ]],
+        ]])
+        try await waitUntil([pX, p3, p1, p2])
+        #expect(store.isOrderFrozen)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [p1, p2, p3, pX])
+
+        var flushCount = 0
+        withObservationTracking {
+            _ = store.filteredAgentSlice(in: console)
+        } onChange: {
+            MainActor.assumeIsolated { flushCount += 1 }
+        }
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(0)
+        store.setScrollActive(false)
+        #expect(!store.isOrderFrozen)
+        #expect(flushCount == 1)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [pX, p3, p1, p2])
+
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+        console.togglePin(hostID: hostA.id, paneID: p2)
+        try await waitUntil([p2, pX, p3, p1])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [p2, pX, p3, p1])
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func pinAndUnpinInsidePublicationThrottleWindowPublishAndMoveRowImmediately(
+        rendersImmediately: Bool
+    ) async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+
+        try await Task.sleep(for: .milliseconds(400))
+        try harness.emitInventory(p1AgeMin: 20, p2AgeMin: 30, p3AgeMin: 1)
+        try await harness.waitUntil([harness.p3, harness.p1, harness.p2])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        console.togglePin(hostID: harness.host.id, paneID: harness.p2)
+        #expect(console.switcherAgents.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+        if rendersImmediately {
+            #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+
+        try await Task.sleep(for: .milliseconds(100))
+        try harness.emitInventory(p1AgeMin: 1, p2AgeMin: 30, p3AgeMin: 20)
+        try await harness.waitUntil([harness.p2, harness.p1, harness.p3])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+
+        console.togglePin(hostID: harness.host.id, paneID: harness.p2)
+        #expect(console.switcherAgents.map(\.id.paneID) == [harness.p1, harness.p3, harness.p2])
+        if rendersImmediately {
+            #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p3, harness.p2])
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p3, harness.p2])
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func unpinningAlreadyNewestRowDoesNotUnfreezeLaterActivity(unpinsWhileMidList: Bool) async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        console.togglePin(hostID: harness.host.id, paneID: harness.p1)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        if unpinsWhileMidList {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(156)
+            store.setScrollActive(false)
+            #expect(store.isOrderFrozen)
+        }
+
+        let revisionBeforeUnpin = console.switcherAgentsRevision
+        console.togglePin(hostID: harness.host.id, paneID: harness.p1)
+        #expect(console.switcherAgentsRevision == revisionBeforeUnpin)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        if !unpinsWhileMidList {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(156)
+            store.setScrollActive(false)
+            #expect(store.isOrderFrozen)
+        }
+
+        try harness.emitInventory(p1AgeMin: 20, p2AgeMin: 30, p3AgeMin: 1)
+        try await harness.waitUntil([harness.p3, harness.p1, harness.p2])
+        #expect(store.isOrderFrozen)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        var flushCount = 0
+        withObservationTracking {
+            _ = store.filteredAgentSlice(in: console)
+        } onChange: {
+            MainActor.assumeIsolated { flushCount += 1 }
+        }
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(0)
+        store.setScrollActive(false)
+        #expect(!store.isOrderFrozen)
+        #expect(flushCount == 1)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p3, harness.p1, harness.p2])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func unrelatedHostPinPruneDoesNotClearFrozenRanksWhileExplicitDisplayedPinEditDoes() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        let hostB = Host(id: UUID(), name: "Tmux B", address: "tmux-b.local", username: "dev", serverKind: .tmux)
+        harness.pins.togglePin(hostID: hostB.id, paneID: "%9")
+        #expect(console.switcherOrder == .recentActivity)
+
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+
+        try harness.emitInventory(p1AgeMin: 20, p2AgeMin: 30, p3AgeMin: 1)
+        try await harness.waitUntil([harness.p3, harness.p1, harness.p2])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        // Automatic pin prune on unrelated host B (%9 closed leaving %10) bumps pins.revision
+        // without changing any displayed agent's pin state: frozen ranks stay intact.
+        let revisionBeforePrune = harness.pins.revision
+        harness.pins.retainPins(hostID: hostB.id, paneIDs: ["%10"])
+        #expect(harness.pins.revision == revisionBeforePrune + 1)
+        #expect(store.isOrderFrozen)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        var flushCount = 0
+        withObservationTracking {
+            _ = store.filteredAgentSlice(in: console)
+        } onChange: {
+            MainActor.assumeIsolated { flushCount += 1 }
+        }
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(0)
+        store.setScrollActive(false)
+        #expect(!store.isOrderFrozen)
+        #expect(flushCount == 1)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p3, harness.p1, harness.p2])
+
+        // Control: explicit pin edit on a displayed agent while scrolled mid-list applies immediately.
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+        console.togglePin(hostID: harness.host.id, paneID: harness.p2)
+        try await harness.waitUntil([harness.p2, harness.p3, harness.p1])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func unchangedSearchQueryStaysFrozenAtRestMidListAndFlushesAtTopWhileQueryChangeResets() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        #expect(console.switcherOrder == .recentActivity)
+
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let flatStore = ConsoleListPresentationStore(defaults: defaults)
+        let groupedStore = ConsoleListPresentationStore(defaults: defaults)
+        let workspaceStore = ConsoleListPresentationStore(defaults: defaults)
+
+        let query = "ws-"
+        #expect(flatStore.filteredAgentSlice(in: console, searchQuery: query).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: query).visibleAgentIDs.map(\.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: query).cards.map(\.id.workspaceID) == [harness.w1, harness.w2, harness.w3])
+
+        for store in [flatStore, groupedStore, workspaceStore] {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(156)
+            store.setScrollActive(false)
+            #expect(!store.isScrollActive)
+            #expect(store.isOrderFrozen)
+        }
+
+        // Row p3 gets newest activity while resting mid-list with unchanged searchQuery.
+        try harness.emitInventory(p1AgeMin: 20, p2AgeMin: 30, p3AgeMin: 1, p3State: "blocked")
+        try await harness.waitUntil([harness.p3, harness.p1, harness.p2], statusOf: harness.p3, expectedStatus: .blocked)
+
+        #expect(flatStore.filteredAgentSlice(in: console, searchQuery: query).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: query).visibleAgentIDs.map(\.paneID) == [harness.p1, harness.p2, harness.p3])
+        #expect(workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: query).cards.map(\.id.workspaceID) == [harness.w1, harness.w2, harness.w3])
+
+        // Returning to top flushes deferred search order in one shot.
+        var flushCount = 0
+        withObservationTracking {
+            _ = flatStore.filteredAgentSlice(in: console, searchQuery: query)
+        } onChange: {
+            MainActor.assumeIsolated { flushCount += 1 }
+        }
+        for store in [flatStore, groupedStore, workspaceStore] {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(0)
+            store.setScrollActive(false)
+            #expect(!store.isOrderFrozen)
+        }
+        #expect(flushCount == 1)
+        #expect(flatStore.filteredAgentSlice(in: console, searchQuery: query).filtered.map(\.id.paneID) == [harness.p3, harness.p1, harness.p2])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: query).visibleAgentIDs.map(\.paneID) == [harness.p3, harness.p1, harness.p2])
+        #expect(workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: query).cards.map(\.id.workspaceID) == [harness.w3, harness.w1, harness.w2])
+
+        // Changing the search query while scrolled mid-list still resets frozen ranks immediately.
+        for store in [flatStore, groupedStore, workspaceStore] {
+            store.setScrollActive(true, userInitiated: true)
+            store.updateScrollOffsetFromTop(156)
+            store.setScrollActive(false)
+            #expect(store.isOrderFrozen)
+        }
+        try harness.emitInventory(p1AgeMin: 1, p2AgeMin: 30, p3AgeMin: 20)
+        try await harness.waitUntil([harness.p1, harness.p3, harness.p2])
+        #expect(flatStore.filteredAgentSlice(in: console, searchQuery: query).filtered.map(\.id.paneID) == [harness.p3, harness.p1, harness.p2])
+
+        let changedQuery = ""
+        #expect(flatStore.filteredAgentSlice(in: console, searchQuery: changedQuery).filtered.map(\.id.paneID) == [harness.p1, harness.p3, harness.p2])
+        #expect(groupedStore.sectionsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: changedQuery).visibleAgentIDs.map(\.paneID) == [harness.p1, harness.p3, harness.p2])
+        #expect(workspaceStore.workspaceCardsWithVisibleIDs(hosts: [harness.host], console: console, searchQuery: changedQuery).cards.map(\.id.workspaceID) == [harness.w1, harness.w3, harness.w2])
+    }
 }
 
 @Suite("Agent card presentation")
