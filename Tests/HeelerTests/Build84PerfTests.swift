@@ -938,6 +938,25 @@ extension Build84PerfTests {
         #expect(console.liveSessionUsageStoreIDsForTesting == [viewedID])
         #expect(console.sessionUsageStore(for: viewedID) === viewedStore)
     }
+
+    @Test func terminalAccessMaterializesAttachWhenFlippingToTerminalLiveInAnotherWindow() {
+        #expect(
+            AgentDetailView.terminalAccessAction(
+                access: .liveInAnotherWindow(canTakeOver: true), hasRetainedAgent: false, hasAttach: false)
+                == .materializePrivateAttachAndLeave)
+        #expect(
+            AgentDetailView.terminalAccessAction(
+                access: .liveInAnotherWindow(canTakeOver: true), hasRetainedAgent: false, hasAttach: true)
+                == .leaveExistingAttach)
+        #expect(
+            AgentDetailView.terminalAccessAction(
+                access: .liveInAnotherWindow(canTakeOver: false), hasRetainedAgent: true, hasAttach: true)
+                == .releaseRetainedAndReplaceWithPrivateAttach)
+        #expect(
+            AgentDetailView.terminalAccessAction(
+                access: .holds, hasRetainedAgent: false, hasAttach: false)
+                == .prepareRetainedAndRejoin)
+    }
 }
 
 @MainActor

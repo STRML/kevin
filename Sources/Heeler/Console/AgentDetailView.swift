@@ -451,10 +451,37 @@ struct AgentDetailView: View {
         if let openTerminal, openTerminal.shell != nil { await openTerminal.returnToAgent() }
     }
 
+    enum TerminalAccessAction: Equatable {
+        case prepareRetainedAndRejoin
+        case releaseRetainedAndReplaceWithPrivateAttach
+        case leaveExistingAttach
+        case materializePrivateAttachAndLeave
+    }
+
+    nonisolated static func terminalAccessAction(
+        access: HostTerminalAccess,
+        hasRetainedAgent: Bool,
+        hasAttach: Bool
+    ) -> TerminalAccessAction {
+        switch access {
+        case .holds:
+            return .prepareRetainedAndRejoin
+        case .liveInAnotherWindow:
+            if hasRetainedAgent {
+                return .releaseRetainedAndReplaceWithPrivateAttach
+            }
+            return hasAttach ? .leaveExistingAttach : .materializePrivateAttachAndLeave
+        }
+    }
+
     private func applyTerminalAccess() {
         guard showsAgentTerminal, openTerminal?.isOpening != true else { return }
-        switch terminalAccess {
-        case .holds:
+        switch Self.terminalAccessAction(
+            access: terminalAccess,
+            hasRetainedAgent: retainedAgent != nil,
+            hasAttach: attach != nil)
+        {
+        case .prepareRetainedAndRejoin:
             prepareRetainedAgent()
             if attach == nil {
                 let fallback = makePrivateAttach()
@@ -462,16 +489,21 @@ struct AgentDetailView: View {
                 ensureAttachReference().store = fallback
             }
             attach?.rejoin()
-        case .liveInAnotherWindow:
+        case .releaseRetainedAndReplaceWithPrivateAttach:
             if let retainedAgent {
                 console.agentTerminals.release(retainedAgent, ownerID: retentionOwnerID)
                 self.retainedAgent = nil
-                let privateAttach = makePrivateAttach()
-                attach = privateAttach
-                ensureAttachReference().store = privateAttach
-            } else {
-                attach?.leaveForTerminalHandoff()
             }
+            let privateAttach = makePrivateAttach()
+            attach = privateAttach
+            ensureAttachReference().store = privateAttach
+        case .leaveExistingAttach:
+            attach?.leaveForTerminalHandoff()
+        case .materializePrivateAttachAndLeave:
+            let privateAttach = makePrivateAttach()
+            attach = privateAttach
+            ensureAttachReference().store = privateAttach
+            privateAttach.leaveForTerminalHandoff()
         }
     }
 
