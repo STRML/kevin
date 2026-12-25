@@ -306,16 +306,8 @@ struct TranscriptFollower: Sendable {
             chunks.append(added)
             start = newStart
 
-            let hasLineBoundary: Bool
-            if start == 0 {
-                hasLineBoundary = true
-            } else if isFirstChunk {
-                hasLineBoundary = added.dropLast().lastIndex(of: 0x0A) != nil
-            } else {
-                hasLineBoundary = added.lastIndex(of: 0x0A) != nil
-            }
-
-            if hasLineBoundary {
+            let searched = isFirstChunk ? added.dropLast() : added
+            if start == 0 || searched.contains(0x0A) {
                 var pageFramer = JSONLLineFramer(
                     startOffset: start, dropsLeadingFragment: start > 0,
                     lineCap: limits.lineCap, prefixCap: limits.prefixCap)

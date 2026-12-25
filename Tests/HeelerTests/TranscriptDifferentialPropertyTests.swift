@@ -502,13 +502,10 @@ struct TranscriptDifferentialPropertyTests {
         #expect(await rig.cache.load(key) == .hit(writer.document))
     }
 
-    // MARK: ChatMarkdown incremental unclosed code-fence fast path
-
     @Test("Incremental streaming inside unclosed code fences matches full Markdown parse")
     func incrementalUnclosedCodeFenceMatchesFullParse() {
         let intro = String(repeating: "Intro paragraph with **bold** and `code` tokens. ", count: 12)
         let scenarios: [[String]] = [
-            // Standard backtick fence with language, streaming tokens, then closing + follow-up
             [
                 intro,
                 "\n\n```swift\n",
@@ -521,7 +518,6 @@ struct TranscriptDifferentialPropertyTests {
                 "```",
                 "\n\nClosing paragraph after Swift block.",
             ],
-            // Tilde fence with no language
             [
                 intro,
                 "\n\n~~~\n",
@@ -530,7 +526,6 @@ struct TranscriptDifferentialPropertyTests {
                 "line three\n\n",
                 "~~~\n\nAfter tilde block.",
             ],
-            // Nested 4-backtick fence containing a 3-backtick inner fence
             [
                 intro,
                 "\n\n````markdown\n",
@@ -540,11 +535,22 @@ struct TranscriptDifferentialPropertyTests {
                 "still inside outer fence\n",
                 "````\n\nDone.",
             ],
-            // Cold-seed: entire message is a single >512 byte unclosed code fence (no intro paragraph)
             [
                 "```rust\n" + String(repeating: "let value: usize = 42;\n", count: 30),
                 "println!(\"{}\", value);\n",
                 "```",
+            ],
+            [
+                String(repeating: "words ", count: 90) + "\n```swift\n",
+                "let x = 12\n",
+                "let y = 2\n",
+                "let z = 3",
+                "\n```",
+            ],
+            [
+                intro,
+                "\n\n```swift\n\u{FEFF}abc",
+                "\nlet d = 4\n```",
             ],
         ]
 
@@ -559,5 +565,15 @@ struct TranscriptDifferentialPropertyTests {
                 state = nextState
             }
         }
+
+        var singleLFSource = String(repeating: "words ", count: 90) + "\n```swift\nlet x = 12\n"
+        let (firstBlocks, firstState) = ChatMarkdown.blocksIncremental(from: singleLFSource, previousState: nil)
+        #expect(firstBlocks == ChatMarkdown.blocks(from: singleLFSource))
+        #expect(firstState?.usedUnclosedFenceFastPath == true)
+        singleLFSource += "let y = 2\n"
+        let (secondBlocks, secondState) = ChatMarkdown.blocksIncremental(from: singleLFSource, previousState: firstState)
+        #expect(secondBlocks == ChatMarkdown.blocks(from: singleLFSource))
+        #expect(secondState?.usedUnclosedFenceFastPath == true)
+        #expect(ChatMarkdown.fastPathUnclosedFencedCodeBlock(from: "```swift\n\u{FEFF}abc") == nil)
     }
 }
