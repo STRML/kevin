@@ -80,7 +80,7 @@ final class CmuxPaneAttach {
     private let writeTyped: @MainActor (Input) async throws -> CmuxReply?
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
-    private struct AutoResyncKey: Equatable {
+    private struct AutoResyncKey {
         let columns: Int
         let server: TerminalSizeReport.Grid
     }
@@ -191,11 +191,11 @@ final class CmuxPaneAttach {
     /// `fitting` takes the size as it opens, for a view that shows the terminal.
     func open(columns: Int? = nil, rows: Int? = nil, fitting: Bool = false, openingFit: TerminalSizeTake? = nil) -> TerminalAttachSession {
         if let columns, let rows {
-            let isSliver = columns < 10 || rows < 2
-            if !isSliver || !fitting {
+            let isUsable = Self.isUsableSize(columns, rows)
+            if isUsable || !fitting {
                 size = .init(columns: columns, rows: rows)
-                openingOutcome = isSliver ? .refused : openingFit
-                if openingFit == .taken, !isSliver {
+                openingOutcome = isUsable ? openingFit : .refused
+                if openingFit == .taken, isUsable {
                     asked = size
                     holdsSize = true
                     sizeMayBeHeld = true
@@ -527,8 +527,16 @@ final class CmuxPaneAttach {
         try await write(intent)
     }
 
+    private static func isUsableSize(_ columns: Int, _ rows: Int) -> Bool {
+        columns >= 10 && rows >= 2
+    }
+
+    private static func isUsableSize(_ grid: TerminalSizeReport.Grid) -> Bool {
+        isUsableSize(grid.columns, grid.rows)
+    }
+
     private func resize(_ columns: Int, _ rows: Int) {
-        guard columns >= 10, rows >= 2 else { return }
+        guard Self.isUsableSize(columns, rows) else { return }
         let grid = TerminalSizeReport.Grid(columns: columns, rows: rows)
         let changed = grid != size
         let serverMismatch = report.server != nil && report.server != grid
@@ -570,6 +578,13 @@ final class CmuxPaneAttach {
         autoResyncTask = nil
     }
 
+    private func recordAutoResync(columns: Int, server: TerminalSizeReport.Grid) {
+        if autoResyncAttempts.count >= Self.maxAutoResyncAttempts {
+            autoResyncAttempts.removeFirst()
+        }
+        autoResyncAttempts.append(AutoResyncKey(columns: columns, server: server))
+    }
+
     /// Suppresses repeated auto-resyncs for a column width cmux keeps clamped
     /// or while the server stays on the same grid.
     private func hasAutoResynced(for target: TerminalSizeReport.Grid, server: TerminalSizeReport.Grid) -> Bool {
@@ -579,7 +594,7 @@ final class CmuxPaneAttach {
     }
 
     private func scheduleAutoResyncIfNeeded(for target: TerminalSizeReport.Grid) {
-        guard !closed, holdsSize, target.columns >= 10, target.rows >= 2,
+        guard !closed, holdsSize, Self.isUsableSize(target),
               let server = report.server, server != target,
               !hasAutoResynced(for: target, server: server),
               autoResyncTask == nil
@@ -599,10 +614,7 @@ final class CmuxPaneAttach {
             if let last = self.lastAutoResyncAt, self.now() - last < self.autoResyncCooldown {
                 return
             }
-            if self.autoResyncAttempts.count >= Self.maxAutoResyncAttempts {
-                self.autoResyncAttempts.removeFirst()
-            }
-            self.autoResyncAttempts.append(AutoResyncKey(columns: target.columns, server: currentServer))
+            self.recordAutoResync(columns: target.columns, server: currentServer)
             self.lastAutoResyncAt = self.now()
             self.forceResyncSize(reason: "auto")
         }
@@ -612,7 +624,7 @@ final class CmuxPaneAttach {
     /// size policy and nudges cmux off its stale grid; a clear first would hand
     /// the pane back to the Mac's own width in between.
     func forceResyncSize(reason: String = "tap") {
-        guard !closed, holdsSize, let target = size, target.columns >= 10, target.rows >= 2 else { return }
+        guard !closed, holdsSize, let target = size, Self.isUsableSize(target) else { return }
         settling?.cancel()
         settling = nil
         cancelAutoResync()
@@ -680,17 +692,14 @@ final class CmuxPaneAttach {
             asked = before
             return false
         }
-        if reply?.viewportClamped == true || reply?.viewportNudgesExhausted == true {
+        if reply?.viewportClamped == true {
             let clampedServer = reply?.viewportServerSize.map {
                 TerminalSizeReport.Grid(columns: $0.columns, rows: $0.rows)
             } ?? report.server
             if let clampedServer, clampedServer != grid,
                !hasAutoResynced(for: grid, server: clampedServer)
             {
-                if autoResyncAttempts.count >= Self.maxAutoResyncAttempts {
-                    autoResyncAttempts.removeFirst()
-                }
-                autoResyncAttempts.append(AutoResyncKey(columns: grid.columns, server: clampedServer))
+                recordAutoResync(columns: grid.columns, server: clampedServer)
                 cancelAutoResync()
             }
         }
@@ -723,7 +732,7 @@ final class CmuxPaneAttach {
     /// size. One refused or never answered leaves the view claiming nothing.
     private func claim(onItsOwn: Bool) async throws {
         clearing?.cancel()
-        guard let size, size.columns >= 10, size.rows >= 2, !(onItsOwn && holdsSize) else { return }
+        guard let size, Self.isUsableSize(size), !(onItsOwn && holdsSize) else { return }
         settling?.cancel()
         settling = nil
         convergenceRetries = 0

@@ -1956,9 +1956,7 @@ extension CmuxPaneAttachTests {
             Issue.record("Expected ok result event")
             return
         }
-        #expect(decodedReply.viewportPolicySet == true)
         #expect(decodedReply.viewportClamped == true)
-        #expect(decodedReply.viewportNudgesExhausted == true)
         #expect(decodedReply.viewportServerSize == CmuxReply.ViewportSize(columns: 81, rows: 33))
 
         let pane = UUID().uuidString

@@ -2806,6 +2806,14 @@ class Loop:
         surface = attachment.surface
         target_id = "mobile:" + attachment.participant
         priority_key = attachment.priority_key or target_id
+
+        def is_disconnect(error):
+            return (
+                self.cmux is None
+                or self.attached.get(surface) is not attachment
+                or error.code == "unknown_delivery"
+            )
+
         try:
             self.call("terminal.size_counts.set", {
                 "surface_id": surface,
@@ -2813,11 +2821,7 @@ class Loop:
                 "counts": True,
             })
         except Failure as error:
-            if propagate_disconnect and (
-                self.cmux is None
-                or self.attached.get(surface) is not attachment
-                or error.code == "unknown_delivery"
-            ):
+            if propagate_disconnect and is_disconnect(error):
                 attachment.policy_set = False
                 raise
         # Emit liveness between the two potentially slow RPCs so outbound liveness does
@@ -2843,11 +2847,7 @@ class Loop:
                 })
         except Failure as error:
             attachment.policy_set = False
-            if propagate_disconnect and (
-                self.cmux is None
-                or self.attached.get(surface) is not attachment
-                or error.code == "unknown_delivery"
-            ):
+            if propagate_disconnect and is_disconnect(error):
                 raise
             return False
         key = (surface, attachment.participant)
@@ -2899,7 +2899,7 @@ class Loop:
             if take:
                 attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
-        if was_asserting and attachment.size == target and (take or now - attachment.size_changed_at < 6.0):
+        if was_asserting and attachment.size == target:
             # No retry for the same target may reset size_changed_at, and only a take may reset
             # mismatch_nudges: otherwise the stall nudge starves while cmux settles.
             attachment.forced = True
@@ -2913,13 +2913,6 @@ class Loop:
                 attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             elif now - attachment.size_changed_at >= 0.5:
                 attachment.renew_at = min(attachment.renew_at, now)
-            return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
-        if was_asserting and attachment.size == target:
-            # Late duplicate non-take retry (>= 6.0s): preserve stall clock, exhausted
-            # nudge budget, and boost_until while still scheduling a fresh poll/renew.
-            attachment.forced = True
-            attachment.poll_at = 0.0
-            attachment.renew_at = min(attachment.renew_at, now)
             return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
         attachment.nudge_target = None
         attachment.nudge_restore_at = None

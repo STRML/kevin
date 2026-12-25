@@ -605,10 +605,8 @@ struct CmuxReply: Equatable, Sendable {
 
     /// From an attach: what this script does that an older one did not.
     var features: Set<String> = []
-    /// Viewport size-policy diagnostics from the Host loop's `viewport` reply.
-    var viewportPolicySet: Bool?
+    /// Viewport clamp diagnostics from the Host loop's `viewport` reply.
     var viewportClamped: Bool?
-    var viewportNudgesExhausted: Bool?
     var viewportServerSize: ViewportSize?
 
     enum Feature: String, Sendable {
@@ -792,9 +790,7 @@ enum CmuxEvent: Equatable, Sendable {
         let queued: Bool?
         let afterSeq: Int?
         let features: [String]?
-        let policySet: Bool?
         let clamped: Bool?
-        let nudgesExhausted: Bool?
         let serverSize: [Int]?
         let error: Failure?
         let grid: Presence?
@@ -805,8 +801,6 @@ enum CmuxEvent: Equatable, Sendable {
             case afterSeq = "after_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
-            case policySet = "policy_set"
-            case nudgesExhausted = "nudges_exhausted"
             case serverSize = "server_size"
         }
     }
@@ -902,8 +896,7 @@ enum CmuxEvent: Equatable, Sendable {
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
                 sizeReleased: header.released ?? false, viewportApplied: header.viewportApplied ?? false, queued: header.queued ?? false, gridSequence: header.seq,
                 afterSeq: header.afterSeq, features: Set(header.features ?? []),
-                viewportPolicySet: header.policySet, viewportClamped: header.clamped,
-                viewportNudgesExhausted: header.nudgesExhausted, viewportServerSize: serverSize)
+                viewportClamped: header.clamped, viewportServerSize: serverSize)
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }
