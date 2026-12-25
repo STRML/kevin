@@ -2024,11 +2024,11 @@ struct TerminalNativeScrollTests {
                     Self.alternateFrame([""] + lines[body] + [""]), localColumns: 48, localRows: 24)
                 #expect(update.reset == (body.lowerBound == 8))
             }
-            for body in [8..<26, 10..<28, 12..<30, 14..<32, 10..<28, shorter, 10..<28, 14..<32] {
-                ingest(body)
+            for steps in [[8..<26, 10..<28, 12..<30, 14..<32, 10..<28, shorter], [10..<28, 14..<32]] {
+                steps.forEach(ingest)
+                let transcript = store.bodyRows.map(\.plainText).filter { $0.hasPrefix("line-") }
+                #expect(transcript == Array(lines[8..<32]))
             }
-            let transcript = store.bodyRows.map(\.plainText).filter { $0.hasPrefix("line-") }
-            #expect(transcript == Array(lines[8..<32]))
             #expect(store.distanceFromLiveBottom == 0)
         }
     }
@@ -2085,18 +2085,26 @@ struct TerminalNativeScrollTests {
 
     @MainActor
     @Test("A one-row server nudge while reading history still wheels the Mac back down")
-    func oneRowServerNudgeKeepsTheReturnWheel() {
+    func oneRowServerNudgeKeepsTheReturnWheel() async throws {
         let lines = (0..<40).map { "line-\($0)-unique-content" }
         let host = Self.makeScrollView(rows: 22)
         host.isDirectMode = true
         var requests: [(older: Bool, lines: Int)] = []
         host.onRequestRemoteScroll = { requests.append(($0, $1)) }
-        for body in [8..<26, 10..<28, 12..<30, 14..<32, 10..<28, 11..<28, 10..<28] {
-            host.ingestLive(Self.alternateFrame(Array(lines[body])))
-        }
+        func ingest(_ body: Range<Int>) { host.ingestLive(Self.alternateFrame(Array(lines[body]))) }
+        [8..<26, 10..<28, 12..<30, 14..<32].forEach(ingest)
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = .zero
+        host.scrollViewDidScroll(host.scrollView)
+        #expect(requests.first?.older == true)
+        [10..<28, 11..<28, 10..<28].forEach(ingest)
         #expect(host.store.distanceFromLiveBottom == 4)
         requests = []
         host.scrollToLiveBottom()
+        let wheelCooldownDeadline = ContinuousClock.now + .seconds(5)
+        while requests.isEmpty, ContinuousClock.now < wheelCooldownDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(requests.first?.older == false)
     }
 
