@@ -1407,6 +1407,7 @@ struct ConsoleListPresentationStoreTests {
     private struct RecentActivityTestHarness {
         let host = Host(address: "sort-stability-mac", username: "dev", serverKind: .cmux)
         let link = RecordingCmuxTransport()
+        let pins: PinnedAgentsStore
         let console: ConsoleStore
         let w1 = UUID().uuidString
         let w2 = UUID().uuidString
@@ -1421,9 +1422,11 @@ struct ConsoleListPresentationStoreTests {
         @MainActor
         init(defaults: UserDefaults) {
             let link = self.link
+            let pins = PinnedAgentsStore(defaults: defaults)
+            self.pins = pins
             console = ConsoleStore(
                 prefetchesProcessBoundChats: false,
-                pins: PinnedAgentsStore(defaults: defaults),
+                pins: pins,
                 rowLayouts: AgentRowLayoutStore(defaults: defaults),
                 connectCmux: { _, _ in link },
                 switcherDefaults: defaults)
@@ -1762,19 +1765,67 @@ struct ConsoleListPresentationStoreTests {
         console.togglePin(hostID: hostA.id, paneID: p2)
         try await waitUntil([p2, pX, p3, p1])
         #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [p2, pX, p3, p1])
+    }
 
-        // Direct overload also ignores empty-pin host additions ([A:[]] -> [A:[], B:[]]).
-        let directStore = ConsoleListPresentationStore(defaults: defaults)
-        let a1 = consoleAgent(host: hostA, paneID: "a1", status: .working)
-        let a2 = consoleAgent(host: hostA, paneID: "a2", status: .idle)
-        let b1 = consoleAgent(host: hostB, paneID: "b1", status: .blocked)
-        #expect(directStore.orderedAgents([a1, a2], pinnedByHost: [hostA.id: []]).map(\.id.paneID) == ["a1", "a2"])
-        directStore.setScrollActive(true, userInitiated: true)
-        directStore.updateScrollOffsetFromTop(156)
-        directStore.setScrollActive(false)
-        #expect(
-            directStore.orderedAgents([b1, a2, a1], pinnedByHost: [hostA.id: [], hostB.id: []]).map(\.id.paneID)
-                == ["a1", "a2", "b1"])
+    @Test(.timeLimit(.minutes(1)))
+    func unrelatedHostPinPruneDoesNotClearFrozenRanksWhileExplicitDisplayedPinEditDoes() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let harness = RecentActivityTestHarness(defaults: defaults)
+        let console = harness.console
+        let hostB = Host(id: UUID(), name: "Tmux B", address: "tmux-b.local", username: "dev", serverKind: .tmux)
+        harness.pins.togglePin(hostID: hostB.id, paneID: "%9")
+        #expect(console.switcherOrder == .recentActivity)
+
+        console.setHosts([harness.host])
+        defer { console.setHosts([]) }
+        harness.link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture.sock"))
+        try harness.emitInventory()
+        await console.reactivate()
+        try await harness.waitUntil([harness.p1, harness.p2, harness.p3])
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+
+        try harness.emitInventory(p1AgeMin: 20, p2AgeMin: 30, p3AgeMin: 1)
+        try await harness.waitUntil([harness.p3, harness.p1, harness.p2])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        // Automatic pin prune on unrelated host B (%9 closed leaving %10) bumps pins.revision
+        // without changing any displayed agent's pin state: frozen ranks stay intact.
+        let revisionBeforePrune = harness.pins.revision
+        harness.pins.retainPins(hostID: hostB.id, paneIDs: ["%10"])
+        #expect(harness.pins.revision == revisionBeforePrune + 1)
+        #expect(store.isOrderFrozen)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p1, harness.p2, harness.p3])
+
+        var flushCount = 0
+        withObservationTracking {
+            _ = store.filteredAgentSlice(in: console)
+        } onChange: {
+            MainActor.assumeIsolated { flushCount += 1 }
+        }
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(0)
+        store.setScrollActive(false)
+        #expect(!store.isOrderFrozen)
+        #expect(flushCount == 1)
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p3, harness.p1, harness.p2])
+
+        // Control: explicit pin edit on a displayed agent while scrolled mid-list applies immediately.
+        store.setScrollActive(true, userInitiated: true)
+        store.updateScrollOffsetFromTop(156)
+        store.setScrollActive(false)
+        #expect(store.isOrderFrozen)
+        console.togglePin(hostID: harness.host.id, paneID: harness.p2)
+        try await harness.waitUntil([harness.p2, harness.p3, harness.p1])
+        #expect(store.filteredAgentSlice(in: console).filtered.map(\.id.paneID) == [harness.p2, harness.p3, harness.p1])
     }
 
     @Test(.timeLimit(.minutes(1)))

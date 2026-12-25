@@ -497,8 +497,7 @@ final class ConsoleListPresentationStore {
     @ObservationIgnored private var frozenWorkspaceRanks: [ConsoleWorkspaceSection.ID: Int] = [:]
     @ObservationIgnored private var nextFrozenWorkspaceRank = 0
     @ObservationIgnored private var lastDisplayedWorkspaceIDs: [ConsoleWorkspaceSection.ID] = []
-    @ObservationIgnored private var lastPinnedPaneIDs: [Host.ID: [String]]?
-    @ObservationIgnored private var lastPinsVersion: (id: ObjectIdentifier, revision: UInt64)?
+    @ObservationIgnored private var lastPinsState: (id: ObjectIdentifier, revision: UInt64, displayedPins: [ConsoleAgent.ID])?
     @ObservationIgnored private var lastOrderSearchQuery = ""
     @ObservationIgnored private var hadDeferredReorder = false
     @ObservationIgnored private var cachedQualifierByAgent: [ConsoleAgent.ID: QualifierAgentKey] = [:]
@@ -763,7 +762,6 @@ final class ConsoleListPresentationStore {
     /// place while scrolling or viewing mid-list.
     func orderedAgents(
         _ agents: [ConsoleAgent],
-        pinnedByHost: [Host.ID: [String]]? = nil,
         searchQuery: String = ""
     ) -> [ConsoleAgent] {
         _ = orderFreezeGeneration
@@ -771,13 +769,6 @@ final class ConsoleListPresentationStore {
         if trimmedSearch != lastOrderSearchQuery {
             lastOrderSearchQuery = trimmedSearch
             clearFrozenRanks()
-        }
-        if let pinnedByHost {
-            let nonEmptyPins = pinnedByHost.filter { !$0.value.isEmpty }
-            if let lastPinnedPaneIDs, lastPinnedPaneIDs != nonEmptyPins {
-                clearFrozenRanks()
-            }
-            self.lastPinnedPaneIDs = nonEmptyPins
         }
         guard isOrderFrozen else {
             lastDisplayedAgentIDs = agents.map(\.id)
@@ -809,12 +800,40 @@ final class ConsoleListPresentationStore {
 
     func orderedAgents(in console: ConsoleStore, searchQuery: String = "") -> [ConsoleAgent] {
         let agents = rows(in: console)
-        let pinsVersion = (ObjectIdentifier(console.pins), console.pins.revision)
-        if let lastPinsVersion, lastPinsVersion != pinsVersion {
-            clearFrozenRanks()
+        let pinsID = ObjectIdentifier(console.pins)
+        let pinsRevision = console.pins.revision
+        let displayedPins = Self.displayedPinOrder(in: agents, pins: console.pins)
+        if let last = lastPinsState {
+            if last.id != pinsID {
+                clearFrozenRanks()
+            } else if last.revision != pinsRevision {
+                let trackedIDs = frozenAgentRanks.isEmpty ? Set(lastDisplayedAgentIDs) : Set(frozenAgentRanks.keys)
+                let sharedIDs = Set(agents.lazy.map(\.id)).intersection(trackedIDs)
+                let previousSharedPins = last.displayedPins.filter { sharedIDs.contains($0) }
+                let currentSharedPins = displayedPins.filter { sharedIDs.contains($0) }
+                if previousSharedPins != currentSharedPins {
+                    clearFrozenRanks()
+                }
+            }
         }
-        self.lastPinsVersion = pinsVersion
+        lastPinsState = (pinsID, pinsRevision, displayedPins)
         return orderedAgents(agents, searchQuery: searchQuery)
+    }
+
+    private static func displayedPinOrder(
+        in agents: [ConsoleAgent],
+        pins: PinnedAgentsStore
+    ) -> [ConsoleAgent.ID] {
+        var pinned: [(rank: Int, id: ConsoleAgent.ID)] = []
+        for agent in agents {
+            if let rank = pins.pinRank(hostID: agent.hostID, paneID: agent.id.paneID) {
+                pinned.append((rank, agent.id))
+            }
+        }
+        if pinned.count > 1 {
+            pinned.sort { $0.rank < $1.rank }
+        }
+        return pinned.map(\.id)
     }
 
     /// Memoizes Host-filtered, searched, and status-filtered Agent lists across
@@ -1037,10 +1056,8 @@ final class ConsoleListPresentationStore {
         let projected = Self.projectWorkspaceSections(groups: groups, effectiveAgents: effectiveAgents,
             searched: searched, savedStructures: savedStructures, collapsedIDs: collapsedIDs,
             isSearching: isSearching, frozen: freezeSections ? self : nil)
-        if freezeSections {
-            lastDisplayedWorkspaceIDs = projected.map(\.id)
-        } else {
-            lastDisplayedWorkspaceIDs = projected.map(\.id)
+        lastDisplayedWorkspaceIDs = projected.map(\.id)
+        if !freezeSections {
             frozenWorkspaceRanks.removeAll(keepingCapacity: true)
             nextFrozenWorkspaceRank = 0
         }
