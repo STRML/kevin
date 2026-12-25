@@ -807,8 +807,12 @@ final class ConsoleStore {
 
     private func syncActionQueue(
         displayedLive: [ConsoleAgent],
-        reconnectingHostIDs: Set<Host.ID>
+        reconnectingHostIDs: Set<Host.ID>,
+        chatInputs: [ConsoleAgent.ID: ActionQueueChatInputSignature]? = nil
     ) {
+        hasSyncedActionQueueOnce = true
+        lastActionQueueReconnectingHostIDs = reconnectingHostIDs
+        lastActionQueueChatInputs = chatInputs ?? actionQueueChatInputs(for: displayedLive)
         var activityDates: [ConsoleAgent.ID: Date] = [:]
         var summaries: [ConsoleAgent.ID: String] = [:]
         for row in displayedLive where row.agent.status != .working {
@@ -5488,10 +5492,10 @@ final class ConsoleStore {
                 || chatInputsChanged
                 || !hasSyncedActionQueueOnce
             {
-                hasSyncedActionQueueOnce = true
-                lastActionQueueReconnectingHostIDs = reconnectingHostIDs
-                lastActionQueueChatInputs = nextActionQueueChatInputs
-                syncActionQueue(displayedLive: displayedLive, reconnectingHostIDs: reconnectingHostIDs)
+                syncActionQueue(
+                    displayedLive: displayedLive,
+                    reconnectingHostIDs: reconnectingHostIDs,
+                    chatInputs: nextActionQueueChatInputs)
             }
         }
         let switcherChanged = switcherAgents != line

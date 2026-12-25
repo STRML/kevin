@@ -777,5 +777,34 @@ struct ActionQueueTests {
         } else {
             Issue.record("Expected blocked pane to re-surface with card B")
         }
+
+        // Now exercise explicit refreshActionQueue() path: swap to card A via refreshActionQueue(),
+        // dismiss A, swap back to card B via refreshActionQueue(), dismiss B, then restore A and
+        // trigger gated rebuild via setSwitcherOrder — cache must not stay stale on an earlier card.
+        console.dismissActionQueueItem(blockedID)
+        #expect(console.actionQueueBadgeCount == 0)
+
+        activeCard = cardA
+        console.refreshActionQueue()
+        #expect(console.actionQueueBadgeCount == 1)
+        let refreshedA = try #require(console.actionQueue.item(for: blockedID))
+        if case .dialog(_, _, _, _, let fingerprint, _, _, _) = refreshedA.prompt.state {
+            #expect(fingerprint.matches(dialogA.fingerprint))
+        } else {
+            Issue.record("Expected card A after explicit refreshActionQueue()")
+        }
+
+        console.dismissActionQueueItem(blockedID)
+        #expect(console.actionQueueBadgeCount == 0)
+
+        activeCard = cardB
+        console.setSwitcherOrder(console.switcherOrder == .recentActivity ? .workspace : .recentActivity)
+        #expect(console.actionQueueBadgeCount == 1)
+        let restoredB = try #require(console.actionQueue.item(for: blockedID))
+        if case .dialog(_, _, _, _, let fingerprint, _, _, _) = restoredB.prompt.state {
+            #expect(fingerprint.matches(dialogB.fingerprint))
+        } else {
+            Issue.record("Expected blocked pane to re-surface with card B after explicit refreshActionQueue() on A")
+        }
     }
 }
