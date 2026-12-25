@@ -634,9 +634,10 @@ final class ConsoleListPresentationStore {
     }
 
     @ObservationIgnored private var listOrder: AgentSwitcherOrder?
-    /// Recent Activity catches up on release. Other orders also hold their
-    /// positions while the user reads away from the top.
-    var isOrderFrozen: Bool { isScrollActive || (isScrolledFromTop && listOrder != .recentActivity) }
+    /// True while actively scrolling or resting away from the top, holding row
+    /// and Workspace card positions steady across all sort orders while live
+    /// status, title, and diff fields update in place.
+    var isOrderFrozen: Bool { isScrollActive || isScrolledFromTop }
 
     private func syncListOrder(with console: ConsoleStore) -> AgentSwitcherOrder {
         let order = console.switcherOrder
