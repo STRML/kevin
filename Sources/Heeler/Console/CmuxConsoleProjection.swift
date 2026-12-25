@@ -566,13 +566,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }
         case .grid(let frame) where generation == frame.generation:
             guard let surface = surfaces[frame.surfaceID] else { return }
-            guard var grid = try? frame.decodeGrid(CmuxGrid.self) else {
-                if let held = surface.attachment, held == frame.attachment, let transport {
-                    let surfaceGen = surface.generation
-                    Task { _ = try? await transport.send(.settle(held), generation: surfaceGen) }
-                }
-                return
-            }
+            guard var grid = try? frame.decodeGrid(CmuxGrid.self) else { return }
             if grid.surfaceID.isEmpty { grid.surfaceID = frame.surfaceID }
             guard grid.isFull, grid.surfaceID.caseInsensitiveCompare(surface.id) == .orderedSame else { return }
             guard let held = surface.attachment else {

@@ -128,12 +128,15 @@ struct SSHTransportConnector: TransportConnector {
         let cacheKey = FastEdgePeerStore.cacheKey(for: settings)
         let canUseFastEdge = settings.routes.contains { $0.jump == nil }
         if canUseFastEdge, let peer = FastEdgePeerStore.shared.peer(for: cacheKey) {
-            if let fast = try? await CmuxFastTransport.connect(
-                settings: settings,
-                peer: peer,
-                viewports: viewports)
-            {
-                return fast
+            do {
+                return try await CmuxFastTransport.connect(
+                    settings: settings,
+                    peer: peer,
+                    viewports: viewports)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
             }
         }
         let connection = try await HeelerSSHTransport.connect(settings: settings)

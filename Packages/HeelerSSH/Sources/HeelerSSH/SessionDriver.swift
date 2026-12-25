@@ -6471,13 +6471,11 @@ actor SessionDriver {
     }
 
     private func releaseOperation() {
-        let wokeStale = activity.wakeStaleWaiters()
+        activity.wakeStaleWaiters()
+        socketMonitor?.rearmIfNeeded()
         guard !operationWaiters.isEmpty else {
             operationInProgress = false
             consecutiveInteractiveAdmissions = 0
-            if !wokeStale {
-                socketMonitor?.rearmIfNeeded()
-            }
             return
         }
         let nextIndex: Int

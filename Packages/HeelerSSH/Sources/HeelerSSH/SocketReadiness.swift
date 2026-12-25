@@ -237,6 +237,8 @@ final class SessionSocketMonitor: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !closed else { return }
+        readWaiters.removeAll { $0.waiter.isFinished }
+        writeWaiters.removeAll { $0.waiter.isFinished }
         if !readWaiters.isEmpty { armReadLocked() }
         if !writeWaiters.isEmpty { armWriteLocked() }
     }
@@ -310,7 +312,7 @@ final class SessionSocketMonitor: @unchecked Sendable {
 
     private func handleReady(direction: SocketDirections) {
         while true {
-            let candidate: DispatchWaiter? = lock.withLock {
+            let candidate: WaiterEntry? = lock.withLock {
                 if direction == .read {
                     disarmReadLocked()
                 } else {
@@ -343,10 +345,20 @@ final class SessionSocketMonitor: @unchecked Sendable {
                 }
                 if readWaiters.isEmpty { disarmReadLocked() }
                 if writeWaiters.isEmpty { disarmWriteLocked() }
-                return entry?.waiter
+                return entry
             }
             guard let candidate else { return }
-            if candidate.finish(.success(())) {
+            if candidate.waiter.finish(.success(())) {
+                if !candidate.holdingOperation {
+                    lock.withLock {
+                        guard !closed else { return }
+                        if direction == .read {
+                            if !readWaiters.isEmpty { armReadLocked() }
+                        } else {
+                            if !writeWaiters.isEmpty { armWriteLocked() }
+                        }
+                    }
+                }
                 return
             }
         }

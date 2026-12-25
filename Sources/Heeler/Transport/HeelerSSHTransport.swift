@@ -519,6 +519,7 @@ actor HeelerSSHTransport: Transport {
     /// connection to it stands: after that every dial takes the route those
     /// connections hold (ADR 0058).
     static func connect(settings: SSHTransportSettings) async throws -> HeelerSSHTransport {
+        try Task.checkCancellation()
         guard let lease = settings.routeLease, settings.routes.count > 1 else {
             return try await dial(settings, following: nil, preferredRoute: nil).connection
         }

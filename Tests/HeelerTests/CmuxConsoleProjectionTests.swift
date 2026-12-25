@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Network
 import Observation
 import SwiftUI
 import XCTest
@@ -1782,6 +1784,238 @@ extension CmuxConsoleProjectionTests {
         try project.require(surface, user: user)
 
         await project.release(surface, user: user)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func undecodableGridFrameDoesNotSendDuplicateSettle() async throws {
+        let link = RecordingCmuxTransport()
+        let projection = CmuxConsoleProjection(
+            host: Host(address: "MacBook", username: "dev", serverKind: .cmux),
+            connect: { link },
+            onChange: {})
+        defer { projection.end() }
+
+        let workspaceID = UUID().uuidString
+        let surfaceID = UUID().uuidString
+        let inventoryJSON: [String: Any] = [
+            "groups": [],
+            "workspaces": [[
+                "id": workspaceID,
+                "title": "dev",
+                "terminals": [[
+                    "id": surfaceID,
+                    "title": "shell",
+                    "is_ready": true,
+                ]],
+            ]],
+        ]
+        let inventory = try JSONDecoder().decode(
+            CmuxInventory.self,
+            from: JSONSerialization.data(withJSONObject: inventoryJSON))
+
+        projection.start(isActive: true)
+        link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "test.sock"))
+        link.eventsPipe.continuation.yield(.inventory(generation: 1, inventory))
+        while projection.status != .connected { try await Task.sleep(for: .milliseconds(5)) }
+
+        let viewer = UUID()
+        let surface = try await projection.openSurface(surfaceID, user: viewer)
+        defer { Task { await projection.release(surface, user: viewer) } }
+        let held = RecordingCmuxTransport.held(surfaceID)
+        let settleCountBefore = await link.commands.map(\.1).filter {
+            if case .settle = $0 { return true }
+            return false
+        }.count
+
+        let badDelta = Data(#"{"t":"grid","gen":1,"surface":"\#(surfaceID)","attach":"\#(held.id)","seq":2,"delta":{"base_seq":1}}"#.utf8)
+        let frame = CmuxGridFrame(generation: 1, attachment: held, sequence: 2, line: badDelta)
+        link.eventsPipe.continuation.yield(.grid(frame))
+
+        try await Task.sleep(for: .milliseconds(50))
+        let settleCountAfter = await link.commands.map(\.1).filter {
+            if case .settle = $0 { return true }
+            return false
+        }.count
+        #expect(settleCountAfter == settleCountBefore)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cancelledHeelerSSHTransportConnectThrowsImmediately() async throws {
+        let settings = SSHTransportSettings(
+            host: "127.0.0.1",
+            port: 1,
+            username: "dev",
+            credentials: .password("unused"),
+            hostKeyPolicy: HostKeyPolicy(knownHosts: InMemoryKnownHostsStore()) { _ in false },
+            socket: .absolutePath("/never/opened"))
+        let task = Task {
+            try await HeelerSSHTransport.connect(settings: settings)
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await task.value
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func fastEdgeDescriptorSetsNonBlockingAvoidsWriteStarvationAndClosesBeforeRelease() async throws {
+        var fds: [Int32] = [-1, -1]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        let localFD = fds[0]
+        let peerFD = fds[1]
+        defer { _ = Darwin.close(peerFD) }
+
+        let releaseCount = Mutex(0)
+        let fdClosedBeforeRelease = Mutex(false)
+        let descriptor = CmuxFastEdgeChannel.DescriptorBackend(fd: localFD) {
+            let getfd = Darwin.fcntl(localFD, F_GETFD)
+            let err = errno
+            fdClosedBeforeRelease.withLock { $0 = (getfd == -1 && err == EBADF) }
+            releaseCount.withLock { $0 += 1 }
+        }
+        try CmuxFastEdgeChannel.setNonBlocking(localFD)
+        let backend = CmuxFastEdgeChannel.ManagedBackend.descriptor(descriptor)
+        let readQueue = DispatchQueue(label: "test.fast-edge.read", qos: .userInitiated)
+        let writeQueue = DispatchQueue(label: "test.fast-edge.write", qos: .userInitiated)
+
+        await #expect(throws: TransportError.timedOut) {
+            _ = try await CmuxFastEdgeChannel.receiveRaw(
+                over: backend,
+                queue: readQueue,
+                until: ContinuousClock.now.advanced(by: .milliseconds(40)))
+        }
+
+        let blockedRead = Task {
+            try await CmuxFastEdgeChannel.receiveRaw(
+                over: backend,
+                queue: readQueue,
+                until: ContinuousClock.now.advanced(by: .seconds(5)))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+
+        let payload = Data("ping".utf8)
+        try await CmuxFastEdgeChannel.sendRaw(
+            payload,
+            over: backend,
+            queue: writeQueue,
+            until: ContinuousClock.now.advanced(by: .milliseconds(500)))
+        var peerBuf = [UInt8](repeating: 0, count: 16)
+        #expect(Darwin.read(peerFD, &peerBuf, peerBuf.count) == payload.count)
+
+        blockedRead.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await blockedRead.value
+        }
+
+        descriptor.close()
+        descriptor.close()
+        #expect(releaseCount.withLock { $0 } == 1)
+        #expect(fdClosedBeforeRelease.withLock { $0 })
+    }
+
+    @Test(.timeLimit(.minutes(1))) func fastEdgeNetworkDialStaysOpenAfterReadyAndSurvivesShortReadTimeout() async throws {
+        let serverQueue = DispatchQueue(label: "test.fast-edge.listener", qos: .userInitiated)
+        let listener = try NWListener(using: .tcp, on: .any)
+        let accepted = Mutex<NWConnection?>(nil)
+        let readyPort: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let settled = Mutex(false)
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    guard !settled.withLock({ let was = $0; $0 = true; return was }) else { return }
+                    if let port = listener.port?.rawValue {
+                        cont.resume(returning: port)
+                    } else {
+                        cont.resume(throwing: TransportError.sshUnreachable(detail: "Missing listener port"))
+                    }
+                case .failed(let error):
+                    guard !settled.withLock({ let was = $0; $0 = true; return was }) else { return }
+                    cont.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { conn in
+                conn.start(queue: serverQueue)
+                accepted.withLock { $0 = conn }
+            }
+            listener.start(queue: serverQueue)
+        }
+        defer {
+            listener.cancel()
+            accepted.withLock { $0 }?.cancel()
+        }
+
+        let clientQueue = DispatchQueue(label: "test.fast-edge.client", qos: .userInitiated)
+        let connection = try await CmuxFastEdgeChannel.openNWConnection(
+            host: "127.0.0.1",
+            port: readyPort,
+            queue: clientQueue,
+            until: ContinuousClock.now.advanced(by: .seconds(2)))
+        let network = CmuxFastEdgeChannel.NetworkBackend(connection: connection)
+        defer { network.close() }
+
+        try await Task.sleep(for: .milliseconds(60))
+        await #expect(throws: TransportError.timedOut) {
+            _ = try await network.receive(until: ContinuousClock.now.advanced(by: .milliseconds(40)))
+        }
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while accepted.withLock({ $0 }) == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let serverConn = try #require(accepted.withLock { $0 })
+        let expected = Data("late-frame".utf8)
+        serverConn.send(content: expected, completion: .idempotent)
+
+        let received = try await network.receive(until: ContinuousClock.now.advanced(by: .seconds(2)))
+        #expect(received == expected)
+
+        // Sweep fresh connections across the 20 ms send-timeout boundary (19.4–20.6 ms
+        // callback queue holds) so a losing timeout exiting Task.sleep after send succeeds
+        // cannot cancel a healthy connection.
+        var succeededAtBoundary = 0
+        for holdMicroseconds in stride(from: 19_400, through: 20_600, by: 50) {
+            accepted.withLock { $0 = nil }
+            let trialQueue = DispatchQueue(label: "test.fast-edge.trial.\(holdMicroseconds)", qos: .userInitiated)
+            let trialConn = try await CmuxFastEdgeChannel.openNWConnection(
+                host: "127.0.0.1",
+                port: readyPort,
+                queue: trialQueue,
+                until: ContinuousClock.now.advanced(by: .seconds(2)))
+            let trialNetwork = CmuxFastEdgeChannel.NetworkBackend(connection: trialConn)
+            defer { trialNetwork.close() }
+
+            let acceptDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while accepted.withLock({ $0 }) == nil, ContinuousClock.now < acceptDeadline {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            let trialServer = try #require(accepted.withLock { $0 })
+            defer { trialServer.cancel() }
+
+            let start = ContinuousClock.now
+            let sendDeadline = start.advanced(by: .milliseconds(20))
+            let releaseAt = start.advanced(by: .microseconds(holdMicroseconds))
+            trialQueue.async {
+                while ContinuousClock.now < releaseAt {
+                    usleep(50)
+                }
+            }
+
+            let sendSucceeded: Bool
+            do {
+                try await trialNetwork.send(Data("boundary-\(holdMicroseconds)".utf8), until: sendDeadline)
+                sendSucceeded = true
+            } catch TransportError.timedOut {
+                sendSucceeded = false
+            }
+            guard sendSucceeded else { continue }
+
+            succeededAtBoundary += 1
+            try await Task.sleep(for: .milliseconds(5))
+            let probe = Data("alive-\(holdMicroseconds)".utf8)
+            trialServer.send(content: probe, completion: .idempotent)
+            let reply = try await trialNetwork.receive(until: ContinuousClock.now.advanced(by: .seconds(1)))
+            #expect(reply == probe)
+        }
+        #expect(succeededAtBoundary > 0)
     }
 }
 
