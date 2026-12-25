@@ -1006,11 +1006,14 @@ struct TerminalRowStore: Sendable {
 
     // MARK: - Helpers
 
-    /// Whether a screen row that is blank now is padding, or was blank in the last frame too, over a
-    /// captured transcript row. The transcript scrolls under such a row, which never erases it.
+    /// Whether a blank screen row is padding, or was blank in the last frame counted from either end
+    /// of the server grid. The transcript scrolls under such a row, which never erases a captured one.
     private func isCoveredByBlankRow(_ captured: TerminalStyledRow, at bodyOffset: Int) -> Bool {
         let row = activeBands.top + bodyOffset
-        let staysBlank = row < lastLiveRows.count && Self.rowMatchKey(lastLiveRows[row], columns: columns).isEmpty
+        let staysBlank = [row, row - liveTopPadding + lastLiveTopPadding].contains { lastRow in
+            lastLiveRows.indices.contains(lastRow)
+                && Self.rowMatchKey(lastLiveRows[lastRow], columns: columns).isEmpty
+        }
         guard row < liveTopPadding || staysBlank else { return false }
         let capturedKey = Self.rowMatchKey(captured, columns: columns)
         return !capturedKey.isEmpty && !Self.isTransientScrollIndicator(capturedKey)

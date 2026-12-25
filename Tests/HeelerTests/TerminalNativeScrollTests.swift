@@ -2014,6 +2014,25 @@ struct TerminalNativeScrollTests {
         #expect(store.bodyRows.map(\.plainText) == Array(lines[10..<29]))
     }
 
+    @Test("Rows a program keeps blank erase nothing when the server grid is one row shorter for a moment")
+    func oneRowServerNudgeKeepsLinesUnderBlankRows() {
+        let lines = (0..<40).map { "line-\($0)-unique-content" }
+        for shorter in [10..<27, 11..<28] {
+            var store = TerminalRowStore()
+            func ingest(_ body: Range<Int>) {
+                let update = store.ingest(
+                    Self.alternateFrame([""] + lines[body] + [""]), localColumns: 48, localRows: 24)
+                #expect(update.reset == (body.lowerBound == 8))
+            }
+            for body in [8..<26, 10..<28, 12..<30, 14..<32, 10..<28, shorter, 10..<28, 14..<32] {
+                ingest(body)
+            }
+            let transcript = store.bodyRows.map(\.plainText).filter { $0.hasPrefix("line-") }
+            #expect(transcript == Array(lines[8..<32]))
+            #expect(store.distanceFromLiveBottom == 0)
+        }
+    }
+
     @Test("Short content that moves with the padding at the live bottom is no scroll")
     func paddingMovingShortContentStaysAtLiveBottom() {
         let lines = (0..<4).map { "line-\($0)-unique-content" }
