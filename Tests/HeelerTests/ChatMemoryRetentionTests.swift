@@ -623,4 +623,67 @@ struct ChatMemoryRetentionTests {
         let step = try #require(AgyStep.decode(ChatLine(offset: 0, data: Data(errorJSON.utf8))))
         #expect(step.error?.utf8.count == AgyStep.noticeContentCap)
     }
+
+    @Test func markdownNativeBlockCacheAndReasoningCacheUseLRUEvictionWithoutWipeCliff() async throws {
+        let typography = ChatMarkdownNativeTypography(
+            size: .large,
+            percent: 100,
+            reading: .inherited,
+            chatFont: .system,
+            colorScheme: .dark,
+            density: AgentDisplayDensity.defaultValue,
+            themeColors: .system,
+            displayScale: 2,
+            isMuted: false,
+            usesFootnoteScale: false,
+            nextLineGap: 2,
+            blankLineGap: 10,
+            aboveHeadingGap: 14,
+            belowHeadingGap: 6,
+            standardIndent: 16,
+            minimumColumnWidth: 72)
+        let fonts = ChatMarkdownNativeFontPack(typography: typography)
+        let renderCache = ChatMarkdownRenderCache(
+            maximumEntries: 4,
+            maximumNativeBlockEntries: 3,
+            observesMemoryWarning: false)
+
+        let keys = (1...4).map {
+            ChatMarkdownRenderCache.NativeBlockKey(blockID: UInt64($0), styleKey: typography.styleKey, isQuoted: false)
+        }
+        let sampleBlock = try #require(ChatMarkdown.blocks(from: "Sample paragraph").first)
+        let buildBlock: () -> ChatMarkdownNativePreparedBlock = {
+            ChatMarkdownNativePreparedBlock.build(from: sampleBlock, fonts: fonts)
+        }
+
+        _ = renderCache.nativePreparedBlock(for: keys[0], builder: buildBlock)
+        _ = renderCache.nativePreparedBlock(for: keys[1], builder: buildBlock)
+        _ = renderCache.nativePreparedBlock(for: keys[2], builder: buildBlock)
+        // Touch key[0] so key[1] becomes the least recently used entry.
+        _ = renderCache.nativePreparedBlock(for: keys[0], builder: buildBlock)
+        _ = renderCache.nativePreparedBlock(for: keys[3], builder: buildBlock)
+
+        #expect(renderCache.nativeBlockCount == 3)
+        #expect(renderCache.hasNativePreparedBlock(for: keys[0]))
+        #expect(!renderCache.hasNativePreparedBlock(for: keys[1]))
+        #expect(renderCache.hasNativePreparedBlock(for: keys[2]))
+        #expect(renderCache.hasNativePreparedBlock(for: keys[3]))
+
+        let reasoningCache = ChatReasoningMarkdownCache(
+            maximumEntries: 3,
+            maximumSourceBytes: 1_024,
+            observesMemoryWarning: false)
+        _ = await reasoningCache.blocks(for: "First reasoning step")
+        _ = await reasoningCache.blocks(for: "Second reasoning step")
+        _ = await reasoningCache.blocks(for: "Third reasoning step")
+        // Touch first so second becomes LRU.
+        #expect(reasoningCache.cachedBlocks(for: "First reasoning step") != nil)
+        _ = await reasoningCache.blocks(for: "Fourth reasoning step")
+
+        #expect(reasoningCache.count == 3)
+        #expect(reasoningCache.cachedBlocks(for: "First reasoning step") != nil)
+        #expect(reasoningCache.cachedBlocks(for: "Second reasoning step") == nil)
+        #expect(reasoningCache.cachedBlocks(for: "Third reasoning step") != nil)
+        #expect(reasoningCache.cachedBlocks(for: "Fourth reasoning step") != nil)
+    }
 }

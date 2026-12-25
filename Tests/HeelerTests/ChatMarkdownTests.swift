@@ -1186,6 +1186,86 @@ struct ChatMarkdownTests {
         #expect(inc.map(\.isDisplayMath) == full.map(\.isDisplayMath))
     }
 
+    @MainActor
+    @Test("Tall code blocks and scrolling tables slice into <= 512 pt strips and reset when pooled")
+    func tallCodeAndTableSliceIntoStripsAndResetForPool() throws {
+        let typography = ChatMarkdownNativeTypography(
+            size: .large,
+            percent: 100,
+            reading: .inherited,
+            chatFont: .system,
+            colorScheme: .dark,
+            density: AgentDisplayDensity.defaultValue,
+            themeColors: .system,
+            displayScale: 3,
+            isMuted: false,
+            usesFootnoteScale: false,
+            nextLineGap: 2,
+            blankLineGap: 10,
+            aboveHeadingGap: 14,
+            belowHeadingGap: 6,
+            standardIndent: 16,
+            minimumColumnWidth: 72)
+
+        let codeLines = (1...200).map { "let line\($0) = \"value_\($0)_abcdefghijklmnopqrstuvwxyz\"" }.joined(separator: "\n")
+        let codeBlocks = ChatMarkdown.blocks(from: "```swift\n\(codeLines)\n```")
+
+        let docView = ChatMarkdownDocumentUIView(frame: CGRect(x: 0, y: 0, width: 360, height: 100))
+        docView.apply(blocks: codeBlocks, typography: typography)
+        let codeDocSize = docView.resolveLayout(forWidth: 360)
+        docView.frame = CGRect(origin: .zero, size: codeDocSize)
+        docView.layoutIfNeeded()
+
+        let card = try #require(docView.codeCardPool.first)
+        #expect(!card.isHidden)
+        card.layoutIfNeeded()
+        card.canvasView.layoutIfNeeded()
+        #expect(card.canvasView.layer.contents == nil)
+        let codeStrips = card.canvasView.activeStripFrames
+        #expect(codeStrips.count >= 4)
+        #expect(codeStrips.allSatisfy { $0.height > 0 && $0.height <= ChatMarkdownCodeCanvasUIView.maxStripHeight })
+        #expect(abs((codeStrips.last?.maxY ?? 0) - card.canvasView.bounds.height) < 0.5)
+
+        // Wide, tall table triggers scrollingTablePool and <= 512 pt strip slicing.
+        let header = "| C1 | C2 | C3 | C4 | C5 | C6 |"
+        let sep = "| --- | --- | --- | --- | --- | --- |"
+        let rows = (1...60).map { "| r\($0)c1 | r\($0)c2 | r\($0)c3 | r\($0)c4 | r\($0)c5 | r\($0)c6 |" }
+        let tableBlocks = ChatMarkdown.blocks(from: ([header, sep] + rows).joined(separator: "\n"))
+
+        docView.apply(blocks: tableBlocks, typography: typography)
+        let tableDocSize = docView.resolveLayout(forWidth: 360)
+        docView.frame = CGRect(origin: .zero, size: tableDocSize)
+        docView.layoutIfNeeded()
+
+        // Code card was returned to pool and reset.
+        #expect(card.isHidden)
+        #expect(card.frame == .zero)
+        #expect(!card.hasRetainedPayload)
+        #expect(!card.canvasView.hasAnyStripContents)
+
+        let tableScroll = try #require(docView.tableScrollPool.first)
+        #expect(!tableScroll.isHidden)
+        tableScroll.layoutIfNeeded()
+        tableScroll.gridView.layoutIfNeeded()
+        #expect(tableScroll.gridView.layer.contents == nil)
+        let tableStrips = tableScroll.gridView.activeStripFrames
+        #expect(tableStrips.count >= 3)
+        #expect(tableStrips.allSatisfy { $0.height > 0 && $0.height <= ChatMarkdownTableGridUIView.maxStripHeight })
+        #expect(abs((tableStrips.last?.maxY ?? 0) - tableScroll.gridView.bounds.height) < 0.5)
+
+        // Replacing with a plain paragraph resets the pooled table scroll as well.
+        let plainBlocks = ChatMarkdown.blocks(from: "Plain paragraph.")
+        docView.apply(blocks: plainBlocks, typography: typography)
+        let plainSize = docView.resolveLayout(forWidth: 360)
+        docView.frame = CGRect(origin: .zero, size: plainSize)
+        docView.layoutIfNeeded()
+
+        #expect(tableScroll.isHidden)
+        #expect(tableScroll.frame == .zero)
+        #expect(!tableScroll.hasRetainedPayload)
+        #expect(!tableScroll.gridView.hasAnyStripContents)
+    }
+
     /// A run's text and inline intent.
     struct Styled: Equatable, CustomStringConvertible {
         let text: String

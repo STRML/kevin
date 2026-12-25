@@ -1,5 +1,6 @@
 import CoreGraphics
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -419,6 +420,94 @@ struct ChatTimelineGeometryTests {
         ) { ids[$0] }
         #expect(tallAnchor?.index == 1)
         #expect(tallCandidates.map(\.0) == [ids[1]])
+    }
+
+    @MainActor
+    @Test("Timeline layout invalidates cached heights on width, Dynamic Type, and revision changes")
+    func layoutRecomputesEstimateOnWidthDynamicTypeAndRevisionChange() throws {
+        let owner = UIViewController()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let layout = ChatTimelineLayout()
+        let collection = UICollectionView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 600),
+            collectionViewLayout: layout)
+        collection.isHidden = true
+        owner.view.addSubview(collection)
+        owner.traitOverrides.preferredContentSizeCategory = .large
+        owner.traitOverrides[ChatPercentTrait.self] = 100
+        window.updateTraitsIfNeeded()
+
+        let rowID = ChatRowID.entry(ChatEntryID("cached-row"))
+        var revision = 1
+        var extent = ChatRowExtent(textBytes: 1_200, blocks: 3, chrome: 8)
+        var generation = 1
+        layout.itemIDs = { [rowID] }
+        layout.structureGeneration = { generation }
+        layout.rowRevision = { _ in revision }
+        layout.rowInfo = { _ in (.assistant, extent, revision) }
+
+        // Initial prepare captures the exact contentSizeCategory key format for width 390, .large, 100%.
+        layout.prepare()
+        let initialEstimated = layout.geometry.height(at: 0)
+        #expect(initialEstimated > 0)
+
+        // Seed a distinct measured height at the current width, traits, and revision via self-sizing.
+        let attrs = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        let preferred = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        preferred.size = CGSize(width: 390, height: 333)
+        _ = layout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: attrs)
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        // Matching width, traits, and revision returns the cached measured height.
+        generation += 1
+        layout.prepare()
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        // 1. Width change (390 -> 834): must recompute instead of returning stale 333.
+        collection.frame = CGRect(x: 0, y: 0, width: 834, height: 600)
+        layout.prepare()
+        let wideHeight = layout.geometry.height(at: 0)
+        #expect(wideHeight != 333)
+        #expect(wideHeight < initialEstimated)
+
+        // Restore width 390 -> exact match again returns cached 333.
+        collection.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        layout.prepare()
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        // 2. Dynamic Type change (.large -> .accessibilityExtraLarge): must recompute taller height.
+        owner.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        window.updateTraitsIfNeeded()
+        layout.prepare()
+        let largeTypeHeight = layout.geometry.height(at: 0)
+        #expect(largeTypeHeight != 333)
+        #expect(largeTypeHeight > initialEstimated)
+
+        // Restore .large -> exact match again returns cached 333.
+        owner.traitOverrides.preferredContentSizeCategory = .large
+        window.updateTraitsIfNeeded()
+        layout.prepare()
+        #expect(layout.geometry.height(at: 0) == 333)
+
+        // 3. Revision change with larger extent: must recompute instead of returning stale 333.
+        var activeIDs: [ChatRowID] = []
+        layout.itemIDs = { activeIDs }
+        generation += 1
+        layout.prepare()
+
+        revision = 2
+        extent = ChatRowExtent(textBytes: 4_800, blocks: 8, chrome: 8)
+        activeIDs = [rowID]
+        generation += 1
+        layout.prepare()
+        let editedHeight = layout.geometry.height(at: 0)
+        #expect(editedHeight != 333)
+        #expect(editedHeight > initialEstimated)
     }
 }
 
