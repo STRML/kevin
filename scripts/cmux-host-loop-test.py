@@ -2788,6 +2788,113 @@ class ReplacedExecTests(unittest.TestCase):
         second.give_back_all()
         self.assertEqual((self.fake.shown_size(), len(self.policy_resets())), ((25, 49), 1))
 
+    def interrupted(self, loop, mode, leave, successor):
+        """Stops `leave` on `loop` just before it sets the policy `mode`, has the successor take and
+        fill the pane there, and lets both finish."""
+        call, reached, resume = loop.call, threading.Event(), threading.Event()
+
+        def pausing(method, params, *arguments, **options):
+            if method == "terminal.size_policy.set" and params["policy"]["mode"] == mode:
+                reached.set()
+                resume.wait(5)
+            return call(method, params, *arguments, **options)
+
+        def succeed():
+            self.take(successor)
+            self.settle(successor)
+
+        loop.call = pausing
+        leaving, taking = threading.Thread(target=leave), threading.Thread(target=succeed)
+        leaving.start()
+        self.assertTrue(reached.wait(5))
+        taking.start()
+        taking.join(0.3)
+        resume.set()
+        for thread in (leaving, taking):
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+        loop.call = call
+
+    def test_a_take_during_a_late_restore_ends_with_the_successors_policy(self):
+        first = self.narrow_split()
+        second = self.start()
+        self.interrupted(first, "smallest", first.give_back_all, second)
+        changes = self.fake.called("terminal.size_policy.set")
+        self.assertEqual([p["policy"]["mode"] for p in changes], ["priority", "smallest", "priority"])
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+
+    def test_a_take_during_a_guards_restore_ends_with_the_successors_policy(self):
+        first = self.narrow_split()
+        second = self.start()
+        key = (ONE, first.attached[ONE].participant)
+        restore = self.namespace["restore"]
+        self.interrupted(first, "smallest", lambda: restore(first.call, first.state, *key, policy_held=True), second)
+        changes = self.fake.called("terminal.size_policy.set")
+        self.assertEqual([p["policy"]["mode"] for p in changes], ["priority", "smallest", "priority"])
+        self.assertEqual(self.fake.shown_size(), (116, 49))
+
+    def test_a_take_during_a_late_promotion_ends_with_the_successors_policy(self):
+        self.fake.mac_split[ONE] = (25, 49)
+        first = self.start()
+        self.take(first)
+        second = self.start()
+        first.superseded = lambda: False
+        self.interrupted(first, "priority", lambda: first.poll(ONE), second)
+        ranked = self.fake.policies[ONE]["priority"]
+        self.assertEqual(ranked, ["mobile:" + second.attached[ONE].participant])
+
+    def test_a_loop_that_loses_its_claim_while_promoting_sets_no_policy(self):
+        self.fake.mac_split[ONE] = (25, 49)
+        first = self.start()
+        self.take(first)
+        second = self.start()
+        first.superseded = lambda: False
+        call = first.call
+
+        def overtaken(method, params, *arguments, **options):
+            if method == "terminal.size_counts.set" and params["counts"]:
+                self.take(second)
+                self.settle(second)
+            return call(method, params, *arguments, **options)
+
+        first.call = overtaken
+        first.poll(ONE)
+        ranked = self.fake.policies[ONE]["priority"]
+        self.assertEqual(ranked, ["mobile:" + second.attached[ONE].participant])
+
+    def test_a_policy_lock_that_stays_taken_leaves_the_policy_for_the_guard(self):
+        first = self.narrow_split()
+        first.state.policy_wait = 0.1
+        with self.namespace["State"](self.fake.state.name).policy_lock(ONE):
+            first.give_back_all()
+        self.assertEqual(self.policy_resets(), [])
+        self.assertIn((ONE, first.attached[ONE].participant), first.held)
+        first.give_back_all()
+        self.assertEqual((self.fake.shown_size(), len(self.policy_resets())), ((25, 49), 1))
+
+    def test_reaching_the_nudged_size_does_not_grant_omp_another_nudge(self):
+        loop = self.start()
+        loop.omp_surfaces.add(ONE)
+        self.fake.shown_size = lambda surface=ONE: (80, 32)
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": True})
+        attachment = loop.attached[ONE]
+        self.settle(loop)
+        sizes = []
+        for _ in range(3):
+            attachment.size_changed_at -= 2.1
+            for _ in range(2):
+                loop.poll(ONE)
+                sizes.append(attachment.size)
+            if attachment.nudge_restore_at is not None:
+                attachment.nudge_restore_at = 0.0
+            loop.poll(ONE)
+            sizes.append(attachment.size)
+        self.assertEqual(sizes, [(80, 32), (80, 32)] + [(80, 33)] * 7)
+        del self.fake.shown_size
+        self.settle(loop)
+        self.assertEqual((self.fake.shown_size(), attachment.mismatch_nudges), ((80, 33), 0))
+
     def test_resuming_takes_the_pane_back_from_a_narrow_mac_split_without_a_nudge(self):
         loop = self.narrow_split()
         attachment = loop.attached[ONE]

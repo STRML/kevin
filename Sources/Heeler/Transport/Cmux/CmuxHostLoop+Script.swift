@@ -1,6 +1,7 @@
 extension CmuxHostLoop {
     /// Runs under macOS's own Python 3.9 with the standard library alone.
     static let program = #"""
+import contextlib
 import ctypes
 import errno
 import fcntl
@@ -214,6 +215,9 @@ def host_now():
 class State:
     """What the loops of one Mac tell each other, in a directory only its user reads."""
 
+    # Outlasts the one request to cmux that a holder of `policy_lock` makes.
+    policy_wait = TIMING["call"] + 1.0
+
     def __init__(self, directory):
         self.directory = directory
 
@@ -239,11 +243,7 @@ class State:
         bounds when wheels are dispatched, not the order they reach cmux in. The file is one of a
         few bytes a terminal and is never removed: removing it while another loop holds it open
         would let a third loop lock a new file and bypass the stamp."""
-        path = os.path.join(self.directory, "wheel-" + surface)
-        try:
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        except OSError as error:
-            raise Failure("host_state", str(error))
+        descriptor = self.open_lock("wheel-" + surface)
         try:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -263,6 +263,33 @@ class State:
                 os.write(descriptor, repr(now).encode("ascii"))
             except OSError as error:
                 raise Failure("host_state", str(error))
+        finally:
+            os.close(descriptor)
+
+    def open_lock(self, name):
+        try:
+            return os.open(
+                os.path.join(self.directory, name), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError as error:
+            raise Failure("host_state", str(error))
+
+    @contextlib.contextmanager
+    def policy_lock(self, surface):
+        """Held from reading whose claim a pane is under until the size policy that follows from it
+        is set. A successor claims before it asks for the lock, so its policy always lands last.
+        Never fork inside it: the child would keep it. The file stays, as the wheel's does."""
+        descriptor = self.open_lock("policy-" + surface)
+        try:
+            deadline = time.monotonic() + self.policy_wait
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise Failure("host_state", "Another connection is changing this terminal's size policy")
+                    time.sleep(0.01)
+            yield
         finally:
             os.close(descriptor)
 
@@ -869,11 +896,12 @@ def restore(call, state, surface, participant, fresh=False, policy_held=False):
             })
         except Failure:
             pass
-        if state.read("claim-" + surface) in (None, participant):
-            try:
-                call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
-            except Failure:
-                pass
+        with state.policy_lock(surface):
+            if state.read("claim-" + surface) in (None, participant):
+                try:
+                    call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
+                except Failure:
+                    pass
     if not fresh:
         # Refused for a viewer the Mac disconnected, which must not be sized again.
         call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
@@ -2142,7 +2170,8 @@ class Loop:
         want_cols, want_rows = attachment.size
         got_cols, got_rows = grid.get("columns"), grid.get("rows")
         if got_cols == want_cols and got_rows == want_rows:
-            attachment.mismatch_nudges = 0
+            if attachment.nudge_target is None:
+                attachment.mismatch_nudges = 0
             return
         # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
@@ -2215,10 +2244,13 @@ class Loop:
                 pass
         if not has_priority:
             try:
-                self.call("terminal.size_policy.set", {
-                    "surface_id": surface,
-                    "policy": {"mode": "priority", "priority": [priority_key]},
-                })
+                with self.state.policy_lock(surface):
+                    if self.state.read("claim-" + surface) != attachment.participant:
+                        return
+                    self.call("terminal.size_policy.set", {
+                        "surface_id": surface,
+                        "policy": {"mode": "priority", "priority": [priority_key]},
+                    })
             except Failure:
                 return
             # cmux resizes the pane only from here, so a stall is counted from here.
@@ -2804,9 +2836,8 @@ class Loop:
             attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             return {"surface_id": attachment.surface}
         if was_asserting and attachment.size == target and (take or now - attachment.size_changed_at < 6.0):
-            # Convergence retries for the same target must not reset size_changed_at or
-            # mismatch_nudges, otherwise promote_mobile_size_policy's 1.2s stall-recovery
-            # nudge gets starved while cmux settles.
+            # No retry for the same target may reset size_changed_at, and only a take may reset
+            # mismatch_nudges: otherwise the stall nudge starves while cmux settles.
             attachment.forced = True
             attachment.poll_at = 0.0
             if take:
