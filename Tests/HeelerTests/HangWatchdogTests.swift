@@ -318,6 +318,7 @@ struct HangWatchdogTests {
         hangClock.advance(1.0)
         let hangDeadline = ContinuousClock.now + .seconds(1)
         while hangSamples.withLock({ $0 }) == 0, ContinuousClock.now < hangDeadline {
+            hangClock.advance(1.0)
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(hangSamples.withLock { $0 } >= 1)

@@ -86,7 +86,6 @@ final class ActionQueueStore {
     @ObservationIgnored private var isDismissingBatch = false
     @ObservationIgnored private var isSuppressingUnreadRebuild = false
     @ObservationIgnored private var pendingUnreadRebuild = false
-    @ObservationIgnored private var unreadObserverToken: UUID?
     @ObservationIgnored private(set) var rebuildCount = 0
     @ObservationIgnored private var inFlightExecutions: Set<ConsoleAgent.ID> = []
     @ObservationIgnored private var sentFingerprints: [ConsoleAgent.ID: DialogFingerprint] = [:]
@@ -115,7 +114,7 @@ final class ActionQueueStore {
 
     private func observeUnreadChanges() {
         guard let unread else { return }
-        unreadObserverToken = unread.addRevisionObserver { [weak self] in
+        unread.addRevisionObserver { [weak self] in
             guard let self else { return }
             if self.isSuppressingUnreadRebuild || self.isDismissingBatch {
                 self.pendingUnreadRebuild = true

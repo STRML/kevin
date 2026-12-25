@@ -165,7 +165,6 @@ final class AppLogSpool: @unchecked Sendable {
     private var writesSinceLastPrune = 0
     private var bytesSinceLastPrune: UInt64 = 0
     private var lastPrunedFileName: String?
-    private var hasPrunedSinceStart = false
     private let versionLabel: String
 
     private var cursorsURL: URL { directory.appending(path: "stream-cursors.json") }
@@ -281,13 +280,10 @@ final class AppLogSpool: @unchecked Sendable {
             append(lineData, toFileNamed: fileName)
             writesSinceLastPrune += 1
             bytesSinceLastPrune &+= UInt64(lineData.count)
-            let rotated = lastPrunedFileName != nil && lastPrunedFileName != fileName
-            if !hasPrunedSinceStart
-                || rotated
+            if lastPrunedFileName != fileName
                 || writesSinceLastPrune >= Self.pruneEveryWrites
                 || bytesSinceLastPrune >= Self.pruneEveryBytes
             {
-                hasPrunedSinceStart = true
                 lastPrunedFileName = fileName
                 writesSinceLastPrune = 0
                 bytesSinceLastPrune = 0

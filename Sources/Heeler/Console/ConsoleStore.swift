@@ -6413,10 +6413,7 @@ final class ConsoleStore {
                     let retries = chatPrefetchRetries[agent.id].flatMap { $0.key == key ? $0.count : nil } ?? 0
                     if prefetched != true {
                         chatPrefetchRetries[agent.id] = (key, retries + 1)
-                        let maxRetries = processBound
-                            ? Self.processBoundPrefetchRetries
-                            : Self.nonProcessBoundPrefetchRetries
-                        if retries < maxRetries {
+                        if retries < Self.chatPrefetchMaxRetries {
                             chatPrefetched[agent.id] = nil
                             needsRetry = true
                             maxRetryAttempt = max(maxRetryAttempt, retries + 1)
@@ -6443,8 +6440,7 @@ final class ConsoleStore {
         }
     }
 
-    nonisolated static let processBoundPrefetchRetries = 3
-    nonisolated static let nonProcessBoundPrefetchRetries = 3
+    nonisolated static let chatPrefetchMaxRetries = 3
 
     /// Orders background prefetch candidates so Action Queue backlog chats
     /// (blocked, error, done/unread) sync and warm their timelines first,

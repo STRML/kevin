@@ -240,7 +240,7 @@ final class UnreadAgentsStore {
     @ObservationIgnored private var persistTask: Task<Void, Never>?
     @ObservationIgnored private var hasPendingPersist = false
     @ObservationIgnored private(set) var persistWriteCount = 0
-    @ObservationIgnored private var revisionObservers: [UUID: @MainActor () -> Void] = [:]
+    @ObservationIgnored private var revisionObservers: [@MainActor () -> Void] = []
 
     init(
         defaults: UserDefaults = .standard,
@@ -330,20 +330,13 @@ final class UnreadAgentsStore {
         return result
     }
 
-    @discardableResult
-    func addRevisionObserver(_ handler: @escaping @MainActor () -> Void) -> UUID {
-        let token = UUID()
-        revisionObservers[token] = handler
-        return token
-    }
-
-    func removeRevisionObserver(_ token: UUID) {
-        revisionObservers.removeValue(forKey: token)
+    func addRevisionObserver(_ handler: @escaping @MainActor () -> Void) {
+        revisionObservers.append(handler)
     }
 
     private func bumpRevision() {
         revision += 1
-        for observer in revisionObservers.values {
+        for observer in revisionObservers {
             observer()
         }
     }
