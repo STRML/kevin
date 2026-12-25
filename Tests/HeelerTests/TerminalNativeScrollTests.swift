@@ -1912,14 +1912,10 @@ struct TerminalNativeScrollTests {
 
     private static func makeScrollView(rows: Int) -> TerminalHistoryScrollView {
         let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(rows) * 16))
-        setRows(rows, of: host)
-        return host
-    }
-
-    private static func setRows(_ rows: Int, of host: TerminalHistoryScrollView) {
         host.updateMetrics(
             gridOrigin: .zero, cellSize: CGSize(width: 8, height: 16),
             columns: 48, rows: rows, fontSize: 13, fontFamily: nil, theme: .default)
+        return host
     }
 
     @Test("A bottom dock that grows and shrinks leaves the store at the live bottom")
@@ -1967,6 +1963,71 @@ struct TerminalNativeScrollTests {
         #expect(store.distanceFromLiveBottom == 0)
     }
 
+    @Test("A server grid one row shorter for a moment keeps the history being read", arguments: [0, 1])
+    func oneRowServerNudgeKeepsAlignedHistory(headerRows: Int) {
+        let lines = (0..<40).map { "line-\($0)-unique-content" }
+        let header = Array(repeating: "> sticky turn header", count: headerRows)
+        var store = TerminalRowStore()
+        func ingest(_ body: Range<Int>) -> TerminalRowStoreUpdate {
+            store.ingest(
+                Self.alternateFrame(header + lines[body]), localColumns: 48, localRows: 22 + headerRows)
+        }
+        func transcript() -> [String] {
+            store.bodyRows.map(\.plainText).filter { $0.hasPrefix("line-") }
+        }
+        for body in [8..<26, 10..<28, 12..<30, 14..<32] { _ = ingest(body) }
+        // At the live bottom the nudge is no scroll.
+        for body in [15..<32, 14..<32] {
+            let nudged = ingest(body)
+            #expect(!nudged.reset)
+            #expect(store.distanceFromLiveBottom == 0)
+            #expect(transcript() == Array(lines[8..<32]))
+        }
+        // Four rows up it leaves the way back, whichever end the program gives the row up at.
+        for shorter in [11..<28, 10..<27] {
+            _ = ingest(10..<28)
+            #expect(store.distanceFromLiveBottom == 4)
+            let nudged = ingest(shorter)
+            #expect(!nudged.reset)
+            #expect(store.distanceFromLiveBottom >= 4)
+            _ = ingest(10..<28)
+            #expect(store.distanceFromLiveBottom == 4)
+            #expect(transcript() == Array(lines[8..<32]))
+        }
+        _ = ingest(14..<32)
+        #expect(store.distanceFromLiveBottom == 0)
+        #expect(transcript() == Array(lines[8..<32]))
+        // A grid that stays shorter streams on without losing a line under its padding.
+        for body in [16..<32, 19..<35, 21..<37, 19..<37] { _ = ingest(body) }
+        #expect(store.distanceFromLiveBottom == 0)
+        #expect(transcript() == Array(lines[8..<37]))
+    }
+
+    @Test("A sticky header under padding is pinned on the first scroll")
+    func stickyHeaderUnderPaddingNeverEntersTheTranscript() {
+        let lines = (0..<40).map { "line-\($0)-unique-content" }
+        var store = TerminalRowStore()
+        for body in [10..<24, 13..<27, 15..<29] {
+            _ = store.ingest(
+                Self.alternateFrame(["> sticky turn header"] + lines[body]), localColumns: 48, localRows: 22)
+        }
+        #expect(store.bodyRows.map(\.plainText) == Array(lines[10..<29]))
+    }
+
+    @Test("Short content that moves with the padding at the live bottom is no scroll")
+    func paddingMovingShortContentStaysAtLiveBottom() {
+        let lines = (0..<4).map { "line-\($0)-unique-content" }
+        var store = TerminalRowStore()
+        for gap in [14, 8, 14, 13, 14] {
+            _ = store.ingest(
+                Self.alternateFrame(lines + Array(repeating: "", count: gap)), localColumns: 48, localRows: 22)
+            #expect(store.distanceFromLiveBottom == 0)
+            let transcript = store.bodyRows.map(\.plainText).filter { $0.hasPrefix("line-") }
+            #expect(transcript == lines)
+        }
+        #expect(store.bodyRows.count == store.visibleBodyRowCount)
+    }
+
     @Test("A screen row that stays blank never erases the transcript scrolling under it")
     func blankScreenRowsKeepCapturedLines() {
         let lines = (0..<40).map { "line-\($0)-unique-content" }
@@ -2001,6 +2062,23 @@ struct TerminalNativeScrollTests {
         host.syncRemoteScrollIfNeeded()
         #expect(requests.isEmpty)
         #expect(host.store.distanceFromLiveBottom == 0)
+    }
+
+    @MainActor
+    @Test("A one-row server nudge while reading history still wheels the Mac back down")
+    func oneRowServerNudgeKeepsTheReturnWheel() {
+        let lines = (0..<40).map { "line-\($0)-unique-content" }
+        let host = Self.makeScrollView(rows: 22)
+        host.isDirectMode = true
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { requests.append(($0, $1)) }
+        for body in [8..<26, 10..<28, 12..<30, 14..<32, 10..<28, 11..<28, 10..<28] {
+            host.ingestLive(Self.alternateFrame(Array(lines[body])))
+        }
+        #expect(host.store.distanceFromLiveBottom == 4)
+        requests = []
+        host.scrollToLiveBottom()
+        #expect(requests.first?.older == false)
     }
 
     @MainActor
