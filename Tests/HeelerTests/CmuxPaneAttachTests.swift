@@ -1838,4 +1838,192 @@ extension CmuxPaneAttachTests {
         #expect(bothEvents.count == 2)
         #expect(reader.takeGridResyncAttachments().isEmpty)
     }
+
+    @Test(.timeLimit(.minutes(1))) func sliverResizeDoesNotPolluteLocalSizeOrCancelAutoResync() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(15), write: { writes.append($0) }, release: {})
+        attach.autoResyncDelay = .milliseconds(60)
+        attach.autoResyncCooldown = .zero
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        writes.removeAll()
+
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        _ = await sizes.next()
+
+        // Mismatched server arms auto-resync for 81x39.
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: 1)
+        let mismatchReport = try #require(await sizes.next())
+        #expect(mismatchReport.local == .init(columns: 81, rows: 39))
+
+        session.resize(cols: 81, rows: 1)
+        session.resize(cols: 8, rows: 39)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        #expect(!writes.contains(.viewport(81, 1, take: false)))
+        #expect(!writes.contains(.viewport(8, 39, take: false)))
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func heightWiggleAgainstStuckServerDoesNotRepeatAutoResync() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(5), write: { writes.append($0) }, release: {})
+        attach.autoResyncDelay = .milliseconds(20)
+        attach.autoResyncCooldown = .zero
+        let session = attach.open(columns: 81, rows: 17, fitting: true)
+        try await settles { writes.contains(.viewport(81, 17, take: true)) }
+        writes.removeAll()
+
+        // Server is stuck at 81x33: one auto-resync fires for (81x17, 81x33).
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: 1)
+        try await settles { writes.contains(.viewport(81, 17, take: true)) }
+        writes.removeAll()
+
+        // Local height wiggles 81x16 -> 81x14 -> 81x17 while server stays stuck at 81x33:
+        // zero additional auto force-resyncs may fire.
+        for (step, rows) in [16, 14, 17].enumerated() {
+            session.resize(cols: 81, rows: rows)
+            try await settles { writes.contains(.viewport(81, rows, take: false)) }
+            attach.receive(
+                CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: step + 2)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        #expect(!writes.contains { if case .viewport(_, _, take: true) = $0 { true } else { false } })
+
+        // Explicit manual tap clears suppression and fires immediately.
+        attach.forceResyncSize(reason: "tap")
+        try await settles { writes.contains(.viewport(81, 17, take: true)) }
+        writes.removeAll()
+
+        // Server converges, clearing suppression; a later mismatch may auto-resync again.
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 17, activeScreen: .alternate), sequence: 10)
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: 11)
+        try await settles { writes.contains(.viewport(81, 17, take: true)) }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func steadyStateGridWithUnchangedModesUpdatesShownAndEmitsOnlyOnModeDelta() async throws {
+        let pane = UUID().uuidString
+        let attach = CmuxPaneAttach(surfaceID: pane, write: { _ in }, release: {})
+        let session = attach.open(columns: 40, rows: 10, fitting: false)
+        var emitted: [Data] = []
+        let reader = Task { @MainActor in
+            for try await chunk in session.output {
+                emitted.append(chunk)
+            }
+        }
+        defer { reader.cancel() }
+
+        let modes = [CmuxGrid.Mode(code: 1000, ansi: false, on: true)]
+        let first = CmuxGrid(
+            surfaceID: pane, renderEpoch: "e1", columns: 40, rows: 10, isFull: true,
+            activeScreen: .alternate, modes: modes,
+            rowSpans: [.init(row: 0, column: 0, text: "first")])
+        attach.receive(first, sequence: 1)
+        try await settles { emitted.count == 1 }
+        #expect(!emitted[0].isEmpty)
+
+        // Steady-state frame with identical modes and activeScreen must update `shown`
+        // (verified via mouseTarget matching the new grid) without waking the output stream.
+        let second = CmuxGrid(
+            surfaceID: pane, renderEpoch: "e1", columns: 40, rows: 10, isFull: true,
+            activeScreen: .alternate, modes: modes,
+            rowSpans: [.init(row: 0, column: 0, text: "second")])
+        attach.receive(second, sequence: 2)
+        var viewport = Array(repeating: "", count: 10)
+        viewport[0] = "second"
+        #expect(attach.mouseTarget(column: 0, row: 0, size: .init(columns: 40, rows: 10), viewport: viewport) != nil)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(emitted.count == 1)
+
+        // Now change modes: output stream wakes and emits the mode delta.
+        let third = CmuxGrid(
+            surfaceID: pane, renderEpoch: "e1", columns: 40, rows: 10, isFull: true,
+            activeScreen: .alternate, modes: [CmuxGrid.Mode(code: 1000, ansi: false, on: false)],
+            rowSpans: [.init(row: 0, column: 0, text: "third")])
+        attach.receive(third, sequence: 3)
+        try await settles { emitted.count == 2 }
+        #expect(String(decoding: emitted[1], as: UTF8.self).contains("\u{1B}[?1000l"))
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func clampedViewportReplyDecodesAndSuppressesAutoResyncWhileAllowingManualTap() async throws {
+        let line = Data(#"{"t":"result","id":7,"ok":true,"now":500,"surface_id":"S1","policy_set":true,"clamped":true,"nudges_exhausted":true,"server_size":[81,33]}"#.utf8)
+        let event = try #require(CmuxEvent(line: line))
+        guard case .result(7, .success(let decodedReply)) = event else {
+            Issue.record("Expected ok result event")
+            return
+        }
+        #expect(decodedReply.viewportClamped == true)
+        #expect(decodedReply.viewportServerSize == CmuxReply.ViewportSize(columns: 81, rows: 33))
+
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(
+            surfaceID: pane,
+            sizeSettle: .milliseconds(10),
+            write: { writes.append($0) },
+            typedWrite: { input in
+                writes.append(input)
+                if case .viewport = input { return decodedReply }
+                return nil
+            },
+            release: {})
+        attach.autoResyncDelay = .milliseconds(25)
+        attach.autoResyncCooldown = .zero
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        writes.removeAll()
+
+        // Host already reported clamped/nudges_exhausted at 81x33: even the first auto-resync is suppressed.
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 33, activeScreen: .alternate), sequence: 1)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!writes.contains(.viewport(81, 39, take: true)))
+
+        // Manual tap still forces a resync immediately.
+        attach.forceResyncSize(reason: "tap")
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sliverOpeningFitDefersAutomaticallyUntilFirstValidResize() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(10), write: { writes.append($0) }, release: {})
+        let session = attach.open(columns: 8, rows: 1, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        // Opening on a sliver sends no viewport RPC and keeps automatic fitting enabled.
+        #expect(await ownership.opened() == .taken)
+        #expect(writes.isEmpty)
+
+        // First valid resize automatically takes the size without any manual ownership.fit() tap.
+        session.resize(cols: 81, rows: 39)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        #expect(!writes.contains(.viewport(8, 1, take: true)))
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func deferredOpeningFitQueuedBeforeViewerLeftReleasesSizeAfterDrain() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(10), write: { writes.append($0) }, release: {})
+        let session = attach.open(columns: 8, rows: 1, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        let reports = try #require(session.sizeReports)
+        var latestReport: TerminalSizeReport?
+        let watcher = Task { @MainActor in
+            for await report in reports { latestReport = report }
+        }
+        defer { watcher.cancel() }
+
+        // Enqueue valid resize and viewerLeft in the same turn before the pump drains.
+        session.resize(cols: 81, rows: 39)
+        ownership.viewerLeft()
+
+        try await settles { writes == [.viewport(81, 39, take: true), .clearViewport] }
+        try await settles { latestReport?.owner == "other" }
+        await session.end()
+    }
 }

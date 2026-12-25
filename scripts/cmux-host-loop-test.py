@@ -2735,19 +2735,168 @@ class ReplacedExecTests(unittest.TestCase):
         attachment.policy_set = True
         calls_before = len(self.fake.calls)
 
-        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
+        reply = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 120, "rows": 40, "take": True})
         self.assertEqual(attachment.size, (120, 40))
         self.assertTrue(attachment.policy_set)
         self.assertEqual(attachment.size_changed_at, stalled_since)
         self.assertEqual((attachment.mismatch_nudges, attachment.renew_at), (0, 0.0))
+        self.assertTrue(reply["policy_set"])
+        self.assertFalse(reply["nudges_exhausted"])
         released = [(method, params) for method, params in self.fake.calls[calls_before:]
-                    if method == "terminal.size_policy.set" or params.get("clear")]
+                    if (method == "terminal.size_policy.set" and params.get("policy", {}).get("mode") == "smallest")
+                    or params.get("clear")]
         self.assertEqual(released, [])
+        reapplied = [(method, params) for method, params in self.fake.calls[calls_before:]
+                     if method == "terminal.size_policy.set" and params.get("policy", {}).get("mode") == "priority"]
+        self.assertEqual(len(reapplied), 1)
+        counts_reapplied = [params for method, params in self.fake.calls[calls_before:]
+                            if method == "terminal.size_counts.set" and params.get("counts") is True]
+        self.assertEqual(len(counts_reapplied), 1)
 
         loop.promote_mobile_size_policy(
             ONE, attachment, {}, {"active_screen": "alternate", "columns": 120, "rows": 24}, time.monotonic()
         )
         self.assertEqual((attachment.size, attachment.nudge_target), ((119, 40), (120, 40)))
+
+    def test_noop_viewport_retry_does_not_extend_boost_until_and_reports_clamped(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        attachment = loop.attached[ONE]
+        attachment.policy_set = True
+        attachment.last_grid_size = (81, 33)
+        attachment.mismatch_nudges = 4
+        attachment.boost_until = 1.0
+
+        # Duplicate non-take retry before 6s preserves stall clock, exhausted budget, and boost_until.
+        recent_clock = attachment.size_changed_at
+        reply_recent = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": False})
+        self.assertEqual(attachment.boost_until, 1.0)
+        self.assertEqual(attachment.size_changed_at, recent_clock)
+        self.assertEqual(attachment.mismatch_nudges, 4)
+        self.assertTrue(reply_recent["policy_set"])
+        self.assertTrue(reply_recent["clamped"])
+        self.assertTrue(reply_recent["nudges_exhausted"])
+        self.assertEqual(reply_recent["server_size"], [81, 33])
+
+        # Late duplicate non-take retry past 6s must also preserve stall clock, exhausted budget, and boost_until.
+        aged_clock = attachment.size_changed_at = time.monotonic() - 6.5
+        reply_late = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": False})
+        self.assertEqual(attachment.boost_until, 1.0)
+        self.assertEqual(attachment.size_changed_at, aged_clock)
+        self.assertEqual(attachment.mismatch_nudges, 4)
+        self.assertTrue(reply_late["policy_set"])
+        self.assertTrue(reply_late["clamped"])
+        self.assertTrue(reply_late["nudges_exhausted"])
+
+    def test_reapply_policy_propagates_disconnect_and_clears_policy_set_on_refusal(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        attachment = loop.attached[ONE]
+        attachment.policy_set = True
+
+        # Non-disconnect refusal (busy) invalidates cached policy_set accurately.
+        self.fake.errors["terminal.size_policy.set"] = ("busy", "cmux busy")
+        reply = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        self.assertFalse(reply["policy_set"])
+        self.assertFalse(attachment.policy_set)
+        self.fake.errors.pop("terminal.size_policy.set", None)
+
+        # Socket cut on terminal.size_policy.set propagates Failure instead of returning ok=True/policy_set=True.
+        attachment.policy_set = True
+        self.fake.cut = "terminal.size_policy.set"
+        with self.assertRaises(self.namespace["Failure"]) as ctx:
+            loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        self.assertEqual(ctx.exception.code, "unknown_delivery")
+        self.assertFalse(attachment.policy_set)
+
+    def test_reapply_policy_emits_alive_between_slow_rpcs_and_honors_deadline(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        timeline = []
+        original_emit = loop.emit
+        original_call = loop.call
+
+        def capture_emit(kind, **fields):
+            timeline.append(("emit", kind))
+            return original_emit(kind, **fields)
+
+        def capture_call(method, params):
+            result = original_call(method, params)
+            timeline.append(("rpc", method))
+            return result
+
+        loop.emit = capture_emit
+        loop.call = capture_call
+        self.fake.slow["mobile.terminal.viewport"] = 0.08
+        self.fake.slow["terminal.size_counts.set"] = 0.08
+        self.fake.slow["terminal.size_policy.set"] = 0.08
+        loop.deadline = host_now() + 5.0
+        reply = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        self.assertTrue(reply["policy_set"])
+        # Exact ordering: authorize -> alive -> size_counts.set -> alive -> size_policy.set.
+        self.assertEqual(
+            timeline,
+            [
+                ("rpc", "mobile.terminal.viewport"),
+                ("emit", "alive"),
+                ("rpc", "terminal.size_counts.set"),
+                ("emit", "alive"),
+                ("rpc", "terminal.size_policy.set"),
+            ],
+        )
+
+        # If deadline expires during the first slow RPC, abort before starting size_policy.set.
+        calls_before = len(self.fake.called("terminal.size_policy.set"))
+        loop.deadline = host_now() + 0.12
+        with self.assertRaises(self.namespace["Failure"]) as ctx:
+            loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        self.assertEqual(ctx.exception.code, "expired")
+        self.assertEqual(len(self.fake.called("terminal.size_policy.set")), calls_before)
+
+        # If policy_lock contention outlasts the command deadline, recheck after acquiring the
+        # lock and raise expired without calling terminal.size_policy.set.
+        self.fake.slow.clear()
+        calls_before = len(self.fake.called("terminal.size_policy.set"))
+        lock_acquired = threading.Event()
+        release_lock = threading.Event()
+
+        def hold_policy_lock():
+            with loop.state.policy_lock(ONE):
+                lock_acquired.set()
+                release_lock.wait(2.0)
+
+        holder = threading.Thread(target=hold_policy_lock)
+        holder.start()
+        try:
+            self.assertTrue(lock_acquired.wait(2.0))
+            timer = threading.Timer(0.18, release_lock.set)
+            timer.start()
+            loop.deadline = host_now() + 0.06
+            with self.assertRaises(self.namespace["Failure"]) as ctx:
+                loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+            self.assertEqual(ctx.exception.code, "expired")
+            self.assertEqual(len(self.fake.called("terminal.size_policy.set")), calls_before)
+            timer.cancel()
+        finally:
+            release_lock.set()
+            holder.join(timeout=2.0)
+
+    def test_repeated_take_then_clear_before_first_poll_restores_priority_policy(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        key = (ONE, loop.attached[ONE].participant)
+        self.assertIn(key, loop.held)
+        self.assertIn(key, loop.policy_held)
+
+        loop.clear_viewport({"surface_id": ONE, "attachment": identifier})
+        self.assertNotIn(key, loop.held)
+        self.assertNotIn(key, loop.policy_held)
+        self.assertEqual(len(self.policy_resets()), 1)
 
     def narrow_split(self):
         """A phone that fills a pane whose Mac split is only 25 columns wide."""

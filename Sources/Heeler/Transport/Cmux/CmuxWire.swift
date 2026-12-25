@@ -598,8 +598,16 @@ struct CmuxReply: Equatable, Sendable {
     /// From a scroll, click or wheel: how many screens the Host had sent when it dispatched the
     /// command. A screen of this number or lower cannot show it; a later one may.
     var afterSeq: Int?
+    struct ViewportSize: Equatable, Sendable {
+        let columns: Int
+        let rows: Int
+    }
+
     /// From an attach: what this script does that an older one did not.
     var features: Set<String> = []
+    /// Viewport clamp diagnostics from the Host loop's `viewport` reply.
+    var viewportClamped: Bool?
+    var viewportServerSize: ViewportSize?
 
     enum Feature: String, Sendable {
         /// A reply to typed input, a paste or a key names the screens out when it was sent.
@@ -782,15 +790,18 @@ enum CmuxEvent: Equatable, Sendable {
         let queued: Bool?
         let afterSeq: Int?
         let features: [String]?
+        let clamped: Bool?
+        let serverSize: [Int]?
         let error: Failure?
         let grid: Presence?
 
         enum CodingKeys: String, CodingKey {
-            case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid, features
+            case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid, features, clamped
             case viewportApplied = "viewport_applied"
             case afterSeq = "after_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
+            case serverSize = "server_size"
         }
     }
 
@@ -878,10 +889,14 @@ enum CmuxEvent: Equatable, Sendable {
     private static func result(_ header: Header) -> CmuxEvent? {
         guard let id = header.id, let ok = header.ok else { return nil }
         if ok {
+            let serverSize: CmuxReply.ViewportSize? = if let dims = header.serverSize, dims.count == 2, dims[0] > 0, dims[1] > 0 {
+                CmuxReply.ViewportSize(columns: dims[0], rows: dims[1])
+            } else { nil }
             let reply = CmuxReply(
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
                 sizeReleased: header.released ?? false, viewportApplied: header.viewportApplied ?? false, queued: header.queued ?? false, gridSequence: header.seq,
-                afterSeq: header.afterSeq, features: Set(header.features ?? []))
+                afterSeq: header.afterSeq, features: Set(header.features ?? []),
+                viewportClamped: header.clamped, viewportServerSize: serverSize)
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }

@@ -57,7 +57,7 @@ TIMING = {
     # attachment sends a changed screen at most this often.
     "boost_gap": 1.0 / 60,
     "boost_for": 0.6,
-    "boost_emit": 0.02,
+    "boost_emit": 0.04,
 }
 # What cmux answers when there is no longer a size to give back.
 GONE = ("not_found", "detached")
@@ -946,7 +946,7 @@ def watch(lines, connect, timing, state, client):
 def give_back_held(held, connect, timing, state, client, policy_held=None):
     policy_held = set(policy_held) if policy_held else set()
     for delay in timing["guard"]:
-        if not held:
+        if not held and not policy_held:
             return
         # Long enough for cmux to finish whatever the loop last asked of it.
         time.sleep(delay)
@@ -955,7 +955,7 @@ def give_back_held(held, connect, timing, state, client, policy_held=None):
         except (OSError, Unavailable):
             continue
         cmux = Cmux(connection, timing["call"])
-        for key in list(held):
+        for key in list(held | policy_held):
             try:
                 restore(cmux.call, state, *key, policy_held=(key in policy_held))
             except Failure as error:
@@ -1139,6 +1139,8 @@ class Attachment:
         self.size = None
         self.asserting = False
         self.policy_set = False
+        self.priority_key = None
+        self.last_grid_size = None
         self.size_changed_at = 0.0
         self.renew_at = 0.0
         self.last_alt_size = None
@@ -2138,6 +2140,8 @@ class Loop:
                 attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
             return
         grid = result.get("render_grid")
+        if isinstance(grid, dict) and isinstance(grid.get("columns"), int) and isinstance(grid.get("rows"), int):
+            attachment.last_grid_size = (grid["columns"], grid["rows"])
         promoted = False
         if attachment.asserting and attachment.size is not None and isinstance(grid, dict):
             if (attachment.nudge_target is not None
@@ -2198,6 +2202,7 @@ class Loop:
         for participant in participants:
             if isinstance(participant, dict) and participant.get("id") == target_id:
                 priority_key = participant.get("priority_key") or participant.get("id")
+                attachment.priority_key = priority_key
                 mobile_counts = (
                     participant.get("counts") is not False
                     and participant.get("effective_counts") is not False
@@ -2233,37 +2238,20 @@ class Loop:
         self.yield_if_claimed(attachment)
         if not attachment.asserting:
             return
-        if not mobile_counts or not has_priority:
-            try:
-                self.call("terminal.size_counts.set", {
-                    "surface_id": surface,
-                    "participant_id": target_id,
-                    "counts": True,
-                })
-            except Failure:
-                pass
+        if not self.reapply_mobile_size_policy(attachment):
+            return
         if not has_priority:
-            try:
-                with self.state.policy_lock(surface):
-                    if self.state.read("claim-" + surface) != attachment.participant:
-                        return
-                    self.call("terminal.size_policy.set", {
-                        "surface_id": surface,
-                        "policy": {"mode": "priority", "priority": [priority_key]},
-                    })
-            except Failure:
-                return
             # cmux resizes the pane only from here, so a stall is counted from here.
             attachment.size_changed_at = now
             attachment.mismatch_nudges = 0
-        attachment.policy_set = True
-        self.policy_held.add(key)
-        self.tell_guard({"hold_policy": list(key)})
         attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
         attachment.forced = True
         attachment.poll_at = 0.0
         attachment.renew_at = 0.0
         return True
+
+    def max_mismatch_nudges(self, surface):
+        return 1 if self.is_omp_surface(surface) else 4
 
     def nudge_stalled_size(self, surface, attachment, now):
         """Asks for one cell less, then the exact size again, when cmux sits on an older grid.
@@ -2272,7 +2260,7 @@ class Loop:
         """
         is_omp = self.is_omp_surface(surface)
         stall_threshold = 2.0 if is_omp else 1.2
-        max_nudges = 1 if is_omp else 4
+        max_nudges = self.max_mismatch_nudges(surface)
         columns, rows = attachment.size
         if (attachment.nudge_target is not None
                 or attachment.mismatch_nudges >= max_nudges
@@ -2812,6 +2800,90 @@ class Loop:
             raise Failure("invalid", "columns and rows must be positive integers")
         return (min(max(columns, 20), 300), min(max(rows, 5), 120))
 
+    def reapply_mobile_size_policy(self, attachment, propagate_disconnect=False):
+        """Re-applies size_counts and priority policy under policy_lock without clearing
+        the viewport or resetting to `smallest`."""
+        surface = attachment.surface
+        target_id = "mobile:" + attachment.participant
+        priority_key = attachment.priority_key or target_id
+
+        def is_disconnect(error):
+            return (
+                self.cmux is None
+                or self.attached.get(surface) is not attachment
+                or error.code == "unknown_delivery"
+            )
+
+        if propagate_disconnect:
+            # Flush liveness after authorize() before starting counts/policy RPCs.
+            self.emit("alive", now=host_now())
+            self.still_wanted()
+        try:
+            self.call("terminal.size_counts.set", {
+                "surface_id": surface,
+                "participant_id": target_id,
+                "counts": True,
+            })
+        except Failure as error:
+            if propagate_disconnect and is_disconnect(error):
+                attachment.policy_set = False
+                raise
+        # Emit liveness between the two potentially slow RPCs so outbound liveness does
+        # not expire across back-to-back calls, and abort if the deadline already passed.
+        self.emit("alive", now=host_now())
+        if propagate_disconnect:
+            self.still_wanted()
+        try:
+            self.hold(attachment)
+        except Failure:
+            attachment.policy_set = False
+            if propagate_disconnect:
+                raise
+            return False
+        try:
+            with self.state.policy_lock(surface):
+                if propagate_disconnect:
+                    self.still_wanted()
+                if self.state.read("claim-" + surface) != attachment.participant:
+                    attachment.policy_set = False
+                    return False
+                self.call("terminal.size_policy.set", {
+                    "surface_id": surface,
+                    "policy": {"mode": "priority", "priority": [priority_key]},
+                })
+        except Failure as error:
+            attachment.policy_set = False
+            if propagate_disconnect and (
+                is_disconnect(error)
+                or error.code in ("expired", "superseded", "disconnected", "host_state")
+            ):
+                raise
+            return False
+        key = (surface, attachment.participant)
+        attachment.policy_set = True
+        if key not in self.policy_held:
+            self.policy_held.add(key)
+            self.tell_guard({"hold_policy": list(key)})
+        return True
+
+    def viewport_diagnostics(self, attachment):
+        nudges_exhausted = attachment.mismatch_nudges >= self.max_mismatch_nudges(attachment.surface)
+        clamped = (
+            attachment.size is not None
+            and attachment.last_grid_size is not None
+            and attachment.last_grid_size != attachment.size
+            and attachment.policy_set
+            and nudges_exhausted
+        )
+        info = {
+            "policy_set": attachment.policy_set,
+            "clamped": clamped,
+            "nudges_exhausted": nudges_exhausted,
+        }
+        if attachment.last_grid_size is not None:
+            info["server_size"] = list(attachment.last_grid_size)
+        return info
+
     def viewport(self, command):
         attachment = self.attachment(command)
         target = self.viewport_dimensions(command)
@@ -2833,22 +2905,24 @@ class Loop:
         if attachment.nudge_target == target and now < attachment.nudge_deadline:
             attachment.forced = True
             attachment.poll_at = 0.0
-            attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
-            return {"surface_id": attachment.surface}
-        if was_asserting and attachment.size == target and (take or now - attachment.size_changed_at < 6.0):
+            if take:
+                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
+        if was_asserting and attachment.size == target:
             # No retry for the same target may reset size_changed_at, and only a take may reset
             # mismatch_nudges: otherwise the stall nudge starves while cmux settles.
             attachment.forced = True
             attachment.poll_at = 0.0
             if take:
-                # The holder re-asserts a size cmux is stuck on. The size, its policy and the
-                # stall clock stay, so the next mismatched poll may nudge again at once.
+                # cmux may have dropped or overridden the priority policy; re-apply
+                # counts/priority non-destructively so the holder keeps the pane.
                 attachment.mismatch_nudges = 0
                 attachment.renew_at = 0.0
+                self.reapply_mobile_size_policy(attachment, propagate_disconnect=True)
+                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
             elif now - attachment.size_changed_at >= 0.5:
                 attachment.renew_at = min(attachment.renew_at, now)
-            attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
-            return {"surface_id": attachment.surface}
+            return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
         attachment.nudge_target = None
         attachment.nudge_restore_at = None
         attachment.nudge_deadline = 0.0
@@ -2864,7 +2938,7 @@ class Loop:
         attachment.renew_at = attachment.poll_at = 0.0
         attachment.forced = True
         attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
-        return {"surface_id": attachment.surface}
+        return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
 
     def clear_viewport(self, command):
         """Releases one attachment's size, which may be one an earlier exec made."""
@@ -2875,6 +2949,8 @@ class Loop:
             attachment.size = None
             attachment.asserting = False
             attachment.policy_set = False
+            attachment.priority_key = None
+            attachment.last_grid_size = None
             attachment.last_alt_size = None
             attachment.seen_primary = False
             attachment.alt_since = 0.0
@@ -2888,7 +2964,7 @@ class Loop:
                 attachment.boost_until = 0.0
                 attachment.poll_at = math.inf
         key = (surface, participant_of(self.client, identifier))
-        if key not in self.held and self.state.read(size_record(*key)) is None:
+        if key not in self.held and key not in self.policy_held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
         try:
             restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
