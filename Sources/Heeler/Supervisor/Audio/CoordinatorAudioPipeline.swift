@@ -184,6 +184,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var activeSink: VoiceAudioSink?
     private var recognizerPendingPCM: [Data] = []
     private var latestRecognizerText = ""
+    private var latestRecognizerHasRevising = false
     private var utteranceEnded = false
     private var recognizerFinishStarted = false
     private var recognizerStartTask: Task<Void, Never>?
@@ -668,7 +669,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         guard isSpeaking else { return }
         isSpeaking = false
         restorePlaybackVolume()
-        if !isCancellingForVoiceBargeIn {
+        if !isCancellingForVoiceBargeIn, vad.phase != .speech {
             vad.endSpeaking(at: clock())
         }
         remoteCommands.endHoldingNowPlaying()
@@ -747,12 +748,15 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 baseSilence: vad.configuration.silenceDuration,
                 context: endpointingContext)
             : 0
-        let speechProbability = neuralVAD.ingestAndLatestProbability(data)
+        let neuralReading = neuralVAD.ingestAndLatestReading(data)
+        let speechProbability = neuralReading?.probability
         let output = vad.process(
             pcm: data,
             at: clock(),
             trailingSilenceExtension: silenceAdjustment,
-            speechProbability: speechProbability)
+            speechProbability: speechProbability,
+            speechProbabilitySequence: neuralReading?.sequence,
+            isNeuralVADActive: neuralVAD.isReady)
         guard !output.isGated else { return }
         onEvent?(.levelChanged(output.level))
         let now = clock()
@@ -837,6 +841,10 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             if voiceBargeInEnabled {
                 // Keep the mic tap warm in full-duplex hands-free mode so
                 // speaking again mid-think or mid-reply immediately barges in.
+                // Restore `.listening` if a speech-cap timeout moved VAD to `.idle`.
+                if output.timedOut || vad.phase == .idle {
+                    vad.beginListening()
+                }
                 utterancePCM.removeAll()
             } else {
                 stopTapAndVAD()
@@ -896,6 +904,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             recognizerStartTask?.cancel()
             recognizerStartTask = nil
             latestRecognizerText = ""
+            latestRecognizerHasRevising = false
             utteranceEnded = false
             recognizerFinishStarted = false
 
@@ -951,10 +960,11 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     private func handleRecognizerText(_ heard: VoiceHeard, generation: Int) {
         guard recognizerGeneration == generation else { return }
-        let combined = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = CoordinatorStore.combinedLiveCaption(settled: heard.settled, revising: heard.revising)
         if !combined.isEmpty {
             latestRecognizerText = combined
         }
+        latestRecognizerHasRevising = !heard.revising.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if pendingBargeInVerification {
             if !combined.isEmpty,
                 CoordinatorVAD.classifyBargeInTranscript(combined, context: endpointingContext) == .overrideOrSpeech
@@ -1100,11 +1110,28 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         }
     }
 
+    static func finishGraceMilliseconds(
+        baseSilence: TimeInterval,
+        useFastClose: Bool,
+        hasRevisingText: Bool
+    ) -> Int {
+        if useFastClose {
+            return 250
+        }
+        if baseSilence >= 2.0 {
+            return hasRevisingText ? 2_500 : 1_800
+        }
+        return hasRevisingText ? 1_500 : 1_000
+    }
+
     private func finishRecognizer(_ recognizer: any VoiceStreamRecognizer, generation: Int) async {
         guard !Task.isCancelled, recognizerGeneration == generation else { return }
         let liveFallback = latestRecognizerText
         let useFastClose = fastCloseTriggered
-        let graceMs = useFastClose ? 200 : 650
+        let graceMs = Self.finishGraceMilliseconds(
+            baseSilence: vad.configuration.silenceDuration,
+            useFastClose: useFastClose,
+            hasRevisingText: latestRecognizerHasRevising)
         let flushStartedAt = clock()
         fastCloseTriggered = false
         do {
@@ -1113,11 +1140,17 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 text = try await recognizer.finish()
             } else {
                 // Bound finalization wait when live text is already available so a slow
-                // Apple SpeechAnalyzer flush cannot add 1-2s of dead air.
+                // Apple SpeechAnalyzer flush cannot hang indefinitely, while giving
+                // trailing revising words and long-silence configurations ample room.
                 text = try await Self.finishWithGrace(
                     recognizer: recognizer,
-                    fallback: liveFallback,
-                    grace: useFastClose ? .milliseconds(200) : .milliseconds(650))
+                    fallback: { [weak self] in
+                        guard let self, self.recognizerGeneration == generation, !self.latestRecognizerText.isEmpty else {
+                            return liveFallback
+                        }
+                        return self.latestRecognizerText
+                    },
+                    grace: .milliseconds(graceMs))
             }
             let flushMs = Int((clock() - flushStartedAt) * 1000)
             guard !Task.isCancelled, recognizerGeneration == generation else { return }
@@ -1189,17 +1222,23 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     private static func finishWithGrace(
         recognizer: any VoiceStreamRecognizer,
-        fallback: String,
+        fallback: @escaping @MainActor () -> String,
         grace: Duration
     ) async throws -> String {
         let finishTask = Task<String, Error> { @MainActor in
             try await recognizer.finish()
         }
-        let timeoutTask = Task<String?, Never> {
-            try? await Task.sleep(for: grace)
-            return fallback
+        let timeoutTask = Task<String?, Never> { @MainActor in
+            do {
+                try await Task.sleep(for: grace)
+                return fallback()
+            } catch {
+                return nil
+            }
         }
-        let result: Result<String, Error> = await withTaskGroup(of: (isTimeout: Bool, value: Result<String, Error>).self) { group in
+        let result: Result<String, Error> = await withTaskGroup(
+            of: (isTimeout: Bool, value: Result<String, Error>)?.self
+        ) { group in
             group.addTask {
                 do {
                     return (false, .success(try await finishTask.value))
@@ -1208,20 +1247,24 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 }
             }
             group.addTask {
-                if let fb = await timeoutTask.value {
-                    return (true, .success(fb))
+                guard let fb = await timeoutTask.value else { return nil }
+                return (true, .success(fb))
+            }
+            while let next = await group.next() {
+                if let resolved = next {
+                    group.cancelAll()
+                    if resolved.isTimeout {
+                        finishTask.cancel()
+                        recognizer.cancel()
+                    } else {
+                        timeoutTask.cancel()
+                    }
+                    return resolved.value
                 }
-                return (true, .success(fallback))
             }
-            let first = await group.next() ?? (true, .success(fallback))
-            group.cancelAll()
-            if first.isTimeout {
-                finishTask.cancel()
-                recognizer.cancel()
-            } else {
-                timeoutTask.cancel()
-            }
-            return first.value
+            finishTask.cancel()
+            timeoutTask.cancel()
+            return .success(await fallback())
         }
         return try result.get()
     }
@@ -1242,6 +1285,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         activeSink = nil
         prewarmedTextHandler = nil
         latestRecognizerText = ""
+        latestRecognizerHasRevising = false
         recognizerPendingPCM.removeAll()
         utteranceEnded = false
         recognizerFinishStarted = false

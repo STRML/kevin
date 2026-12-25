@@ -278,6 +278,22 @@ struct CoordinatorAudioTests {
         return data
     }
 
+    private func sinePCM(
+        samples: Int,
+        frequency: Double,
+        amplitude: Double,
+        sampleRate: Double = 16_000
+    ) -> Data {
+        var data = Data(capacity: samples * MemoryLayout<Int16>.size)
+        for index in 0..<samples {
+            let phase = 2.0 * .pi * frequency * Double(index) / sampleRate
+            let scaled = max(-1.0, min(1.0, sin(phase) * amplitude))
+            var sample = Int16(scaled * 32_767).littleEndian
+            withUnsafeBytes(of: &sample) { data.append(contentsOf: $0) }
+        }
+        return data
+    }
+
     private func wav(sampleRate: Int, channels: Int, frames: Int) -> Data {
         let dataSize = frames * channels * 2
         var data = Data()
@@ -476,12 +492,24 @@ struct CoordinatorAudioTests {
     }
 
     @Test func vadTimesOutAtThirtySeconds() {
-        var vad = CoordinatorVAD(configuration: .init(silenceDuration: 1.0, maxListenDuration: 30.0))
-        vad.beginListening()
+        var activeVAD = CoordinatorVAD(configuration: .init(silenceDuration: 1.0, maxListenDuration: 30.0))
+        activeVAD.beginListening()
         let speech = pcm(samples: 1_600, value: 12_000)
+        for index in 0..<400 {
+            let output = activeVAD.process(pcm: speech, at: Double(index) * 0.1)
+            #expect(!output.timedOut, "continuous speech must survive past 30s idle timeout")
+            #expect(!output.speechEnded)
+        }
+        #expect(activeVAD.phase == .speech)
+
+        var cappedVAD = CoordinatorVAD(configuration: .init(
+            silenceDuration: 1.0,
+            maxListenDuration: 30.0,
+            maxSpeechDuration: 5.0))
+        cappedVAD.beginListening()
         var timeout: CoordinatorVAD.Output?
-        for index in 0..<320 {
-            let output = vad.process(pcm: speech, at: Double(index) * 0.1)
+        for index in 0..<80 {
+            let output = cappedVAD.process(pcm: speech, at: Double(index) * 0.1)
             if output.timedOut {
                 timeout = output
                 break
@@ -491,7 +519,7 @@ struct CoordinatorAudioTests {
         #expect(timedOut != nil)
         #expect(timedOut?.speechEnded == true)
         #expect(timedOut?.utterance != nil)
-        #expect(vad.phase == .idle)
+        #expect(cappedVAD.phase == .idle)
 
         var silentVAD = CoordinatorVAD(configuration: .init(silenceDuration: 1.0, maxListenDuration: 30.0))
         silentVAD.beginListening()
@@ -1793,6 +1821,8 @@ struct CoordinatorAudioTests {
         let quiet = pcm(samples: 1_600, value: 0)
         clock.now = 100.3
         engine.emit(loud)
+        clock.now = 100.4
+        engine.emit(loud)
         #expect(await waitUntil { transcriber.started })
         #expect(engine.volumeHistory.contains(where: { $0 < 1.0 }), "candidate barge-in must duck playback")
 
@@ -1808,9 +1838,9 @@ struct CoordinatorAudioTests {
             },
             "backchannel must not flash in liveCaption while verifying barge-in")
 
-        clock.now = 100.4
-        engine.emit(quiet)
         clock.now = 100.5
+        engine.emit(quiet)
+        clock.now = 100.6
         engine.emit(quiet)
         #expect(await waitUntil { transcriber.finished && engine.currentVolume == 1.0 })
         await settle()
@@ -1845,6 +1875,8 @@ struct CoordinatorAudioTests {
 
         let loud = pcm(samples: 1_600, value: 12_000)
         clock.now = 100.3
+        engine.emit(loud)
+        clock.now = 100.4
         engine.emit(loud)
         #expect(await waitUntil { transcriber.started })
         #expect(engine.volumeHistory.contains(where: { $0 < 1.0 }))
@@ -1920,11 +1952,13 @@ struct CoordinatorAudioTests {
         #expect(vad.process(pcm: moderateSpeech, at: 0.7, speechProbability: 0.34).speechEnded)
         #expect(vad.phase == .listening)
 
-        // Barge-in requires >= 0.65 when gated.
+        // Barge-in requires >= 0.65 and sustained onset frames when gated.
         vad.beginSpeaking(at: 1.0)
         #expect(!vad.process(pcm: moderateSpeech, at: 1.3, speechProbability: 0.64).bargeInTriggered)
         #expect(vad.isInputGated(at: 1.3))
-        let bargeIn = vad.process(pcm: moderateSpeech, at: 1.4, speechProbability: 0.80)
+        let firstBargeInFrame = vad.process(pcm: moderateSpeech, at: 1.4, speechProbability: 0.80)
+        #expect(!firstBargeInFrame.bargeInTriggered, "single brief frame must not trigger barge-in")
+        let bargeIn = vad.process(pcm: moderateSpeech, at: 1.5, speechProbability: 0.80)
         #expect(bargeIn.bargeInTriggered)
         #expect(bargeIn.speechStarted)
         #expect(!bargeIn.isGated)
@@ -1947,5 +1981,235 @@ struct CoordinatorAudioTests {
         let onset = vad.process(pcm: loud, at: 0.2, speechProbability: nil)
         #expect(onset.speechStarted)
         #expect(vad.phase == .speech)
+    }
+
+    @Test func vadNoiseFloorNeverTrainsUpwardDuringActiveSpeechAndUsesContinuationHysteresis() {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.5,
+            preSpeechDuration: 0.1,
+            speechThreshold: 0.02))
+        vad.beginListening()
+
+        let moderateSpeech = pcm(samples: 1_600, value: 1_000)
+        let softSyllable = pcm(samples: 1_600, value: 500)
+        let silence = pcm(samples: 1_600, value: 0)
+
+        let onset = vad.process(pcm: moderateSpeech, at: 0.1)
+        #expect(onset.speechStarted)
+        #expect(vad.phase == .speech)
+
+        for step in 2...50 {
+            let output = vad.process(pcm: moderateSpeech, at: Double(step) * 0.1)
+            #expect(!output.speechEnded, "noise floor must never train upward and cut off active speech")
+            #expect(vad.phase == .speech)
+            #expect(vad.noiseFloorRMS == 0)
+        }
+
+        for step in 51...58 {
+            let output = vad.process(pcm: softSyllable, at: Double(step) * 0.1)
+            #expect(!output.speechEnded)
+            #expect(vad.phase == .speech)
+            #expect(vad.trailingSilence == 0)
+        }
+
+        var ended = false
+        for step in 59...65 {
+            if vad.process(pcm: silence, at: Double(step) * 0.1).speechEnded {
+                ended = true
+                break
+            }
+        }
+        #expect(ended)
+    }
+
+    @Test func vadBargeInRejectsLowFrequencyRoadRumbleAndRequiresNeuralScoreWhenSileroActive() {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.5,
+            preSpeechDuration: 0.2,
+            echoTailDuration: 0.3,
+            speechThreshold: 0.02,
+            allowsVoiceBargeIn: true))
+        vad.beginListening()
+        vad.beginSpeaking(at: 10.0)
+
+        let roadRumble = sinePCM(samples: 1_600, frequency: 80, amplitude: 0.12)
+        for step in 0..<6 {
+            let out = vad.process(pcm: roadRumble, at: 10.3 + Double(step) * 0.1)
+            #expect(!out.bargeInTriggered)
+            #expect(out.isGated)
+        }
+
+        let speechTone = sinePCM(samples: 1_600, frequency: 800, amplitude: 0.10)
+        let singleSpike = vad.process(pcm: speechTone, at: 11.0)
+        #expect(!singleSpike.bargeInTriggered)
+        let sustained = vad.process(pcm: speechTone, at: 11.1)
+        #expect(sustained.bargeInTriggered)
+        #expect(vad.phase == .speech)
+
+        vad.beginSpeaking(at: 20.0)
+        for step in 0..<5 {
+            let out = vad.process(
+                pcm: speechTone,
+                at: 20.3 + Double(step) * 0.1,
+                speechProbability: nil,
+                isNeuralVADActive: true)
+            #expect(!out.bargeInTriggered)
+            #expect(out.isGated)
+        }
+        let neural1 = vad.process(
+            pcm: speechTone,
+            at: 21.0,
+            speechProbability: 0.82,
+            speechProbabilitySequence: 1,
+            isNeuralVADActive: true)
+        #expect(!neural1.bargeInTriggered)
+        let neural2 = vad.process(
+            pcm: speechTone,
+            at: 21.1,
+            speechProbability: 0.85,
+            speechProbabilitySequence: 2,
+            isNeuralVADActive: true)
+        #expect(neural2.bargeInTriggered)
+    }
+
+    @Test func vadStaleRepeatedNeuralLowScoreDoesNotCutOffActiveSpeech() {
+        var vad = CoordinatorVAD(configuration: .init(
+            silenceDuration: 0.2,
+            preSpeechDuration: 0.1,
+            speechThreshold: 0.02))
+        vad.beginListening()
+
+        let speechTone = sinePCM(samples: 1_600, frequency: 800, amplitude: 0.08)
+        let onset = vad.process(
+            pcm: speechTone,
+            at: 0.1,
+            speechProbability: 0.85,
+            speechProbabilitySequence: 1,
+            isNeuralVADActive: true)
+        #expect(onset.speechStarted)
+
+        let breath = vad.process(
+            pcm: speechTone,
+            at: 0.2,
+            speechProbability: 0.15,
+            speechProbabilitySequence: 2,
+            isNeuralVADActive: true)
+        #expect(!breath.speechEnded)
+
+        let resumed1 = vad.process(
+            pcm: speechTone,
+            at: 0.3,
+            speechProbability: 0.15,
+            speechProbabilitySequence: 2,
+            isNeuralVADActive: true)
+        let resumed2 = vad.process(
+            pcm: speechTone,
+            at: 0.4,
+            speechProbability: 0.15,
+            speechProbabilitySequence: 2,
+            isNeuralVADActive: true)
+        #expect(!resumed1.speechEnded)
+        #expect(!resumed2.speechEnded)
+        #expect(vad.phase == .speech)
+        #expect(vad.trailingSilence == 0)
+
+        #expect(CoordinatorNeuralVAD.isReadingFresh(samplesSinceUpdate: CoordinatorNeuralVAD.chunkSize, age: 0.25))
+        #expect(!CoordinatorNeuralVAD.isReadingFresh(samplesSinceUpdate: CoordinatorNeuralVAD.maxStaleSamples + 1, age: 0.25))
+        #expect(!CoordinatorNeuralVAD.isReadingFresh(samplesSinceUpdate: 0, age: CoordinatorNeuralVAD.maxStaleAge + 0.01))
+    }
+
+    @Test func pipelineGraceWindowScalesForLongSilenceAndRevisingTextAndSpeechEndDoesNotGateActiveBargeIn() async throws {
+        #expect(CoordinatorAudioPipeline.finishGraceMilliseconds(baseSilence: 0.65, useFastClose: true, hasRevisingText: false) == 250)
+        #expect(CoordinatorAudioPipeline.finishGraceMilliseconds(baseSilence: 0.65, useFastClose: false, hasRevisingText: false) == 1_000)
+        #expect(CoordinatorAudioPipeline.finishGraceMilliseconds(baseSilence: 0.65, useFastClose: false, hasRevisingText: true) == 1_500)
+        #expect(CoordinatorAudioPipeline.finishGraceMilliseconds(baseSilence: 5.0, useFastClose: false, hasRevisingText: false) == 1_800)
+        #expect(CoordinatorAudioPipeline.finishGraceMilliseconds(baseSilence: 5.0, useFastClose: false, hasRevisingText: true) == 2_500)
+
+        let clock = ClockBox(now: 100)
+        let transcriber = FakeTranscriber()
+        transcriber.finishText = "check the build logs"
+        let harness = makePipeline(
+            autoComplete: false,
+            modelStatus: { _ in .installed },
+            makeTranscriber: { transcriber },
+            clock: { clock.now })
+        harness.pipeline.setVoiceBargeInEnabled(true)
+
+        try await harness.pipeline.startListening(
+            settings: settings(sttMode: .onDevicePreferred, vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+        await harness.pipeline.enqueueSpeechSentence(
+            "Almost done.", wavData: wav(sampleRate: 16_000, channels: 1, frames: 160))
+        await harness.pipeline.finishSpeechQueue()
+        #expect(await waitUntil { engine.scheduledBuffers.count == 1 && harness.pipeline.isSpeaking })
+
+        let loud = pcm(samples: 1_600, value: 12_000)
+        let quiet = pcm(samples: 1_600, value: 0)
+        clock.now = 100.3
+        engine.emit(loud)
+        clock.now = 100.4
+        engine.emit(loud)
+        #expect(await waitUntil { transcriber.started })
+
+        engine.completePending()
+        #expect(await waitUntil { !harness.pipeline.isSpeaking })
+
+        let framesBefore = transcriber.recorder.snapshot().reduce(0, +)
+        clock.now = 100.45
+        engine.emit(loud)
+        let framesAfter = transcriber.recorder.snapshot().reduce(0, +)
+        #expect(framesAfter > framesBefore, "mid-sentence barge-in speech must not be dropped by post-TTS echo tail")
+
+        clock.now = 100.55
+        engine.emit(quiet)
+        clock.now = 100.65
+        engine.emit(quiet)
+        #expect(await waitUntil {
+            harness.events.events.contains(.utteranceFinished(settledText: "check the build logs", wavData: nil))
+        })
+        await harness.pipeline.cancelAllAudio()
+    }
+
+    @Test func pipelineHandsFreeRestoresListeningAfterSpeechCapTimeout() async throws {
+        let clock = ClockBox(now: 100)
+        let harness = makePipeline(clock: { clock.now })
+        harness.pipeline.setVoiceBargeInEnabled(true)
+
+        try await harness.pipeline.startListening(
+            settings: studioSettings(vadSilenceSeconds: 0.2))
+        let engine = try #require(harness.factory.engines.first)
+
+        let oneSecondSpeech = pcm(samples: 16_000, value: 12_000)
+        for step in 0..<185 {
+            clock.now = 100.0 + Double(step)
+            engine.emit(oneSecondSpeech)
+            let finishedCount = harness.events.events.filter {
+                if case .utteranceFinished = $0 { return true }
+                return false
+            }.count
+            if finishedCount == 1 { break }
+        }
+        let afterFirstCount = harness.events.events.filter {
+            if case .utteranceFinished = $0 { return true }
+            return false
+        }.count
+        #expect(afterFirstCount == 1, "speech cap timeout must emit the completed utterance")
+        #expect(harness.pipeline.isListening)
+
+        let shortSpeech = pcm(samples: 1_600, value: 12_000)
+        let shortSilence = pcm(samples: 1_600, value: 0)
+        clock.now = 300.0
+        engine.emit(shortSpeech)
+        clock.now = 300.1
+        engine.emit(shortSilence)
+        clock.now = 300.2
+        engine.emit(shortSilence)
+
+        let afterSecondCount = harness.events.events.filter {
+            if case .utteranceFinished = $0 { return true }
+            return false
+        }.count
+        #expect(afterSecondCount == 2, "hands-free pipeline must restore VAD to listening after speech-cap timeout")
+        await harness.pipeline.cancelAllAudio()
     }
 }

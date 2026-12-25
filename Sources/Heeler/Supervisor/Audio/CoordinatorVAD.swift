@@ -10,6 +10,7 @@ struct CoordinatorVAD: Sendable {
         var sampleRate: Double
         var silenceDuration: TimeInterval
         var maxListenDuration: TimeInterval
+        var maxSpeechDuration: TimeInterval
         var preSpeechDuration: TimeInterval
         var echoTailDuration: TimeInterval
         var speechThreshold: Double
@@ -17,22 +18,26 @@ struct CoordinatorVAD: Sendable {
         var bargeInSpeechThreshold: Double
         var bargeInMinDuration: TimeInterval
         var bargeInOnsetGuard: TimeInterval
+        var bargeInMinFrames: Int
 
         init(
             sampleRate: Double = VoicePCM.sampleRate,
             silenceDuration: TimeInterval = 1.0,
             maxListenDuration: TimeInterval = 30.0,
+            maxSpeechDuration: TimeInterval = 180.0,
             preSpeechDuration: TimeInterval = 0.5,
             echoTailDuration: TimeInterval = 0.3,
             speechThreshold: Double = 0.02,
             allowsVoiceBargeIn: Bool = false,
-            bargeInSpeechThreshold: Double = 0.022,
-            bargeInMinDuration: TimeInterval = 0.10,
-            bargeInOnsetGuard: TimeInterval = 0.12
+            bargeInSpeechThreshold: Double = 0.045,
+            bargeInMinDuration: TimeInterval = 0.20,
+            bargeInOnsetGuard: TimeInterval = 0.25,
+            bargeInMinFrames: Int = 2
         ) {
             self.sampleRate = sampleRate
             self.silenceDuration = silenceDuration
             self.maxListenDuration = maxListenDuration
+            self.maxSpeechDuration = maxSpeechDuration
             self.preSpeechDuration = preSpeechDuration
             self.echoTailDuration = echoTailDuration
             self.speechThreshold = speechThreshold
@@ -40,6 +45,7 @@ struct CoordinatorVAD: Sendable {
             self.bargeInSpeechThreshold = bargeInSpeechThreshold
             self.bargeInMinDuration = bargeInMinDuration
             self.bargeInOnsetGuard = bargeInOnsetGuard
+            self.bargeInMinFrames = max(1, bargeInMinFrames)
         }
     }
 
@@ -78,7 +84,10 @@ struct CoordinatorVAD: Sendable {
     private(set) var lastListenedDuration: TimeInterval = 0
     private var speakingStartedAt: TimeInterval = 0
     private var bargeInSpeechDuration: TimeInterval = 0
+    private var bargeInSpeechFrames = 0
     private var bargeInQuietFrames = 0
+    private var lastNeuralSequence: UInt64?
+    private var repeatedLowNeuralDuration: TimeInterval = 0
     private var ringBuffer = Data()
     private var utterance = Data()
 
@@ -94,6 +103,8 @@ struct CoordinatorVAD: Sendable {
         phase = .listening
         listenedDuration = 0
         trailingSilence = 0
+        lastNeuralSequence = nil
+        repeatedLowNeuralDuration = 0
         ringBuffer.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
@@ -101,6 +112,8 @@ struct CoordinatorVAD: Sendable {
     mutating func stopListening() {
         phase = .idle
         trailingSilence = 0
+        lastNeuralSequence = nil
+        repeatedLowNeuralDuration = 0
         ringBuffer.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
     }
@@ -113,7 +126,10 @@ struct CoordinatorVAD: Sendable {
         trailingSilence = 0
         speakingStartedAt = 0
         bargeInSpeechDuration = 0
+        bargeInSpeechFrames = 0
         bargeInQuietFrames = 0
+        lastNeuralSequence = nil
+        repeatedLowNeuralDuration = 0
         noiseFloorRMS = 0
         ringBuffer.removeAll(keepingCapacity: true)
         utterance.removeAll(keepingCapacity: true)
@@ -123,7 +139,10 @@ struct CoordinatorVAD: Sendable {
         isMuted = true
         speakingStartedAt = now
         bargeInSpeechDuration = 0
+        bargeInSpeechFrames = 0
         bargeInQuietFrames = 0
+        lastNeuralSequence = nil
+        repeatedLowNeuralDuration = 0
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
         trailingSilence = 0
         ringBuffer.removeAll(keepingCapacity: true)
@@ -136,6 +155,7 @@ struct CoordinatorVAD: Sendable {
     mutating func endSpeaking(at now: TimeInterval) {
         isMuted = false
         bargeInSpeechDuration = 0
+        bargeInSpeechFrames = 0
         bargeInQuietFrames = 0
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
     }
@@ -145,7 +165,10 @@ struct CoordinatorVAD: Sendable {
     mutating func resumeSpeakingMute(at now: TimeInterval) {
         isMuted = true
         bargeInSpeechDuration = 0
+        bargeInSpeechFrames = 0
         bargeInQuietFrames = 0
+        lastNeuralSequence = nil
+        repeatedLowNeuralDuration = 0
         trailingSilence = 0
         if phase == .speech {
             phase = .listening
@@ -155,11 +178,26 @@ struct CoordinatorVAD: Sendable {
         muteUntil = max(muteUntil, now + Self.echoTail(configuration.echoTailDuration))
     }
 
+    static let rmsContinuationRatio: Double = 0.65
+
     /// Adaptive threshold: in a quiet room equals `base`; in a noisy car cabin
     /// rises above steady ambient hum while capping at 0.08 so deliberate human
     /// speech can always interrupt reliably.
     func effectiveThreshold(base: Double) -> Double {
         max(base, min(noiseFloorRMS, 0.032) * 2.5)
+    }
+
+    /// Lower continuation threshold during active `.speech` (mirroring neural
+    /// VAD hysteresis) so softer mid-word syllables stay classified as speech
+    /// while remaining safely above the tracked ambient noise floor.
+    func effectiveContinuationThreshold(base: Double) -> Double {
+        max(base * Self.rmsContinuationRatio, min(noiseFloorRMS, 0.032) * 1.6)
+    }
+
+    /// Stricter adaptive threshold used for RMS-only barge-in when Silero is
+    /// unavailable so steady road noise or cabin bumps do not interrupt TTS.
+    func effectiveBargeInThreshold(base: Double) -> Double {
+        max(base, min(noiseFloorRMS, 0.040) * 3.0)
     }
 
     private mutating func updateNoiseFloor(with rms: Double) {
@@ -324,12 +362,15 @@ struct CoordinatorVAD: Sendable {
     static let neuralOnsetThreshold: Float = 0.50
     static let neuralContinuationThreshold: Float = 0.35
     static let neuralBargeInThreshold: Float = 0.65
+    static let neuralStaleContinuationHangover: TimeInterval = 0.35
 
     mutating func process(
         pcm: Data,
         at now: TimeInterval,
         trailingSilenceExtension: TimeInterval = 0,
-        speechProbability: Float? = nil
+        speechProbability: Float? = nil,
+        speechProbabilitySequence: UInt64? = nil,
+        isNeuralVADActive: Bool = false
     ) -> Output {
         let gated = isInputGated(at: now)
         var output = Output(
@@ -346,32 +387,53 @@ struct CoordinatorVAD: Sendable {
 
         if gated {
             let rms = Self.rms(of: pcm)
-            if rms <= 0.045 {
-                updateNoiseFloor(with: rms)
-            }
+            let speechEnergy = Self.speechBandRMS(of: pcm, sampleRate: configuration.sampleRate, broadbandRMS: rms)
+            lastRMS = rms
             guard configuration.allowsVoiceBargeIn,
                 now >= speakingStartedAt + configuration.bargeInOnsetGuard
             else {
+                if phase == .listening, speechEnergy <= 0.045 {
+                    updateNoiseFloor(with: speechEnergy)
+                }
                 return output
             }
             let sampleCount = pcm.count / MemoryLayout<Int16>.size
             let duration = Double(sampleCount) / configuration.sampleRate
             appendToRingBuffer(pcm)
             let hasBargeInSpeech: Bool
-            if let speechProbability {
+            if isNeuralVADActive {
+                // When Silero is loaded and active, require identifiable neural speech
+                // probability before firing barge-in; never fall back to raw RMS.
+                if let speechProbability {
+                    if let seq = speechProbabilitySequence {
+                        lastNeuralSequence = seq
+                    }
+                    hasBargeInSpeech = speechProbability >= Self.neuralBargeInThreshold
+                } else {
+                    hasBargeInSpeech = false
+                }
+            } else if let speechProbability {
+                if let seq = speechProbabilitySequence {
+                    lastNeuralSequence = seq
+                }
                 hasBargeInSpeech = speechProbability >= Self.neuralBargeInThreshold
             } else {
-                let bargeInThreshold = effectiveThreshold(base: configuration.bargeInSpeechThreshold)
-                hasBargeInSpeech = rms >= bargeInThreshold
+                let bargeInThreshold = effectiveBargeInThreshold(base: configuration.bargeInSpeechThreshold)
+                hasBargeInSpeech = speechEnergy >= bargeInThreshold
             }
             if hasBargeInSpeech {
                 bargeInQuietFrames = 0
                 bargeInSpeechDuration += duration
-                if bargeInSpeechDuration >= configuration.bargeInMinDuration {
+                bargeInSpeechFrames += 1
+                if bargeInSpeechDuration >= configuration.bargeInMinDuration,
+                    bargeInSpeechFrames >= configuration.bargeInMinFrames
+                {
                     isMuted = false
                     muteUntil = 0
                     bargeInSpeechDuration = 0
+                    bargeInSpeechFrames = 0
                     bargeInQuietFrames = 0
+                    repeatedLowNeuralDuration = 0
                     phase = .speech
                     listenedDuration = 0
                     trailingSilence = 0
@@ -390,8 +452,11 @@ struct CoordinatorVAD: Sendable {
                     bargeInQuietFrames += 1
                     if bargeInQuietFrames > 1 {
                         bargeInSpeechDuration = 0
+                        bargeInSpeechFrames = 0
                         bargeInQuietFrames = 0
                     }
+                } else if phase == .listening, speechEnergy <= 0.045 {
+                    updateNoiseFloor(with: speechEnergy)
                 }
             }
             return output
@@ -400,22 +465,51 @@ struct CoordinatorVAD: Sendable {
         let sampleCount = pcm.count / MemoryLayout<Int16>.size
         let duration = Double(sampleCount) / configuration.sampleRate
         let rms = Self.rms(of: pcm)
+        let speechEnergy = Self.speechBandRMS(of: pcm, sampleRate: configuration.sampleRate, broadbandRMS: rms)
         lastRMS = rms
-        if rms <= 0.045 {
-            updateNoiseFloor(with: rms)
-        }
         let decibels = rms > 0 ? Float(20 * log10(rms)) : -160
         output.level = SystemVoiceRecorder.level(decibels: decibels)
         listenedDuration += duration
+
         let hasSpeech: Bool
         if let speechProbability {
-            let threshold = phase == .speech
-                ? Self.neuralContinuationThreshold
-                : Self.neuralOnsetThreshold
-            hasSpeech = speechProbability >= threshold
+            let isRepeatedReading = speechProbabilitySequence != nil
+                && speechProbabilitySequence == lastNeuralSequence
+            if let seq = speechProbabilitySequence {
+                lastNeuralSequence = seq
+            }
+            if phase == .speech {
+                if speechProbability >= Self.neuralContinuationThreshold {
+                    hasSpeech = true
+                    repeatedLowNeuralDuration = 0
+                } else if isRepeatedReading {
+                    // The current PCM chunk has not been scored by Silero yet (still
+                    // reflecting a prior 256ms chunk). Keep active speech alive on
+                    // speech-band continuation energy up to the handover window.
+                    repeatedLowNeuralDuration += duration
+                    let continuationThreshold = effectiveContinuationThreshold(base: configuration.speechThreshold)
+                    hasSpeech = repeatedLowNeuralDuration <= Self.neuralStaleContinuationHangover
+                        && speechEnergy >= continuationThreshold
+                } else {
+                    repeatedLowNeuralDuration = 0
+                    hasSpeech = false
+                }
+            } else {
+                repeatedLowNeuralDuration = 0
+                hasSpeech = speechProbability >= Self.neuralOnsetThreshold
+            }
         } else {
-            let speechThreshold = effectiveThreshold(base: configuration.speechThreshold)
-            hasSpeech = rms >= speechThreshold
+            repeatedLowNeuralDuration = 0
+            let speechThreshold = phase == .speech
+                ? effectiveContinuationThreshold(base: configuration.speechThreshold)
+                : effectiveThreshold(base: configuration.speechThreshold)
+            hasSpeech = speechEnergy >= speechThreshold
+        }
+
+        // Only adapt ambient noise floor while idle-listening on non-speech chunks;
+        // never train upward on the speaker's own voice during active `.speech`.
+        if phase == .listening, !hasSpeech, speechEnergy <= 0.045 {
+            updateNoiseFloor(with: speechEnergy)
         }
 
         switch phase {
@@ -425,6 +519,7 @@ struct CoordinatorVAD: Sendable {
                 phase = .speech
                 listenedDuration = 0
                 trailingSilence = 0
+                repeatedLowNeuralDuration = 0
                 utterance = ringBuffer
                 ringBuffer.removeAll(keepingCapacity: true)
                 output.speechStarted = true
@@ -446,6 +541,7 @@ struct CoordinatorVAD: Sendable {
                     phase = .listening
                     listenedDuration = 0
                     trailingSilence = 0
+                    repeatedLowNeuralDuration = 0
                     utterance.removeAll(keepingCapacity: true)
                 }
             }
@@ -453,16 +549,24 @@ struct CoordinatorVAD: Sendable {
             break
         }
 
-        if listenedDuration >= configuration.maxListenDuration {
+        if phase == .listening, listenedDuration >= configuration.maxListenDuration {
             lastTrailingSilence = trailingSilence
             lastListenedDuration = listenedDuration
             output.timedOut = true
-            if phase == .speech {
-                output.speechEnded = true
-                output.utterance = utterance
-            }
             phase = .idle
             trailingSilence = 0
+            repeatedLowNeuralDuration = 0
+            utterance.removeAll(keepingCapacity: true)
+            ringBuffer.removeAll(keepingCapacity: true)
+        } else if phase == .speech, listenedDuration >= configuration.maxSpeechDuration {
+            lastTrailingSilence = trailingSilence
+            lastListenedDuration = listenedDuration
+            output.timedOut = true
+            output.speechEnded = true
+            output.utterance = utterance
+            phase = .idle
+            trailingSilence = 0
+            repeatedLowNeuralDuration = 0
             utterance.removeAll(keepingCapacity: true)
             ringBuffer.removeAll(keepingCapacity: true)
         }
@@ -497,6 +601,55 @@ struct CoordinatorVAD: Sendable {
                 sum += sample * sample
             }
             return (sum / Double(sampleCount)).squareRoot()
+        }
+    }
+
+    /// Computes speech-band (300–3400 Hz) RMS to reject low-frequency car/engine
+    /// rumble in RMS-only mode, preserving broadband RMS for synthetic DC test waves.
+    static func speechBandRMS(of pcm: Data, sampleRate: Double, broadbandRMS: Double? = nil) -> Double {
+        let sampleCount = pcm.count / MemoryLayout<Int16>.size
+        guard sampleCount > 1, sampleRate > 0 else { return broadbandRMS ?? rms(of: pcm) }
+        let fullRMS = broadbandRMS ?? rms(of: pcm)
+        guard fullRMS > 0 else { return 0 }
+
+        return pcm.withUnsafeBytes { raw -> Double in
+            var sum = 0.0
+            for sampleIndex in 0..<sampleCount {
+                let offset = sampleIndex * 2
+                let bits = UInt16(raw[offset]) | (UInt16(raw[offset + 1]) << 8)
+                sum += Double(Int16(bitPattern: bits)) / 32_768
+            }
+            let mean = sum / Double(sampleCount)
+            if abs(mean) >= fullRMS * 0.9 {
+                return fullRMS
+            }
+
+            let dt = 1.0 / sampleRate
+            let rcHP = 1.0 / (2.0 * .pi * 300.0)
+            let alphaHP = rcHP / (rcHP + dt)
+            let rcLP = 1.0 / (2.0 * .pi * 3_400.0)
+            let alphaLP = dt / (rcLP + dt)
+
+            let firstBits = UInt16(raw[0]) | (UInt16(raw[1]) << 8)
+            var prevX1 = Double(Int16(bitPattern: firstBits)) / 32_768
+            var y1 = 0.0
+            var prevX2 = 0.0
+            var y2 = 0.0
+            var lp = 0.0
+            var bandSum = 0.0
+
+            for sampleIndex in 0..<sampleCount {
+                let offset = sampleIndex * 2
+                let bits = UInt16(raw[offset]) | (UInt16(raw[offset + 1]) << 8)
+                let x = Double(Int16(bitPattern: bits)) / 32_768
+                y1 = alphaHP * (y1 + x - prevX1)
+                prevX1 = x
+                y2 = alphaHP * (y2 + y1 - prevX2)
+                prevX2 = y1
+                lp += alphaLP * (y2 - lp)
+                bandSum += lp * lp
+            }
+            return (bandSum / Double(sampleCount)).squareRoot()
         }
     }
 }
