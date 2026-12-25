@@ -623,6 +623,159 @@ extension Build84PerfTests {
         #expect(totalAgentGets <= hostCount * 2)
     }
 
+    @Test func queuedFifthHostPrefetchYieldsToForegroundChatOpenedDuringSlotWait() async throws {
+        let satCount = ConsoleStore.maximumConcurrentChatPrefetches
+        let satHosts = (0..<satCount).map { Host(address: "sat-\($0).example", username: "dev") }
+        let fifthHost = Host(address: "fifth.example", username: "dev")
+        let satGate = ScriptedTransportCallGate()
+        let p2Gate = ScriptedTransportCallGate()
+        defer {
+            Task {
+                await satGate.open()
+                await p2Gate.open()
+            }
+        }
+        let satCompleted = OSAllocatedUnfairLock(initialState: 0)
+        let p1State = OSAllocatedUnfairLock(initialState: (reads: 0, readWhileP2Held: false))
+        let p2Held = OSAllocatedUnfairLock(initialState: false)
+        var transports: [Host.ID: ScriptedTransport] = [:]
+
+        for (index, host) in satHosts.enumerated() {
+            let sessionID = String(format: "10000000-0000-4000-8000-%012d", index + 1)
+            let session = AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: sessionID)
+            let info = AgentInfo(
+                agentStatus: .idle, focused: false, paneID: "w1:p1", revision: 1,
+                tabID: "t1", terminalID: "term-1", workspaceID: "w1", agent: "claude",
+                agentSession: session, cwd: "/home/dev/proj")
+            let transport = ScriptedTransport(snapshot: .fixture(agents: [info]))
+            let files = VirtualHostFiles()
+            let path = "/home/dev/.claude/projects/-home-dev-proj/\(sessionID).jsonl"
+            await files.write(NumberedChatReducer.lines(0..<3), at: path)
+            let base = files.hostFiles()
+            let gatedFiles = ChatHostFiles(
+                status: base.status,
+                list: base.list,
+                read: { range in
+                    await satGate.waitUntilOpen()
+                    defer { satCompleted.withLock { $0 += 1 } }
+                    return try await base.read(range)
+                },
+                home: base.home,
+                queryDevin: base.queryDevin,
+                queryOpenCode: base.queryOpenCode,
+                accountDirectories: base.accountDirectories)
+            await transport.scriptChat(files: gatedFiles, agent: Agent(info))
+            transports[host.id] = transport
+        }
+
+        let p1SessionID = "20000000-0000-4000-8000-000000000001"
+        let p2SessionID = "20000000-0000-4000-8000-000000000002"
+        let p1Info = AgentInfo(
+            agentStatus: .idle, focused: false, paneID: "w1:p1", revision: 1,
+            tabID: "t1", terminalID: "term-1", workspaceID: "w1", agent: "claude",
+            agentSession: AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: p1SessionID),
+            cwd: "/home/dev/proj")
+        let p2Info = AgentInfo(
+            agentStatus: .idle, focused: false, paneID: "w1:p2", revision: 1,
+            tabID: "t2", terminalID: "term-2", workspaceID: "w1", agent: "claude",
+            agentSession: AgentSessionInfo(
+                agent: "claude", kind: .id, source: "herdr:claude", value: p2SessionID),
+            cwd: "/home/dev/proj")
+        let fifthTransport = ScriptedTransport(snapshot: .fixture(agents: [p1Info, p2Info]))
+        let fifthFiles = VirtualHostFiles()
+        let p1Path = "/home/dev/.claude/projects/-home-dev-proj/\(p1SessionID).jsonl"
+        let p2Path = "/home/dev/.claude/projects/-home-dev-proj/\(p2SessionID).jsonl"
+        await fifthFiles.write(NumberedChatReducer.lines(0..<3), at: p1Path)
+        await fifthFiles.write(NumberedChatReducer.lines(0..<3), at: p2Path)
+        let fifthBase = fifthFiles.hostFiles()
+        let fifthGatedFiles = ChatHostFiles(
+            status: fifthBase.status,
+            list: fifthBase.list,
+            read: { range in
+                if range.path == p2Path {
+                    p2Held.withLock { $0 = true }
+                    await p2Gate.waitUntilOpen()
+                    p2Held.withLock { $0 = false }
+                } else if range.path == p1Path {
+                    let held = p2Held.withLock { $0 }
+                    p1State.withLock { state in
+                        state.reads += 1
+                        if held { state.readWhileP2Held = true }
+                    }
+                }
+                return try await fifthBase.read(range)
+            },
+            home: fifthBase.home,
+            queryDevin: fifthBase.queryDevin,
+            queryOpenCode: fifthBase.queryOpenCode,
+            accountDirectories: fifthBase.accountDirectories)
+        await fifthTransport.scriptChat(files: fifthGatedFiles, agent: Agent(p2Info))
+        transports[fifthHost.id] = fifthTransport
+
+        let transportsByHost = transports
+        let console = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            chatPrefetchRetryDelay: .milliseconds(20),
+            chatCache: VolatileChatTranscriptCache(),
+            makeSession: { host, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: {
+                        guard let transport = transportsByHost[host.id] else {
+                            throw TransportError.sshUnreachable(detail: "unscripted")
+                        }
+                        return transport
+                    },
+                    keepalive: nil)
+            },
+            chatAdapter: { _ in NumberedChatReducer.adapter() })
+        defer { console.setHosts([]) }
+
+        // Saturate all 4 global prefetch slots first.
+        console.setHosts(satHosts)
+        await console.resume()
+        await satGate.waitForEntry(count: satCount)
+
+        // Add the 5th host so its w1:p1 prefetch queues on the admission semaphore.
+        console.setHosts(satHosts + [fifthHost])
+        for _ in 0..<200 where console.agents.count < satCount + 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(console.agents.count == satCount + 2)
+        try await Task.sleep(for: .milliseconds(60))
+
+        // Open w1:p2 in the foreground while w1:p1 waits for a slot, and hold p2's initial read.
+        let p2ID = ConsoleAgent.ID(hostID: fifthHost.id, paneID: "w1:p2")
+        let p2Row = try #require(console.agents.first(where: { $0.id == p2ID }))
+        let p2Store = try #require(console.chatStore(for: p2Row, program: .claude))
+        let viewer = UUID()
+        p2Store.show(viewer)
+        defer { p2Store.hide(viewer) }
+        await p2Gate.waitForEntry(count: 1)
+        #expect(console.hasForegroundChatInitialLoad(on: fifthHost.id))
+
+        // Switch scripted agentInfo to p1 so p1 would succeed immediately if not yielded, then free all 4 slots.
+        await fifthTransport.scriptChat(files: fifthGatedFiles, agent: Agent(p1Info))
+        await satGate.open()
+        for _ in 0..<200 where satCompleted.withLock({ $0 }) < satCount {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(console.hasForegroundChatInitialLoad(on: fifthHost.id))
+        #expect(p1State.withLock { $0.reads } == 0)
+        #expect(!p1State.withLock { $0.readWhileP2Held })
+
+        // Releasing p2's foreground load lets p1 resume and complete cleanly.
+        await p2Gate.open()
+        for _ in 0..<300 where p1State.withLock({ $0.reads }) == 0 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(p1State.withLock { $0.reads } >= 1)
+        #expect(!p1State.withLock { $0.readWhileP2Held })
+    }
+
     @Test func memoryWarningPreservesRunningBackgroundWorkPromotionAcrossFullRebuild() async throws {
         let host = Host.fixture()
         let agySessionID = "92f562e4-129f-4e43-87dc-be2f661d5633"
