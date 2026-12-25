@@ -48,6 +48,7 @@ final class ThermalPerfMonitor {
     private var lastBaselineLogTime: TimeInterval = 0
     private var lastCounterResetTime: TimeInterval = 0
     private var lastThreadCPUTimes: [mach_port_t: TimeInterval] = [:]
+    private var isStarted = false
     private var isActive = true
     private let stackSampler: StallStackSampler?
 
@@ -56,7 +57,8 @@ final class ThermalPerfMonitor {
     }
 
     func start() {
-        guard timerTask == nil else { return }
+        guard !isStarted else { return }
+        isStarted = true
         let now = ProcessInfo.processInfo.systemUptime
         lastSampleTime = now
         lastCPUTime = Self.totalCPUTimeSeconds()
@@ -76,11 +78,21 @@ final class ThermalPerfMonitor {
             }
         }
 
+        if isActive {
+            startTimerLoop()
+        }
+    }
+
+    private func startTimerLoop() {
+        guard timerTask == nil else { return }
         timerTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.sampleInterval)
-                guard !Task.isCancelled, let self else { break }
-                guard self.isActive else { continue }
+                do {
+                    try await Task.sleep(for: Self.sampleInterval)
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled, let self, self.isActive else { break }
                 self.logSample(reason: "periodic", force: false)
             }
         }
@@ -97,6 +109,12 @@ final class ThermalPerfMonitor {
             lastMainCPUTime = Self.threadCPUTimeSeconds(mainThreadPort)
             lastThreadCPUTimes.removeAll(keepingCapacity: true)
             _ = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: 1.0, mainThreadPort: mainThreadPort)
+            if isStarted {
+                startTimerLoop()
+            }
+        } else {
+            timerTask?.cancel()
+            timerTask = nil
         }
     }
 

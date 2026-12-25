@@ -10,20 +10,29 @@ final class MemoryWatchdog: Sendable {
     static let hysteresis = 0.05
     static let interval: TimeInterval = 1
 
+    private struct TimerState {
+        var timer: (any DispatchSourceTimer)?
+        var isSuspended = false
+        var active = true
+    }
+
+    private let timerInterval: TimeInterval
     private let now: @Sendable () -> Date
     private let read: @Sendable () -> MemoryReading.Sample
     private let details: @Sendable (MemoryReading.Sample) -> [String: any Sendable]
     private let record: @Sendable (DiagnosticReport) -> Void
     private let crossed = OSAllocatedUnfairLock(initialState: 0)
     private let timerQueue = DispatchQueue(label: "heeler.memory-watchdog", qos: .utility)
-    private let runningTimer = OSAllocatedUnfairLock<(any DispatchSourceTimer)?>(initialState: nil)
+    private let runningTimer = OSAllocatedUnfairLock<TimerState>(initialState: TimerState())
 
     init(
+        interval: TimeInterval = MemoryWatchdog.interval,
         now: @escaping @Sendable () -> Date = { Date() },
         read: @escaping @Sendable () -> MemoryReading.Sample = { MemoryReading.read() },
         details: @escaping @Sendable (MemoryReading.Sample) -> [String: any Sendable] = { _ in [:] },
         record: @escaping @Sendable (DiagnosticReport) -> Void
     ) {
+        self.timerInterval = interval
         self.now = now
         self.read = read
         self.details = details
@@ -49,11 +58,60 @@ final class MemoryWatchdog: Sendable {
         }
     }
 
+    func setActive(_ active: Bool) {
+        runningTimer.withLock { timerState in
+            timerState.active = active
+            guard let timer = timerState.timer else { return }
+            if active, timerState.isSuspended {
+                timerState.isSuspended = false
+                timer.resume()
+            } else if !active, !timerState.isSuspended {
+                timerState.isSuspended = true
+                timer.suspend()
+            }
+        }
+    }
+
+    var isTimerSuspended: Bool {
+        runningTimer.withLock { $0.isSuspended }
+    }
+
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now() + Self.interval, repeating: Self.interval)
-        timer.setEventHandler { [self] in check() }
-        timer.resume()
-        runningTimer.withLock { $0 = timer }
+        timer.schedule(deadline: .now() + timerInterval, repeating: timerInterval, leeway: .milliseconds(200))
+        timer.setEventHandler { [weak self] in
+            self?.check()
+        }
+        runningTimer.withLock { timerState in
+            if let existing = timerState.timer {
+                if timerState.isSuspended {
+                    existing.resume()
+                }
+                existing.cancel()
+            }
+            timerState.timer = timer
+            if timerState.active {
+                timerState.isSuspended = false
+                timer.resume()
+            } else {
+                timerState.isSuspended = true
+            }
+        }
+    }
+
+    func stop() {
+        runningTimer.withLock { timerState in
+            guard let timer = timerState.timer else { return }
+            timerState.timer = nil
+            if timerState.isSuspended {
+                timerState.isSuspended = false
+                timer.resume()
+            }
+            timer.cancel()
+        }
+    }
+
+    deinit {
+        stop()
     }
 }

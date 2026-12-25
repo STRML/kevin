@@ -2237,6 +2237,7 @@ struct AgentUnreadLedgerTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         unread.observe([agent: .done])
         unread.opened(agent)
+        unread.flushPendingPersist()
         let relaunched = UnreadAgentsStore(defaults: defaults)
         relaunched.observe([agent: .done])
         #expect(!relaunched.isUnread(agent))

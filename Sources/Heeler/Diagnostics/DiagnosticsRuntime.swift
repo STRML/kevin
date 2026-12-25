@@ -96,8 +96,10 @@ enum DiagnosticsRuntime {
         collector.start()
         Self.collector = collector
 
+        let initiallyActive = UIApplication.shared.applicationState == .active
         let sampler = StallStackSampler()
         let monitor = ThermalPerfMonitor(stackSampler: sampler)
+        monitor.setActive(initiallyActive)
         monitor.start()
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { monitor.setActive(true) }
@@ -108,13 +110,13 @@ enum DiagnosticsRuntime {
         Self.thermalMonitor = monitor
 
         guard isTestFlight else { return }
-        startWatchdogs(store: store)
+        startWatchdogs(store: store, initiallyActive: initiallyActive)
     }
 
     /// Each report is on disk before the call returns, because the app may be killed next. A stall
     /// that is still going is kept out of the list and the Mac copy until it ends, or until the next
     /// launch finds it, so neither takes a version that is about to change.
-    private static func startWatchdogs(store: DiagnosticsStore) {
+    private static func startWatchdogs(store: DiagnosticsStore, initiallyActive: Bool) {
         let folder = store.folder
         let reload: @Sendable () -> Void = {
             let loaded = folder.load()
@@ -129,22 +131,25 @@ enum DiagnosticsRuntime {
                 folder.write(report, isSettled: isSettled)
                 if isSettled { reload() }
             })
-        let center = NotificationCenter.default
-        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            watchdog.setActive(true)
-        }
-        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
-            watchdog.setActive(false)
-        }
-        watchdog.start()
-        Self.watchdog = watchdog
-
         let memory = MemoryWatchdog(
             details: { DiagnosticsContext.snapshot(memory: $0) },
             record: { report in
                 folder.write(report)
                 reload()
             })
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            watchdog.setActive(true)
+            memory.setActive(true)
+        }
+        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            watchdog.setActive(false)
+            memory.setActive(false)
+        }
+        watchdog.setActive(initiallyActive)
+        watchdog.start()
+        Self.watchdog = watchdog
+        memory.setActive(initiallyActive)
         memory.start()
         Self.memoryWatchdog = memory
     }

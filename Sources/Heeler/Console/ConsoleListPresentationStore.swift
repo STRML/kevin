@@ -917,6 +917,18 @@ final class ConsoleListPresentationStore {
     ) -> [ConsoleAgent.ID: String] {
         var layouts: [Host.ID: AgentRowLayout] = [:]
         var layoutReadsStatus: [Host.ID: Bool] = [:]
+        var checkoutPathsByHost: [Host.ID: [String: String]] = [:]
+        if isByWorkspace, !savedStructures.isEmpty {
+            checkoutPathsByHost.reserveCapacity(savedStructures.count)
+            for (hostID, workspaces) in savedStructures {
+                var byWorkspaceID: [String: String] = [:]
+                byWorkspaceID.reserveCapacity(workspaces.count)
+                for workspace in workspaces where byWorkspaceID[workspace.id] == nil {
+                    byWorkspaceID[workspace.id] = workspace.checkout.checkoutPath
+                }
+                checkoutPathsByHost[hostID] = byWorkspaceID
+            }
+        }
         var resolved: [QualifierResolvedEntry] = []
         resolved.reserveCapacity(agents.count)
 
@@ -933,7 +945,7 @@ final class ConsoleListPresentationStore {
             }()
             let checkoutPath = isByWorkspace
                 ? (agent.checkoutPath
-                    ?? savedStructures[agent.hostID]?.first { $0.id == agent.agent.workspaceID }?.checkout.checkoutPath)
+                    ?? checkoutPathsByHost[agent.hostID]?[agent.agent.workspaceID])
                 : nil
             let key = QualifierAgentKey(
                 isByWorkspace: isByWorkspace,

@@ -236,13 +236,20 @@ final class UnreadAgentsStore {
     private(set) var revision: UInt64 = 0
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
     @ObservationIgnored private let nowMs: @MainActor () -> Int64
+    @ObservationIgnored private let persistDebounce: Duration
+    @ObservationIgnored private var persistTask: Task<Void, Never>?
+    @ObservationIgnored private var hasPendingPersist = false
+    @ObservationIgnored private(set) var persistWriteCount = 0
+    @ObservationIgnored private var revisionObservers: [@MainActor () -> Void] = []
 
     init(
         defaults: UserDefaults = .standard,
-        nowMs: @escaping @MainActor () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+        nowMs: @escaping @MainActor () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
+        persistDebounce: Duration = .milliseconds(300)
     ) {
         self.defaults = defaults
         self.nowMs = nowMs
+        self.persistDebounce = persistDebounce
         guard let data = defaults.data(forKey: Self.defaultsKey),
             let blob = try? JSONDecoder().decode(PersistedBlob.self, from: data),
             blob.version == Self.blobVersion || blob.version == Self.legacyBlobVersion
@@ -323,11 +330,22 @@ final class UnreadAgentsStore {
         return result
     }
 
+    func addRevisionObserver(_ handler: @escaping @MainActor () -> Void) {
+        revisionObservers.append(handler)
+    }
+
+    private func bumpRevision() {
+        revision += 1
+        for observer in revisionObservers {
+            observer()
+        }
+    }
+
     private func refreshUnreadCacheAndBumpIfNeeded() {
         let next = computeUnreadIDs()
         guard next != cachedUnreadIDs else { return }
         cachedUnreadIDs = next
-        revision += 1
+        bumpRevision()
     }
 
     /// Status-only observation entry point preserved for callers and tests
@@ -476,7 +494,7 @@ final class UnreadAgentsStore {
             persist()
         }
         if unreadSetChanged {
-            revision += 1
+            bumpRevision()
         }
     }
 
@@ -574,6 +592,32 @@ final class UnreadAgentsStore {
     }
 
     private func persist() {
+        hasPendingPersist = true
+        guard persistDebounce > .zero else {
+            flushPendingPersist()
+            return
+        }
+        persistTask?.cancel()
+        let delay = persistDebounce
+        persistTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            self?.flushPendingPersist()
+        }
+    }
+
+    func flushPendingPersist() {
+        persistTask?.cancel()
+        persistTask = nil
+        guard hasPendingPersist else { return }
+        hasPendingPersist = false
+        writePersistedBlob()
+    }
+
+    private func writePersistedBlob() {
         var entries: [Entry] = []
         entries.reserveCapacity(acknowledged.count)
         for (id, status) in acknowledged {
@@ -622,5 +666,6 @@ final class UnreadAgentsStore {
                 markAllReadAt: markAllReadAt > 0 ? markAllReadAt : nil))
         else { return }
         defaults.set(data, forKey: Self.defaultsKey)
+        persistWriteCount += 1
     }
 }

@@ -74,6 +74,7 @@ struct AgentsUnreadTests {
         #expect(unread.isUnread(doneRead))
 
         // Relaunch restores manual unread flags.
+        unread.flushPendingPersist()
         let relaunched = UnreadAgentsStore(defaults: defaults)
         relaunched.observe([working: .working, doneRead: .working])
         #expect(relaunched.isUnread(working))
@@ -108,6 +109,7 @@ struct AgentsUnreadTests {
         #expect(!unread.isUnread(manualWorking))
 
         // Survives relaunch.
+        unread.flushPendingPersist()
         let relaunched = UnreadAgentsStore(defaults: defaults)
         relaunched.observe([doneAgent: .done, manualWorking: .working])
         #expect(!relaunched.isUnread(doneAgent))
@@ -174,6 +176,7 @@ struct AgentsUnreadTests {
         #expect(!unread.isUnread(manualWorking))
 
         // Relaunch stays read.
+        unread.flushPendingPersist()
         let relaunched = UnreadAgentsStore(defaults: defaults)
         relaunched.observe([done: .done, blocked: .blocked, manualWorking: .working, idle: .idle])
         #expect(!relaunched.isUnread(done))
@@ -727,6 +730,7 @@ struct AgentsUnreadTests {
         #expect(store.isUnread(agent))
 
         // Survives relaunch while still `.idle`.
+        store.flushPendingPersist()
         let relaunched = UnreadAgentsStore(defaults: defaults, nowMs: { now })
         relaunched.observe(observations: [
             agent: .init(status: .idle, activityAt: 11_000, hasAssistantSummary: true)
@@ -738,6 +742,7 @@ struct AgentsUnreadTests {
         relaunched.opened(agent)
         #expect(!relaunched.isUnread(agent))
 
+        relaunched.flushPendingPersist()
         let afterOpen = UnreadAgentsStore(defaults: defaults, nowMs: { now })
         afterOpen.observe(observations: [
             agent: .init(status: .idle, activityAt: 11_000, hasAssistantSummary: true)
@@ -803,6 +808,7 @@ struct AgentsUnreadTests {
 
         // Stale timestamps from before Mark All Read remain read even on newly seen rows.
         now = 6_000
+        store.flushPendingPersist()
         let relaunched = UnreadAgentsStore(defaults: defaults, nowMs: { now })
         relaunched.observe(observations: [
             replied: .init(status: .idle, activityAt: 3_000, hasAssistantSummary: true),
@@ -876,6 +882,7 @@ struct AgentsUnreadTests {
 
         // App relaunches / reconnects after turns finished at 2_500 while disconnected.
         now = 3_000
+        initial.flushPendingPersist()
         let reconnected = UnreadAgentsStore(defaults: defaults, nowMs: { now })
         reconnected.observe(observations: [
             doneAgent: .init(status: .done, activityAt: 2_500, hasAssistantSummary: true),
@@ -885,5 +892,39 @@ struct AgentsUnreadTests {
         #expect(reconnected.isUnread(doneAgent))
         #expect(reconnected.isUnread(cmuxAgent))
         #expect(reconnected.isUnread(blockedInitial))
+    }
+
+    @Test func debouncedPersistCoalescesRapidMutationsAndFlushWritesImmediately() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let host = UUID()
+        let a1 = ConsoleAgent.ID(hostID: host, paneID: "p1")
+        let a2 = ConsoleAgent.ID(hostID: host, paneID: "p2")
+        let a3 = ConsoleAgent.ID(hostID: host, paneID: "p3")
+
+        let store = UnreadAgentsStore(defaults: defaults, persistDebounce: .milliseconds(50))
+        store.markUnread(a1)
+        store.markUnread(a2)
+        store.markUnread(a3)
+        store.markRead(a2)
+        #expect(store.persistWriteCount == 0)
+
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(store.persistWriteCount == 1)
+
+        let relaunched = UnreadAgentsStore(defaults: defaults)
+        #expect(relaunched.isUnread(a1))
+        #expect(!relaunched.isUnread(a2))
+        #expect(relaunched.isUnread(a3))
+
+        store.markRead(a1)
+        #expect(store.persistWriteCount == 1)
+        store.flushPendingPersist()
+        #expect(store.persistWriteCount == 2)
+
+        let afterFlush = UnreadAgentsStore(defaults: defaults)
+        #expect(!afterFlush.isUnread(a1))
+        #expect(afterFlush.isUnread(a3))
     }
 }

@@ -726,6 +726,7 @@ final class CoordinatorController {
     let memoryStore: CoordinatorMemoryStore
 
     private(set) var proactiveCards: [ProactiveCard] = []
+    private(set) var attentionCount: Int = 0
     private(set) var availableModels: [StudioModelInfo] = []
     private(set) var isRefreshingModels = false
     private(set) var modelsError: String?
@@ -832,6 +833,7 @@ final class CoordinatorController {
         self.settings = settings
         self.bridge = bridge
         self.consoleBridge = consoleBridge
+        self.attentionCount = Self.countAttentionAgents(bridge.agents)
         self.audioPipeline = gatedAudio
         self.rawAudioPipeline = audio
         self.transportRouter = transportRouter
@@ -904,11 +906,20 @@ final class CoordinatorController {
         }
     }
 
-    var attentionCount: Int {
-        bridge.agents.filter { agent in
+    private static func countAttentionAgents(_ agents: [ConsoleAgent]) -> Int {
+        agents.reduce(into: 0) { count, agent in
             let status = agent.agent.status
-            return status == .blocked || status == .error
-        }.count
+            if status == .blocked || status == .error {
+                count += 1
+            }
+        }
+    }
+
+    func refreshAttentionCount() {
+        let next = Self.countAttentionAgents(bridge.agents)
+        if attentionCount != next {
+            attentionCount = next
+        }
     }
 
     var workingCount: Int {
@@ -1262,6 +1273,7 @@ final class CoordinatorController {
     }
 
     func refreshProactiveAlerts() {
+        refreshAttentionCount()
         let userTurnBusy =
             store.voiceState == .transcribing
             || store.voiceState == .thinking

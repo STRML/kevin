@@ -145,6 +145,8 @@ final class AppLogSpool: @unchecked Sendable {
     static let maxLocalBytes: UInt64 = 5 * 1_024 * 1_024
     static let maxRetainedDays = 5
     static let maxChunkBytes = 64 * 1_024
+    private static let pruneEveryWrites = 64
+    private static let pruneEveryBytes: UInt64 = 64 * 1_024
 
     static var defaultDirectory: URL {
         let base =
@@ -160,6 +162,9 @@ final class AppLogSpool: @unchecked Sendable {
     private var sequence: UInt64 = 0
     private var cursors: [String: AppLog.StreamCursor] = [:]
     private var onNewEntry: (@Sendable (AppLog.Level) -> Void)?
+    private var writesSinceLastPrune = 0
+    private var bytesSinceLastPrune: UInt64 = 0
+    private var lastPrunedFileName: String?
     private let versionLabel: String
 
     private var cursorsURL: URL { directory.appending(path: "stream-cursors.json") }
@@ -273,7 +278,17 @@ final class AppLogSpool: @unchecked Sendable {
 
         let writeWork = { [self] in
             append(lineData, toFileNamed: fileName)
-            pruneOldFilesIfNeeded()
+            writesSinceLastPrune += 1
+            bytesSinceLastPrune &+= UInt64(lineData.count)
+            if lastPrunedFileName != fileName
+                || writesSinceLastPrune >= Self.pruneEveryWrites
+                || bytesSinceLastPrune >= Self.pruneEveryBytes
+            {
+                lastPrunedFileName = fileName
+                writesSinceLastPrune = 0
+                bytesSinceLastPrune = 0
+                pruneOldFilesIfNeeded()
+            }
         }
         if synchronous {
             queue.sync(execute: writeWork)

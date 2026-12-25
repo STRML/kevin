@@ -328,22 +328,28 @@ private struct AgentWorkingArc: View {
     @Environment(\.isSidebarListShown) private var isSidebarListShown
 
     var body: some View {
-        AgentWorkingArcLayerView(
-            lineWidth: lineWidth,
-            isSpinning: !reduceMotion && scenePhase == .active && isSidebarListShown)
+        if !reduceMotion && scenePhase == .active && isSidebarListShown {
+            AgentWorkingArcLayerView(lineWidth: lineWidth)
+        } else {
+            Circle()
+                .trim(from: 0, to: 0.72)
+                .stroke(
+                    Color(uiColor: AgentStatus.working.inkUIColor),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-50))
+        }
     }
 }
 
 private struct AgentWorkingArcLayerView: UIViewRepresentable {
     let lineWidth: CGFloat
-    let isSpinning: Bool
 
     func makeUIView(context: Context) -> ArcView {
-        ArcView(lineWidth: lineWidth, isSpinning: isSpinning)
+        ArcView(lineWidth: lineWidth)
     }
 
     func updateUIView(_ view: ArcView, context: Context) {
-        view.configure(lineWidth: lineWidth, isSpinning: isSpinning)
+        view.configure(lineWidth: lineWidth)
     }
 
     final class ArcView: UIView {
@@ -354,12 +360,10 @@ private struct AgentWorkingArcLayerView: UIViewRepresentable {
 
         private let shapeLayer = CAShapeLayer()
         private var lineWidth: CGFloat
-        private var isSpinning: Bool
         private var lastBoundsSize: CGSize = .zero
 
-        init(lineWidth: CGFloat, isSpinning: Bool) {
+        init(lineWidth: CGFloat) {
             self.lineWidth = lineWidth
-            self.isSpinning = isSpinning
             super.init(frame: .zero)
             isUserInteractionEnabled = false
             backgroundColor = .clear
@@ -379,16 +383,12 @@ private struct AgentWorkingArcLayerView: UIViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-        func configure(lineWidth: CGFloat, isSpinning: Bool) {
+        func configure(lineWidth: CGFloat) {
             if self.lineWidth != lineWidth {
                 self.lineWidth = lineWidth
                 shapeLayer.lineWidth = lineWidth
                 lastBoundsSize = .zero
                 setNeedsLayout()
-            }
-            if self.isSpinning != isSpinning {
-                self.isSpinning = isSpinning
-                syncAnimation()
             }
         }
 
@@ -423,7 +423,7 @@ private struct AgentWorkingArcLayerView: UIViewRepresentable {
         }
 
         private func syncAnimation() {
-            let shouldAnimate = isSpinning && window != nil && bounds.width > 0 && bounds.height > 0
+            let shouldAnimate = window != nil && bounds.width > 0 && bounds.height > 0
             if shouldAnimate {
                 guard shapeLayer.animation(forKey: Self.animationKey) == nil else { return }
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")

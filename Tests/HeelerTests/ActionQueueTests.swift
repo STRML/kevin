@@ -670,4 +670,141 @@ struct ActionQueueTests {
         #expect(peak >= 2, "Expected concurrent enrichment, saw max \(peak)")
         #expect(elapsed < .milliseconds(190), "Expected concurrent enrichment under 190ms, took \(elapsed)")
     }
+
+    @Test func dismissAndCoalescedUnreadSyncRebuildItemsOnlyOnce() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let hostID = UUID()
+        let unread = UnreadAgentsStore(defaults: defaults)
+        let store = ActionQueueStore(unread: unread, timing: Self.fastTiming)
+        let done = makeAgent(hostID: hostID, paneID: "p-done", status: .done)
+
+        let beforeCoalesced = store.rebuildCount
+        store.performWithCoalescedUnreadRebuild {
+            unread.observe([done.id: .done])
+            store.sync(agents: [done])
+        }
+        #expect(store.rebuildCount == beforeCoalesced + 1)
+        #expect(store.badgeCount == 1)
+
+        let beforeDismiss = store.rebuildCount
+        store.dismiss(done.id)
+        #expect(store.rebuildCount == beforeDismiss + 1)
+        #expect(store.items.isEmpty)
+        #expect(store.badgeCount == 0)
+    }
+
+    @Test func consoleStoreResyncsActionQueueWhenBlockedCardChangesWithoutRowChange() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let host = Host.fixture()
+        let snapshot = SessionSnapshot(
+            agents: [
+                .fixture(paneID: "w1:p1", status: .blocked, kind: "claude"),
+            ],
+            layouts: [],
+            panes: [
+                PaneInfo(agentStatus: .blocked, focused: false, paneID: "w1:p1", revision: 1, tabID: "w1:t1", terminalID: "t1", workspaceID: "w1"),
+            ],
+            protocolVersion: 17,
+            tabs: [],
+            version: "0.7.5-fake",
+            workspaces: [.fixture(workspaceID: "w1", label: "Heeler")])
+
+        let transport = ScriptedTransport(snapshot: snapshot)
+        let unread = UnreadAgentsStore(defaults: defaults)
+        let console = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            pins: PinnedAgentsStore(defaults: defaults),
+            unread: unread,
+            makeSession: { _, subscriptions in
+                EventsSession(subscriptions: subscriptions, connect: { transport }, keepalive: nil)
+            },
+            switcherDefaults: defaults)
+        defer { console.setHosts([]) }
+
+        let blockedID = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1")
+        let screenA = ScreenFixture.synthetic([
+            "\(SGR.bold)Command\(SGR.reset)", String(repeating: "─", count: 60), "Requesting permission for:", "",
+            "   pwd", "", "\(SGR.bold)Run this command?\(SGR.reset)", "> 1. Yes, run command",
+            "  2. No, cancel", "↑/↓ Navigate",
+        ])
+        let screenB = ScreenFixture.synthetic([
+            "\(SGR.bold)Command\(SGR.reset)", String(repeating: "─", count: 60), "Requesting permission for:", "",
+            "   ls", "", "\(SGR.bold)Run this command?\(SGR.reset)", "> 1. Yes, run command",
+            "  2. No, cancel", "↑/↓ Navigate",
+        ])
+        let dialogA = try #require(AgyDialogParser.parse(screenA).dialog)
+        let dialogB = try #require(AgyDialogParser.parse(screenB).dialog)
+        let cardA = BlockedCard(dialog: dialogA, request: nil)
+        let cardB = BlockedCard(dialog: dialogB, request: nil)
+
+        var activeCard: BlockedCard? = cardA
+        console.actionQueue.io.existingBlockedCard = { id in
+            id == blockedID ? activeCard : nil
+        }
+
+        console.setHosts([host])
+        await console.resume()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while console.agents.count != 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(console.actionQueueBadgeCount == 1)
+        let firstItem = try #require(console.actionQueue.item(for: blockedID))
+        if case .dialog(_, _, _, _, let fingerprint, _, _, _) = firstItem.prompt.state {
+            #expect(fingerprint.matches(dialogA.fingerprint))
+        } else {
+            Issue.record("Expected seeded dialog for card A")
+        }
+
+        // Dismiss card A; queue hides the blocked pane.
+        console.dismissActionQueueItem(blockedID)
+        #expect(console.actionQueueBadgeCount == 0)
+
+        // Replace card A with card B on the same blocked pane (no row, unread, or reconnect change),
+        // then trigger rebuildChatDisplayAgents via switcher order change.
+        activeCard = cardB
+        let nextOrder: AgentSwitcherOrder = console.switcherOrder == .recentActivity ? .workspace : .recentActivity
+        console.setSwitcherOrder(nextOrder)
+
+        #expect(console.actionQueueBadgeCount == 1)
+        let secondItem = try #require(console.actionQueue.item(for: blockedID))
+        if case .dialog(_, _, _, _, let fingerprint, _, _, _) = secondItem.prompt.state {
+            #expect(fingerprint.matches(dialogB.fingerprint))
+        } else {
+            Issue.record("Expected blocked pane to re-surface with card B")
+        }
+
+        // Now exercise explicit refreshActionQueue() path: swap to card A via refreshActionQueue(),
+        // dismiss A, swap back to card B via refreshActionQueue(), dismiss B, then restore A and
+        // trigger gated rebuild via setSwitcherOrder — cache must not stay stale on an earlier card.
+        console.dismissActionQueueItem(blockedID)
+        #expect(console.actionQueueBadgeCount == 0)
+
+        activeCard = cardA
+        console.refreshActionQueue()
+        #expect(console.actionQueueBadgeCount == 1)
+        let refreshedA = try #require(console.actionQueue.item(for: blockedID))
+        if case .dialog(_, _, _, _, let fingerprint, _, _, _) = refreshedA.prompt.state {
+            #expect(fingerprint.matches(dialogA.fingerprint))
+        } else {
+            Issue.record("Expected card A after explicit refreshActionQueue()")
+        }
+
+        console.dismissActionQueueItem(blockedID)
+        #expect(console.actionQueueBadgeCount == 0)
+
+        activeCard = cardB
+        console.setSwitcherOrder(console.switcherOrder == .recentActivity ? .workspace : .recentActivity)
+        #expect(console.actionQueueBadgeCount == 1)
+        let restoredB = try #require(console.actionQueue.item(for: blockedID))
+        if case .dialog(_, _, _, _, let fingerprint, _, _, _) = restoredB.prompt.state {
+            #expect(fingerprint.matches(dialogB.fingerprint))
+        } else {
+            Issue.record("Expected blocked pane to re-surface with card B after explicit refreshActionQueue() on A")
+        }
+    }
 }
