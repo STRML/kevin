@@ -288,7 +288,7 @@ struct TranscriptFollower: Sendable {
         guard limit.map({ $0 > 0 }) ?? true else { return .beyondLimit }
         let largest = UInt64(min(limits.maximumOlderPage, limit ?? .max))
         var pageLength = min(UInt64(max(limits.olderPage, length ?? 0)), largest)
-        var page = Data()
+        var chunks: [Data] = []
         var start = end
         while true {
             // A grown page reads only the bytes it adds.
@@ -298,21 +298,31 @@ struct TranscriptFollower: Sendable {
                     path: path, from: newStart, to: start, chunk: limits.readChunk)
             else { return .missing }
             guard added.count == Int(start - newStart) else { return .rewritten }
-            page = added + page
-            start = newStart
-            // `end` is a line start, so the byte before it ends a line.
-            guard page.last == 0x0A else { return .rewritten }
-            var pageFramer = JSONLLineFramer(
-                startOffset: start, dropsLeadingFragment: start > 0,
-                lineCap: limits.lineCap, prefixCap: limits.prefixCap)
-            let lines = pageFramer.append(page)
-            if start == 0 {
-                windowStart = 0
-                return .lines(lines)
+            let isFirstChunk = chunks.isEmpty
+            if isFirstChunk {
+                // `end` is a line start, so the byte before it ends a line.
+                guard added.last == 0x0A else { return .rewritten }
             }
-            if let first = pageFramer.deliveryStart, first < end {
-                windowStart = first
-                return .lines(lines)
+            chunks.append(added)
+            start = newStart
+
+            let searched = isFirstChunk ? added.dropLast() : added
+            if start == 0 || searched.contains(0x0A) {
+                var pageFramer = JSONLLineFramer(
+                    startOffset: start, dropsLeadingFragment: start > 0,
+                    lineCap: limits.lineCap, prefixCap: limits.prefixCap)
+                var lines: [ChatLine] = []
+                for chunk in chunks.reversed() {
+                    lines.append(contentsOf: pageFramer.append(chunk))
+                }
+                if start == 0 {
+                    windowStart = 0
+                    return .lines(lines)
+                }
+                if let first = pageFramer.deliveryStart, first < end {
+                    windowStart = first
+                    return .lines(lines)
+                }
             }
             if pageLength >= largest {
                 // The search for a longer line's start reads past any limit.

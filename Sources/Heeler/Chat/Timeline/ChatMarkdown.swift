@@ -246,6 +246,20 @@ enum ChatMarkdown {
     struct IncrementalState: Sendable {
         let settledSource: String
         let settledBlocks: [ChatMarkdownBlock]
+        let blankLineBeforeTail: Bool
+        let usedUnclosedFenceFastPath: Bool
+
+        init(
+            settledSource: String,
+            settledBlocks: [ChatMarkdownBlock],
+            blankLineBeforeTail: Bool = true,
+            usedUnclosedFenceFastPath: Bool = false
+        ) {
+            self.settledSource = settledSource
+            self.settledBlocks = settledBlocks
+            self.blankLineBeforeTail = blankLineBeforeTail
+            self.usedUnclosedFenceFastPath = usedUnclosedFenceFastPath
+        }
     }
 
     static let minimumIncrementalSourceBytes = 512
@@ -281,26 +295,45 @@ enum ChatMarkdown {
                 let midSource = String(suffix[..<midEnd])
                 let tailSource = String(suffix[midEnd...])
                 var midBlocks = blocks(from: midSource)
-                var tailBlocks = blocks(from: tailSource)
-                if !midBlocks.isEmpty, !tailBlocks.isEmpty {
+                let (tailBlocks, usedFastPath) = blocksOrUnclosedCodeFastPath(from: tailSource)
+                var adjustedTail = tailBlocks
+                if !midBlocks.isEmpty, !adjustedTail.isEmpty {
                     if !previousState.settledBlocks.isEmpty {
-                        midBlocks[0] = midBlocks[0].withBlankLineBefore(true)
+                        midBlocks[0] = midBlocks[0].withBlankLineBefore(previousState.blankLineBeforeTail)
                     }
-                    tailBlocks[0] = tailBlocks[0].withBlankLineBefore(true)
+                    adjustedTail[0] = adjustedTail[0].withBlankLineBefore(true)
                     let newSettledBlocks = previousState.settledBlocks + midBlocks
                     let newSettledSource = previousState.settledSource + midSource
                     return (
-                        newSettledBlocks + tailBlocks,
-                        IncrementalState(settledSource: newSettledSource, settledBlocks: newSettledBlocks)
+                        newSettledBlocks + adjustedTail,
+                        IncrementalState(
+                            settledSource: newSettledSource,
+                            settledBlocks: newSettledBlocks,
+                            blankLineBeforeTail: true,
+                            usedUnclosedFenceFastPath: usedFastPath)
                     )
                 }
             }
-            var tailBlocks = blocks(from: suffix)
+            if let split = splitParagraphBeforeUnclosedFence(
+                in: suffix,
+                settledSource: previousState.settledSource,
+                settledBlocks: previousState.settledBlocks,
+                blankLineBeforePrefix: previousState.blankLineBeforeTail)
+            {
+                return split
+            }
+            let (rawTailBlocks, usedFastPath) = blocksOrUnclosedCodeFastPath(from: suffix)
+            var tailBlocks = rawTailBlocks
             if !tailBlocks.isEmpty {
                 if !previousState.settledBlocks.isEmpty {
-                    tailBlocks[0] = tailBlocks[0].withBlankLineBefore(true)
+                    tailBlocks[0] = tailBlocks[0].withBlankLineBefore(previousState.blankLineBeforeTail)
                 }
-                return (previousState.settledBlocks + tailBlocks, previousState)
+                let nextState = IncrementalState(
+                    settledSource: previousState.settledSource,
+                    settledBlocks: previousState.settledBlocks,
+                    blankLineBeforeTail: previousState.blankLineBeforeTail,
+                    usedUnclosedFenceFastPath: usedFastPath)
+                return (previousState.settledBlocks + tailBlocks, nextState)
             }
             return (blocks(from: source), nil)
         }
@@ -311,16 +344,202 @@ enum ChatMarkdown {
             let prefixSource = String(source[..<splitIndex])
             let tailSource = String(source[splitIndex...])
             let prefixBlocks = blocks(from: prefixSource)
-            var tailBlocks = blocks(from: tailSource)
+            let (rawTailBlocks, usedFastPath) = blocksOrUnclosedCodeFastPath(from: tailSource)
+            var tailBlocks = rawTailBlocks
             if !prefixBlocks.isEmpty, !tailBlocks.isEmpty {
                 tailBlocks[0] = tailBlocks[0].withBlankLineBefore(true)
                 return (
                     prefixBlocks + tailBlocks,
-                    IncrementalState(settledSource: prefixSource, settledBlocks: prefixBlocks)
+                    IncrementalState(
+                        settledSource: prefixSource,
+                        settledBlocks: prefixBlocks,
+                        blankLineBeforeTail: true,
+                        usedUnclosedFenceFastPath: usedFastPath)
                 )
             }
         }
-        return (blocks(from: source), nil)
+        if let split = splitParagraphBeforeUnclosedFence(
+            in: source, settledSource: "", settledBlocks: [], blankLineBeforePrefix: false)
+        {
+            return split
+        }
+        let (result, usedFastPath) = blocksOrUnclosedCodeFastPath(from: source)
+        let state = usedFastPath
+            ? IncrementalState(settledSource: "", settledBlocks: [], blankLineBeforeTail: false, usedUnclosedFenceFastPath: true)
+            : nil
+        return (result, state)
+    }
+
+    private static func blocksOrUnclosedCodeFastPath(
+        from source: String
+    ) -> (blocks: [ChatMarkdownBlock], usedFastPath: Bool) {
+        if let fastBlock = fastPathUnclosedFencedCodeBlock(from: source) {
+            return ([fastBlock], true)
+        }
+        return (blocks(from: source), false)
+    }
+
+    /// Handles an unambiguous single-`\n` transition from a top-level paragraph into
+    /// a trailing unclosed fenced code block, settling the paragraph once so later
+    /// streaming tokens inside the fence bypass `AttributedString(markdown:)`.
+    private static func splitParagraphBeforeUnclosedFence(
+        in source: String,
+        settledSource: String,
+        settledBlocks: [ChatMarkdownBlock],
+        blankLineBeforePrefix: Bool
+    ) -> (blocks: [ChatMarkdownBlock], state: IncrementalState)? {
+        guard let splitOffset = singleNewlineUnclosedFenceSplitUTF8Offset(in: source) else {
+            return nil
+        }
+        let splitIndex = source.utf8.index(source.utf8.startIndex, offsetBy: splitOffset)
+        let prefixSource = String(source[..<splitIndex])
+        let tailSource = String(source[splitIndex...])
+        guard let codeBlock = fastPathUnclosedFencedCodeBlock(from: tailSource) else {
+            return nil
+        }
+        var prefixBlocks = blocks(from: prefixSource)
+        guard let lastPrefix = prefixBlocks.last,
+            lastPrefix.kind == .paragraph,
+            lastPrefix.listDepth == 0,
+            lastPrefix.quoteDepth == 0
+        else {
+            return nil
+        }
+        if !settledBlocks.isEmpty {
+            prefixBlocks[0] = prefixBlocks[0].withBlankLineBefore(blankLineBeforePrefix)
+        }
+        let newSettledBlocks = settledBlocks + prefixBlocks
+        let newSettledSource = settledSource + prefixSource
+        let state = IncrementalState(
+            settledSource: newSettledSource,
+            settledBlocks: newSettledBlocks,
+            blankLineBeforeTail: false,
+            usedUnclosedFenceFastPath: true)
+        return (newSettledBlocks + [codeBlock], state)
+    }
+
+    /// Finds the UTF-8 start offset of a trailing top-level unclosed fence that
+    /// interrupts a paragraph after a single `\n` (not already split by `\n\n`).
+    private static func singleNewlineUnclosedFenceSplitUTF8Offset(in source: String) -> Int? {
+        let bytes = Array(source.utf8)
+        let n = bytes.count
+        var pos = 0
+        var activeFence: (char: UInt8, count: Int)? = nil
+        var activeDisplayMath: UInt8? = nil
+        var fenceStartOffset: Int? = nil
+
+        while pos < n {
+            let lineStart = pos
+            while pos < n, bytes[pos] != 0x0A { pos += 1 }
+            let lineEnd = pos
+            let nextStart = pos < n ? pos + 1 : n
+            let slice = bytes[lineStart..<lineEnd]
+
+            if let fence = activeFence {
+                let content = slice.drop(while: { $0 == 0x20 })
+                let run = content.prefix(while: { $0 == fence.char }).count
+                if slice.count - content.count <= 3, run >= fence.count,
+                   content.dropFirst(run).allSatisfy({ $0 == 0x20 || $0 == 0x09 })
+                {
+                    activeFence = nil
+                    fenceStartOffset = nil
+                }
+                pos = nextStart
+                continue
+            }
+
+            let trimmed = slice.drop(while: { $0 == 0x20 || $0 == 0x09 })
+            let trimmedEnd = trimmed.reversed().drop(while: { $0 == 0x20 || $0 == 0x09 })
+            let trimmedCount = trimmedEnd.count
+            if let mathDelim = activeDisplayMath {
+                if trimmedCount == 2 {
+                    let first = trimmed[trimmed.startIndex]
+                    let second = trimmed[trimmed.index(after: trimmed.startIndex)]
+                    if (mathDelim == 0x24 && first == 0x24 && second == 0x24)
+                        || (mathDelim == 0x5B && first == 0x5C && second == 0x5D)
+                    {
+                        activeDisplayMath = nil
+                    }
+                }
+                pos = nextStart
+                continue
+            }
+
+            if trimmedCount == 2 {
+                let first = trimmed[trimmed.startIndex]
+                let second = trimmed[trimmed.index(after: trimmed.startIndex)]
+                if first == 0x24 && second == 0x24 {
+                    activeDisplayMath = 0x24
+                    pos = nextStart
+                    continue
+                }
+                if first == 0x5C && second == 0x5B {
+                    activeDisplayMath = 0x5B
+                    pos = nextStart
+                    continue
+                }
+            }
+
+            if let first = slice.first, first == 0x60 || first == 0x7E {
+                let run = slice.prefix(while: { $0 == first }).count
+                if run >= 3, lineStart > 0 {
+                    activeFence = (first, run)
+                    fenceStartOffset = lineStart
+                }
+            }
+            pos = nextStart
+        }
+
+        return activeFence != nil ? fenceStartOffset : nil
+    }
+
+    /// Fast-paths a trailing unclosed top-level fenced code block (` ``` ` or `~~~`)
+    /// without invoking `AttributedString(markdown:)`, falling back on any ambiguous fence.
+    static func fastPathUnclosedFencedCodeBlock(from source: String) -> ChatMarkdownBlock? {
+        let utf8 = source.utf8
+        guard let firstByte = utf8.first, firstByte == 0x60 || firstByte == 0x7E else {
+            return nil
+        }
+        var cursor = utf8.startIndex
+        var fenceCount = 0
+        while cursor < utf8.endIndex, utf8[cursor] == firstByte {
+            fenceCount += 1
+            cursor = utf8.index(after: cursor)
+        }
+        guard fenceCount >= 3 else { return nil }
+
+        let infoStart = cursor
+        while cursor < utf8.endIndex, utf8[cursor] != 0x0A {
+            let b = utf8[cursor]
+            if (firstByte == 0x60 && b == 0x60) || b == 0x5C || b == 0x26 || b == 0x00 {
+                return nil
+            }
+            cursor = utf8.index(after: cursor)
+        }
+        guard cursor < utf8.endIndex else { return nil }
+        let infoSlice = source[infoStart..<cursor]
+        let bodyStart = utf8.index(after: cursor)
+        guard bodyStart < utf8.endIndex else { return nil }
+        let body = source[bodyStart...]
+        guard !body.hasPrefix("\u{FEFF}") else { return nil }
+
+        guard !utf8[bodyStart...].contains(0) else { return nil }
+        for line in utf8[bodyStart...].split(separator: 0x0A) {
+            let content = line.drop(while: { $0 == 0x20 })
+            let run = content.prefix(while: { $0 == firstByte }).count
+            if line.count - content.count <= 3, run >= fenceCount,
+               content.dropFirst(run).allSatisfy({ $0 == 0x20 || $0 == 0x09 }) { return nil }
+        }
+
+        let language = infoSlice.split(whereSeparator: \.isWhitespace).first.map(String.init)
+        let text = body.hasSuffix("\n") ? String(body.dropLast()) : String(body)
+        return ChatMarkdownBlock(
+            kind: .code(language: language),
+            content: ChatImageLink.markingLines(text),
+            text: text,
+            listDepth: 0,
+            quoteDepth: 0,
+            blankLineBefore: false)
     }
 
     /// Reference link definitions (`[id]: url`) and footnotes (`[^id]`) can

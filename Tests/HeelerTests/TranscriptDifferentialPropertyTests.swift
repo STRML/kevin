@@ -501,4 +501,79 @@ struct TranscriptDifferentialPropertyTests {
         #expect(compactions == [201, 402])
         #expect(await rig.cache.load(key) == .hit(writer.document))
     }
+
+    @Test("Incremental streaming inside unclosed code fences matches full Markdown parse")
+    func incrementalUnclosedCodeFenceMatchesFullParse() {
+        let intro = String(repeating: "Intro paragraph with **bold** and `code` tokens. ", count: 12)
+        let scenarios: [[String]] = [
+            [
+                intro,
+                "\n\n```swift\n",
+                "func compute(_ n: Int) -> Int {\n",
+                "    var total = 0\n",
+                "    // image path line: /tmp/preview.png\n",
+                "    for i in 0..<n { total += i }\n",
+                "    return total\n",
+                "}\n",
+                "```",
+                "\n\nClosing paragraph after Swift block.",
+            ],
+            [
+                intro,
+                "\n\n~~~\n",
+                "line one\n",
+                "```not-a-closing-fence\n",
+                "line three\n\n",
+                "~~~\n\nAfter tilde block.",
+            ],
+            [
+                intro,
+                "\n\n````markdown\n",
+                "```python\n",
+                "print('hello')\n",
+                "```\n",
+                "still inside outer fence\n",
+                "````\n\nDone.",
+            ],
+            [
+                "```rust\n" + String(repeating: "let value: usize = 42;\n", count: 30),
+                "println!(\"{}\", value);\n",
+                "```",
+            ],
+            [
+                String(repeating: "words ", count: 90) + "\n```swift\n",
+                "let x = 12\n",
+                "let y = 2\n",
+                "let z = 3",
+                "\n```",
+            ],
+            [
+                intro,
+                "\n\n```swift\n\u{FEFF}abc",
+                "\nlet d = 4\n```",
+            ],
+        ]
+
+        for chunks in scenarios {
+            var source = ""
+            var state: ChatMarkdown.IncrementalState? = nil
+            for chunk in chunks {
+                source += chunk
+                let (incremental, nextState) = ChatMarkdown.blocksIncremental(from: source, previousState: state)
+                let full = ChatMarkdown.blocks(from: source)
+                #expect(incremental == full, "Mismatch for streaming chunk: \(chunk.prefix(40))")
+                state = nextState
+            }
+        }
+
+        var singleLFSource = String(repeating: "words ", count: 90) + "\n```swift\nlet x = 12\n"
+        let (firstBlocks, firstState) = ChatMarkdown.blocksIncremental(from: singleLFSource, previousState: nil)
+        #expect(firstBlocks == ChatMarkdown.blocks(from: singleLFSource))
+        #expect(firstState?.usedUnclosedFenceFastPath == true)
+        singleLFSource += "let y = 2\n"
+        let (secondBlocks, secondState) = ChatMarkdown.blocksIncremental(from: singleLFSource, previousState: firstState)
+        #expect(secondBlocks == ChatMarkdown.blocks(from: singleLFSource))
+        #expect(secondState?.usedUnclosedFenceFastPath == true)
+        #expect(ChatMarkdown.fastPathUnclosedFencedCodeBlock(from: "```swift\n\u{FEFF}abc") == nil)
+    }
 }

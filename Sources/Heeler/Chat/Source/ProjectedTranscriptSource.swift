@@ -11,6 +11,63 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         case sftp(TranscriptFollower)
     }
 
+    /// Bounded O(1) FIFO ring buffer for tracking unanswered Claude `tool_use` IDs.
+    /// Returns `false` on overflow so callers fall back losslessly to raw SFTP.
+    struct BoundedToolUseQueue: Sendable {
+        static let defaultCapacity = 256
+
+        private struct Entry: Sendable {
+            let seq: Int
+            let id: String
+        }
+
+        let capacity: Int
+        private var ring: [Entry?] = []
+        private var head = 0
+        private(set) var count = 0
+
+        init(capacity: Int = defaultCapacity) {
+            self.capacity = max(1, capacity)
+        }
+
+        var isEmpty: Bool { count == 0 }
+
+        @discardableResult
+        mutating func enqueue(_ id: String, seq: Int) -> Bool {
+            guard count < capacity else { return false }
+            if ring.isEmpty {
+                ring = Array(repeating: nil, count: capacity)
+            }
+            let tail = (head + count) % capacity
+            ring[tail] = Entry(seq: seq, id: id)
+            count += 1
+            return true
+        }
+
+        mutating func dequeue() -> String? {
+            guard count > 0 else { return nil }
+            let entry = ring[head]
+            ring[head] = nil
+            head = (head + 1) % capacity
+            count -= 1
+            return entry?.id
+        }
+
+        mutating func removeAll(whereSeqLessThan minSeq: Int) {
+            while count > 0, let entry = ring[head], entry.seq < minSeq {
+                ring[head] = nil
+                head = (head + 1) % capacity
+                count -= 1
+            }
+        }
+
+        mutating func removeAll() {
+            ring.removeAll(keepingCapacity: false)
+            head = 0
+            count = 0
+        }
+    }
+
     struct ProjectedState: Sendable {
         var path: String
         var head: Data
@@ -23,11 +80,49 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         var readOffset: UInt64
         var oldestByteOffset: UInt64
         var rowsLoadedInSearch: Int = 0
+        var hasLoadedOlder: Bool = false
         var rowsBySeq: [Int: ProjectedTranscriptRow] = [:]
         var rawByteLengthsByOffset: [UInt64: UInt64] = [:]
         var synthesizedToolUseIDsByOffset: [UInt64: [String]] = [:]
-        var pendingClaudeToolUseIDs: [String] = []
+        var pendingClaudeToolUseIDs = BoundedToolUseQueue()
+        var lastTailConvertedSeq: Int? = nil
+
+        mutating func forgetRow(seq: Int, removingSynthesizedIDs: Bool = true) {
+            guard let removed = rowsBySeq.removeValue(forKey: seq) else { return }
+            rawByteLengthsByOffset.removeValue(forKey: removed.byteOff)
+            if removingSynthesizedIDs {
+                synthesizedToolUseIDsByOffset.removeValue(forKey: removed.byteOff)
+            }
+        }
+
+        mutating func rebuildPendingClaudeToolUseIDs(from remaining: [ProjectedTranscriptRow]) {
+            pendingClaudeToolUseIDs.removeAll()
+            var prevSeq: Int?
+            for row in remaining {
+                if let prev = prevSeq, prev == Int.max || row.seq != prev + 1 {
+                    pendingClaudeToolUseIDs.removeAll()
+                }
+                prevSeq = row.seq
+                let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
+                let rawType = (row.type ?? normalizedRole).lowercased()
+                if rawType == "user" || normalizedRole == "user" {
+                    let resultCount = (row.tools ?? []).filter { $0.name == "tool_result" }.count
+                    if resultCount == 0 {
+                        pendingClaudeToolUseIDs.removeAll()
+                    } else {
+                        for _ in 0..<resultCount { _ = pendingClaudeToolUseIDs.dequeue() }
+                    }
+                } else if rawType == "assistant" || normalizedRole == "assistant" {
+                    for idx in (row.tools ?? []).indices {
+                        pendingClaudeToolUseIDs.enqueue("proj-call-\(row.seq + 1)-\(idx)", seq: row.seq)
+                    }
+                }
+            }
+            lastTailConvertedSeq = remaining.last?.seq
+        }
     }
+
+    static let defaultMaxRetainedRows = 4_000
 
     let program: ChatProgram
     let sessionID: String
@@ -42,6 +137,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     let tailLimit: Int
     let pageLimit: Int
     let sinceLimit: Int
+    let maxRetainedRows: Int
 
     private(set) var mode: Mode = .uninitialized
     private var resolvedPath: String?
@@ -61,7 +157,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         fallbackIdentity: TranscriptFollower.Identity? = nil,
         tailLimit: Int = 250,
         pageLimit: Int = 300,
-        sinceLimit: Int = 400
+        sinceLimit: Int = 400,
+        maxRetainedRows: Int = defaultMaxRetainedRows
     ) {
         self.init(
             program: program,
@@ -77,7 +174,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             fallbackIdentity: fallbackIdentity,
             tailLimit: tailLimit,
             pageLimit: pageLimit,
-            sinceLimit: sinceLimit
+            sinceLimit: sinceLimit,
+            maxRetainedRows: maxRetainedRows
         )
     }
 
@@ -95,7 +193,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         fallbackIdentity: TranscriptFollower.Identity? = nil,
         tailLimit: Int = 250,
         pageLimit: Int = 300,
-        sinceLimit: Int = 400
+        sinceLimit: Int = 400,
+        maxRetainedRows: Int = defaultMaxRetainedRows
     ) {
         self.program = program
         self.sessionID = sessionID
@@ -110,6 +209,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         self.tailLimit = max(1, tailLimit)
         self.pageLimit = max(1, pageLimit)
         self.sinceLimit = max(1, sinceLimit)
+        self.maxRetainedRows = max(1, maxRetainedRows)
         self.resolvedPath = explicitPath
     }
 
@@ -392,7 +492,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     lines = convertVerbatimRows(newRows, into: &state, rawBySeq: rawLines)
                 } else {
                     let hydrated = try await hydrateOpenGatedTailRows(newRows, in: state, client: client)
-                    lines = convertRows(newRows, into: &state, hydratedBySeq: hydrated)
+                    lines = try convertRows(newRows, into: &state, hydratedBySeq: hydrated)
                 }
                 state.nextAfterSeq = max(state.nextAfterSeq, newRows.last?.seq ?? since.nextAfterCursor)
                 state.readOffset = max(state.readOffset, maxRowEnd, state.fileSize)
@@ -462,6 +562,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     }
                 }
 
+                state.hasLoadedOlder = true
                 let lines: [ChatLine]
                 if usesVerbatimRawHydration {
                     guard let rawLines = try await hydrateRawWindowRows(olderRows, in: state, client: client) else {
@@ -469,9 +570,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                         forceSFTP = true
                         return .rewritten
                     }
-                    lines = convertVerbatimRows(olderRows, into: &state, rawBySeq: rawLines)
+                    lines = convertVerbatimRows(olderRows, into: &state, rawBySeq: rawLines, evictOldest: false)
                 } else {
-                    lines = convertRows(olderRows, into: &state, updatesTailToolQueue: false)
+                    lines = try convertRows(olderRows, into: &state, updatesTailToolQueue: false)
                 }
                 state.oldestLoadedSeq = olderRows.first?.seq ?? state.oldestLoadedSeq
                 state.oldestByteOffset = olderRows.first?.byteOff ?? state.oldestByteOffset
@@ -511,12 +612,12 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 .filter { $0.byteOff >= offset }
                 .sorted { $0.seq < $1.seq }
             guard let firstKept = keptRows.first else { return }
-            let dropped = state.rowsBySeq.values.filter { $0.byteOff < offset }
-            for row in dropped {
-                state.rowsBySeq.removeValue(forKey: row.seq)
-                state.rawByteLengthsByOffset.removeValue(forKey: row.byteOff)
-                state.synthesizedToolUseIDsByOffset.removeValue(forKey: row.byteOff)
+            let droppedSeqs = state.rowsBySeq.values.filter { $0.byteOff < offset }.map(\.seq)
+            for seq in droppedSeqs {
+                state.forgetRow(seq: seq)
             }
+            state.synthesizedToolUseIDsByOffset = state.synthesizedToolUseIDsByOffset.filter { $0.key >= offset }
+            state.pendingClaudeToolUseIDs.removeAll(whereSeqLessThan: firstKept.seq)
             state.oldestLoadedSeq = firstKept.seq
             state.oldestByteOffset = firstKept.byteOff
             state.hasOlderRows = firstKept.seq > 0
@@ -532,13 +633,18 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             follower.detachTail(at: offset)
             mode = .sftp(follower)
         case .projected(var state):
-            let dropped = state.rowsBySeq.values.filter { $0.byteOff >= offset }
-            for row in dropped {
-                state.rowsBySeq.removeValue(forKey: row.seq)
-                state.rawByteLengthsByOffset.removeValue(forKey: row.byteOff)
-                state.synthesizedToolUseIDsByOffset.removeValue(forKey: row.byteOff)
+            let droppedSeqs = state.rowsBySeq.values.filter { $0.byteOff >= offset }.map(\.seq)
+            for seq in droppedSeqs {
+                state.forgetRow(seq: seq)
             }
+            state.synthesizedToolUseIDsByOffset = state.synthesizedToolUseIDsByOffset.filter { $0.key < offset }
             let remaining = state.rowsBySeq.values.sorted { $0.seq < $1.seq }
+            if program == .claude {
+                state.rebuildPendingClaudeToolUseIDs(from: remaining)
+            } else {
+                state.pendingClaudeToolUseIDs.removeAll()
+                state.lastTailConvertedSeq = remaining.last?.seq
+            }
             state.nextAfterSeq = remaining.last?.seq ?? ((state.oldestLoadedSeq ?? 0) > 0 ? (state.oldestLoadedSeq ?? 1) - 1 : -1)
             state.readOffset = offset
             mode = .projected(state)
@@ -581,7 +687,13 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 }
                 lines = convertVerbatimRows(bounded, into: &state, rawBySeq: rawLines)
             } else {
-                lines = convertRows(bounded, into: &state)
+                do {
+                    lines = try convertRows(bounded, into: &state)
+                } catch {
+                    ProjectedSFTPFallbackPaths.mark(client: client, path: state.path)
+                    forceSFTP = true
+                    return nil
+                }
             }
             state.nextAfterSeq = bounded.last?.seq ?? state.nextAfterSeq
             state.readOffset = max(state.readOffset, maxRowEnd)
@@ -808,7 +920,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             lines = convertVerbatimRows(orderedRows, into: &state, rawBySeq: rawLines)
         } else {
             let hydrated = try await hydrateOpenGatedTailRows(orderedRows, in: state, client: client)
-            lines = convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
+            lines = try convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
         }
         mode = .projected(state)
         return lines
@@ -928,7 +1040,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     }
 
     private static func checkedRowNextOffset(_ row: ProjectedTranscriptRow) -> UInt64? {
-        guard let end = checkedAdd(row.byteOff, row.byteLen),
+        guard row.seq >= 0, row.seq < Int.max,
+              let end = checkedAdd(row.byteOff, row.byteLen),
               let next = checkedAdd(end, 1)
         else { return nil }
         return next
@@ -1167,18 +1280,42 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     private func convertVerbatimRows(
         _ rows: [ProjectedTranscriptRow],
         into state: inout ProjectedState,
-        rawBySeq: [Int: HydratedRawLine]
+        rawBySeq: [Int: HydratedRawLine],
+        evictOldest: Bool = true
     ) -> [ChatLine] {
         var lines: [ChatLine] = []
         lines.reserveCapacity(rows.count)
         for row in rows {
+            if let existing = state.rowsBySeq[row.seq], existing.byteOff != row.byteOff {
+                state.forgetRow(seq: row.seq)
+            }
             state.rowsBySeq[row.seq] = row
             state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
             if let raw = rawBySeq[row.seq] {
                 lines.append(ChatLine(offset: row.byteOff, length: raw.fullLength, data: raw.data))
             }
         }
+        pruneRetainedRows(&state, evictOldest: evictOldest)
         return lines
+    }
+
+    private func pruneRetainedRows(_ state: inout ProjectedState, evictOldest: Bool) {
+        let excess = state.rowsBySeq.count - maxRetainedRows
+        guard excess > 0 else { return }
+        let sortedSeqs = state.rowsBySeq.keys.sorted()
+        let toEvict: ArraySlice<Int>
+        if !evictOldest {
+            toEvict = sortedSeqs.suffix(excess)
+        } else if state.hasLoadedOlder, maxRetainedRows >= 2 {
+            // Preserve both scrolled-up head rows and live tail rows by evicting from the middle.
+            let headBudget = maxRetainedRows / 2
+            toEvict = sortedSeqs[headBudget ..< (headBudget + excess)]
+        } else {
+            toEvict = sortedSeqs.prefix(excess)
+        }
+        for seq in toEvict {
+            state.forgetRow(seq: seq, removingSynthesizedIDs: false)
+        }
     }
 
     /// Reads the leading header bytes (`session_meta` for Codex; `title`/`session`
@@ -1437,21 +1574,29 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         into state: inout ProjectedState,
         updatesTailToolQueue: Bool = true,
         hydratedBySeq: [Int: Data] = [:]
-    ) -> [ChatLine] {
+    ) throws -> [ChatLine] {
         var lines: [ChatLine] = []
         lines.reserveCapacity(rows.count)
-        var toolQueue: [String] = updatesTailToolQueue ? state.pendingClaudeToolUseIDs : []
+        var toolQueue = updatesTailToolQueue ? state.pendingClaudeToolUseIDs : BoundedToolUseQueue()
+        var previousSeq: Int? = updatesTailToolQueue ? state.lastTailConvertedSeq : nil
         for row in rows {
+            if let prev = previousSeq, prev == Int.max || row.seq != prev + 1 {
+                toolQueue.removeAll()
+            }
+            previousSeq = row.seq
+            if let existing = state.rowsBySeq[row.seq], existing.byteOff != row.byteOff {
+                state.forgetRow(seq: row.seq)
+            }
             state.rowsBySeq[row.seq] = row
             state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
             switch program {
             case .claude:
                 if let rawData = hydratedBySeq[row.seq],
-                   let aligned = Self.alignHydratedClaudeAssistantLine(
+                   let aligned = try Self.alignHydratedClaudeAssistantLine(
                        rawData, seq: row.seq, pendingToolUseIDs: &toolQueue)
                 {
                     lines.append(ChatLine(offset: row.byteOff, data: aligned))
-                } else if let line = synthesizeClaudeLine(
+                } else if let line = try synthesizeClaudeLine(
                     for: row, state: &state, pendingToolUseIDs: &toolQueue)
                 {
                     lines.append(line)
@@ -1465,7 +1610,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     lines.append(line)
                 }
             default:
-                if let line = synthesizeClaudeLine(
+                if let line = try synthesizeClaudeLine(
                     for: row, state: &state, pendingToolUseIDs: &toolQueue)
                 {
                     lines.append(line)
@@ -1474,7 +1619,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         }
         if updatesTailToolQueue {
             state.pendingClaudeToolUseIDs = toolQueue
+            state.lastTailConvertedSeq = previousSeq
         }
+        pruneRetainedRows(&state, evictOldest: updatesTailToolQueue)
         return lines
     }
 
@@ -1484,8 +1631,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     private static func alignHydratedClaudeAssistantLine(
         _ rawData: Data,
         seq: Int,
-        pendingToolUseIDs: inout [String]
-    ) -> Data? {
+        pendingToolUseIDs: inout BoundedToolUseQueue
+    ) throws -> Data? {
         guard var obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
             return nil
         }
@@ -1496,7 +1643,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         {
             for block in content where (block["type"] as? String) == "tool_use" {
                 if let id = block["id"] as? String, !id.isEmpty {
-                    pendingToolUseIDs.append(id)
+                    guard pendingToolUseIDs.enqueue(id, seq: seq) else {
+                        throw ProjectedTranscriptClientError.invalidResponse
+                    }
                 }
             }
         }
@@ -1519,8 +1668,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     private func synthesizeClaudeLine(
         for row: ProjectedTranscriptRow,
         state: inout ProjectedState,
-        pendingToolUseIDs: inout [String]
-    ) -> ChatLine? {
+        pendingToolUseIDs: inout BoundedToolUseQueue
+    ) throws -> ChatLine? {
         let uuid = "proj-\(row.seq)"
         let parentUUID: String? = row.seq > 0 ? "proj-\(row.seq - 1)" : nil
         let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
@@ -1538,14 +1687,14 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 blocks.append(.text(text))
             }
             let tools = row.tools ?? []
+            let hasToolResult = tools.contains { $0.name == "tool_result" }
+            if !hasToolResult {
+                // Fresh user turn boundary: any unanswered prior tool_use was aborted/interrupted.
+                pendingToolUseIDs.removeAll()
+            }
             for (idx, tool) in tools.enumerated() {
                 if tool.name == "tool_result" {
-                    let callID: String
-                    if !pendingToolUseIDs.isEmpty {
-                        callID = pendingToolUseIDs.removeFirst()
-                    } else {
-                        callID = "proj-call-\(row.seq)-\(idx)"
-                    }
+                    let callID = pendingToolUseIDs.dequeue() ?? "proj-call-\(row.seq)-\(idx)"
                     resolvedToolResultIDs.append(callID)
                     blocks.append(
                         .toolResult(
@@ -1562,6 +1711,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
             if !resolvedToolResultIDs.isEmpty {
                 state.synthesizedToolUseIDsByOffset[row.byteOff] = resolvedToolResultIDs
+            } else {
+                state.synthesizedToolUseIDsByOffset.removeValue(forKey: row.byteOff)
             }
             if blocks.isEmpty, let images = row.images, !images.isEmpty {
                 let totalBytes = images.reduce(0) { $0 + ($1.blob.bytes ?? Int($1.blob.length)) }
@@ -1578,7 +1729,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
             for (idx, tool) in (row.tools ?? []).enumerated() {
                 let callID = "proj-call-\(row.seq + 1)-\(idx)"
-                pendingToolUseIDs.append(callID)
+                guard pendingToolUseIDs.enqueue(callID, seq: row.seq) else {
+                    throw ProjectedTranscriptClientError.invalidResponse
+                }
                 assignedToolUseIDs.append(callID)
                 blocks.append(
                     .toolUse(
