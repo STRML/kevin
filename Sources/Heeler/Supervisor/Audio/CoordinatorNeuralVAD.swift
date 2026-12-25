@@ -7,11 +7,18 @@ import os
 /// CoreML weights are never bundled in the IPA and never auto-downloaded silently:
 /// they live in a backup-excluded `Application Support/Heeler/VadCoreML` directory
 /// (mirroring `KokoroCoreMLTTSProvider`). When the model is not installed or still
-/// warming, `ingestAndLatestProbability(_:)` returns `nil` synchronously so
+/// warming, `ingestAndLatestReading(_:)` returns `nil` synchronously so
 /// `CoordinatorVAD` seamlessly falls back to its adaptive RMS detector.
 final class CoordinatorNeuralVAD: Sendable {
+    struct Reading: Equatable, Sendable {
+        let probability: Float
+        let sequence: UInt64
+    }
+
     static let chunkSize = VadManager.chunkSize
     static let sampleRate = VadManager.sampleRate
+    static let maxStaleSamples = VadManager.chunkSize * 2
+    static let maxStaleAge: TimeInterval = 0.75
 
     private static let readyMarkerFilename = ".silero-vad-v6-ready"
     private static let maxPendingSamples = VadManager.chunkSize * 4
@@ -19,6 +26,9 @@ final class CoordinatorNeuralVAD: Sendable {
     private struct MutableState: Sendable {
         var isLoaded = false
         var latestProbability: Float?
+        var latestProbabilitySequence: UInt64 = 0
+        var latestProbabilityUpdatedAt: TimeInterval?
+        var samplesIngestedSinceLastUpdate: Int = 0
         var pendingSamples: [Float] = []
         var isProcessing = false
         var resetGeneration: UInt64 = 0
@@ -133,6 +143,10 @@ final class CoordinatorNeuralVAD: Sendable {
         self.core = Core(directory: directory)
     }
 
+    static func isReadingFresh(samplesSinceUpdate: Int, age: TimeInterval) -> Bool {
+        samplesSinceUpdate <= maxStaleSamples && age >= 0 && age <= maxStaleAge
+    }
+
     static func defaultModelsRoot() -> URL? {
         guard let appSupport = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
@@ -177,6 +191,8 @@ final class CoordinatorNeuralVAD: Sendable {
             s.resetGeneration &+= 1
             s.isLoaded = false
             s.latestProbability = nil
+            s.latestProbabilityUpdatedAt = nil
+            s.samplesIngestedSinceLastUpdate = 0
             s.pendingSamples.removeAll(keepingCapacity: false)
             return s.resetGeneration
         }
@@ -189,6 +205,8 @@ final class CoordinatorNeuralVAD: Sendable {
         let generation = state.withLock { s -> UInt64 in
             s.resetGeneration &+= 1
             s.latestProbability = nil
+            s.latestProbabilityUpdatedAt = nil
+            s.samplesIngestedSinceLastUpdate = 0
             s.pendingSamples.removeAll(keepingCapacity: true)
             return s.resetGeneration
         }
@@ -202,10 +220,12 @@ final class CoordinatorNeuralVAD: Sendable {
     ///
     /// Accumulates exact 4096-sample chunks (256 ms at 16 kHz) before invoking `VadManager`
     /// on a background task, and returns the most recently completed chunk's speech
-    /// probability (or `nil` if the model is unavailable or no chunk has completed yet).
-    func ingestAndLatestProbability(_ pcm: Data) -> Float? {
+    /// reading (or `nil` if the model is unavailable, no chunk has completed yet, or
+    /// the cached score has gone stale).
+    func ingestAndLatestReading(_ pcm: Data) -> Reading? {
+        let now = ProcessInfo.processInfo.systemUptime
         guard !pcm.isEmpty else {
-            return state.withLock { $0.isLoaded ? $0.latestProbability : nil }
+            return state.withLock { Self.freshReading(in: $0, now: now) }
         }
 
         let isLoaded = state.withLock { $0.isLoaded }
@@ -213,24 +233,26 @@ final class CoordinatorNeuralVAD: Sendable {
 
         let samples = Self.floatSamples(from: pcm)
         guard !samples.isEmpty else {
-            return state.withLock { $0.latestProbability }
+            return state.withLock { Self.freshReading(in: $0, now: now) }
         }
 
         let work: (chunk: [Float], generation: UInt64)?
-        let cachedProbability: Float?
-        (work, cachedProbability) = state.withLock { s in
+        let cachedReading: Reading?
+        (work, cachedReading) = state.withLock { s in
             guard s.isLoaded else { return (nil, nil) }
+            s.samplesIngestedSinceLastUpdate += samples.count
             s.pendingSamples.append(contentsOf: samples)
             if s.pendingSamples.count > Self.maxPendingSamples {
                 s.pendingSamples.removeFirst(s.pendingSamples.count - Self.maxPendingSamples)
             }
+            let reading = Self.freshReading(in: s, now: now)
             if !s.isProcessing && s.pendingSamples.count >= Self.chunkSize {
                 let chunk = Array(s.pendingSamples.prefix(Self.chunkSize))
                 s.pendingSamples.removeFirst(Self.chunkSize)
                 s.isProcessing = true
-                return ((chunk, s.resetGeneration), s.latestProbability)
+                return ((chunk, s.resetGeneration), reading)
             }
-            return (nil, s.latestProbability)
+            return (nil, reading)
         }
 
         if let work {
@@ -240,7 +262,18 @@ final class CoordinatorNeuralVAD: Sendable {
                 await self.drainChunks(initialChunk: work.chunk, initialGeneration: work.generation, core: core)
             }
         }
-        return cachedProbability
+        return cachedReading
+    }
+
+    private static func freshReading(in state: MutableState, now: TimeInterval) -> Reading? {
+        guard state.isLoaded,
+            let probability = state.latestProbability,
+            let updatedAt = state.latestProbabilityUpdatedAt,
+            isReadingFresh(samplesSinceUpdate: state.samplesIngestedSinceLastUpdate, age: now - updatedAt)
+        else {
+            return nil
+        }
+        return Reading(probability: probability, sequence: state.latestProbabilitySequence)
     }
 
     private func drainChunks(initialChunk: [Float], initialGeneration: UInt64, core: Core) async {
@@ -250,9 +283,13 @@ final class CoordinatorNeuralVAD: Sendable {
         while true {
             let probability = await core.processChunk(currentChunk, generation: currentGeneration)
             let capturedGeneration = currentGeneration
+            let updatedAt = ProcessInfo.processInfo.systemUptime
             let next: (chunk: [Float], generation: UInt64)? = state.withLock { s in
                 if let probability, s.isLoaded, s.resetGeneration == capturedGeneration {
                     s.latestProbability = probability
+                    s.latestProbabilitySequence &+= 1
+                    s.latestProbabilityUpdatedAt = updatedAt
+                    s.samplesIngestedSinceLastUpdate = 0
                 }
                 if s.isLoaded && s.pendingSamples.count >= Self.chunkSize {
                     let chunk = Array(s.pendingSamples.prefix(Self.chunkSize))

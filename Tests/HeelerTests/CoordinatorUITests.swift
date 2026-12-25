@@ -792,6 +792,106 @@ struct CoordinatorUITests {
         #expect(controller.kokoroState == .notDownloaded)
         #expect(await !fakeKokoro.isInstalled())
     }
+
+    @Test func liveCaptionCombinesSettledAndRevisingWithoutDroppingSettledOrDuplicating() {
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "Hello world", revising: "") == "Hello world")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "", revising: "Hello") == "Hello")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "First part", revising: "second part") == "First part second part")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "First part ", revising: "second part") == "First part second part")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "Hello", revising: ", world") == "Hello, world")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "Check the build", revising: "Check the build logs") == "Check the build logs")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "No", revising: " no, stop") == "No no, stop")
+        #expect(CoordinatorStore.combinedLiveCaption(settled: "in", revising: "inside") == "in inside")
+
+        let (settings, defaults, suite) = makeIsolatedSettings()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let bridge = UIFakeBridge()
+        let audio = UIFakeAudio()
+        let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        let controller = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: audio,
+            transportRouter: router)
+
+        audio.onEvent?(.transcriptUpdated(settled: "Please check the", revising: "failing tests now"))
+        #expect(controller.store.liveCaption == "Please check the failing tests now")
+    }
+
+    @Test func driveModeAndChatLayoutMetricsClampLongInputAndPendingCards() {
+        // Drive Mode live caption pill never exceeds 96pt and adapts down for compact landscape heights.
+        #expect(CoordinatorDriveModeView.liveCaptionMaxHeight(for: 852) == 96)
+        #expect(CoordinatorDriveModeView.liveCaptionMaxHeight(for: 340) <= 96)
+        #expect(CoordinatorDriveModeView.liveCaptionMaxHeight(for: 340) >= 44)
+        #expect(CoordinatorDriveModeView.pendingSummaryMaxHeight(for: 852) == 180)
+        #expect(CoordinatorDriveModeView.pendingSummaryMaxHeight(for: 360) == 44)
+        #expect(CoordinatorDriveModeView.pendingDisambiguationMaxHeight(for: 852) == 220)
+        #expect(CoordinatorDriveModeView.pendingDisambiguationMaxHeight(for: 360) == 56)
+
+        // Chat pending preview shrinks when live caption or error banners are also shown on short screens.
+        let baseCompact = CoordinatorChatLayoutMetrics.pendingPreviewMaxHeight(
+            availableHeight: 420, hasLiveCaption: false, hasErrorBanner: false)
+        let withCaptionAndError = CoordinatorChatLayoutMetrics.pendingPreviewMaxHeight(
+            availableHeight: 420, hasLiveCaption: true, hasErrorBanner: true)
+        #expect(withCaptionAndError < baseCompact)
+        #expect(withCaptionAndError >= 44)
+    }
+
+    @Test func kevAvatarViewGatesAnimationsOnScenePhaseAndReduceMotion() {
+        #expect(KevAvatarView.shouldAnimate(voiceState: .listening, reduceMotion: false, scenePhase: .active))
+        #expect(KevAvatarView.shouldAnimate(voiceState: .thinking, reduceMotion: false, scenePhase: .active))
+        #expect(!KevAvatarView.shouldAnimate(voiceState: .listening, reduceMotion: false, scenePhase: .inactive))
+        #expect(!KevAvatarView.shouldAnimate(voiceState: .listening, reduceMotion: false, scenePhase: .background))
+        #expect(!KevAvatarView.shouldAnimate(voiceState: .listening, reduceMotion: true, scenePhase: .active))
+        #expect(!KevAvatarView.shouldAnimate(voiceState: .idle, reduceMotion: false, scenePhase: .active))
+    }
+
+    @Test func composerTextViewClampsLongProgrammaticTextToFiveLines() throws {
+        var draft = "short"
+        let makeEditor = {
+            CoordinatorComposerTextEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                placeholderLabel: "Ask Kev",
+                onHardwareReturn: {},
+                onPasteImage: {})
+        }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 400))
+        let host = UIHostingController(rootView: makeEditor().frame(width: 240))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+
+        func findTextView(in view: UIView) -> AgentComposerUITextView? {
+            if let tv = view as? AgentComposerUITextView { return tv }
+            for sub in view.subviews {
+                if let found = findTextView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let textView = try #require(findTextView(in: host.view))
+        let shortHeight = textView.bounds.height
+        let invalidationsBefore = textView.intrinsicInvalidationCount
+
+        let twentyLines = Array(repeating: "This is a long dictated sentence in the composer field.", count: 20)
+            .joined(separator: "\n")
+        draft = twentyLines
+        host.rootView = makeEditor().frame(width: 240)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+
+        let unclampedLongHeight = textView.draftSize(fitting: 240).height
+        let expectedMax = textView.draftLineHeight * 5
+            + textView.textContainerInset.top
+            + textView.textContainerInset.bottom
+
+        #expect(textView.text == twentyLines)
+        #expect(textView.intrinsicInvalidationCount > invalidationsBefore)
+        #expect(textView.bounds.height > shortHeight)
+        #expect(textView.bounds.height < unclampedLongHeight)
+        #expect(abs(textView.bounds.height - expectedMax) <= 2.0)
+        #expect(textView.isScrollEnabled)
+    }
 }
 
 private actor UIFakeLocalTTS: CoordinatorLocalTTSProvider {

@@ -4,6 +4,27 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+enum CoordinatorChatLayoutMetrics {
+    static func pendingPreviewMaxHeight(
+        availableHeight: CGFloat,
+        hasLiveCaption: Bool,
+        hasErrorBanner: Bool
+    ) -> CGFloat {
+        guard availableHeight > 0 else { return 200 }
+        // Reserve room for multi-line composer bar, card header/target/buttons,
+        // optional live caption / error strip, and conversation context above.
+        var reserved: CGFloat = 228
+        if hasLiveCaption { reserved += 56 }
+        if hasErrorBanner { reserved += 48 }
+        return min(220, max(44, availableHeight - reserved))
+    }
+
+    static func proactiveStripMaxHeight(availableHeight: CGFloat) -> CGFloat {
+        guard availableHeight > 0 else { return 160 }
+        return min(160, max(64, (availableHeight * 0.24).rounded()))
+    }
+}
+
 /// Persistent Duet-style voice and text supervisor conversation view.
 /// Reuses Kevin's Agent Chat timeline (`ChatTimelineView`, `ChatRowView`,
 /// `ChatMarkdownView`, `ChatVisualStyle`) so typography, markdown rendering,
@@ -113,9 +134,12 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 conversationStage(store: store)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                bottomChrome(store: store)
+                bottomAccessories(store: store)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                pinnedComposerChrome(store: store)
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
                 if abs(height - availableHeight) > 0.5 {
                     availableHeight = height
@@ -387,16 +411,30 @@ struct CoordinatorChatView<TabMenu: View>: View {
     }
 
     private var proactiveStrip: some View {
-        VStack(spacing: 8) {
-            ForEach(controller.proactiveCards) { card in
-                proactiveCardView(card)
+        let maxHeight = CoordinatorChatLayoutMetrics.proactiveStripMaxHeight(availableHeight: availableHeight)
+        return ViewThatFits(in: .vertical) {
+            proactiveCardsStack
+
+            ScrollView(.vertical, showsIndicators: true) {
+                proactiveCardsStack
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: maxHeight)
         }
+        .frame(maxHeight: maxHeight)
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .padding(.bottom, 4)
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)
+    }
+
+    private var proactiveCardsStack: some View {
+        VStack(spacing: 8) {
+            ForEach(controller.proactiveCards) { card in
+                proactiveCardView(card)
+            }
+        }
     }
 
     private func conversationStage(store: CoordinatorStore) -> some View {
@@ -435,7 +473,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
         }
     }
 
-    private func bottomChrome(store: CoordinatorStore) -> some View {
+    private func bottomAccessories(store: CoordinatorStore) -> some View {
         VStack(spacing: 0) {
             if let pending = store.pendingAction {
                 pendingActionCard(pending, store: store)
@@ -458,6 +496,12 @@ struct CoordinatorChatView<TabMenu: View>: View {
             if !store.liveCaption.isEmpty {
                 liveCaptionStrip(store.liveCaption)
             }
+        }
+        .background(ChatVisualStyle.canvas)
+    }
+
+    private func pinnedComposerChrome(store: CoordinatorStore) -> some View {
+        VStack(spacing: 0) {
             Rectangle()
                 .fill(ChatVisualStyle.dividerLine)
                 .frame(height: 1)
@@ -594,9 +638,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     store: store)
 
             case .blockedApproval(_, _, _, _, _, let spokenSummary, _, _, _):
-                Text(spokenSummary)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
+                confirmPreviewBox(spokenSummary)
                 confirmCancelButtons(confirmLabel: String(localized: "Confirm"), store: store)
 
             case .disambiguation(_, let candidates, _, _, _):
@@ -651,10 +693,11 @@ struct CoordinatorChatView<TabMenu: View>: View {
     /// so the Send and Cancel buttons always stay unobstructed above the
     /// composer and keyboard.
     private var pendingPreviewMaxHeight: CGFloat {
-        guard availableHeight > 0 else { return 200 }
-        // Reserve room for the composer bar (~56pt), card header/target/buttons
-        // (~112pt), and a strip of conversation context above.
-        return min(220, max(44, availableHeight - 196))
+        let store = controller.store
+        return CoordinatorChatLayoutMetrics.pendingPreviewMaxHeight(
+            availableHeight: availableHeight,
+            hasLiveCaption: !store.liveCaption.isEmpty,
+            hasErrorBanner: store.errorMessage != nil)
     }
 
     private func dismissKeyboard() {
@@ -679,14 +722,10 @@ struct CoordinatorChatView<TabMenu: View>: View {
             if !preview.isEmpty {
                 confirmPreviewBox(prompt)
             } else {
-                Text(fallbackSummary)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
+                confirmPreviewBox(fallbackSummary)
             }
         case .createSession, .stopSession, .deleteMemory, .deleteSkill:
-            Text(fallbackSummary)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
+            confirmPreviewBox(fallbackSummary)
         case .saveMemory(let key, let content):
             Text(key)
                 .font(.caption.weight(.medium))
@@ -887,6 +926,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
             Text(message)
                 .font(.footnote)
                 .foregroundStyle(.primary)
+                .lineLimit(3)
             Spacer(minLength: 4)
             Button("Settings") {
                 isShowingSettings = true
@@ -900,14 +940,40 @@ struct CoordinatorChatView<TabMenu: View>: View {
     }
 
     private func liveCaptionStrip(_ caption: String) -> some View {
-        HStack(spacing: 8) {
+        let maxHeight: CGFloat = 56
+        let captionView = Text(caption)
+            .font(.footnote)
+            .foregroundStyle(ChatVisualStyle.mutedInk)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        return HStack(alignment: .top, spacing: 8) {
             Image(systemName: "waveform")
                 .foregroundStyle(ChatVisualStyle.emerald)
-            Text(caption)
-                .font(.footnote)
-                .foregroundStyle(ChatVisualStyle.mutedInk)
-                .lineLimit(2)
-            Spacer(minLength: 0)
+                .padding(.top, 2)
+            ViewThatFits(in: .vertical) {
+                captionView
+
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            captionView
+                            Color.clear
+                                .frame(height: 1)
+                                .id("chat.liveCaption.bottom")
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .defaultScrollAnchor(.bottom)
+                    .frame(height: maxHeight)
+                    .onAppear {
+                        proxy.scrollTo("chat.liveCaption.bottom", anchor: .bottom)
+                    }
+                    .onChange(of: caption) { _, _ in
+                        proxy.scrollTo("chat.liveCaption.bottom", anchor: .bottom)
+                    }
+                }
+            }
+            .frame(maxHeight: maxHeight)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -1433,10 +1499,23 @@ struct KevAvatarView: View {
     var size: CGFloat = 36
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isBlinking = false
     @State private var pulsePhase = false
     @State private var orbitAngle: Double = 0
     @State private var glanceOffset: CGFloat = 0
+
+    static func shouldAnimate(
+        voiceState: CoordinatorStore.VoiceState,
+        reduceMotion: Bool,
+        scenePhase: ScenePhase
+    ) -> Bool {
+        !reduceMotion && scenePhase == .active && voiceState != .idle
+    }
+
+    private var isAnimationActive: Bool {
+        Self.shouldAnimate(voiceState: voiceState, reduceMotion: reduceMotion, scenePhase: scenePhase)
+    }
 
     private var activeTint: Color {
         switch voiceState {
@@ -1489,8 +1568,16 @@ struct KevAvatarView: View {
         .onAppear { startAnimations() }
         .onDisappear { stopAnimations() }
         .onChange(of: voiceState) { _, _ in startAnimations() }
-        .task(id: reduceMotion || voiceState == .idle) {
-            guard !reduceMotion, voiceState != .idle else {
+        .onChange(of: reduceMotion) { _, _ in startAnimations() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                startAnimations()
+            } else {
+                stopAnimations()
+            }
+        }
+        .task(id: isAnimationActive) {
+            guard isAnimationActive else {
                 isBlinking = false
                 return
             }
@@ -1598,10 +1685,11 @@ struct KevAvatarView: View {
     }
 
     private func startAnimations() {
-        guard !reduceMotion, voiceState != .idle else {
+        guard isAnimationActive else {
             stopAnimations()
             return
         }
+        stopAnimations()
         let pulseDuration: Double
         switch voiceState {
         case .listening, .speaking: pulseDuration = 0.45
@@ -1609,21 +1697,22 @@ struct KevAvatarView: View {
         case .awaitingConfirmation, .error: pulseDuration = 0.70
         case .idle: return
         }
-        pulsePhase = false
         withAnimation(.easeInOut(duration: pulseDuration).repeatForever(autoreverses: true)) {
             pulsePhase = true
         }
         if voiceState == .thinking || voiceState == .executingTools || voiceState == .transcribing {
-            orbitAngle = 0
+            var resetTransaction = Transaction()
+            resetTransaction.disablesAnimations = true
+            withTransaction(resetTransaction) {
+                glanceOffset = -size * 0.08
+            }
             withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
                 orbitAngle = 360
             }
-            glanceOffset = -size * 0.08
             withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
                 glanceOffset = size * 0.08
             }
         } else {
-            orbitAngle = 0
             withAnimation(.easeOut(duration: 0.2)) {
                 glanceOffset = 0
             }
@@ -1965,7 +2054,7 @@ private struct CoordinatorComposerBar: View {
 /// composer natively supports image paste (edit menu, keyboard suggestion, and
 /// Cmd+V), hardware Return-to-send, and multi-line auto-sizing identically to
 /// every Agent Chat screen.
-private struct CoordinatorComposerTextEditor: UIViewRepresentable {
+struct CoordinatorComposerTextEditor: UIViewRepresentable {
     @Binding var text: String
     let placeholderLabel: String
     let onHardwareReturn: () -> Void
@@ -2021,6 +2110,9 @@ private struct CoordinatorComposerTextEditor: UIViewRepresentable {
             textView.text = text
             coordinator.lastReportedText = text
             coordinator.lastReportedRevision = textView.currentDraftRevision
+            textView.resetReportedHeight()
+            textView.requestCaretLayout()
+            textView.invalidateIntrinsicContentSize()
         }
         textView.updateLineLimit(Self.lineLimit)
         textView.accessibilityLabel = placeholderLabel
@@ -2033,7 +2125,14 @@ private struct CoordinatorComposerTextEditor: UIViewRepresentable {
         uiView: AgentComposerUITextView,
         context _: Context
     ) -> CGSize? {
-        guard let width = proposal.width else { return nil }
+        let width: CGFloat
+        if let proposed = proposal.width, proposed.isFinite, proposed > 0 {
+            width = proposed
+        } else if uiView.bounds.width > 0 {
+            width = uiView.bounds.width
+        } else {
+            return nil
+        }
         let height = uiView.clampedHeight(fitting: width, lineLimit: Self.lineLimit)
         return CGSize(width: width, height: height)
     }

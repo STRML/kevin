@@ -46,14 +46,14 @@ struct CoordinatorDriveModeView: View {
                 Group {
                     if isWide {
                         HStack(alignment: .center, spacing: 14) {
-                            mainColumn(store: store, includeTopControls: false)
+                            mainColumn(store: store, includeTopControls: false, availableHeight: geo.size.height)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             trailingRail
                         }
                         .padding(.horizontal, 20)
                         .padding(.vertical, 12)
                     } else {
-                        mainColumn(store: store, includeTopControls: true)
+                        mainColumn(store: store, includeTopControls: true, availableHeight: geo.size.height)
                             .padding(.horizontal, 20)
                             .padding(.vertical, 12)
                     }
@@ -248,7 +248,26 @@ struct CoordinatorDriveModeView: View {
         return false
     }
 
-    private func mainColumn(store: CoordinatorStore, includeTopControls: Bool) -> some View {
+    static func liveCaptionMaxHeight(for availableHeight: CGFloat) -> CGFloat {
+        guard availableHeight > 0 else { return 96 }
+        return min(96, max(44, (availableHeight * 0.18).rounded()))
+    }
+
+    static func pendingSummaryMaxHeight(for availableHeight: CGFloat) -> CGFloat {
+        guard availableHeight > 0 else { return 160 }
+        return min(180, max(44, availableHeight - 340))
+    }
+
+    static func pendingDisambiguationMaxHeight(for availableHeight: CGFloat) -> CGFloat {
+        guard availableHeight > 0 else { return 200 }
+        return min(220, max(56, availableHeight - 360))
+    }
+
+    private func mainColumn(
+        store: CoordinatorStore,
+        includeTopControls: Bool,
+        availableHeight: CGFloat
+    ) -> some View {
         let hideCards = hasLongInputText(store: store) || store.pendingAction != nil
         return VStack(spacing: 12) {
             if includeTopControls {
@@ -323,14 +342,18 @@ struct CoordinatorDriveModeView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let pending = store.pendingAction {
-                pendingBanner(pending, store: store)
+                pendingBanner(pending, store: store, availableHeight: availableHeight)
             }
 
-            CoordinatorDriveModeLiveCaptionPill(store: store, reduceMotion: reduceMotion)
-                .layoutPriority(2)
-
+            CoordinatorDriveModeLiveCaptionPill(
+                store: store,
+                reduceMotion: reduceMotion,
+                maxHeight: Self.liveCaptionMaxHeight(for: availableHeight))
+                .layoutPriority(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 10) {
             bottomControls(store: store)
-                .layoutPriority(3)
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: hideCards)
     }
@@ -488,7 +511,13 @@ struct CoordinatorDriveModeView: View {
     // MARK: - Pending Confirmation Banner
 
     @ViewBuilder
-    private func pendingBanner(_ action: CoordinatorPendingAction, store: CoordinatorStore) -> some View {
+    private func pendingBanner(
+        _ action: CoordinatorPendingAction,
+        store: CoordinatorStore,
+        availableHeight: CGFloat
+    ) -> some View {
+        let summaryMaxHeight = Self.pendingSummaryMaxHeight(for: availableHeight)
+        let disambiguationMaxHeight = Self.pendingDisambiguationMaxHeight(for: availableHeight)
         VStack(spacing: 12) {
             if case .blockedApproval(_, _, _, _, _, _, let code, _, _) = action {
                 Text("Code: \(code)")
@@ -498,11 +527,22 @@ struct CoordinatorDriveModeView: View {
                     .padding(.vertical, 6)
                     .background(.orange, in: Capsule())
             }
-            Text(action.spokenSummary)
+            let summaryText = Text(action.spokenSummary)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
                 .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .vertical) {
+                summaryText
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    summaryText
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: summaryMaxHeight)
+            }
+            .frame(maxHeight: summaryMaxHeight)
 
             switch action {
             case .blockedApproval, .taintedWrite:
@@ -531,17 +571,17 @@ struct CoordinatorDriveModeView: View {
                 }
             case .disambiguation(_, let candidates, _, _, _):
                 VStack(spacing: 10) {
-                    ForEach(Array(candidates.enumerated()), id: \.element.agentID) { index, candidate in
-                        Button {
-                            Task { await controller.selectDisambiguationCandidate(candidate) }
-                        } label: {
-                            Text("\(index + 1). \(candidate.spokenLabel)")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(.white)
+                    ViewThatFits(in: .vertical) {
+                        disambiguationCandidateButtons(candidates)
+
+                        ScrollView(.vertical, showsIndicators: true) {
+                            disambiguationCandidateButtons(candidates)
                         }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(height: disambiguationMaxHeight)
                     }
+                    .frame(maxHeight: disambiguationMaxHeight)
+
                     Button {
                         Task { await store.cancelPendingAction() }
                     } label: {
@@ -557,6 +597,22 @@ struct CoordinatorDriveModeView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(.orange.opacity(0.7), lineWidth: 1.5))
+    }
+
+    private func disambiguationCandidateButtons(_ candidates: [CoordinatorDisambiguationCandidate]) -> some View {
+        VStack(spacing: 10) {
+            ForEach(Array(candidates.enumerated()), id: \.element.agentID) { index, candidate in
+                Button {
+                    Task { await controller.selectDisambiguationCandidate(candidate) }
+                } label: {
+                    Text("\(index + 1). \(candidate.spokenLabel)")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
     }
 
     // MARK: - Bottom Voice Controls
@@ -669,6 +725,9 @@ struct CoordinatorDriveModeView: View {
 private struct CoordinatorDriveModeLiveCaptionPill: View {
     let store: CoordinatorStore
     let reduceMotion: Bool
+    let maxHeight: CGFloat
+
+    private static let bottomAnchorID = "driveMode.liveCaption.bottom"
 
     private var liveSpeech: String {
         store.liveCaption.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -689,27 +748,60 @@ private struct CoordinatorDriveModeLiveCaptionPill: View {
     var body: some View {
         Group {
             if let text = displayedText, !text.isEmpty {
-                Text(text)
-                    .font(.subheadline.italic())
-                    .foregroundStyle(.white.opacity(liveSpeech.isEmpty ? 0.62 : 0.92))
-                    .lineLimit(3)
-                    .truncationMode(.head)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(
-                        Color(white: 0.13),
-                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
-                    .frame(maxWidth: 520)
-                    .frame(maxHeight: 96)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                let innerMaxHeight = max(24, maxHeight - 22)
+                ViewThatFits(in: .vertical) {
+                    captionText(text)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: true) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                captionText(text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id(Self.bottomAnchorID)
+                            }
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .defaultScrollAnchor(.bottom)
+                        .frame(height: innerMaxHeight)
+                        .onAppear {
+                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                        }
+                        .onChange(of: text) { _, _ in
+                            if reduceMotion {
+                                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                            } else {
+                                withAnimation(.easeOut(duration: 0.12)) {
+                                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(
+                    Color(white: 0.13),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                .frame(maxWidth: 520)
+                .frame(maxHeight: maxHeight)
+                .clipped()
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: displayedText != nil)
+    }
+
+    private func captionText(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline.italic())
+            .foregroundStyle(.white.opacity(liveSpeech.isEmpty ? 0.62 : 0.92))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

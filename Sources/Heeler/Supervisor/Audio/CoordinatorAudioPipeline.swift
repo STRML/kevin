@@ -179,11 +179,26 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var interruptionObserver: CoordinatorNotificationToken?
     private var configurationObserver: CoordinatorNotificationToken?
 
+    @MainActor
+    private final class RecognizerCallbackRouter {
+        var handler: ((VoiceHeard) -> Void)?
+
+        func deliver(_ heard: VoiceHeard) {
+            handler?(heard)
+        }
+
+        func invalidate() {
+            handler = nil
+        }
+    }
+
     private var recognizerGeneration = 0
     private var activeRecognizer: (any VoiceStreamRecognizer)?
+    private var activeRecognizerRouter: RecognizerCallbackRouter?
     private var activeSink: VoiceAudioSink?
     private var recognizerPendingPCM: [Data] = []
     private var latestRecognizerText = ""
+    private var latestRecognizerHasRevising = false
     private var utteranceEnded = false
     private var recognizerFinishStarted = false
     private var recognizerStartTask: Task<Void, Never>?
@@ -191,8 +206,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var prewarmGeneration = 0
     private var prewarmTask: Task<Void, Never>?
     private var prewarmedRecognizer: (any VoiceStreamRecognizer)?
+    private var prewarmedRouter: RecognizerCallbackRouter?
     private var prewarmedSink: VoiceAudioSink?
-    private var prewarmedTextHandler: ((VoiceHeard) -> Void)?
     private var utterancePCM = Data()
 
     init(
@@ -668,7 +683,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         guard isSpeaking else { return }
         isSpeaking = false
         restorePlaybackVolume()
-        if !isCancellingForVoiceBargeIn {
+        if !isCancellingForVoiceBargeIn, vad.phase != .speech {
             vad.endSpeaking(at: clock())
         }
         remoteCommands.endHoldingNowPlaying()
@@ -747,12 +762,15 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 baseSilence: vad.configuration.silenceDuration,
                 context: endpointingContext)
             : 0
-        let speechProbability = neuralVAD.ingestAndLatestProbability(data)
+        let neuralReading = neuralVAD.ingestAndLatestReading(data)
+        let speechProbability = neuralReading?.probability
         let output = vad.process(
             pcm: data,
             at: clock(),
             trailingSilenceExtension: silenceAdjustment,
-            speechProbability: speechProbability)
+            speechProbability: speechProbability,
+            speechProbabilitySequence: neuralReading?.sequence,
+            isNeuralVADActive: neuralVAD.isReady)
         guard !output.isGated else { return }
         onEvent?(.levelChanged(output.level))
         let now = clock()
@@ -837,6 +855,10 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             if voiceBargeInEnabled {
                 // Keep the mic tap warm in full-duplex hands-free mode so
                 // speaking again mid-think or mid-reply immediately barges in.
+                // Restore `.listening` if a speech-cap timeout moved VAD to `.idle`.
+                if vad.phase == .idle {
+                    vad.beginListening()
+                }
                 utterancePCM.removeAll()
             } else {
                 stopTapAndVAD()
@@ -895,19 +917,25 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             let generation = recognizerGeneration
             recognizerStartTask?.cancel()
             recognizerStartTask = nil
+            activeRecognizerRouter?.invalidate()
+            activeRecognizerRouter = nil
             latestRecognizerText = ""
+            latestRecognizerHasRevising = false
             utteranceEnded = false
             recognizerFinishStarted = false
 
             // Fast path 1: adopt an already-ready pre-warmed SpeechAnalyzer (0ms startup lag).
             if let warmRecognizer = prewarmedRecognizer, let warmSink = prewarmedSink {
+                let router = prewarmedRouter
                 prewarmedRecognizer = nil
+                prewarmedRouter = nil
                 prewarmedSink = nil
                 prewarmTask = nil
                 activeRecognizer = warmRecognizer
+                activeRecognizerRouter = router
                 activeSink = warmSink
                 recognizerPendingPCM = []
-                prewarmedTextHandler = { [weak self] heard in
+                router?.handler = { [weak self] heard in
                     self?.handleRecognizerText(heard, generation: generation)
                 }
                 if !prefix.isEmpty, let buffer = Self.pcmBuffer(from: prefix) {
@@ -918,13 +946,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
             // Fast path 2: adopt an in-flight pre-warm without cancelling or duplicating SpeechAnalyzer.
             if let inFlightRecognizer = prewarmedRecognizer, prewarmTask != nil {
+                let router = prewarmedRouter
                 prewarmedRecognizer = nil
+                prewarmedRouter = nil
                 prewarmTask = nil
                 prewarmGeneration += 1
                 activeRecognizer = inFlightRecognizer
+                activeRecognizerRouter = router
                 activeSink = nil
                 recognizerPendingPCM = prefix.isEmpty ? [] : [prefix]
-                prewarmedTextHandler = { [weak self] heard in
+                router?.handler = { [weak self] heard in
                     self?.handleRecognizerText(heard, generation: generation)
                 }
                 return true
@@ -936,11 +967,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 onEvent?(.failed(Self.failClosedMessage))
                 return false
             }
+            let router = RecognizerCallbackRouter()
+            router.handler = { [weak self] heard in
+                self?.handleRecognizerText(heard, generation: generation)
+            }
             activeRecognizer = recognizer
+            activeRecognizerRouter = router
             activeSink = nil
             recognizerPendingPCM = prefix.isEmpty ? [] : [prefix]
             recognizerStartTask = Task { @MainActor [weak self] in
-                await self?.startRecognizer(recognizer, generation: generation)
+                await self?.startRecognizer(recognizer, router: router, generation: generation)
             }
             return true
         case .studioWAV:
@@ -955,6 +991,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         if !combined.isEmpty {
             latestRecognizerText = combined
         }
+        latestRecognizerHasRevising = !heard.revising.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if pendingBargeInVerification {
             if !combined.isEmpty,
                 CoordinatorVAD.classifyBargeInTranscript(combined, context: endpointingContext) == .overrideOrSpeech
@@ -976,14 +1013,16 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         else { return }
         prewarmGeneration += 1
         let gen = prewarmGeneration
+        let router = RecognizerCallbackRouter()
         prewarmedRecognizer = recognizer
-        prewarmedTextHandler = nil
+        prewarmedRouter = router
         prewarmTask = Task { @MainActor [weak self] in
             do {
-                let sink = try await recognizer.start { [weak self] heard in
-                    self?.prewarmedTextHandler?(heard)
+                let sink = try await recognizer.start { heard in
+                    router.deliver(heard)
                 }
                 guard let self else {
+                    router.invalidate()
                     recognizer.cancel()
                     return
                 }
@@ -1004,6 +1043,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                     return
                 }
                 guard self.prewarmGeneration == gen, self.isListening else {
+                    router.invalidate()
                     recognizer.cancel()
                     return
                 }
@@ -1019,6 +1059,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                     return
                 }
                 guard self.prewarmGeneration == gen else { return }
+                router.invalidate()
+                self.prewarmedRouter = nil
                 self.prewarmedRecognizer = nil
                 self.prewarmTask = nil
             }
@@ -1029,7 +1071,8 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         prewarmGeneration += 1
         prewarmTask?.cancel()
         prewarmTask = nil
-        prewarmedTextHandler = nil
+        prewarmedRouter?.invalidate()
+        prewarmedRouter = nil
         prewarmedSink = nil
         prewarmedRecognizer?.cancel()
         prewarmedRecognizer = nil
@@ -1070,12 +1113,17 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         }
     }
 
-    private func startRecognizer(_ recognizer: any VoiceStreamRecognizer, generation: Int) async {
+    private func startRecognizer(
+        _ recognizer: any VoiceStreamRecognizer,
+        router: RecognizerCallbackRouter,
+        generation: Int
+    ) async {
         do {
-            let sink = try await recognizer.start { [weak self] heard in
-                self?.handleRecognizerText(heard, generation: generation)
+            let sink = try await recognizer.start { heard in
+                router.deliver(heard)
             }
             guard recognizerGeneration == generation else {
+                router.invalidate()
                 recognizer.cancel()
                 return
             }
@@ -1100,11 +1148,28 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         }
     }
 
+    static func finishGraceMilliseconds(
+        baseSilence: TimeInterval,
+        useFastClose: Bool,
+        hasRevisingText: Bool
+    ) -> Int {
+        if useFastClose {
+            return 250
+        }
+        if baseSilence >= 2.0 {
+            return hasRevisingText ? 2_500 : 1_800
+        }
+        return hasRevisingText ? 1_500 : 1_000
+    }
+
     private func finishRecognizer(_ recognizer: any VoiceStreamRecognizer, generation: Int) async {
         guard !Task.isCancelled, recognizerGeneration == generation else { return }
         let liveFallback = latestRecognizerText
         let useFastClose = fastCloseTriggered
-        let graceMs = useFastClose ? 200 : 650
+        let graceMs = Self.finishGraceMilliseconds(
+            baseSilence: vad.configuration.silenceDuration,
+            useFastClose: useFastClose,
+            hasRevisingText: latestRecognizerHasRevising)
         let flushStartedAt = clock()
         fastCloseTriggered = false
         do {
@@ -1113,11 +1178,17 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 text = try await recognizer.finish()
             } else {
                 // Bound finalization wait when live text is already available so a slow
-                // Apple SpeechAnalyzer flush cannot add 1-2s of dead air.
+                // Apple SpeechAnalyzer flush cannot hang indefinitely, while giving
+                // trailing revising words and long-silence configurations ample room.
                 text = try await Self.finishWithGrace(
                     recognizer: recognizer,
-                    fallback: liveFallback,
-                    grace: useFastClose ? .milliseconds(200) : .milliseconds(650))
+                    fallback: { [weak self] in
+                        guard let self, self.recognizerGeneration == generation, !self.latestRecognizerText.isEmpty else {
+                            return liveFallback
+                        }
+                        return self.latestRecognizerText
+                    },
+                    grace: .milliseconds(graceMs))
             }
             let flushMs = Int((clock() - flushStartedAt) * 1000)
             guard !Task.isCancelled, recognizerGeneration == generation else { return }
@@ -1189,41 +1260,93 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     private static func finishWithGrace(
         recognizer: any VoiceStreamRecognizer,
-        fallback: String,
+        fallback: @escaping @MainActor () -> String,
         grace: Duration
     ) async throws -> String {
-        let finishTask = Task<String, Error> { @MainActor in
-            try await recognizer.finish()
-        }
-        let timeoutTask = Task<String?, Never> {
-            try? await Task.sleep(for: grace)
-            return fallback
-        }
-        let result: Result<String, Error> = await withTaskGroup(of: (isTimeout: Bool, value: Result<String, Error>).self) { group in
-            group.addTask {
-                do {
-                    return (false, .success(try await finishTask.value))
-                } catch {
-                    return (false, .failure(error))
+        @MainActor
+        final class GraceRace {
+            private let recognizer: any VoiceStreamRecognizer
+            private let fallback: @MainActor () -> String
+            private let grace: Duration
+            private var continuation: CheckedContinuation<String, Error>?
+            private var isResolved = false
+            private var pendingResult: Result<String, Error>?
+            private var finishTask: Task<Void, Never>?
+            private var timeoutTask: Task<Void, Never>?
+
+            init(
+                recognizer: any VoiceStreamRecognizer,
+                fallback: @escaping @MainActor () -> String,
+                grace: Duration
+            ) {
+                self.recognizer = recognizer
+                self.fallback = fallback
+                self.grace = grace
+            }
+
+            func start(continuation: CheckedContinuation<String, Error>) {
+                if let pendingResult {
+                    self.pendingResult = nil
+                    continuation.resume(with: pendingResult)
+                    return
+                }
+                self.continuation = continuation
+                if Task.isCancelled {
+                    cancelExternal()
+                    return
+                }
+                finishTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    do {
+                        let text = try await self.recognizer.finish()
+                        self.resolve(.success(text))
+                    } catch {
+                        self.resolve(.failure(error))
+                    }
+                }
+                let grace = self.grace
+                timeoutTask = Task { @MainActor [weak self] in
+                    do {
+                        try await Task.sleep(for: grace)
+                    } catch {
+                        return
+                    }
+                    guard let self else { return }
+                    self.recognizer.cancel()
+                    self.resolve(.success(self.fallback()))
                 }
             }
-            group.addTask {
-                if let fb = await timeoutTask.value {
-                    return (true, .success(fb))
-                }
-                return (true, .success(fallback))
-            }
-            let first = await group.next() ?? (true, .success(fallback))
-            group.cancelAll()
-            if first.isTimeout {
-                finishTask.cancel()
+
+            func cancelExternal() {
                 recognizer.cancel()
-            } else {
-                timeoutTask.cancel()
+                resolve(.failure(CancellationError()))
             }
-            return first.value
+
+            private func resolve(_ result: Result<String, Error>) {
+                guard !isResolved else { return }
+                isResolved = true
+                let cont = continuation
+                continuation = nil
+                finishTask?.cancel()
+                timeoutTask?.cancel()
+                if let cont {
+                    cont.resume(with: result)
+                } else {
+                    pendingResult = result
+                }
+            }
         }
-        return try result.get()
+
+        let race = GraceRace(recognizer: recognizer, fallback: fallback, grace: grace)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                race.start(continuation: continuation)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                race.cancelExternal()
+            }
+        }
     }
 
     private func cancelActiveUtterance() {
@@ -1238,10 +1361,12 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     }
 
     private func clearRecognizer() {
+        activeRecognizerRouter?.invalidate()
+        activeRecognizerRouter = nil
         activeRecognizer = nil
         activeSink = nil
-        prewarmedTextHandler = nil
         latestRecognizerText = ""
+        latestRecognizerHasRevising = false
         recognizerPendingPCM.removeAll()
         utteranceEnded = false
         recognizerFinishStarted = false

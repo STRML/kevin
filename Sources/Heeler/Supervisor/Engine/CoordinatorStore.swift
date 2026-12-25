@@ -907,6 +907,33 @@ final class CoordinatorStore {
 
     // MARK: Audio events
 
+    static func combinedLiveCaption(settled: String, revising: String) -> String {
+        let trimmedSettled = settled.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRevising = revising.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedSettled.isEmpty {
+            return trimmedRevising
+        }
+        if trimmedRevising.isEmpty {
+            return trimmedSettled
+        }
+        let hasSegmentBoundarySpace = settled.last?.isWhitespace == true || revising.first?.isWhitespace == true
+        if !hasSegmentBoundarySpace,
+            let prefixRange = trimmedRevising.range(of: trimmedSettled, options: [.anchored, .caseInsensitive])
+        {
+            if prefixRange.upperBound == trimmedRevising.endIndex {
+                return trimmedRevising
+            }
+            let nextChar = trimmedRevising[prefixRange.upperBound]
+            if nextChar.isWhitespace || nextChar.isPunctuation {
+                return trimmedRevising
+            }
+        }
+        if let first = trimmedRevising.first, ",.!?;:)]}'".contains(first) {
+            return "\(trimmedSettled)\(trimmedRevising)"
+        }
+        return "\(trimmedSettled) \(trimmedRevising)"
+    }
+
     private func handleAudioEvent(_ event: CoordinatorAudioEvent) {
         switch event {
         case .levelChanged(let level):
@@ -916,7 +943,7 @@ final class CoordinatorStore {
         case .speechEndpointDetected:
             lastSpeechEndpointAt = Date()
         case .transcriptUpdated(let settled, let revising):
-            liveCaption = revising.isEmpty ? settled : revising
+            liveCaption = Self.combinedLiveCaption(settled: settled, revising: revising)
             if awaitingSettledTranscript, revising.isEmpty, !settled.isEmpty {
                 transcriptionTask?.cancel()
                 transcriptionTask = nil
