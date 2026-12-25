@@ -190,7 +190,7 @@ struct ActionQueueStateMachinePropertyTests {
                     next.isPromptHidden = false
                 }
                 next.dismissedPrompt = next.dismissedPrompt ?? agent.card
-                next.shown = [next.shown, agent.card].compactMap(\.self).max()
+                if !next.isPromptHidden { next.shown = [next.shown, agent.card].compactMap(\.self).max() }
             } else if agent.tier == nil {
                 next.since = nil
             } else if entersTier || next.since == nil {
@@ -347,7 +347,7 @@ struct ActionQueueStateMachinePropertyTests {
         let free = store.items.filter { $0.id != world.pendingRead?.id }
         let item = free.isEmpty ? nil : rng.pick(from: free)
         let blocked = item?.kind == .blocked ? item?.id : nil
-        switch rng.nextInt(in: 0...14) {
+        switch rng.nextInt(in: 0...16) {
         case 0...4:
             world.advance(&rng)
             sync(store, world)
@@ -473,6 +473,19 @@ struct ActionQueueStateMachinePropertyTests {
         episode.world.agents[0].prompt = 3
         let isAnswered = await episode.store.performChoice(try #require(choices.first), for: episode.id)
         #expect(!isAnswered)
+        #expect(episode.shown == 3)
+        episode.sync()
+        #expect(episode.shown == 3)
+    }
+
+    @Test("A read outlasts a sync that takes a card Chat already held when the read began")
+    func syncKeepsReadNewerThanCard() async {
+        let episode = Episode()
+        episode.world.agents[0].card = 2
+        episode.world.agents[0].prompt = 3
+        await episode.world.holdRead(of: episode.id, by: episode.store)
+        episode.sync()
+        await episode.world.releaseRead()
         #expect(episode.shown == 3)
         episode.sync()
         #expect(episode.shown == 3)
