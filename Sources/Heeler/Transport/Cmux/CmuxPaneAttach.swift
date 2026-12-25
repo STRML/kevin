@@ -537,7 +537,7 @@ final class CmuxPaneAttach {
         isUsableSize(grid.columns, grid.rows)
     }
 
-    private func resize(_ columns: Int, _ rows: Int) {
+    private func resize(_ columns: Int, _ rows: Int) async {
         guard Self.isUsableSize(columns, rows) else { return }
         let grid = TerminalSizeReport.Grid(columns: columns, rows: rows)
         let changed = grid != size
@@ -563,7 +563,7 @@ final class CmuxPaneAttach {
         }
         if deferredOpeningFit {
             deferredOpeningFit = false
-            input.perform { await self.takeAsOpened() }
+            await takeAsOpened()
             return
         }
         if (changed || (serverMismatch && settling == nil)), holdsSize {

@@ -2004,4 +2004,26 @@ extension CmuxPaneAttachTests {
         #expect(!writes.contains(.viewport(8, 1, take: true)))
         await session.end()
     }
+
+    @Test(.timeLimit(.minutes(1))) func deferredOpeningFitQueuedBeforeViewerLeftReleasesSizeAfterDrain() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(10), write: { writes.append($0) }, release: {})
+        let session = attach.open(columns: 8, rows: 1, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        let reports = try #require(session.sizeReports)
+        var latestReport: TerminalSizeReport?
+        let watcher = Task { @MainActor in
+            for await report in reports { latestReport = report }
+        }
+        defer { watcher.cancel() }
+
+        // Enqueue valid resize and viewerLeft in the same turn before the pump drains.
+        session.resize(cols: 81, rows: 39)
+        ownership.viewerLeft()
+
+        try await settles { writes == [.viewport(81, 39, take: true), .clearViewport] }
+        try await settles { latestReport?.owner == "other" }
+        await session.end()
+    }
 }
