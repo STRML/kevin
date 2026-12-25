@@ -189,7 +189,7 @@ final class ChatTimelineLayout: UICollectionViewLayout {
             let oldCount = self.ids.count
             self.ids = ids
             lastStructureGeneration = generation
-            applyPendingReconfiguredHeights(limit: oldCount)
+            applyPendingReconfiguredHeights()
             var extraHeights: [CGFloat] = []
             extraHeights.reserveCapacity(ids.count - oldCount)
             for index in oldCount..<ids.count {
@@ -223,13 +223,12 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         geometry.visibleHeight = Self.visibleHeight(of: collectionView)
     }
 
-    private func applyPendingReconfiguredHeights(limit: Int? = nil) {
+    private func applyPendingReconfiguredHeights() {
         guard !pendingReconfiguredIDs.isEmpty else { return }
         let ids = pendingReconfiguredIDs
         pendingReconfiguredIDs.removeAll(keepingCapacity: true)
-        let maxIndex = limit ?? geometry.count
         for id in ids {
-            guard let index = indexByID[id], index < maxIndex else { continue }
+            guard let index = indexByID[id], index < geometry.count else { continue }
             _ = geometry.setHeight(estimatedHeight(for: id), at: index)
         }
     }

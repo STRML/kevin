@@ -47,7 +47,7 @@ struct ChatBoundedLRUCache<Key: Hashable, Value> {
         head = key
         entries[key] = node
         while entries.count > capacity {
-            _ = removeLeastRecent()
+            removeLeastRecent()
         }
     }
 
@@ -2867,8 +2867,7 @@ class ChatMarkdownStripCanvasView: UIView {
 
     private var activeTiles: [TileKey: ChatMarkdownBlockLayer] = [:]
     private var tilePool: [ChatMarkdownBlockLayer] = []
-    private var contentVersion: UInt64 = 0
-    private var lastRenderedContentVersion: UInt64 = 0
+    private var contentDirty = false
     private var observedScrollViewIDs: [ObjectIdentifier] = []
     private var scrollObservations: [NSKeyValueObservation] = []
 
@@ -2929,7 +2928,7 @@ class ChatMarkdownStripCanvasView: UIView {
     }
 
     func markContentDirty() {
-        contentVersion &+= 1
+        contentDirty = true
         setNeedsLayout()
     }
 
@@ -2946,21 +2945,10 @@ class ChatMarkdownStripCanvasView: UIView {
     func resetStripsForPool() {
         observedScrollViewIDs.removeAll()
         scrollObservations.removeAll()
-        contentVersion &+= 1
+        contentDirty = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for tile in activeTiles.values {
-            tile.resetForPool()
-            if tilePool.count < Self.maxRetainedHiddenTiles {
-                tilePool.append(tile)
-            } else {
-                tile.removeFromSuperlayer()
-            }
-        }
-        activeTiles.removeAll(keepingCapacity: true)
-        for tile in tilePool {
-            tile.resetForPool()
-        }
+        recycleAllActiveTiles()
         CATransaction.commit()
         layer.contents = nil
         frame = .zero
@@ -3017,26 +3005,19 @@ class ChatMarkdownStripCanvasView: UIView {
 
         for (key, tile) in activeTiles where !neededKeys.contains(key) {
             activeTiles.removeValue(forKey: key)
-            tile.resetForPool()
-            if tilePool.count < Self.maxRetainedHiddenTiles {
-                tilePool.append(tile)
-            } else {
-                tile.removeFromSuperlayer()
-            }
+            recycle(tile)
         }
 
-        let contentChanged = (lastRenderedContentVersion != contentVersion)
+        let contentChanged = contentDirty
         let scale = resolvedContentsScale
         let opaque = stripsOpaque
 
         for row in minRow...maxRow {
             let y = CGFloat(row) * Self.maxStripHeight
             let height = min(Self.maxStripHeight, totalHeight - y)
-            guard height > 0 else { continue }
             for col in minCol...maxCol {
                 let x = CGFloat(col) * Self.maxTileWidth
                 let width = min(Self.maxTileWidth, totalWidth - x)
-                guard width > 0 else { continue }
                 let key = TileKey(col: col, row: row)
                 let tileRect = CGRect(x: x, y: y, width: width, height: height)
 
@@ -3076,7 +3057,7 @@ class ChatMarkdownStripCanvasView: UIView {
                 activeTiles[key] = tile
             }
         }
-        lastRenderedContentVersion = contentVersion
+        contentDirty = false
     }
 
     private func visibleViewportRect() -> CGRect {
@@ -3100,14 +3081,18 @@ class ChatMarkdownStripCanvasView: UIView {
         return visible
     }
 
+    private func recycle(_ tile: ChatMarkdownBlockLayer) {
+        tile.resetForPool()
+        if tilePool.count < Self.maxRetainedHiddenTiles {
+            tilePool.append(tile)
+        } else {
+            tile.removeFromSuperlayer()
+        }
+    }
+
     private func recycleAllActiveTiles() {
         for tile in activeTiles.values {
-            tile.resetForPool()
-            if tilePool.count < Self.maxRetainedHiddenTiles {
-                tilePool.append(tile)
-            } else {
-                tile.removeFromSuperlayer()
-            }
+            recycle(tile)
         }
         activeTiles.removeAll(keepingCapacity: true)
     }
@@ -3863,24 +3848,10 @@ private final class ChatMarkdownBlockLayer: CALayer {
 
     struct Payload {
         let colorScheme: ColorScheme
-        let stripOffsetX: CGFloat
+        var stripOffsetX: CGFloat = 0
         let stripOffsetY: CGFloat
         let localQuoteBars: [CGRect]
         let kind: PayloadKind
-
-        init(
-            colorScheme: ColorScheme,
-            stripOffsetX: CGFloat = 0,
-            stripOffsetY: CGFloat,
-            localQuoteBars: [CGRect],
-            kind: PayloadKind
-        ) {
-            self.colorScheme = colorScheme
-            self.stripOffsetX = stripOffsetX
-            self.stripOffsetY = stripOffsetY
-            self.localQuoteBars = localQuoteBars
-            self.kind = kind
-        }
     }
 
     // Accessed exclusively on @MainActor (`ChatMarkdownDocumentUIView` and `drawOnMainActor`).
