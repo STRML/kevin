@@ -81,11 +81,10 @@ final class CmuxPaneAttach {
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
     private struct AutoResyncKey: Equatable {
-        let local: TerminalSizeReport.Grid
+        let columns: Int
         let server: TerminalSizeReport.Grid
     }
 
-    private var lastModes: Set<CmuxGrid.Mode> = []
     private var lastModeList: [CmuxGrid.Mode] = []
     private var lastActiveScreen: CmuxGrid.Screen?
     private var hasEmittedInitialModeState = false
@@ -566,24 +565,11 @@ final class CmuxPaneAttach {
         autoResyncTask = nil
     }
 
-    private func recordAutoResync(local: TerminalSizeReport.Grid, server: TerminalSizeReport.Grid) {
-        let key = AutoResyncKey(local: local, server: server)
-        if !autoResyncAttempts.contains(key) {
-            if autoResyncAttempts.count >= Self.maxAutoResyncAttempts {
-                autoResyncAttempts.removeFirst()
-            }
-            autoResyncAttempts.append(key)
-        }
-    }
-
-    /// Suppresses repeated auto-resyncs for a `(local, server)` pair already tried,
-    /// a width cmux keeps clamped across row changes, or local height wiggling at the
-    /// same column width while the server remains stuck on the same grid.
+    /// Suppresses repeated auto-resyncs for a column width cmux keeps clamped
+    /// or while the server stays on the same grid.
     private func hasAutoResynced(for target: TerminalSizeReport.Grid, server: TerminalSizeReport.Grid) -> Bool {
-        autoResyncAttempts.contains { attempt in
-            (attempt.local == target && attempt.server == server)
-                || (attempt.local.columns == target.columns && server.columns != target.columns)
-                || (attempt.local.columns == target.columns && attempt.server == server)
+        autoResyncAttempts.contains {
+            $0.columns == target.columns && (server.columns != target.columns || $0.server == server)
         }
     }
 
@@ -608,7 +594,10 @@ final class CmuxPaneAttach {
             if let last = self.lastAutoResyncAt, self.now() - last < self.autoResyncCooldown {
                 return
             }
-            self.recordAutoResync(local: target, server: currentServer)
+            if self.autoResyncAttempts.count >= Self.maxAutoResyncAttempts {
+                self.autoResyncAttempts.removeFirst()
+            }
+            self.autoResyncAttempts.append(AutoResyncKey(columns: target.columns, server: currentServer))
             self.lastAutoResyncAt = self.now()
             self.forceResyncSize(reason: "auto")
         }
@@ -869,7 +858,6 @@ final class CmuxPaneAttach {
     /// Resets cached mode state and re-arms size convergence + direct repaint
     /// callback after a retained view remounts.
     func forgetEncoderAndRepaint() {
-        lastModes = []
         lastModeList = []
         lastActiveScreen = nil
         hasEmittedInitialModeState = false
@@ -913,21 +901,20 @@ final class CmuxPaneAttach {
         let firstEmit = !hasEmittedInitialModeState
         let screenChanged = lastActiveScreen != grid.activeScreen
         let modesChanged = firstEmit || grid.modes != lastModeList
-        guard firstEmit || screenChanged || modesChanged else { return nil }
         var out = ""
         if firstEmit || screenChanged {
             out += grid.activeScreen == .alternate ? "\u{1B}[?1049h" : "\u{1B}[?1049l"
             lastActiveScreen = grid.activeScreen
         }
         if modesChanged {
+            let previousModes = Set(lastModeList)
             let nextModes = Set(grid.modes)
-            for mode in lastModes where !nextModes.contains(mode) && mode.on {
+            for mode in previousModes where !nextModes.contains(mode) && mode.on {
                 out += "\u{1B}[\(mode.ansi ? "" : "?")\(mode.code)l"
             }
-            for mode in nextModes where firstEmit || !lastModes.contains(mode) {
+            for mode in nextModes where firstEmit || !previousModes.contains(mode) {
                 out += "\u{1B}[\(mode.ansi ? "" : "?")\(mode.code)\(mode.on ? "h" : "l")"
             }
-            lastModes = nextModes
             lastModeList = grid.modes
         }
         if firstEmit {

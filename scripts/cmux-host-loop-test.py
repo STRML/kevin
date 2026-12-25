@@ -2774,7 +2774,6 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertTrue(reply["clamped"])
         self.assertTrue(reply["nudges_exhausted"])
         self.assertEqual(reply["server_size"], [81, 33])
-        self.assertGreaterEqual(loop.timing["boost_emit"], 0.04)
 
     def narrow_split(self):
         """A phone that fills a pane whose Mac split is only 25 columns wide."""

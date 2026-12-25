@@ -2238,37 +2238,20 @@ class Loop:
         self.yield_if_claimed(attachment)
         if not attachment.asserting:
             return
-        if not mobile_counts or not has_priority:
-            try:
-                self.call("terminal.size_counts.set", {
-                    "surface_id": surface,
-                    "participant_id": target_id,
-                    "counts": True,
-                })
-            except Failure:
-                pass
+        if not self.reapply_mobile_size_policy(attachment):
+            return
         if not has_priority:
-            try:
-                with self.state.policy_lock(surface):
-                    if self.state.read("claim-" + surface) != attachment.participant:
-                        return
-                    self.call("terminal.size_policy.set", {
-                        "surface_id": surface,
-                        "policy": {"mode": "priority", "priority": [priority_key]},
-                    })
-            except Failure:
-                return
             # cmux resizes the pane only from here, so a stall is counted from here.
             attachment.size_changed_at = now
             attachment.mismatch_nudges = 0
-        attachment.policy_set = True
-        self.policy_held.add(key)
-        self.tell_guard({"hold_policy": list(key)})
         attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
         attachment.forced = True
         attachment.poll_at = 0.0
         attachment.renew_at = 0.0
         return True
+
+    def max_mismatch_nudges(self, surface):
+        return 1 if self.is_omp_surface(surface) else 4
 
     def nudge_stalled_size(self, surface, attachment, now):
         """Asks for one cell less, then the exact size again, when cmux sits on an older grid.
@@ -2277,7 +2260,7 @@ class Loop:
         """
         is_omp = self.is_omp_surface(surface)
         stall_threshold = 2.0 if is_omp else 1.2
-        max_nudges = 1 if is_omp else 4
+        max_nudges = self.max_mismatch_nudges(surface)
         columns, rows = attachment.size
         if (attachment.nudge_target is not None
                 or attachment.mismatch_nudges >= max_nudges
@@ -2849,8 +2832,7 @@ class Loop:
         return True
 
     def viewport_diagnostics(self, attachment):
-        max_nudges = 1 if self.is_omp_surface(attachment.surface) else 4
-        nudges_exhausted = attachment.mismatch_nudges >= max_nudges
+        nudges_exhausted = attachment.mismatch_nudges >= self.max_mismatch_nudges(attachment.surface)
         clamped = (
             attachment.size is not None
             and attachment.last_grid_size is not None
@@ -2862,7 +2844,6 @@ class Loop:
             "policy_set": attachment.policy_set,
             "clamped": clamped,
             "nudges_exhausted": nudges_exhausted,
-            "mismatch_nudges": attachment.mismatch_nudges,
         }
         if attachment.last_grid_size is not None:
             info["server_size"] = list(attachment.last_grid_size)
@@ -2898,8 +2879,8 @@ class Loop:
             attachment.forced = True
             attachment.poll_at = 0.0
             if take:
-                # The holder re-asserts a size cmux is stuck on. Re-apply counts/priority
-                # policy non-destructively instead of trusting cached policy_set.
+                # cmux may have dropped or overridden the priority policy; re-apply
+                # counts/priority non-destructively so the holder keeps the pane.
                 attachment.mismatch_nudges = 0
                 attachment.renew_at = 0.0
                 self.reapply_mobile_size_policy(attachment)

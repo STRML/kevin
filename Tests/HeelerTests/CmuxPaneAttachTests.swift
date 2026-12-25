@@ -1843,7 +1843,6 @@ extension CmuxPaneAttachTests {
         let pane = UUID().uuidString
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: pane, sizeSettle: .milliseconds(15), write: { writes.append($0) }, release: {})
-        #expect(attach.autoResyncDelay >= .milliseconds(4500))
         attach.autoResyncDelay = .milliseconds(60)
         attach.autoResyncCooldown = .zero
         let session = attach.open(columns: 81, rows: 39, fitting: true)

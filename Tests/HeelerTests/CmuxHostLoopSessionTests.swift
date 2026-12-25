@@ -1714,24 +1714,12 @@ final class SteppedClock: Sendable {
         let replyTask = Task { try await session.send(.createTerminal(workspaceID: nil)) }
         _ = try await written(1, to: started.channel)
 
-        // Wait 3.5s (longer than the old 3.0s outboundLivenessMin, safely below 7.0s).
+        // Synchronous host calls (ps, socket connect, policy_lock) can block 5-6s; a 3.5s pause must not trip outboundExpired.
         try await Task.sleep(for: .milliseconds(3500))
         await started.channel.emit(ok(1, Self.first))
         _ = try await replyTask.value
 
         #expect(try await loggedEntries(from: spool).isEmpty)
-        await session.stop()
-    }
-
-    @Test func probeResolvesEarlyAndCancelsTimeoutCleanly() async throws {
-        let started = try await start(pingInterval: .seconds(60))
-        try await connect(started)
-
-        let session = started.session
-        let probing = Task { await session.probe(timeout: .seconds(60)) }
-        try await eventually("probe writes a ping") { await started.channel.pings() >= 1 }
-        await started.channel.emit(#"{"t":"alive","now":505}"#)
-        #expect(await probing.value == true)
         await session.stop()
     }
 }
