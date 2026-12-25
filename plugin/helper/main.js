@@ -16,6 +16,7 @@ import { tmuxPipeReaderListener } from "./tmux/pipe-reader.js";
 import { tmuxTranscriptListener } from "./tmux/transcript-watcher.js";
 import { startFastEdgeServer } from "./kevind/noise-edge.js";
 import { startTranscriptIndexServer } from "./transcript-index/index.js";
+import { cmuxUsage } from "./usage/cmux.js";
 import { usageSessions } from "./usage/layout.js";
 import { rexUsageListener, tmuxUsageListener, usageListener } from "./usage/recorder.js";
 
@@ -40,6 +41,7 @@ keepApnsStatus({ directory, log });
 let fastEdge = null;
 if (process.platform === "darwin") {
   followCmux({ directory, log });
+  cmuxUsage({ directory, log });
   try {
     fastEdge = startFastEdgeServer({ directory, log });
   } catch (error) {

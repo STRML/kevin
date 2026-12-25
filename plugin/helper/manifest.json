@@ -1,5 +1,5 @@
 {
-  "version": "0.5.39",
+  "version": "0.5.40",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -139,7 +139,7 @@
     },
     {
       "path": "main.js",
-      "sha256": "f015f289e49eaaee087541a0ff5b60322f71f118f3b9d4e11de69c8fe02b0ac2"
+      "sha256": "4a8bb210ce2faf743db5e1faf0e3a493f2e9e0f13d9fede139d3192d23a7b181"
     },
     {
       "path": "notifications/activity.js",
@@ -430,6 +430,10 @@
       "sha256": "5d178a6da97b7c3f2de04f2f761e2a5d55623be46dec70edc6a449557e6d6ab1"
     },
     {
+      "path": "usage/cmux.js",
+      "sha256": "b45db0c784965e62592b3876b6b1ee5dec455ad13eb3c94bed65824da74054df"
+    },
+    {
       "path": "usage/layout.js",
       "sha256": "911c0625d08348c6ec063197ff09e2f005567a6e316ca80c64cd807b89e6e730"
     },
@@ -443,7 +447,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "c7c4d9cb432f09d755721c72bbf7d0c835c065816284d86275fa6459cab6b364"
+      "sha256": "05e019344bd836f597b3d5f29f028ed44c7ff97014d4f76ea8b7d345b0c95e90"
     }
   ]
 }
