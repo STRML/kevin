@@ -314,8 +314,8 @@ actor ChatRowBuilder {
             returning: [ChatEntryID: [ChatMarkdownBlock]].self
         ) { group in
             var nextIndex = 0
-            let initialCount = min(maxConcurrency, missing.count)
-            while nextIndex < initialCount {
+            func addNext() {
+                guard nextIndex < missing.count else { return }
                 let item = missing[nextIndex]
                 nextIndex += 1
                 group.addTask {
@@ -326,20 +326,15 @@ actor ChatRowBuilder {
                 }
             }
 
+            for _ in 0..<min(maxConcurrency, missing.count) {
+                addNext()
+            }
+
             var parsed: [ChatEntryID: [ChatMarkdownBlock]] = [:]
             parsed.reserveCapacity(missing.count)
             for await (id, blocks) in group {
                 parsed[id] = blocks
-                if nextIndex < missing.count {
-                    let item = missing[nextIndex]
-                    nextIndex += 1
-                    group.addTask {
-                        let blocks = autoreleasepool {
-                            ChatMarkdown.blocks(from: item.text)
-                        }
-                        return (item.id, blocks)
-                    }
-                }
+                addNext()
             }
             return parsed
         }

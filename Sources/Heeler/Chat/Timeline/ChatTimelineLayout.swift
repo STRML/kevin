@@ -376,18 +376,11 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         if let height = held[id] { return height }
         if let cached = measured[id], cached.height.isFinite, cached.height > 0,
            cached.contentSizeCategory == contentSizeCategory,
-           abs(cached.width - width) < 0.5
+           abs(cached.width - width) < 0.5,
+           let revision = rowRevision?(id) ?? rowInfo(id)?.revision,
+           cached.revision == revision
         {
-            if let revision = rowRevision?(id) {
-                if cached.revision == revision { return cached.height }
-            } else if let info = rowInfo(id) {
-                if cached.revision == info.revision { return cached.height }
-                return ChatHeightEstimate(
-                    cached: nil, seed: info.seed, extent: info.extent,
-                    textWidth: textWidth, metrics: textMetrics, width: width,
-                    contentSizeCategory: contentSizeCategory, revision: info.revision
-                ).height
-            }
+            return cached.height
         }
         guard let info = rowInfo(id) else { return ChatRowSeed.system.height }
         return ChatHeightEstimate(

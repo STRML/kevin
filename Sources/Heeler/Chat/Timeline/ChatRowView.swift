@@ -420,16 +420,7 @@ private struct ChatPendingBubble: View {
 final class ChatReasoningMarkdownCache {
     static let shared = ChatReasoningMarkdownCache()
 
-    private struct Node {
-        var blocks: [ChatMarkdownBlock]
-        var bytes: Int
-        var prev: String?
-        var next: String?
-    }
-
-    private var entries: [String: Node] = [:]
-    private var head: String?
-    private var tail: String?
+    private var entries: ChatBoundedLRUCache<String, (blocks: [ChatMarkdownBlock], bytes: Int)>
     private var sourceBytes = 0
     private let maximumEntries: Int
     private let maximumSourceBytes: Int
@@ -439,8 +430,10 @@ final class ChatReasoningMarkdownCache {
         maximumSourceBytes: Int = 2 * 1_024 * 1_024,
         observesMemoryWarning: Bool = true
     ) {
-        self.maximumEntries = max(1, maximumEntries)
+        let cappedEntries = max(1, maximumEntries)
+        self.maximumEntries = cappedEntries
         self.maximumSourceBytes = max(1, maximumSourceBytes)
+        self.entries = ChatBoundedLRUCache(capacity: cappedEntries)
         if observesMemoryWarning {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(clear), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
@@ -448,19 +441,14 @@ final class ChatReasoningMarkdownCache {
     }
 
     var count: Int { entries.count }
-    var totalSourceBytes: Int { sourceBytes }
 
     @objc func clear() {
         entries.removeAll()
-        head = nil
-        tail = nil
         sourceBytes = 0
     }
 
     func cachedBlocks(for source: String) -> [ChatMarkdownBlock]? {
-        guard let node = entries[source] else { return nil }
-        moveToFront(source)
-        return node.blocks
+        entries.value(for: source)?.blocks
     }
 
     func blocks(for source: String) async -> [ChatMarkdownBlock] {
@@ -470,65 +458,14 @@ final class ChatReasoningMarkdownCache {
         let bytes = source.utf8.count
         guard bytes <= maximumSourceBytes else { return parsed }
         if let cached = cachedBlocks(for: source) { return cached }
-        insert(parsed, bytes: bytes, for: source)
+        while (entries.count >= maximumEntries || sourceBytes + bytes > maximumSourceBytes),
+              let evicted = entries.removeLeastRecent()
+        {
+            sourceBytes = max(0, sourceBytes - evicted.bytes)
+        }
+        entries.insert((blocks: parsed, bytes: bytes), for: source)
+        sourceBytes += bytes
         return parsed
-    }
-
-    private func insert(_ blocks: [ChatMarkdownBlock], bytes: Int, for key: String) {
-        if let existing = entries[key] {
-            sourceBytes -= existing.bytes
-            sourceBytes += bytes
-            entries[key]?.blocks = blocks
-            entries[key]?.bytes = bytes
-            moveToFront(key)
-        } else {
-            while (entries.count >= maximumEntries || sourceBytes + bytes > maximumSourceBytes), let evicted = tail {
-                removeNode(evicted)
-            }
-            let node = Node(blocks: blocks, bytes: bytes, prev: nil, next: head)
-            if let currentHead = head {
-                entries[currentHead]?.prev = key
-            } else {
-                tail = key
-            }
-            head = key
-            entries[key] = node
-            sourceBytes += bytes
-        }
-    }
-
-    private func moveToFront(_ key: String) {
-        guard head != key, let node = entries[key] else { return }
-        if let prev = node.prev {
-            entries[prev]?.next = node.next
-        }
-        if let next = node.next {
-            entries[next]?.prev = node.prev
-        } else {
-            tail = node.prev
-        }
-        entries[key]?.prev = nil
-        entries[key]?.next = head
-        if let currentHead = head {
-            entries[currentHead]?.prev = key
-        }
-        head = key
-        if tail == nil { tail = key }
-    }
-
-    private func removeNode(_ key: String) {
-        guard let node = entries.removeValue(forKey: key) else { return }
-        sourceBytes = max(0, sourceBytes - node.bytes)
-        if let prev = node.prev {
-            entries[prev]?.next = node.next
-        } else {
-            head = node.next
-        }
-        if let next = node.next {
-            entries[next]?.prev = node.prev
-        } else {
-            tail = node.prev
-        }
     }
 
     @concurrent private static func parse(_ source: String) async -> [ChatMarkdownBlock] {
@@ -537,67 +474,41 @@ final class ChatReasoningMarkdownCache {
     }
 }
 
-private struct ChatReasoningMarkdown: View {
-    @Environment(\.chatFonts) private var chatFonts
-    let source: String
-    @State private var blocks: [ChatMarkdownBlock]
-
-    init(source: String) {
-        self.source = source
-        _blocks = State(initialValue: ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) ?? [])
-    }
-
-    var body: some View {
-        Group {
-            if blocks.isEmpty {
-                Text(verbatim: source)
-                    .font(chatFonts.footnote)
-                    .foregroundStyle(.secondary)
-            } else {
-                ChatMarkdownView(blocks: blocks, isMuted: true, usesFootnoteScale: true)
-            }
-        }
-        .task(id: source) {
-            if let cached = ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) {
-                if blocks != cached { blocks = cached }
-                return
-            }
-            let parsed = await ChatReasoningMarkdownCache.shared.blocks(for: source)
-            guard !Task.isCancelled else { return }
-            blocks = parsed
-        }
-    }
-}
-
-private struct ChatNoticeMarkdown: View {
+private struct ChatAsyncMarkdown: View {
     @Environment(\.chatFonts) private var chatFonts
     let source: String
     let isMuted: Bool
+    let forcesSecondaryFallback: Bool
     @State private var blocks: [ChatMarkdownBlock]
 
-    init(source: String, isMuted: Bool) {
+    init(source: String, isMuted: Bool, forcesSecondaryFallback: Bool = false) {
         self.source = source
         self.isMuted = isMuted
+        self.forcesSecondaryFallback = forcesSecondaryFallback
         _blocks = State(initialValue: ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) ?? [])
     }
 
     var body: some View {
         Group {
             if blocks.isEmpty {
-                Text(verbatim: source)
-                    .font(chatFonts.footnote)
+                if forcesSecondaryFallback {
+                    Text(verbatim: source)
+                        .font(chatFonts.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: source)
+                        .font(chatFonts.footnote)
+                }
             } else {
                 ChatMarkdownView(blocks: blocks, isMuted: isMuted, usesFootnoteScale: true)
             }
         }
         .task(id: source) {
-            if let cached = ChatReasoningMarkdownCache.shared.cachedBlocks(for: source) {
-                if blocks != cached { blocks = cached }
-                return
-            }
             let parsed = await ChatReasoningMarkdownCache.shared.blocks(for: source)
             guard !Task.isCancelled else { return }
-            blocks = parsed
+            if blocks != parsed {
+                blocks = parsed
+            }
         }
     }
 }
@@ -642,7 +553,7 @@ private struct ChatReasoningRow: View {
                         .fill(ChatVisualStyle.reasoningRail)
                         .frame(width: 1.5)
                         .accessibilityHidden(true)
-                    ChatReasoningMarkdown(source: reasoning.text)
+                    ChatAsyncMarkdown(source: reasoning.text, isMuted: true, forcesSecondaryFallback: true)
                         .id(reasoning.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1667,7 +1578,7 @@ private struct ChatNoticeRow: View {
                 let hasWebLink = detail.range(of: "https://", options: .caseInsensitive) != nil
                     || detail.range(of: "http://", options: .caseInsensitive) != nil
                 if notice.kind == .hook || hasWebLink {
-                    ChatNoticeMarkdown(
+                    ChatAsyncMarkdown(
                         source: detail,
                         isMuted: notice.kind != .error)
                         .padding(.leading, isUserCommand ? 0 : ChatTimelineMetrics.inlineDetailLeadingIndent)

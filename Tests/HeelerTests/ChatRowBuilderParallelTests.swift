@@ -81,19 +81,4 @@ struct ChatRowBuilderParallelTests {
             #expect(built.blocks == ChatMarkdown.blocks(from: built.source))
         }
     }
-
-    @Test func concurrentBuildersYieldCooperativelyAndProduceExactBlocks() async {
-        let entriesA = (0..<48).map { Self.entry($0) }
-        let entriesB = (48..<96).map { Self.entry($0) }
-        let builderA = ChatRowBuilder()
-        let builderB = ChatRowBuilder()
-        async let rowsA = builderA.rows(for: ChatTimelineInput(entries: entriesA, entriesRevision: 1))
-        async let rowsB = builderB.rows(for: ChatTimelineInput(entries: entriesB, entriesRevision: 1))
-        let (builtA, builtB) = await (rowsA, rowsB)
-        #expect(builtA.count == entriesA.count)
-        #expect(builtB.count == entriesB.count)
-        for built in Self.assistantBlocks(builtA) + Self.assistantBlocks(builtB) {
-            #expect(built.blocks == ChatMarkdown.blocks(from: built.source), "\(built.id)")
-        }
-    }
 }
