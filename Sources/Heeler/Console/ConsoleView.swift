@@ -308,27 +308,19 @@ struct ConsoleView: View {
             }
             .modifier(ConsoleStatusBarModifier(scheme: terminalStatusBarColorScheme))
             .overlay(alignment: .top) {
-                if let banner = bannerStore.banner {
-                    let liveAgent = console.chatDisplayAgents.first { $0.id == banner.target.agentID }
-                        ?? console.agents.first { $0.id == banner.target.agentID }
-                    AgentNotificationBannerView(
-                        banner: banner,
-                        agent: liveAgent,
-                        actionQueue: console.actionQueue,
-                        onDismiss: { bannerStore.dismiss() },
-                        onPauseAutoDismiss: { bannerStore.pauseAutoDismiss() },
-                        onResumeAutoDismiss: { bannerStore.resumeAutoDismiss(after: $0) }
-                    ) {
-                        Task { @MainActor in
-                            await bannerStore.open(banner) { target in
-                                openNotificationTarget(target, requiresKnownAgent: banner.rexRecipient != nil)
-                            }
-                        }
-                    }
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                ConsoleNotificationBannerOverlay(
+                    bannerStore: bannerStore,
+                    console: console,
+                    reduceMotion: reduceMotion
+                ) { target, requiresKnownAgent in
+                    openNotificationTarget(target, requiresKnownAgent: requiresKnownAgent)
                 }
             }
-            .animation(reduceMotion ? nil : .snappy, value: bannerStore.banner)
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    console.unread.flushPendingPersist()
+                }
+            }
             .onChange(of: listPick) {
                 guard let pick = listPick else { return }
                 pickFromList(pick.selection)
@@ -1143,6 +1135,38 @@ struct ConsoleView: View {
         } else {
             notificationRouter.open(target, requiresKnownAgent: requiresKnownAgent)
         }
+    }
+}
+
+private struct ConsoleNotificationBannerOverlay: View {
+    let bannerStore: AgentNotificationBannerStore
+    let console: ConsoleStore
+    let reduceMotion: Bool
+    let onOpenTarget: (AgentNotificationTarget, Bool) -> Void
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let banner = bannerStore.banner {
+                let liveAgent = console.chatDisplayAgents.first { $0.id == banner.target.agentID }
+                    ?? console.agents.first { $0.id == banner.target.agentID }
+                AgentNotificationBannerView(
+                    banner: banner,
+                    agent: liveAgent,
+                    actionQueue: console.actionQueue,
+                    onDismiss: { bannerStore.dismiss() },
+                    onPauseAutoDismiss: { bannerStore.pauseAutoDismiss() },
+                    onResumeAutoDismiss: { bannerStore.resumeAutoDismiss(after: $0) }
+                ) {
+                    Task { @MainActor in
+                        await bannerStore.open(banner) { target in
+                            onOpenTarget(target, banner.rexRecipient != nil)
+                        }
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy, value: bannerStore.banner)
     }
 }
 

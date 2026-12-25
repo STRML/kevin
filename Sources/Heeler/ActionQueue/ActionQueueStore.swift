@@ -84,6 +84,10 @@ final class ActionQueueStore {
     }
     @ObservationIgnored private var inFlightReads: [ConsoleAgent.ID: ScreenRead] = [:]
     @ObservationIgnored private var isDismissingBatch = false
+    @ObservationIgnored private var isSuppressingUnreadRebuild = false
+    @ObservationIgnored private var pendingUnreadRebuild = false
+    @ObservationIgnored private var unreadObserverToken: UUID?
+    @ObservationIgnored private(set) var rebuildCount = 0
     @ObservationIgnored private var inFlightExecutions: Set<ConsoleAgent.ID> = []
     @ObservationIgnored private var sentFingerprints: [ConsoleAgent.ID: DialogFingerprint] = [:]
 
@@ -111,15 +115,27 @@ final class ActionQueueStore {
 
     private func observeUnreadChanges() {
         guard let unread else { return }
-        // The unread store advances revision after updating its complete read state.
-        withObservationTracking {
-            _ = unread.revision
-        } onChange: { [weak self] in
-            MainActor.assumeIsolated {
-                self?.rebuildItems()
-                self?.observeUnreadChanges()
+        unreadObserverToken = unread.addRevisionObserver { [weak self] in
+            guard let self else { return }
+            if self.isSuppressingUnreadRebuild || self.isDismissingBatch {
+                self.pendingUnreadRebuild = true
+                return
+            }
+            self.rebuildItems()
+        }
+    }
+
+    func performWithCoalescedUnreadRebuild<T>(_ body: () -> T) -> T {
+        let wasSuppressing = isSuppressingUnreadRebuild
+        isSuppressingUnreadRebuild = true
+        defer {
+            isSuppressingUnreadRebuild = wasSuppressing
+            if !wasSuppressing, pendingUnreadRebuild {
+                pendingUnreadRebuild = false
+                rebuildItems()
             }
         }
+        return body()
     }
 
     /// Unified Action Queue sorted by priority:
@@ -128,6 +144,8 @@ final class ActionQueueStore {
     /// Tier 2: unacknowledged `.done` or unread `.idle` turns (newest first)
     private func rebuildItems() {
         guard !isDismissingBatch else { return }
+        pendingUnreadRebuild = false
+        rebuildCount += 1
         let built = attentionAgents.compactMap { agent -> ActionQueueItem? in
             let kind: ActionQueueKind
             if let unread {
@@ -331,12 +349,15 @@ final class ActionQueueStore {
             rebuildItems()
             return
         }
+        waitingSince[id] = nil
         if let unread {
+            let wasSuppressing = isSuppressingUnreadRebuild
+            isSuppressingUnreadRebuild = true
             unread.markRead(id)
+            isSuppressingUnreadRebuild = wasSuppressing
         } else {
             locallyDismissed.insert(id)
         }
-        waitingSince[id] = nil
         AgentNotificationCleaner.removeDelivered(for: [id])
         rebuildItems()
     }

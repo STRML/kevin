@@ -328,9 +328,17 @@ private struct AgentWorkingArc: View {
     @Environment(\.isSidebarListShown) private var isSidebarListShown
 
     var body: some View {
-        AgentWorkingArcLayerView(
-            lineWidth: lineWidth,
-            isSpinning: !reduceMotion && scenePhase == .active && isSidebarListShown)
+        let isSpinning = !reduceMotion && scenePhase == .active && isSidebarListShown
+        if isSpinning {
+            AgentWorkingArcLayerView(lineWidth: lineWidth, isSpinning: true)
+        } else {
+            Circle()
+                .trim(from: 0, to: 0.72)
+                .stroke(
+                    Color(uiColor: AgentStatus.working.inkUIColor),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-50))
+        }
     }
 }
 

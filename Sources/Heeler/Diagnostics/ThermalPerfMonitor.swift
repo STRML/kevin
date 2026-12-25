@@ -76,11 +76,21 @@ final class ThermalPerfMonitor {
             }
         }
 
+        if isActive {
+            startTimerLoop()
+        }
+    }
+
+    private func startTimerLoop() {
+        guard timerTask == nil else { return }
         timerTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.sampleInterval)
-                guard !Task.isCancelled, let self else { break }
-                guard self.isActive else { continue }
+                do {
+                    try await Task.sleep(for: Self.sampleInterval)
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled, let self, self.isActive else { break }
                 self.logSample(reason: "periodic", force: false)
             }
         }
@@ -97,6 +107,10 @@ final class ThermalPerfMonitor {
             lastMainCPUTime = Self.threadCPUTimeSeconds(mainThreadPort)
             lastThreadCPUTimes.removeAll(keepingCapacity: true)
             _ = Self.snapshotThreads(previous: &lastThreadCPUTimes, dt: 1.0, mainThreadPort: mainThreadPort)
+            startTimerLoop()
+        } else {
+            timerTask?.cancel()
+            timerTask = nil
         }
     }
 

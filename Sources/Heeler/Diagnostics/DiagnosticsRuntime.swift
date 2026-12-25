@@ -129,22 +129,23 @@ enum DiagnosticsRuntime {
                 folder.write(report, isSettled: isSettled)
                 if isSettled { reload() }
             })
-        let center = NotificationCenter.default
-        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            watchdog.setActive(true)
-        }
-        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
-            watchdog.setActive(false)
-        }
-        watchdog.start()
-        Self.watchdog = watchdog
-
         let memory = MemoryWatchdog(
             details: { DiagnosticsContext.snapshot(memory: $0) },
             record: { report in
                 folder.write(report)
                 reload()
             })
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            watchdog.setActive(true)
+            memory.setActive(true)
+        }
+        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            watchdog.setActive(false)
+            memory.setActive(false)
+        }
+        watchdog.start()
+        Self.watchdog = watchdog
         memory.start()
         Self.memoryWatchdog = memory
     }

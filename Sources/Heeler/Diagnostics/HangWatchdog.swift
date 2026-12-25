@@ -41,6 +41,11 @@ final class HangWatchdog: Sendable {
         case finish(Stall)
     }
 
+    private struct TimerState {
+        var timer: (any DispatchSourceTimer)?
+        var isSuspended = false
+    }
+
     private let state: OSAllocatedUnfairLock<State>
     private let now: @Sendable () -> Date
     private let context: @Sendable () -> String
@@ -49,7 +54,7 @@ final class HangWatchdog: Sendable {
     /// The report, and whether it is the last of its stall.
     private let record: @Sendable (DiagnosticReport, _ isSettled: Bool) -> Void
     private let timerQueue = DispatchQueue(label: "heeler.hang-watchdog", qos: .utility)
-    private let runningTimer = OSAllocatedUnfairLock<(any DispatchSourceTimer)?>(initialState: nil)
+    private let runningTimer = OSAllocatedUnfairLock<TimerState>(initialState: TimerState())
     private let tickPending = OSAllocatedUnfairLock(initialState: false)
 
     /// Elapsed time must not jump with the wall clock, so this runs on the uptime clock from a
@@ -92,6 +97,20 @@ final class HangWatchdog: Sendable {
             $0.lastTick = time
             if $0.stall?.endedAt == nil { $0.stall?.endedAt = time }
         }
+        runningTimer.withLock { timerState in
+            guard let timer = timerState.timer else { return }
+            if active, timerState.isSuspended {
+                timerState.isSuspended = false
+                timer.resume()
+            } else if !active, !timerState.isSuspended {
+                timerState.isSuspended = true
+                timer.suspend()
+            }
+        }
+    }
+
+    var isTimerSuspended: Bool {
+        runningTimer.withLock { $0.isSuspended }
     }
 
     /// Takes a stack of a main thread that has been silent for half a second, and writes what a
@@ -166,22 +185,53 @@ final class HangWatchdog: Sendable {
     /// Asks the main thread to answer, if it is not still being asked, and checks on it.
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now() + Self.interval, repeating: Self.interval)
-        timer.setEventHandler { [self] in
-            guard state.withLock({ $0.active }) else { return }
-            let ask = tickPending.withLock { pending in
+        timer.schedule(deadline: .now() + Self.interval, repeating: Self.interval, leeway: .milliseconds(20))
+        timer.setEventHandler { [weak self] in
+            guard let self, self.state.withLock({ $0.active }) else { return }
+            let ask = self.tickPending.withLock { pending in
                 defer { pending = true }
                 return !pending
             }
             if ask {
-                DispatchQueue.main.async { [self] in
-                    tickPending.withLock { $0 = false }
-                    mainTicked()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.tickPending.withLock { $0 = false }
+                    self.mainTicked()
                 }
             }
-            check()
+            self.check()
         }
-        timer.resume()
-        runningTimer.withLock { $0 = timer }
+        let isActive = state.withLock { $0.active }
+        runningTimer.withLock { timerState in
+            if let existing = timerState.timer {
+                if timerState.isSuspended {
+                    existing.resume()
+                }
+                existing.cancel()
+            }
+            timerState.timer = timer
+            if isActive {
+                timerState.isSuspended = false
+                timer.resume()
+            } else {
+                timerState.isSuspended = true
+            }
+        }
+    }
+
+    func stop() {
+        runningTimer.withLock { timerState in
+            guard let timer = timerState.timer else { return }
+            timerState.timer = nil
+            if timerState.isSuspended {
+                timerState.isSuspended = false
+                timer.resume()
+            }
+            timer.cancel()
+        }
+    }
+
+    deinit {
+        stop()
     }
 }

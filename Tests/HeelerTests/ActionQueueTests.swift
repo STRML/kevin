@@ -670,4 +670,28 @@ struct ActionQueueTests {
         #expect(peak >= 2, "Expected concurrent enrichment, saw max \(peak)")
         #expect(elapsed < .milliseconds(190), "Expected concurrent enrichment under 190ms, took \(elapsed)")
     }
+
+    @Test func dismissAndCoalescedUnreadSyncRebuildItemsOnlyOnce() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let hostID = UUID()
+        let unread = UnreadAgentsStore(defaults: defaults)
+        let store = ActionQueueStore(unread: unread, timing: Self.fastTiming)
+        let done = makeAgent(hostID: hostID, paneID: "p-done", status: .done)
+
+        let beforeCoalesced = store.rebuildCount
+        store.performWithCoalescedUnreadRebuild {
+            unread.observe([done.id: .done])
+            store.sync(agents: [done])
+        }
+        #expect(store.rebuildCount == beforeCoalesced + 1)
+        #expect(store.badgeCount == 1)
+
+        let beforeDismiss = store.rebuildCount
+        store.dismiss(done.id)
+        #expect(store.rebuildCount == beforeDismiss + 1)
+        #expect(store.items.isEmpty)
+        #expect(store.badgeCount == 0)
+    }
 }

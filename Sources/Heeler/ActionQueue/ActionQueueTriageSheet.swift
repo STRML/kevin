@@ -24,8 +24,8 @@ struct ActionQueueTriageSheet: View {
     @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
     @State private var selectedID: ConsoleAgent.ID?
     @State private var cardHeight: CGFloat = 0
-    @State private var cachedMarkdownKey = ""
-    @State private var cachedMarkdownBlocks: [ChatMarkdownBlock] = []
+    @State private var markdownCache: [String: [ChatMarkdownBlock]] = [:]
+    @State private var markdownCacheOrder: [String] = []
 
     private var chatReadingStyle: ChatReadingStyle {
         if useTerminalFont, let terminal {
@@ -290,20 +290,31 @@ struct ActionQueueTriageSheet: View {
                         .padding(12)
                         .background(ThemeVeil.control, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 } else {
-                    let key = "\(item.id.hostID.uuidString):\(item.id.paneID):\(detail.hashValue)"
-                    let blocks = cachedMarkdownKey == key
-                        ? cachedMarkdownBlocks
-                        : ChatMarkdown.blocks(from: detail)
-                    ChatMarkdownView(blocks: blocks)
-                        .modifier(TriageChatBodyFontModifier())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(chatThemeColors.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .task(id: key) {
-                            cachedMarkdownKey = key
-                            cachedMarkdownBlocks = blocks
+                    Group {
+                        if let blocks = markdownCache[detail] {
+                            ChatMarkdownView(blocks: blocks)
+                        } else {
+                            Text(verbatim: detail)
+                                .font(.body)
+                                .foregroundStyle(.primary)
                         }
+                    }
+                    .modifier(TriageChatBodyFontModifier())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(chatThemeColors.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .task(id: detail) {
+                        guard markdownCache[detail] == nil else { return }
+                        let parsed = ChatMarkdown.blocks(from: detail)
+                        guard !Task.isCancelled else { return }
+                        if markdownCacheOrder.count >= 16, let evicted = markdownCacheOrder.first {
+                            markdownCacheOrder.removeFirst()
+                            markdownCache.removeValue(forKey: evicted)
+                        }
+                        markdownCache[detail] = parsed
+                        markdownCacheOrder.append(detail)
+                    }
                 }
             } else {
                 Text(verbatim: item.summaryText)

@@ -478,6 +478,8 @@ final class ConsoleStore {
     @ObservationIgnored private var lastDepartedByHost: [Host.ID: [String: ConsoleAgent]] = [:]
     @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = [:]
     @ObservationIgnored private var observedActivityAt: [ConsoleAgent.ID: Date] = [:]
+    @ObservationIgnored private var lastActionQueueReconnectingHostIDs: Set<Host.ID> = []
+    @ObservationIgnored private var hasSyncedActionQueueOnce = false
     @ObservationIgnored private var lastSwitcherSignature: SwitcherOrderSignature?
     @ObservationIgnored private var cachedSwitcherAgents: [ConsoleAgent] = []
     #if DEBUG
@@ -877,6 +879,9 @@ final class ConsoleStore {
             terminalStatusUsage = terminalStatusUsage.filter {
                 $0.key.hostID != id
             }
+            observedActivityAt = observedActivityAt.filter {
+                $0.key.hostID != id
+            }
             sessionUsageStores = sessionUsageStores.filter {
                 $0.key.hostID != id
             }
@@ -1055,6 +1060,7 @@ final class ConsoleStore {
 
     func flushDrafts() {
         composerDrafts.flush()
+        unread.flushPendingPersist()
     }
 
     func handleMemoryWarning() {
@@ -1970,8 +1976,11 @@ final class ConsoleStore {
                 try await self.sendAgentKeys(keys, to: paneID, on: hostID, keepingTo: corePin)
             })
         composerSessions[agent.id] = session
-        requestHostPlatforms(Array(projections.values))
         return session
+    }
+
+    func ensureHostPlatformsRequested() {
+        requestHostPlatforms(Array(projections.values))
     }
 
     func sendBoundAntigravitySettingCommand(
@@ -4562,6 +4571,19 @@ final class ConsoleStore {
         let liveAgents = Set(agents.map(\.id))
         let awaiting = hostsAwaitingSnapshot
         rowChanges.retain { liveAgents.contains($0) || awaiting.contains($0.hostID) }
+        if !terminalStatusUsage.isEmpty {
+            let filtered = terminalStatusUsage.filter {
+                liveAgents.contains($0.key) || awaiting.contains($0.key.hostID)
+            }
+            if filtered.count != terminalStatusUsage.count {
+                terminalStatusUsage = filtered
+            }
+        }
+        if !observedActivityAt.isEmpty {
+            observedActivityAt = observedActivityAt.filter {
+                liveAgents.contains($0.key) || awaiting.contains($0.key.hostID)
+            }
+        }
     }
 
     private func pruneComposerSessions(scopedHostIDs: Set<Host.ID>?) {
@@ -5385,26 +5407,35 @@ final class ConsoleStore {
             default: break
             }
         }
-        if unreadChanged {
-            let previousObservations = lastObservedUnreadObservations
-            let wallNow = Date()
-            for (id, observation) in nextObservations {
-                if observation.status == .working {
-                    observedActivityAt[id] = wallNow
-                } else if let previous = previousObservations[id], previous.status != observation.status {
-                    observedActivityAt[id] = wallNow
-                }
-            }
-            lastObservedUnreadObservations = nextObservations
-            let viewed = Set(agentViewers.values.map(\.agent))
-            unread.observe(observations: nextObservations, viewed: viewed)
-        }
+        let displayChanged = chatDisplayAgents != nextDisplay
+        let reconnectingChanged = reconnectingHostIDs != lastActionQueueReconnectingHostIDs
+        let unreadRevisionBefore = unread.revision
         let attention = liveAttention.union(
             attentionAgentIDs.filter { reconnectingHostIDs.contains($0.hostID) }
         )
-        for viewer in agentViewers.values { unread.acknowledgeObservedViewer(viewer.agent) }
-        syncActionQueue(displayedLive: displayedLive, reconnectingHostIDs: reconnectingHostIDs)
-        let displayChanged = chatDisplayAgents != nextDisplay
+        actionQueue.performWithCoalescedUnreadRebuild {
+            if unreadChanged {
+                let previousObservations = lastObservedUnreadObservations
+                let wallNow = Date()
+                for (id, observation) in nextObservations {
+                    if observation.status == .working {
+                        observedActivityAt[id] = wallNow
+                    } else if let previous = previousObservations[id], previous.status != observation.status {
+                        observedActivityAt[id] = wallNow
+                    }
+                }
+                lastObservedUnreadObservations = nextObservations
+                let viewed = Set(agentViewers.values.map(\.agent))
+                unread.observe(observations: nextObservations, viewed: viewed)
+            }
+            for viewer in agentViewers.values { unread.acknowledgeObservedViewer(viewer.agent) }
+            let unreadRevisionChanged = unread.revision != unreadRevisionBefore
+            if unreadChanged || unreadRevisionChanged || displayChanged || reconnectingChanged || !hasSyncedActionQueueOnce {
+                hasSyncedActionQueueOnce = true
+                lastActionQueueReconnectingHostIDs = reconnectingHostIDs
+                syncActionQueue(displayedLive: displayedLive, reconnectingHostIDs: reconnectingHostIDs)
+            }
+        }
         let switcherChanged = switcherAgents != line
         if displayChanged || switcherChanged || attentionAgentIDs != attention {
             nextChatDisplayPublication = now + .milliseconds(250)
@@ -6233,6 +6264,7 @@ final class ConsoleStore {
             chatPrefetchTasks[host.id] = Task { [weak self, weak projection] in
                 guard let self, let projection else { return }
                 var needsRetry = false
+                var maxRetryAttempt = 0
                 for (index, agent) in candidates.enumerated() {
                     guard !Task.isCancelled, isActive, projections[host.id] === projection,
                         projection.status == .connected, !projection.isAwaitingSnapshot,
@@ -6322,15 +6354,14 @@ final class ConsoleStore {
                     }
                     let retries = chatPrefetchRetries[agent.id].flatMap { $0.key == key ? $0.count : nil } ?? 0
                     if prefetched != true {
-                        if processBound {
-                            chatPrefetchRetries[agent.id] = (key, retries + 1)
-                            if retries < Self.processBoundPrefetchRetries {
-                                chatPrefetched[agent.id] = nil
-                                needsRetry = true
-                            }
-                        } else {
+                        chatPrefetchRetries[agent.id] = (key, retries + 1)
+                        let maxRetries = processBound
+                            ? Self.processBoundPrefetchRetries
+                            : Self.nonProcessBoundPrefetchRetries
+                        if retries < maxRetries {
                             chatPrefetched[agent.id] = nil
                             needsRetry = true
+                            maxRetryAttempt = max(maxRetryAttempt, retries + 1)
                         }
                     } else {
                         let tracksRetry = snapshot.readFailure != nil || Self.chatPrefetchWaits(on: snapshot.phase)
@@ -6338,11 +6369,15 @@ final class ConsoleStore {
                         if Self.chatPrefetchRetries(after: retries, snapshot: snapshot) {
                             chatPrefetched[agent.id] = nil
                             needsRetry = true
+                            maxRetryAttempt = max(maxRetryAttempt, retries + 1)
                         }
                     }
                     pruneHiddenChatStores(limit: maximumHiddenChatStores)
                 }
-                if needsRetry { try? await Task.sleep(for: chatPrefetchRetryDelay) }
+                if needsRetry {
+                    let backoffFactor = min(1 << max(0, maxRetryAttempt - 1), 4)
+                    try? await Task.sleep(for: chatPrefetchRetryDelay * backoffFactor)
+                }
                 guard !Task.isCancelled, projections[host.id] === projection else { return }
                 chatPrefetchTasks[host.id] = nil
                 reconcileChatPrefetches([projection])
@@ -6351,6 +6386,7 @@ final class ConsoleStore {
     }
 
     nonisolated static let processBoundPrefetchRetries = 3
+    nonisolated static let nonProcessBoundPrefetchRetries = 3
 
     /// Orders background prefetch candidates so Action Queue backlog chats
     /// (blocked, error, done/unread) sync and warm their timelines first,

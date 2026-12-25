@@ -229,4 +229,36 @@ struct HangWatchdogTests {
         #expect(samples == HangWatchdog.mostSamples)
         #expect(taken >= 10)
     }
+
+    @Test func watchdogsSuspendAndResumeBalancedAndStopCleanlyWhileSuspended() {
+        let hang = HangWatchdog(context: { "Agents" }, record: { _, _ in })
+        hang.start()
+        #expect(!hang.isTimerSuspended)
+        hang.setActive(false)
+        #expect(hang.isTimerSuspended)
+        hang.setActive(false)
+        #expect(hang.isTimerSuspended)
+        hang.setActive(true)
+        #expect(!hang.isTimerSuspended)
+        hang.setActive(false)
+        #expect(hang.isTimerSuspended)
+        hang.stop()
+        #expect(!hang.isTimerSuspended)
+
+        let memory = MemoryWatchdog(
+            read: { MemoryReading.Sample(footprint: 0, available: 100) },
+            record: { _ in })
+        memory.start()
+        #expect(!memory.isTimerSuspended)
+        memory.setActive(false)
+        #expect(memory.isTimerSuspended)
+        memory.setActive(false)
+        #expect(memory.isTimerSuspended)
+        memory.setActive(true)
+        #expect(!memory.isTimerSuspended)
+        memory.setActive(false)
+        #expect(memory.isTimerSuspended)
+        memory.stop()
+        #expect(!memory.isTimerSuspended)
+    }
 }
