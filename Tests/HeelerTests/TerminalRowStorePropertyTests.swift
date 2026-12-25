@@ -350,4 +350,37 @@ struct TerminalRowStorePropertyTests {
                 dock.rowCount >= 2 && dock.rowCount <= new.count - 2, "dock of \(dock.rowCount)/\(new.count)")
         }
     }
+
+    @Test("Primary delta == 0 dirtyRowRange covers only changed live rows", arguments: UInt64(1)...20)
+    func primaryDeltaZeroDirtyRowRangeMatchesChangedRows(seed: UInt64) throws {
+        var rng = SeededSplitMix64(seed: seed)
+        var run = PropertyRun(seed: seed)
+        var store = TerminalRowStore(maxRows: 120)
+        var terminal = PrimaryTerminal()
+        terminal.resize(rows: 16, columns: 40, &rng)
+        terminal.push(20, &rng)
+        _ = store.ingest(terminal.frame(carrying: 20))
+        let historyCount = store.bodyRows.count - terminal.live.count
+
+        for step in 1...15 {
+            run.step = step
+            let beforeLive = Array(store.bodyRows[historyCount...])
+            if rng.nextBool(probability: 0.35) {
+                let update = store.ingest(terminal.frame(carrying: 20))
+                try run.require(update.dirtyRowRange == nil, "no-op frame dirtied \(String(describing: update.dirtyRowRange))")
+            } else {
+                let targetRow = rng.nextInt(in: 0...(terminal.live.count - 1))
+                terminal.live[targetRow] = terminal.newLine(&rng)
+                let update = store.ingest(terminal.frame(carrying: 20))
+                let afterLive = Array(store.bodyRows[historyCount...])
+                let changed = beforeLive.indices.filter { beforeLive[$0] != afterLive[$0] }
+                let expected: Range<Int>? = changed.first.flatMap { first in
+                    changed.last.map { (historyCount + first)..<(historyCount + $0 + 1) }
+                }
+                try run.require(
+                    update.dirtyRowRange == expected,
+                    "expected dirtyRowRange \(String(describing: expected)), got \(String(describing: update.dirtyRowRange))")
+            }
+        }
+    }
 }

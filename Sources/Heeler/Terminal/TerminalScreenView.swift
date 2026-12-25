@@ -2038,9 +2038,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// full TUI redraw.
     private static let windowResizeSettleDelay: TimeInterval = 0.15
     /// How long a cmux terminal's height must hold before its grid is
-    /// forwarded: longer than the gap between two rows of a keyboard or
-    /// Composer animation, and short enough that a single change stays quick.
-    private static let heightSettleDelay: TimeInterval = 0.1
+    /// forwarded: longer than the gap between wrapped composer lines or a
+    /// keyboard animation, and short enough that a settled change stays quick.
+    private static let heightSettleDelay: TimeInterval = 0.35
     private var windowResizeTracker = TerminalWindowResizeTracker()
     private var lastLaidOutSize: CGSize?
     private var surfaceScaleSettle = TerminalSurfaceScaleSettle()
@@ -2075,10 +2075,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private nonisolated(unsafe) var touchScrollMomentumDisplayLink: CADisplayLink?
     private var touchScrollMomentum: TerminalTouchMomentum?
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
+    private struct CmuxSizeBadgePair: Equatable {
+        let serverColumns: Int
+        let serverRows: Int
+        let localColumns: Int
+        let localRows: Int
+    }
+
     let historyScrollView = TerminalHistoryScrollView()
     private let cmuxSizeBadge = UIButton(type: .system)
     private var cmuxSizeBadgeTask: Task<Void, Never>?
     private var lastCmuxServerSize: (columns: Int, rows: Int)?
+    private var lastCmuxSizeBadgePair: CmuxSizeBadgePair?
     private weak var observedCmuxPane: CmuxPaneAttach?
     private var isPausedOffscreen = false
     /// Whether Ghostty draws: only on screen, and only where the direct cmux
@@ -4580,6 +4588,15 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             hideCmuxSizeBadge()
             return
         }
+        let pair = CmuxSizeBadgePair(
+            serverColumns: server.columns,
+            serverRows: server.rows,
+            localColumns: local.columns,
+            localRows: local.rows)
+        if lastCmuxSizeBadgePair == pair, (!cmuxSizeBadge.isHidden || cmuxSizeBadgeTask != nil) {
+            return
+        }
+        lastCmuxSizeBadgePair = pair
         let title = "\(server.columns)×\(server.rows) → \(local.columns)×\(local.rows) ↻"
         if !cmuxSizeBadge.isHidden {
             cmuxSizeBadge.configuration?.title = title
@@ -4589,12 +4606,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         cmuxSizeBadgeTask?.cancel()
         cmuxSizeBadgeTask = Task { @MainActor [weak self] in
             guard (try? await Task.sleep(for: .milliseconds(1500))) != nil, let self else { return }
+            self.cmuxSizeBadgeTask = nil
             guard self.historyScrollView.isDirectMode,
                   self.hasTerminalGridMetrics,
                   let currentServer = self.lastCmuxServerSize
             else { return }
             let currentLocal = self.terminalGridSize
             guard currentServer.columns != currentLocal.columns || currentServer.rows != currentLocal.rows else { return }
+            self.lastCmuxSizeBadgePair = CmuxSizeBadgePair(
+                serverColumns: currentServer.columns,
+                serverRows: currentServer.rows,
+                localColumns: currentLocal.columns,
+                localRows: currentLocal.rows)
             self.cmuxSizeBadge.configuration?.title = "\(currentServer.columns)×\(currentServer.rows) → \(currentLocal.columns)×\(currentLocal.rows) ↻"
             self.cmuxSizeBadge.isHidden = false
             self.layoutCmuxSizeBadge()

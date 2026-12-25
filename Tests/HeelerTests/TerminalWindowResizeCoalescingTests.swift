@@ -979,4 +979,26 @@ struct TerminalWindowResizeCoalescingTests {
         #expect(bridge.lastDeliveredGridSize == TerminalGridSize(columns: 160, rows: 38))
         #expect(delivered == [TerminalGridSize(columns: 114, rows: 52), TerminalGridSize(columns: 160, rows: 38)])
     }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func multilineComposerHeightStepsCoalesceIntoOneResize() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let terminal = CmuxBoundTerminal(scene: scene)
+        let opening = try await terminal.settledReports()
+        let tall = try #require(opening.last)
+
+        terminal.view.frame.size.height = 540
+        terminal.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(180))
+        terminal.view.frame.size.height = 480
+        terminal.view.layoutIfNeeded()
+
+        let animated = try await terminal.settledReports().dropFirst(opening.count)
+        let short = try #require(animated.first)
+        #expect(short.columns == tall.columns)
+        #expect(short.rows < tall.rows)
+        #expect(Set(animated.map(\.rows)) == [short.rows], "reported \(animated.map(\.rows))")
+        await terminal.close()
+    }
 }

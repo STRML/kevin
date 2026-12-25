@@ -154,6 +154,8 @@ struct TerminalRowStore: Sendable {
 
     // Alternate-screen frame stitching state.
     private var lastLiveRows: [TerminalStyledRow] = []
+    private var lastLivePlainKeys: [String] = []
+    private var lastLivePlainKeysColumns = 0
     private var activeBands = TerminalPinnedBands()
     /// Blank rows above a server grid shorter than the local viewport. They are
     /// filler, never transcript.
@@ -177,7 +179,7 @@ struct TerminalRowStore: Sendable {
         guard mode == .alternate, activeBands.isEmpty, !lastLiveRows.isEmpty else {
             return visibleBodyRowCount
         }
-        let keys = lastLiveRows.map { Self.rowMatchKey($0, columns: columns) }
+        let keys = cachedLastLivePlainKeys(forColumns: columns)
         let top = Self.stickyTopHeaderRowCount(in: keys)
         let bottom = Self.bottomInputDock(in: keys)?.rowCount ?? 0
         let remaining = viewportRows - top - bottom
@@ -195,7 +197,7 @@ struct TerminalRowStore: Sendable {
             top = activeBands.top
             bottom = activeBands.bottom
         } else if mode == .alternate, !lastLiveRows.isEmpty {
-            let keys = lastLiveRows.map { Self.rowMatchKey($0, columns: columns) }
+            let keys = cachedLastLivePlainKeys(forColumns: columns)
             top = Self.stickyTopHeaderRowCount(in: keys)
             bottom = Self.bottomInputDock(in: keys)?.rowCount ?? 0
         } else {
@@ -263,6 +265,8 @@ struct TerminalRowStore: Sendable {
         rowSpaceRevision = nil
         historyTotal = nil
         lastLiveRows = []
+        lastLivePlainKeys = []
+        lastLivePlainKeysColumns = 0
         activeBands = TerminalPinnedBands()
         liveTopPadding = 0
         lastLiveTopPadding = 0
@@ -286,7 +290,11 @@ struct TerminalRowStore: Sendable {
         let top = CmuxGrid.firstRow(
             gridRows: grid.rows, localRows: targetRows, cursorRow: grid.cursor?.row)
 
-        let rawLive = Self.buildRows(from: grid.rowSpans, count: grid.rows, columns: grid.columns)
+        let rawLive = Self.buildRows(
+            from: grid.rowSpans,
+            count: grid.rows,
+            columns: grid.columns,
+            spansSortedByColumn: grid.scrollbackProvenance.rowSpansSorted)
         let padCount = max(0, targetRows - grid.rows)
         let renderedRows: [TerminalStyledRow] = (top..<min(grid.rows, top + targetRows)).map {
             Self.clip(rawLive[$0], to: targetCols)
@@ -353,9 +361,22 @@ struct TerminalRowStore: Sendable {
                 var update = TerminalRowStoreUpdate()
 
                 if delta == 0 {
-                    let liveChanged = bodyRows.count != storedHistoryCount + live.count
-                        || !bodyRows[storedHistoryCount...].elementsEqual(live)
-                    if liveChanged {
+                    if bodyRows.count == storedHistoryCount + live.count {
+                        var firstDirty: Int?
+                        var lastDirty: Int?
+                        for offset in 0..<live.count {
+                            let idx = storedHistoryCount + offset
+                            let incoming = live[offset]
+                            if bodyRows[idx] != incoming {
+                                bodyRows[idx] = incoming
+                                firstDirty = firstDirty ?? idx
+                                lastDirty = idx + 1
+                            }
+                        }
+                        if let firstDirty, let lastDirty {
+                            update.dirtyRowRange = firstDirty..<lastDirty
+                        }
+                    } else {
                         bodyRows.replaceSubrange(storedHistoryCount..<bodyRows.count, with: live)
                         update.dirtyRowRange = storedHistoryCount..<bodyRows.count
                     }
@@ -416,6 +437,8 @@ struct TerminalRowStore: Sendable {
         pinnedBottomRows = []
         activeBands = TerminalPinnedBands()
         lastLiveRows = []
+        lastLivePlainKeys = []
+        lastLivePlainKeysColumns = 0
         bodyRows = combined
         liveWindowStart = max(0, bodyRows.count - rows)
         remoteScrollBackLines = nil
@@ -442,10 +465,11 @@ struct TerminalRowStore: Sendable {
             return resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
         }
 
-        let oldPlain = lastLiveRows.map { Self.rowMatchKey($0, columns: matchColumns) }
-        let newPlain = live.map { Self.rowMatchKey($0, columns: min(cols, grid.columns)) }
+        let nextMatchCols = min(cols, grid.columns)
+        let oldPlain = cachedLastLivePlainKeys(forColumns: matchColumns)
+        let newPlain = live.map { Self.rowMatchKey($0, columns: nextMatchCols) }
         if topPadding != lastLiveTopPadding {
-            sourceColumns = min(cols, grid.columns)
+            sourceColumns = nextMatchCols
             return realignAfterPaddingChange(old: oldPlain, new: newPlain, live: live)
                 ?? ingestUnmatched(
                     grid: grid, cols: cols, rows: rows, live: live, newPlain: newPlain,
@@ -453,9 +477,9 @@ struct TerminalRowStore: Sendable {
         }
         if oldPlain == newPlain {
             // Only styles/cursor changed: patch in place without moving the canvas.
-            return patchAlternateInPlace(live: live)
+            return patchAlternateInPlace(live: live, plainKeys: newPlain, keyColumns: nextMatchCols)
         }
-        sourceColumns = min(cols, grid.columns)
+        sourceColumns = nextMatchCols
 
         if let detected = Self.detectShiftAndBands(
             old: oldPlain,
@@ -466,7 +490,8 @@ struct TerminalRowStore: Sendable {
             return applyAlternateShift(
                 shift: detected.shift,
                 bands: detected.bands,
-                live: live)
+                live: live,
+                newPlainKeys: newPlain)
         }
 
         let oldDock = Self.bottomInputDock(in: oldPlain)
@@ -528,15 +553,17 @@ struct TerminalRowStore: Sendable {
             return applyAlternateShift(
                 shift: shift,
                 bands: newEffectiveBands,
-                live: live)
+                live: live,
+                newPlainKeys: newPlain)
         case .shift:
             if newEffectiveBands != activeBands && (!activeBands.isEmpty || hasLiveDockChange) {
                 return applyAlternateShift(
                     shift: 0,
                     bands: newEffectiveBands,
-                    live: live)
+                    live: live,
+                    newPlainKeys: newPlain)
             }
-            return patchAlternateInPlace(live: live)
+            return patchAlternateInPlace(live: live, plainKeys: newPlain, keyColumns: nextMatchCols)
         case .ambiguous, .unmatched:
             // Before treating the frame as unmatched, try anchoring `newBody` directly against
             // the already-stitched `bodyRows` around `liveWindowStart` (recovers cleanly from
@@ -566,9 +593,10 @@ struct TerminalRowStore: Sendable {
                         return applyAlternateShift(
                             shift: shift,
                             bands: candidateBands,
-                            live: live)
+                            live: live,
+                            newPlainKeys: newPlain)
                     }
-                    return patchAlternateInPlace(live: live)
+                    return patchAlternateInPlace(live: live, plainKeys: newPlain, keyColumns: nextMatchCols)
                 }
             }
             return ingestUnmatched(
@@ -602,7 +630,8 @@ struct TerminalRowStore: Sendable {
         return applyAlternateShift(
             shift: liveWindowStart - windowStart + bands.top - activeBands.top,
             bands: bands,
-            live: live)
+            live: live,
+            newPlainKeys: new)
     }
 
     /// Starts the canvas over from a frame nothing stored matches. With `preserveHistory` the user's
@@ -655,7 +684,11 @@ struct TerminalRowStore: Sendable {
         pinnedBottomRows = []
         bodyRows = live.map { Self.sanitizeBodyRow($0, columns: cols) }
         liveWindowStart = 0
-        lastLiveRows = live
+        let keyCols = matchColumns
+        setLastLiveRows(
+            live,
+            plainKeys: live.map { Self.rowMatchKey($0, columns: keyCols) },
+            keyColumns: keyCols)
         lastLiveTopPadding = liveTopPadding
         return TerminalRowStoreUpdate(
             dirtyRowRange: 0..<bodyRows.count,
@@ -663,7 +696,11 @@ struct TerminalRowStore: Sendable {
             reset: true)
     }
 
-    private mutating func patchAlternateInPlace(live: [TerminalStyledRow]) -> TerminalRowStoreUpdate {
+    private mutating func patchAlternateInPlace(
+        live: [TerminalStyledRow],
+        plainKeys: [String],
+        keyColumns: Int
+    ) -> TerminalRowStoreUpdate {
         var update = TerminalRowStoreUpdate()
         let nextTop = Array(live.prefix(activeBands.top))
         let nextBottom = activeBands.bottom > 0 ? Array(live.suffix(activeBands.bottom)) : []
@@ -701,7 +738,7 @@ struct TerminalRowStore: Sendable {
         if let firstDirty, let lastDirty {
             update.dirtyRowRange = firstDirty..<lastDirty
         }
-        lastLiveRows = live
+        setLastLiveRows(live, plainKeys: plainKeys, keyColumns: keyColumns)
         lastLiveTopPadding = liveTopPadding
         return update
     }
@@ -709,11 +746,13 @@ struct TerminalRowStore: Sendable {
     private mutating func applyAlternateShift(
         shift: Int,
         bands: TerminalPinnedBands,
-        live: [TerminalStyledRow]
+        live: [TerminalStyledRow],
+        newPlainKeys: [String]
     ) -> TerminalRowStoreUpdate {
         var update = TerminalRowStoreUpdate()
         let staysAtLiveBottom = distanceFromLiveBottom == 0
-            && (shift <= max(0, liveTopPadding - lastLiveTopPadding) || shift == bottomDockShrinkage(to: live))
+            && (shift <= max(0, liveTopPadding - lastLiveTopPadding)
+                || shift == bottomDockShrinkage(toPlainKeys: newPlainKeys))
 
         var topBandTargetAdjust = 0
 
@@ -724,8 +763,8 @@ struct TerminalRowStore: Sendable {
         if bands != activeBands {
             let deltaTop = bands.top - activeBands.top
             var removedAtLiveStart = 0
-            let oldKeys = lastLiveRows.map { Self.rowMatchKey($0, columns: matchColumns) }
-            let newKeys = live.map { Self.rowMatchKey($0, columns: matchColumns) }
+            let oldKeys = cachedLastLivePlainKeys(forColumns: matchColumns)
+            let newKeys = newPlainKeys
             let oldStickyTop = Self.stickyTopHeaderRowCount(in: oldKeys)
             let oldDockRowCount = Self.bottomInputDock(in: oldKeys)?.rowCount ?? 0
             func wasTopChrome(_ r: Int) -> Bool {
@@ -999,20 +1038,40 @@ struct TerminalRowStore: Sendable {
                 update.dirtyRowRange = clampedStart..<clampedEnd
             }
         }
-        lastLiveRows = live
+        setLastLiveRows(live, plainKeys: newPlainKeys, keyColumns: matchColumns)
         lastLiveTopPadding = liveTopPadding
         return update
     }
 
     // MARK: - Helpers
 
+    private mutating func setLastLiveRows(
+        _ rows: [TerminalStyledRow],
+        plainKeys: [String],
+        keyColumns: Int
+    ) {
+        lastLiveRows = rows
+        lastLivePlainKeys = plainKeys
+        lastLivePlainKeysColumns = keyColumns
+    }
+
+    private func cachedLastLivePlainKeys(forColumns targetColumns: Int) -> [String] {
+        if lastLivePlainKeysColumns == targetColumns, lastLivePlainKeys.count == lastLiveRows.count {
+            return lastLivePlainKeys
+        }
+        return lastLiveRows.map { Self.rowMatchKey($0, columns: targetColumns) }
+    }
+
     /// Whether a blank screen row is padding, or was blank in the last frame counted from either end
     /// of the server grid. The transcript scrolls under such a row, which never erases a captured one.
     private func isCoveredByBlankRow(_ captured: TerminalStyledRow, at bodyOffset: Int) -> Bool {
         let row = activeBands.top + bodyOffset
+        let useCachedKeys = lastLivePlainKeysColumns == columns && lastLivePlainKeys.count == lastLiveRows.count
         let staysBlank = [row, row - liveTopPadding + lastLiveTopPadding].contains { lastRow in
-            lastLiveRows.indices.contains(lastRow)
-                && Self.rowMatchKey(lastLiveRows[lastRow], columns: columns).isEmpty
+            guard lastLiveRows.indices.contains(lastRow) else { return false }
+            return useCachedKeys
+                ? lastLivePlainKeys[lastRow].isEmpty
+                : Self.rowMatchKey(lastLiveRows[lastRow], columns: columns).isEmpty
         }
         guard row < liveTopPadding || staysBlank else { return false }
         let capturedKey = Self.rowMatchKey(captured, columns: columns)
@@ -1021,11 +1080,10 @@ struct TerminalRowStore: Sendable {
 
     /// How many rows the bottom input dock gave back to the transcript since the
     /// last frame. The transcript moves down by as many, which is no scroll.
-    private func bottomDockShrinkage(to live: [TerminalStyledRow]) -> Int {
-        func dockRowCount(_ rows: [TerminalStyledRow]) -> Int {
-            Self.bottomInputDock(in: rows.map { Self.rowMatchKey($0, columns: matchColumns) })?.rowCount ?? 0
-        }
-        return dockRowCount(lastLiveRows) - dockRowCount(live)
+    private func bottomDockShrinkage(toPlainKeys newPlainKeys: [String]) -> Int {
+        let oldDockCount = Self.bottomInputDock(in: cachedLastLivePlainKeys(forColumns: matchColumns))?.rowCount ?? 0
+        let newDockCount = Self.bottomInputDock(in: newPlainKeys)?.rowCount ?? 0
+        return oldDockCount - newDockCount
     }
 
     private struct DetectedShiftAndBands {
@@ -1960,15 +2018,21 @@ struct TerminalRowStore: Sendable {
     private static func buildRows(
         from spans: [CmuxGrid.Span],
         count: Int,
-        columns: Int
+        columns: Int,
+        spansSortedByColumn: Bool = false
     ) -> [TerminalStyledRow] {
-        buildRows(from: spans, rowRange: 0..<max(0, count), columns: columns)
+        buildRows(
+            from: spans,
+            rowRange: 0..<max(0, count),
+            columns: columns,
+            spansSortedByColumn: spansSortedByColumn)
     }
 
     private static func buildRows(
         from spans: [CmuxGrid.Span],
         rowRange: Range<Int>,
-        columns: Int
+        columns: Int,
+        spansSortedByColumn: Bool = false
     ) -> [TerminalStyledRow] {
         let count = rowRange.count
         guard count > 0, columns > 0 else { return [] }
@@ -2002,7 +2066,9 @@ struct TerminalRowStore: Sendable {
             }
         }
         return buckets.map { runs in
-            let sorted = runs.count > 1 ? runs.sorted { $0.column < $1.column } : runs
+            let sorted = (!spansSortedByColumn && runs.count > 1)
+                ? runs.sorted { $0.column < $1.column }
+                : runs
             return TerminalStyledRow(runs: sorted)
         }
     }

@@ -59,10 +59,12 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     private static let maxReusableContextsPerSize = 1
+    private static let maxReusableContextKeys = 4
 
     private var activeTiles: [Int: ActiveTile] = [:]
     private var tilePool: [UIImageView] = []
     private var reusableContexts: [TerminalBitmapContextKey: [OwnedBitmapContext]] = [:]
+    private var reusableContextLRU: [TerminalBitmapContextKey] = []
     private var pinnedTopContext: (key: TerminalBitmapContextKey, context: OwnedBitmapContext)?
     private var pinnedBottomContext: (key: TerminalBitmapContextKey, context: OwnedBitmapContext)?
     private var tileRenderGeneration: UInt64 = 0
@@ -88,6 +90,12 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private var cachedFonts: TerminalFontSet?
     private var cachedPalette: TerminalResolvedPalette?
     private var pendingLiveGrid: CmuxGrid?
+    /// Coalescing window for direct-mode `ingestLive(_:)` bursts (~30 Hz cap).
+    /// First and sparse frames past this interval ingest immediately with zero latency.
+    var directModeCoalesceInterval: CFTimeInterval = 1.0 / 30.0
+    var directModeNow: () -> CFTimeInterval = { CACurrentMediaTime() }
+    private var lastDirectIngestAt: CFTimeInterval = -.greatestFiniteMagnitude
+    private var directCoalesceTask: Task<Void, Never>?
     private var lastRenderScale: CGFloat = 0
     private var isAdjustingOffset = false
     private var isUserDragging = false
@@ -123,6 +131,9 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
                     showOverlay()
                 }
             } else {
+                directCoalesceTask?.cancel()
+                directCoalesceTask = nil
+                lastDirectIngestAt = -.greatestFiniteMagnitude
                 stopCursorBlink()
                 cursorView.isHidden = true
                 updateVisibility()
@@ -196,6 +207,9 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     /// body viewport rows, and pinned bottom). Used when `isDirectMode` is the
     /// primary renderer instead of reading back from `libghostty`.
     func liveViewportText() -> String? {
+        if isDirectMode, pendingLiveGrid != nil {
+            flushPendingLiveGridIfNeeded()
+        }
         guard !store.isEmpty else { return nil }
         var lines: [String] = []
         lines.reserveCapacity(store.viewportRows > 0 ? store.viewportRows : store.bodyRows.count)
@@ -214,6 +228,9 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     func visibleLinesAndCell(
         at point: CGPoint
     ) -> (lines: [String], row: Int, column: Int, gridColumns: Int)? {
+        if isDirectMode, pendingLiveGrid != nil {
+            flushPendingLiveGridIfNeeded()
+        }
         guard !store.isEmpty, cellSize.width > 0, cellSize.height > 0 else { return nil }
         let gridColumns = max(1, store.columns > 0 ? store.columns : localGridSize.columns)
         let column = Int(floor((point.x - gridOrigin.x) / cellSize.width))
@@ -313,6 +330,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     deinit {
+        directCoalesceTask?.cancel()
         remoteSyncTask?.cancel()
         marginPrefetchTask?.cancel()
         if let memoryWarningObserver {
@@ -366,7 +384,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         fontFamily: String?,
         theme: TerminalTheme
     ) {
-        let fontChanged = self.cellSize != cellSize
+        let clampedCellSize = CGSize(width: max(1, cellSize.width), height: max(1, cellSize.height))
+        let fontChanged = self.cellSize != clampedCellSize
             || self.fontSize != fontSize
             || self.fontFamily != fontFamily
         let paletteChanged = self.fallbackTheme != theme
@@ -374,7 +393,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let gridSizeChanged = self.localGridSize.columns != max(1, columns)
             || self.localGridSize.rows != max(1, rows)
         self.gridOrigin = gridOrigin
-        self.cellSize = CGSize(width: max(1, cellSize.width), height: max(1, cellSize.height))
+        self.cellSize = clampedCellSize
         self.localGridSize = (max(1, columns), max(1, rows))
         self.fontSize = fontSize
         self.fontFamily = fontFamily
@@ -412,15 +431,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             if grid.activeScreen == .primary, shouldCheckpointPrimaryHistory(for: grid) {
                 onWillFlushPendingGrid?()
                 let oldTheme = store.theme
-                if !store.isEmpty,
-                   store.mode == .primary,
-                   let previous = pendingLiveGrid,
-                   previous.activeScreen == .primary,
-                   previous.scrollbackRows > 0,
-                   let storedTotal = store.historyTotal,
-                   let incomingTotal = grid.historyRows,
-                   incomingTotal > storedTotal,
-                   incomingTotal - storedTotal > UInt64(grid.scrollbackRows)
+                if let previous = pendingLiveGrid,
+                   needsPendingPrimaryBridge(previous: previous, incoming: grid)
                 {
                     _ = store.ingest(
                         previous,
@@ -441,8 +453,40 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             pendingLiveGrid = grid
             return
         }
-        pendingLiveGrid = nil
+        if isDirectMode {
+            let elapsed = directModeNow() - lastDirectIngestAt
+            if let previous = pendingLiveGrid,
+               needsPendingPrimaryBridge(previous: previous, incoming: grid)
+            {
+                ingest(previous)
+            }
+            if grid.activeScreen == .primary, elapsed < directModeCoalesceInterval {
+                pendingLiveGrid = grid
+                if directCoalesceTask == nil {
+                    let delayNs = UInt64(max(1, ((directModeCoalesceInterval - elapsed) * 1_000_000_000).rounded(.up)))
+                    directCoalesceTask = Task { @MainActor [weak self] in
+                        guard (try? await Task.sleep(nanoseconds: delayNs)) != nil, let self else { return }
+                        self.directCoalesceTask = nil
+                        self.flushPendingLiveGridIfNeeded()
+                    }
+                }
+                return
+            }
+        }
         ingest(grid)
+    }
+
+    private func needsPendingPrimaryBridge(previous: CmuxGrid, incoming: CmuxGrid) -> Bool {
+        guard incoming.activeScreen == .primary,
+              !store.isEmpty,
+              store.mode == .primary,
+              previous.activeScreen == .primary,
+              previous.scrollbackRows > 0,
+              let storedTotal = store.historyTotal,
+              let incomingTotal = incoming.historyRows,
+              incomingTotal > storedTotal
+        else { return false }
+        return incomingTotal - storedTotal > UInt64(max(0, incoming.scrollbackRows))
     }
 
     private func shouldCheckpointPrimaryHistory(for grid: CmuxGrid) -> Bool {
@@ -467,6 +511,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     private func flushPendingLiveGridIfNeeded() {
+        directCoalesceTask?.cancel()
+        directCoalesceTask = nil
         if let grid = pendingLiveGrid {
             pendingLiveGrid = nil
             needsHiddenGeometrySync = false
@@ -481,6 +527,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func ingest(_ grid: CmuxGrid) {
+        directCoalesceTask?.cancel()
+        directCoalesceTask = nil
+        if isDirectMode {
+            lastDirectIngestAt = directModeNow()
+        }
         let hadPendingHiddenGeometrySync = needsHiddenGeometrySync
         pendingLiveGrid = nil
         needsHiddenGeometrySync = false
@@ -677,6 +728,9 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func reset() {
+        directCoalesceTask?.cancel()
+        directCoalesceTask = nil
+        lastDirectIngestAt = -.greatestFiniteMagnitude
         cancelRemoteSync()
         observedUpwardRowsPerLine = nil
         needsHiddenGeometrySync = false
@@ -735,6 +789,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         for view in tilePool { view.removeFromSuperview() }
         tilePool.removeAll()
         reusableContexts.removeAll(keepingCapacity: false)
+        reusableContextLRU.removeAll(keepingCapacity: false)
         pinnedTopContext = nil
         pinnedBottomContext = nil
         tileRowOrigin = 0
@@ -1281,6 +1336,13 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         return iv
     }
 
+    private func touchReusableContextKey(_ key: TerminalBitmapContextKey) {
+        if reusableContextLRU.last != key {
+            reusableContextLRU.removeAll { $0 == key }
+            reusableContextLRU.append(key)
+        }
+    }
+
     private func borrowReusableContext(for key: TerminalBitmapContextKey) -> OwnedBitmapContext? {
         guard var bucket = reusableContexts[key], !bucket.isEmpty else {
             return nil
@@ -1288,6 +1350,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let ctx = bucket.removeLast()
         if bucket.isEmpty {
             reusableContexts.removeValue(forKey: key)
+            reusableContextLRU.removeAll { $0 == key }
         } else {
             reusableContexts[key] = bucket
         }
@@ -1295,13 +1358,20 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     private func returnReusableContext(_ context: OwnedBitmapContext, for key: TerminalBitmapContextKey) {
-        if reusableContexts[key] == nil, reusableContexts.count >= 4 {
-            reusableContexts.removeAll(keepingCapacity: true)
+        if reusableContexts[key] == nil {
+            while reusableContexts.count >= Self.maxReusableContextKeys,
+                  !reusableContextLRU.isEmpty
+            {
+                let oldest = reusableContextLRU.removeFirst()
+                reusableContexts.removeValue(forKey: oldest)
+            }
         }
         var bucket = reusableContexts[key] ?? []
-        guard bucket.count < Self.maxReusableContextsPerSize else { return }
-        bucket.append(context)
-        reusableContexts[key] = bucket
+        if bucket.count < Self.maxReusableContextsPerSize {
+            bucket.append(context)
+            reusableContexts[key] = bucket
+        }
+        touchReusableContextKey(key)
     }
 
     private func recycleTile(_ tile: ActiveTile, keepBitmapContext: Bool) {
@@ -2007,6 +2077,16 @@ private struct TerminalFontSet: Sendable {
 }
 
 private struct TerminalResolvedPalette: @unchecked Sendable {
+    static let deviceRGB: CGColorSpace = CGColorSpaceCreateDeviceRGB()
+
+    private struct RGBColorCacheState: @unchecked Sendable {
+        var colors: [UInt32: CGColor] = [:]
+        var order: [UInt32] = []
+    }
+
+    private static let rgbColorCache = OSAllocatedUnfairLock(initialState: RGBColorCacheState())
+    private static let maxRGBCacheEntries = 256
+
     let background: UIColor
     let backgroundCG: CGColor
     let foregroundCG: CGColor
@@ -2026,13 +2106,7 @@ private struct TerminalResolvedPalette: @unchecked Sendable {
         case .default:
             return defaultColor
         case .rgb(let rgb):
-            let components: [CGFloat] = [
-                CGFloat(rgb.red) / 255,
-                CGFloat(rgb.green) / 255,
-                CGFloat(rgb.blue) / 255,
-                1,
-            ]
-            return CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: components) ?? defaultColor
+            return Self.cachedRGBColor(red: rgb.red, green: rgb.green, blue: rgb.blue) ?? defaultColor
         case .palette(let index):
             if (0..<ansi16CG.count).contains(index) {
                 return ansi16CG[index]
@@ -2044,8 +2118,42 @@ private struct TerminalResolvedPalette: @unchecked Sendable {
         }
     }
 
+    private static func cachedRGBColor(red: UInt8, green: UInt8, blue: UInt8) -> CGColor? {
+        let key = (UInt32(red) << 16) | (UInt32(green) << 8) | UInt32(blue)
+        if let hit = rgbColorCache.withLock({ state -> CGColor? in
+            guard let color = state.colors[key] else { return nil }
+            if state.order.last != key, let idx = state.order.firstIndex(of: key) {
+                state.order.remove(at: idx)
+                state.order.append(key)
+            }
+            return color
+        }) {
+            return hit
+        }
+        let components: [CGFloat] = [
+            CGFloat(red) / 255,
+            CGFloat(green) / 255,
+            CGFloat(blue) / 255,
+            1,
+        ]
+        guard let created = CGColor(colorSpace: deviceRGB, components: components) else {
+            return nil
+        }
+        rgbColorCache.withLock { state in
+            if state.colors[key] == nil {
+                if state.order.count >= maxRGBCacheEntries {
+                    let evicted = state.order.removeFirst()
+                    state.colors.removeValue(forKey: evicted)
+                }
+                state.colors[key] = created
+                state.order.append(key)
+            }
+        }
+        return created
+    }
+
     private static let ansi256ExtraCG: [CGColor] = {
-        let space = CGColorSpaceCreateDeviceRGB()
+        let space = deviceRGB
         let levels: [CGFloat] = [0, 95, 135, 175, 215, 255]
         var colors: [CGColor] = []
         colors.reserveCapacity(240)
@@ -2104,7 +2212,7 @@ private enum TerminalTileRasterizer {
             height: pxH,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: TerminalResolvedPalette.deviceRGB,
             bitmapInfo: Self.bitmapInfo)
         {
             ownedContext = OwnedBitmapContext(created)
