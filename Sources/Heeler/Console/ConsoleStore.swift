@@ -479,7 +479,16 @@ final class ConsoleStore {
     @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = [:]
     @ObservationIgnored private var observedActivityAt: [ConsoleAgent.ID: Date] = [:]
     @ObservationIgnored private var lastActionQueueReconnectingHostIDs: Set<Host.ID> = []
+    @ObservationIgnored private var lastActionQueueChatInputs: [ConsoleAgent.ID: ActionQueueChatInputSignature] = [:]
     @ObservationIgnored private var hasSyncedActionQueueOnce = false
+
+    private struct ActionQueueChatInputSignature: Equatable {
+        let blockedCardFingerprint: DialogFingerprint?
+        let blockedGenericExcerpt: String?
+        let memberActivityAt: Int?
+        let memberMessageText: String?
+        let tailAssistantLine: String?
+    }
     @ObservationIgnored private var lastSwitcherSignature: SwitcherOrderSignature?
     @ObservationIgnored private var cachedSwitcherAgents: [ConsoleAgent] = []
     #if DEBUG
@@ -754,6 +763,46 @@ final class ConsoleStore {
             }
         }
         return ids
+    }
+
+    private func actionQueueChatInputs(for displayedLive: [ConsoleAgent]) -> [ConsoleAgent.ID: ActionQueueChatInputSignature] {
+        var result: [ConsoleAgent.ID: ActionQueueChatInputSignature] = [:]
+        result.reserveCapacity(displayedLive.count)
+        for row in displayedLive where row.agent.status != .working {
+            let blockedCardFingerprint = actionQueue.io.existingBlockedCard(row.id)?.dialog.fingerprint
+            let blockedGenericExcerpt = actionQueue.io.existingGenericExcerpt(row.id).map { excerpt in
+                (excerpt.displayLines ?? excerpt.rows.map(\.trimmedText)).joined(separator: "\n")
+            }
+            let member = listMessageMember(for: row)
+            let memberMessageText = member?.message?.displayText
+            var tailAssistantLine: String?
+            if (memberMessageText == nil || memberMessageText?.isEmpty == true),
+                row.agent.status == .done || row.agent.status == .error,
+                let chat = chatStores[row.id],
+                !chat.conversation.isFromCache
+            {
+                for entry in chat.conversation.transcript.entries.suffix(6).reversed() {
+                    if case .assistant(let msg) = entry.content {
+                        let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            let firstLine = trimmed
+                                .split(whereSeparator: \.isNewline)
+                                .map { $0.trimmingCharacters(in: .whitespaces) }
+                                .first(where: { !$0.isEmpty }) ?? trimmed
+                            tailAssistantLine = String(firstLine.prefix(180))
+                            break
+                        }
+                    }
+                }
+            }
+            result[row.id] = ActionQueueChatInputSignature(
+                blockedCardFingerprint: blockedCardFingerprint,
+                blockedGenericExcerpt: blockedGenericExcerpt,
+                memberActivityAt: member?.activityAt,
+                memberMessageText: memberMessageText,
+                tailAssistantLine: tailAssistantLine)
+        }
+        return result
     }
 
     private func syncActionQueue(
@@ -5409,6 +5458,8 @@ final class ConsoleStore {
         }
         let displayChanged = chatDisplayAgents != nextDisplay
         let reconnectingChanged = reconnectingHostIDs != lastActionQueueReconnectingHostIDs
+        let nextActionQueueChatInputs = actionQueueChatInputs(for: displayedLive)
+        let chatInputsChanged = nextActionQueueChatInputs != lastActionQueueChatInputs
         let unreadRevisionBefore = unread.revision
         let attention = liveAttention.union(
             attentionAgentIDs.filter { reconnectingHostIDs.contains($0.hostID) }
@@ -5430,9 +5481,16 @@ final class ConsoleStore {
             }
             for viewer in agentViewers.values { unread.acknowledgeObservedViewer(viewer.agent) }
             let unreadRevisionChanged = unread.revision != unreadRevisionBefore
-            if unreadChanged || unreadRevisionChanged || displayChanged || reconnectingChanged || !hasSyncedActionQueueOnce {
+            if unreadChanged
+                || unreadRevisionChanged
+                || displayChanged
+                || reconnectingChanged
+                || chatInputsChanged
+                || !hasSyncedActionQueueOnce
+            {
                 hasSyncedActionQueueOnce = true
                 lastActionQueueReconnectingHostIDs = reconnectingHostIDs
+                lastActionQueueChatInputs = nextActionQueueChatInputs
                 syncActionQueue(displayedLive: displayedLive, reconnectingHostIDs: reconnectingHostIDs)
             }
         }

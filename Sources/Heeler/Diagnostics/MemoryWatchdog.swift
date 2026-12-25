@@ -16,6 +16,7 @@ final class MemoryWatchdog: Sendable {
         var active = true
     }
 
+    private let timerInterval: TimeInterval
     private let now: @Sendable () -> Date
     private let read: @Sendable () -> MemoryReading.Sample
     private let details: @Sendable (MemoryReading.Sample) -> [String: any Sendable]
@@ -25,11 +26,13 @@ final class MemoryWatchdog: Sendable {
     private let runningTimer = OSAllocatedUnfairLock<TimerState>(initialState: TimerState())
 
     init(
+        interval: TimeInterval = MemoryWatchdog.interval,
         now: @escaping @Sendable () -> Date = { Date() },
         read: @escaping @Sendable () -> MemoryReading.Sample = { MemoryReading.read() },
         details: @escaping @Sendable (MemoryReading.Sample) -> [String: any Sendable] = { _ in [:] },
         record: @escaping @Sendable (DiagnosticReport) -> Void
     ) {
+        self.timerInterval = interval
         self.now = now
         self.read = read
         self.details = details
@@ -75,7 +78,7 @@ final class MemoryWatchdog: Sendable {
 
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now() + Self.interval, repeating: Self.interval, leeway: .milliseconds(200))
+        timer.schedule(deadline: .now() + timerInterval, repeating: timerInterval, leeway: .milliseconds(200))
         timer.setEventHandler { [weak self] in
             self?.check()
         }

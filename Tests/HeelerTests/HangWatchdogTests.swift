@@ -261,4 +261,72 @@ struct HangWatchdogTests {
         memory.stop()
         #expect(!memory.isTimerSuspended)
     }
+
+    @Test func watchdogsDeliverZeroCallbacksWhenStartedInactiveAndAfterSuspension() async throws {
+        let memoryReads = OSAllocatedUnfairLock(initialState: 0)
+        let memory = MemoryWatchdog(
+            interval: 0.02,
+            read: {
+                memoryReads.withLock { $0 += 1 }
+                return MemoryReading.Sample(footprint: 0, available: 100)
+            },
+            record: { _ in })
+        defer { memory.stop() }
+
+        // Cold background/widget launch: inactive before start -> 0 reads delivered.
+        memory.setActive(false)
+        memory.start()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(memoryReads.withLock { $0 } == 0)
+
+        // Activating resumes the DispatchSourceTimer and delivers reads.
+        memory.setActive(true)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while memoryReads.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(memoryReads.withLock { $0 } >= 1)
+
+        // Suspending stops callback delivery.
+        memory.setActive(false)
+        try await Task.sleep(for: .milliseconds(40))
+        let countAfterSuspend = memoryReads.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(memoryReads.withLock { $0 } == countAfterSuspend)
+
+        // Same lifecycle proof for HangWatchdog sampler callbacks on a simulated stall.
+        let hangClock = Clock()
+        let hangSamples = OSAllocatedUnfairLock(initialState: 0)
+        let hang = HangWatchdog(
+            interval: 0.02,
+            now: { hangClock.now },
+            context: { "Agents" },
+            sampler: {
+                hangSamples.withLock { $0 += 1 }
+                return [1]
+            },
+            record: { _, _ in })
+        defer { hang.stop() }
+
+        hang.setActive(false)
+        hang.start()
+        hangClock.advance(1.0)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(hangSamples.withLock { $0 } == 0)
+
+        hang.setActive(true)
+        hangClock.advance(1.0)
+        let hangDeadline = ContinuousClock.now + .seconds(1)
+        while hangSamples.withLock({ $0 }) == 0, ContinuousClock.now < hangDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(hangSamples.withLock { $0 } >= 1)
+
+        hang.setActive(false)
+        try await Task.sleep(for: .milliseconds(40))
+        let samplesAfterSuspend = hangSamples.withLock { $0 }
+        hangClock.advance(1.0)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(hangSamples.withLock { $0 } == samplesAfterSuspend)
+    }
 }

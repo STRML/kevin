@@ -47,6 +47,7 @@ final class HangWatchdog: Sendable {
     }
 
     private let state: OSAllocatedUnfairLock<State>
+    private let timerInterval: TimeInterval
     private let now: @Sendable () -> Date
     private let context: @Sendable () -> String
     private let details: @Sendable () -> [String: any Sendable]
@@ -66,6 +67,7 @@ final class HangWatchdog: Sendable {
     private static let origin = (wall: Date(), uptime: ProcessInfo.processInfo.systemUptime)
 
     init(
+        interval: TimeInterval = HangWatchdog.interval,
         now: @escaping @Sendable () -> Date = HangWatchdog.monotonicNow,
         context: @escaping @Sendable () -> String,
         details: @escaping @Sendable () -> [String: any Sendable] = { [:] },
@@ -73,6 +75,7 @@ final class HangWatchdog: Sendable {
         record: @escaping @Sendable (DiagnosticReport, _ isSettled: Bool) -> Void
     ) {
         state = OSAllocatedUnfairLock(initialState: State(lastTick: now()))
+        self.timerInterval = interval
         self.now = now
         self.context = context
         self.details = details
@@ -185,7 +188,7 @@ final class HangWatchdog: Sendable {
     /// Asks the main thread to answer, if it is not still being asked, and checks on it.
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now() + Self.interval, repeating: Self.interval, leeway: .milliseconds(20))
+        timer.schedule(deadline: .now() + timerInterval, repeating: timerInterval, leeway: .milliseconds(20))
         timer.setEventHandler { [weak self] in
             guard let self, self.state.withLock({ $0.active }) else { return }
             let ask = self.tickPending.withLock { pending in
