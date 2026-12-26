@@ -2565,17 +2565,10 @@ struct AgentToolsKeyboard: View {
             Group {
                 switch selectedTab {
                 case .controls:
-                    if inputMode == .direct {
-                        TerminalFullKeyboard(
-                            isEnabled: quickKeysEnabled,
-                            keyboardControl: keyboardControl,
-                            send: sendQuickKey)
-                    } else {
-                        AgentControlKeyboard(
-                            isEnabled: quickKeysEnabled,
-                            keyboardControl: keyboardControl,
-                            send: sendQuickKey)
-                    }
+                    AgentControlKeyboard(
+                        isEnabled: quickKeysEnabled,
+                        keyboardControl: keyboardControl,
+                        send: sendQuickKey)
                 case .skills:
                     if let skills = context.skills {
                         SkillsKeyboardPane(

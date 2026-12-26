@@ -336,10 +336,10 @@ struct SwarmBoardScreen: View {
                 .ridesKeyboard(keyboard.inset, layoutInset: layout.contentInset, isEnabled: !keyboard.isExpanded)
         }
         .padding(.bottom, layout.contentInset)
-        // The dock sits at the system keyboard's last complete height, as the shell terminal's does.
+        // The dock sits at the system keyboard's last complete height.
         .overlay(alignment: .bottom) {
             if presentation != .hidden {
-                ShellTerminalKeysDock(settings: terminal, height: layout.availableToolsHeight, control: keyboard.control)
+                SwarmBoardToolsDock(settings: terminal, height: layout.availableToolsHeight, control: keyboard.control)
                     .opacity(keyboard.isExpanded ? 1 : 0)
                     .disabled(!keyboard.isExpanded)
                     .allowsHitTesting(keyboard.isExpanded)
@@ -410,5 +410,43 @@ struct SwarmBoardScreen: View {
         .padding(24)
         .frame(maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("swarms.ended")
+    }
+}
+
+/// Controls and appearance dock for the Swarm board terminal.
+private struct SwarmBoardToolsDock: View {
+    let settings: TerminalSettings
+    let height: CGFloat
+    let control: TerminalKeyboardControl
+    @State private var selectedTab: TerminalKeysTab = .controls
+
+    private static let tabs: [TerminalKeysTab] = [.controls, .appearance]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Group {
+                switch selectedTab {
+                case .controls:
+                    AgentControlKeyboard(
+                        isEnabled: true,
+                        keyboardControl: control,
+                        send: control.sendTerminalKey)
+                case .appearance:
+                    TerminalAppearancePane(
+                        themes: settings.themes,
+                        zoom: settings.zoom,
+                        fonts: settings.fonts)
+                case .skills, .snippets:
+                    EmptyView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+            ToolsKeyboardTabBar(tabs: Self.tabs, selection: $selectedTab)
+        }
+        .frame(height: height)
+        .clipped()
+        .background(Color(uiColor: .systemBackground).ignoresSafeArea(edges: .bottom))
     }
 }

@@ -261,14 +261,14 @@ struct InputShortcutStripPresentationTests {
         settings.navigationAtTopWhileTyping = false
         settings.keyboardHeight = .tall
         settings.setVisibility(.toggle, of: .agentNavigation)
-        settings.setVisibility(.hidden, of: .numbers)
+        settings.setVisibility(.hidden, of: .agentAnswer)
         let restored = TerminalKeyConfiguration(rawValue: settings.rawValue)
         #expect(restored == settings)
         #expect(restored.items == [.key(.tab), .key(.escape)])
         #expect(!restored.showsKeyRow(custom: false) && restored.showsKeyRow(custom: true))
         #expect(!restored.visibleRows(in: .agent, expanded: false).contains(.agentNavigation))
         #expect(restored.visibleRows(in: .agent, expanded: true).contains(.agentNavigation))
-        #expect(!restored.visibleRows(in: .terminal, expanded: true).contains(.numbers))
+        #expect(!restored.visibleRows(in: .agent, expanded: true).contains(.agentAnswer))
     }
 
     @Test func customDockHeightLeavesTheSystemKeyboardFootprintAlone() {
@@ -1271,18 +1271,6 @@ struct InputShortcutStripPresentationTests {
         #expect(strip.leadingItems == composer.leadingItems + [.more])
         #expect(strip.trailingItems.isEmpty)
         #expect(composer.trailingItems.isEmpty)
-    }
-
-    @Test func theShellTerminalStripDropsPasteAndMoreAndPinsEnter() {
-        let presentation = InputShortcutStripPresentation(surface: .shellTerminal)
-        #expect(presentation.leadingItems == [
-            .key(.escape), .key(.tab), .key(.shiftTab),
-            .key(.up), .key(.down), .key(.left), .key(.right),
-            .key(.backspace), .key(.shiftEnter),
-        ])
-        #expect(presentation.trailingItems == [.key(.enter)])
-        #expect(!presentation.items.contains(.paste))
-        #expect(!presentation.items.contains(.more))
     }
 }
 

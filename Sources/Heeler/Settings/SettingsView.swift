@@ -538,8 +538,7 @@ struct TerminalKeysSettingsView: View {
                     }
                 }
             }
-            keyboardRows(.agent, title: "Agent keyboard rows")
-            keyboardRows(.terminal, title: "Terminal keyboard rows")
+            keyboardRows(.agent, title: "Keyboard controls rows")
             Section("On the quick row") {
                 ForEach(keys.items, id: \.self) { @Sendable item in
                     MainActorContent { keyLabel(item) }

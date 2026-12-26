@@ -47,7 +47,7 @@ struct TerminalKeysKeyboardTests {
             return nil
         }
         let surface = try #require(descendant(HeelerTerminalView.self, in: host.view))
-        let bottom = try #require(descendant(PinnedPasteView.self, in: host.view))
+        let bottom = try #require(descendant(UITextView.self, in: host.view))
         let bottomY = bottom.convert(bottom.bounds, to: host.view).midY
         let before = surface.convert(surface.bounds, to: host.view)
         preferences.navigationAtTopWhileTyping = true
@@ -55,7 +55,7 @@ struct TerminalKeysKeyboardTests {
         for _ in 0..<5 {
             try await Task.sleep(for: .milliseconds(20))
             window.layoutIfNeeded()
-            let row = try #require(descendant(PinnedPasteView.self, in: host.view))
+            let row = try #require(descendant(UITextView.self, in: host.view))
             #expect(row === bottom)
             #expect(abs(row.convert(row.bounds, to: host.view).midY - bottomY) <= 1)
             #expect(surface.convert(surface.bounds, to: host.view) == before)

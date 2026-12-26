@@ -1,119 +1,29 @@
 import SwiftUI
 import UIKit
 
-/// Both pages live inside the tools dock's measured system-keyboard footprint.
-/// Page changes never update the keyboard inset or recreate the Composer.
+/// The controls tab inside the tools dock: clean 3×3 quick keys without a
+/// duplicate custom QWERTY keyboard.
 struct AgentControlKeyboard: View {
     let isEnabled: Bool
     let keyboardControl: TerminalKeyboardControl
     let send: (AgentQuickKey) -> Void
-    @State private var page: Page = .agent
-    @GestureState private var horizontalDrag: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private enum Page: Int {
-        case agent
-        case terminal
-    }
 
     var body: some View {
         GeometryReader { geometry in
-            // Keep the Agent pad and page selector compact while the Terminal
-            // page uses the full dock width, including during a page swipe.
             let contentWidth = min(geometry.size.width, InputChromeLayout.maxKeyboardContentWidth)
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    pageButton(.agent, title: String(localized: "Agent"), label: String(localized: "Agent controls page"))
-                    HStack(spacing: 5) {
-                        Circle().fill(page == .agent ? Color.accentColor : .secondary.opacity(0.4))
-                        Circle().fill(page == .terminal ? Color.accentColor : .secondary.opacity(0.4))
-                    }
-                    .frame(width: InputChromeLayout.keyboardPageIndicatorWidth, height: 5)
-                    .accessibilityHidden(true)
-                    pageButton(.terminal, title: String(localized: "Terminal"), label: String(localized: "Terminal keyboard page"))
-                }
-                .frame(height: 26)
-                .frame(maxWidth: contentWidth)
-
-                GeometryReader { viewport in
-                    HStack(spacing: 0) {
-                        AgentQuickKeyPad(isEnabled: isEnabled, customKeyboard: true, send: send)
-                            .frame(width: contentWidth)
-                            .frame(width: viewport.size.width, height: viewport.size.height)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityHidden(page != .agent)
-                            .allowsHitTesting(page == .agent)
-                            .disabled(page != .agent || horizontalDrag != 0)
-                        TerminalFullKeyboard(
-                            isEnabled: isEnabled, keyboardControl: keyboardControl, send: send)
-                            .frame(width: viewport.size.width, height: viewport.size.height)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityHidden(page != .terminal)
-                            .allowsHitTesting(page == .terminal)
-                            .disabled(page != .terminal || horizontalDrag != 0)
-                    }
-                    .offset(x: pageOffset(width: viewport.size.width))
-                    .frame(width: viewport.size.width, height: viewport.size.height, alignment: .leading)
-                    .contentShape(.rect)
-                    .clipped()
-                    // A high-priority drag makes repeating buttons wait for
-                    // it to fail, blocking Backspace repeats while held.
-                    // Recognize alongside the buttons and disable the keys
-                    // once horizontal movement starts to cancel their press.
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 16)
-                            .updating($horizontalDrag) { value, translation, _ in
-                                guard abs(value.translation.width) > abs(value.translation.height)
-                                else { return }
-                                translation = value.translation.width
-                            }
-                            .onEnded { value in
-                                guard abs(value.translation.width) > abs(value.translation.height),
-                                      abs(value.translation.width) >= min(60, viewport.size.width * 0.2)
-                                else { return }
-                                selectPage(value.translation.width < 0 ? .terminal : .agent)
-                            })
-                }
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .clipped()
+            AgentQuickKeyPad(isEnabled: isEnabled, customKeyboard: true, send: send)
+                .frame(width: contentWidth)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .clipped()
         }
-        .onChange(of: page) { _, _ in clearModifiers() }
-        .onDisappear { clearModifiers() }
-    }
-
-    private func pageButton(_ destination: Page, title: String, label: String) -> some View {
-        Button {
-            selectPage(destination)
-        } label: {
-            Text(title)
-                .font(.caption.weight(page == destination ? .semibold : .regular))
-                .foregroundStyle(page == destination ? Color.primary : .secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(.rect)
+        .onDisappear {
+            keyboardControl.setModifierArmed([.control, .option, .command, .shift], armed: false)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(page == destination ? .isSelected : [])
-        .accessibilityHint("Swipe horizontally to switch keyboard pages")
-    }
-
-    private func selectPage(_ destination: Page) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { page = destination }
-    }
-
-    private func pageOffset(width: CGFloat) -> CGFloat {
-        let resting = page == .agent ? CGFloat.zero : -width
-        return min(0, max(-width, resting + horizontalDrag))
-    }
-
-    private func clearModifiers() {
-        keyboardControl.setModifierArmed([.control, .option, .command, .shift], armed: false)
     }
 }
 
 /// Esc, Tab, Backspace, the arrows, Shift-Tab and Enter: the tools dock's
-/// Agent page, and the keys a Blocked card offers for a prompt it can't
+/// controls page, and the keys a Blocked card offers for a prompt it can't
 /// read.
 struct AgentQuickKeyPad: View {
     let isEnabled: Bool
@@ -135,7 +45,6 @@ struct AgentQuickKeyPad: View {
                 case .agentEditing: keyRow(Self.rows[0])
                 case .agentNavigation: keyRow(Self.rows[1])
                 case .agentAnswer: keyRow(Self.rows[2])
-                default: EmptyView()
                 }
             }
         } else {
@@ -190,5 +99,73 @@ struct AgentQuickKeyPad: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .buttonStyle(TerminalKeyboardButtonStyle())
+    }
+}
+
+/// All row choices remain reachable on a short landscape dock. The disclosure
+/// belongs to the keyboard itself, even when every configurable row is folded.
+struct CustomKeyboardRows<Content: View>: View {
+    let page: CustomKeyboardPage
+    let spacing: CGFloat
+    let insets: EdgeInsets
+    @ViewBuilder var rowContent: (CustomKeyboardRow) -> Content
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var settings = TerminalKeyConfiguration()
+    @State private var expanded = false
+
+    private static func rowHeight(count: Int, height: CGFloat, insets: EdgeInsets, spacing: CGFloat) -> CGFloat {
+        let available = height - insets.top - insets.bottom - CGFloat(max(0, count - 1)) * spacing
+        return max(44, available / CGFloat(max(1, count)))
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let rows = settings.visibleRows(in: page, expanded: expanded)
+            let toggle = settings.hasRowToggle(in: page)
+            let count = rows.count + (toggle ? 1 : 0)
+            let height = Self.rowHeight(count: count, height: geometry.size.height, insets: insets, spacing: spacing)
+            ScrollView(.vertical) {
+                VStack(spacing: spacing) {
+                    ForEach(rows, id: \.self) { @Sendable row in
+                        MainActorContent { rowContent(row) }.frame(height: height)
+                    }
+                    if toggle {
+                        Button {
+                            expanded.toggle()
+                        } label: {
+                            Label(expanded ? String(localized: "Fewer rows") : String(localized: "More rows"),
+                                  systemImage: expanded ? "chevron.up" : "chevron.down")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(insets)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+/// Immediate press feedback with a short release, without changing layout or
+/// installing a gesture that competes with the keyboard's scroll view.
+struct TerminalKeyboardButtonStyle: ButtonStyle {
+    /// A selection state identifies a toggle key, which keeps its color while held.
+    /// Ordinary keys leave this nil to use momentary press feedback.
+    var isSelected: Bool? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isPressed = isSelected == nil && configuration.isPressed
+        return configuration.label
+            .foregroundStyle(isSelected == true ? Color.white : .primary)
+            .background(
+                isPressed ? Color(uiColor: .systemGray3)
+                    : (isSelected == true ? Color.accentColor : Color(uiColor: .secondarySystemFill)),
+                in: .rect(cornerRadius: 7))
+            .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(
+                isSelected != nil || isPressed || reduceMotion ? nil : .easeOut(duration: 0.1),
+                value: isPressed)
+            .contentShape(.rect)
     }
 }

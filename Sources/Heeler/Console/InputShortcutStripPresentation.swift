@@ -70,37 +70,20 @@ struct InputShortcutStripPresentation: Equatable, Sendable {
 
     /// Which input chrome hosts the strip.
     enum Surface: Equatable, Sendable, CaseIterable {
-        /// Agent detail's Direct Input: the strip carries Paste and More.
+        /// Direct Input: the strip carries Paste and More.
         case directInput
         case agentComposer
-        /// The Shell Terminal: its input row, directly below, already has
-        /// Paste and More, so the strip carries keys only.
-        case shellTerminal
     }
 
     /// Keys that scroll horizontally.
     let leadingItems: [InputShortcutStripItem]
-    /// Only the Shell keeps Enter pinned at the trailing edge.
     let trailingItems: [InputShortcutStripItem]
 
     var items: [InputShortcutStripItem] { leadingItems + trailingItems }
 
-    private static let navigation: [InputShortcutStripItem] = [
-        .key(.shiftTab), .key(.up), .key(.down), .key(.left), .key(.right),
-        .key(.backspace), .key(.shiftEnter), .key(.enter)
-    ]
-
-    static let shellTerminalItems: [InputShortcutStripItem] = [.key(.escape), .key(.tab)] + navigation
-
     init(surface: Surface = .directInput, keys: TerminalKeyConfiguration = .init()) {
-        switch surface {
-        case .directInput, .agentComposer:
-            leadingItems = keys.items + (surface == .directInput ? [.more] : [])
-            trailingItems = []
-        case .shellTerminal:
-            leadingItems = Array(Self.shellTerminalItems.dropLast())
-            trailingItems = Array(Self.shellTerminalItems.suffix(1))
-        }
+        leadingItems = keys.items + (surface == .directInput ? [.more] : [])
+        trailingItems = []
     }
 }
 
@@ -138,30 +121,18 @@ enum QuickKeyPlacement: String, CaseIterable, Sendable {
     }
 }
 
-enum CustomKeyboardPage { case agent, terminal }
+enum CustomKeyboardPage { case agent }
 
 enum CustomKeyboardRow: String, CaseIterable, Sendable {
     case agentEditing, agentNavigation, agentAnswer
-    case utility, numbers, upperLetters, homeLetters, lowerLetters, spaceAndModifiers
 
-    var page: CustomKeyboardPage {
-        switch self {
-        case .agentEditing, .agentNavigation, .agentAnswer: .agent
-        default: .terminal
-        }
-    }
+    var page: CustomKeyboardPage { .agent }
 
     var title: String {
         switch self {
         case .agentEditing: String(localized: "Esc, Tab, Backspace")
         case .agentNavigation: String(localized: "Left, Up, Right")
         case .agentAnswer: String(localized: "Shift-Tab, Down, Enter")
-        case .utility: String(localized: "Navigation and F1–F6")
-        case .numbers: String(localized: "Numbers and F7–F12")
-        case .upperLetters: String(localized: "QWERTY row")
-        case .homeLetters: String(localized: "Home letters")
-        case .lowerLetters: String(localized: "Shift, letters, Backspace")
-        case .spaceAndModifiers: String(localized: "Modifiers, Space, arrows, Enter")
         }
     }
 }
