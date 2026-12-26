@@ -650,7 +650,7 @@ enum DemoScreenshotMode {
 
             var body: [String] = []
 
-            if rows >= 40 {
+            if rows >= 38 {
                 body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mRead\u{001B}[0m(Sources/Checkout/CheckoutView.swift)")
                 body.append("  \u{001B}[2m└ Read 142 lines\u{001B}[0m")
                 body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mRead\u{001B}[0m(Sources/Checkout/PaymentCoordinator.swift)")
@@ -666,7 +666,7 @@ enum DemoScreenshotMode {
                 body.append("")
             }
 
-            if rows >= 50 {
+            if rows >= 46 {
                 body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mUpdate\u{001B}[0m(Sources/Checkout/IdempotencyKey.swift)")
                 body.append("  \u{001B}[2m└ Added 3 lines, removed 1 line\u{001B}[0m")
                 body.append("  \u{001B}[2m 12\u{001B}[0m   struct IdempotencyKey: Hashable, Sendable {")
@@ -675,6 +675,18 @@ enum DemoScreenshotMode {
                 body.append(diffRow("  14 + ", "  let attempt: Int", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
                 body.append(diffRow("  15 + ", "  var headerValue: String { \"\\(cartID)-\\(attempt)\" }", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
                 body.append("  \u{001B}[2m 16\u{001B}[0m   }")
+                body.append("")
+            }
+
+            if rows >= 56 {
+                body.append("\u{001B}[32m●\u{001B}[0m \u{001B}[1mUpdate\u{001B}[0m(Sources/Checkout/PaymentSheetStore.swift)")
+                body.append("  \u{001B}[2m└ Added 3 lines, removed 1 line\u{001B}[0m")
+                body.append("  \u{001B}[2m 87\u{001B}[0m   func handleDeclinedCard(_ error: PaymentError) {")
+                body.append(diffRow("  88 - ", "  cart.removeAll()", bg: "\u{001B}[48;5;52m", fg: "\u{001B}[38;5;217m"))
+                body.append(diffRow("  88 + ", "  attemptCount += 1", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append(diffRow("  89 + ", "  retryBanner = .declined(error.localizedDescription)", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append(diffRow("  90 + ", "  cart.preserveSelectionForRetry()", bg: "\u{001B}[48;5;22m", fg: "\u{001B}[38;5;157m"))
+                body.append("  \u{001B}[2m 91\u{001B}[0m   }")
                 body.append("")
             }
 
@@ -739,7 +751,7 @@ enum DemoScreenshotMode {
             if body.count > maxBodyRows {
                 body = Array(body.suffix(maxBodyRows))
             }
-            let fillerCount = max(1, min(4, rows - body.count - footer.count))
+            let fillerCount = max(1, rows - body.count - footer.count)
             let allLines = body + Array(repeating: "", count: fillerCount) + footer
             // Hide the hardware cursor (\e[?25l) so only the prompt cursor block renders.
             return "\u{001B}[?25l\u{001B}[2J\u{001B}[H" + allLines.joined(separator: "\r\n")
