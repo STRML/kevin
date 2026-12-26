@@ -42,10 +42,9 @@ struct AgentCardView: View {
     /// Whether the Agent ended a turn since the user last opened it: a dot
     /// at the row's leading edge.
     var isUnread = false
-    /// Compact, zero-height-impact badge for agents with subagents or a swarm;
-    /// tapping opens the Swimlane sheet explicitly so the list never jumps.
+    /// Compact, zero-height-impact badge for agents with subagents or a swarm.
+    /// Visual-only on rows; open the swimlane from the row's long-press context menu.
     var swimlaneBadge: AgentSwimlaneBadgeSummary? = nil
-    var onOpenSwimlane: (() -> Void)? = nil
 
     var cardColumn = CardIconWidth()
 
@@ -181,7 +180,7 @@ struct AgentCardView: View {
             }
             Spacer(minLength: 8)
             if showsSwimlaneBadge, let swimlaneBadge {
-                AgentSwimlaneBadge(summary: swimlaneBadge, onOpen: onOpenSwimlane)
+                AgentSwimlaneBadge(summary: swimlaneBadge)
                     .layoutPriority(1)
             }
             if let messageMember { AgentListMemberTime(member: messageMember) }
@@ -349,7 +348,7 @@ struct AgentCardView: View {
             // Whole at any text size; the line's text truncates instead.
             HStack(spacing: 4) {
                 if let swimlaneBadge {
-                    AgentSwimlaneBadge(summary: swimlaneBadge, onOpen: onOpenSwimlane)
+                    AgentSwimlaneBadge(summary: swimlaneBadge)
                 }
                 AgentStatusBadge(status: agent.agent.status)
                     .fixedSize()

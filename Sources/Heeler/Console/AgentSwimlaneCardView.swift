@@ -506,11 +506,11 @@ struct AgentSwimlaneSheetRequest: Identifiable, Sendable {
 }
 
 /// Compact capsule badge matching `AgentStatusBadge`'s height (0 pt row growth).
-/// Tapping opens the full swimlane sheet explicitly without navigating into the Agent.
+/// Purely informational on list rows so tapping a row never opens the swimlane
+/// sheet by accident; long-press the row's context menu to open the swimlane.
 struct AgentSwimlaneBadge: View {
     let summary: AgentSwimlaneBadgeSummary
     var isCompact = false
-    var onOpen: (() -> Void)? = nil
 
     private var tint: Color {
         if summary.runningCount > 0 {
@@ -546,19 +546,9 @@ struct AgentSwimlaneBadge: View {
     }
 
     var body: some View {
-        if let onOpen {
-            Button(action: onOpen) {
-                pillLabel
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.borderless)
+        pillLabel
             .accessibilityLabel(accessibilityText)
-            .accessibilityHint(String(localized: "Opens swimlane timeline"))
             .accessibilityIdentifier("agents.row.swimlane.badge")
-        } else {
-            pillLabel
-                .accessibilityLabel(accessibilityText)
-        }
     }
 }
 

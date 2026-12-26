@@ -581,7 +581,6 @@ extension ConsoleView {
                         messageMember: key.messageMembers.first,
                         isUnread: key.isUnread,
                         swimlaneBadge: key.swimlaneBadge,
-                        onOpenSwimlane: key.swimlaneBadge != nil ? { openSwimlaneSheet(for: agent) } : nil,
                         readsChanges: true)
                     .modifier(reveal)
                 }
@@ -596,7 +595,6 @@ extension ConsoleView {
                     messageMember: key.messageMembers.first,
                     isUnread: key.isUnread,
                     swimlaneBadge: key.swimlaneBadge,
-                    onOpenSwimlane: nil,
                     readsChanges: false)
             }
         }
@@ -611,7 +609,6 @@ extension ConsoleView {
         messageMember: AgentListMessageMember? = nil,
         isUnread: Bool = false,
         swimlaneBadge: AgentSwimlaneBadgeSummary? = nil,
-        onOpenSwimlane: (() -> Void)? = nil,
         readsChanges: Bool
     ) -> some View {
         let showsHost = standsAlone && !card.isRepository
@@ -638,8 +635,7 @@ extension ConsoleView {
             precomputedPresentation: precomputedPresentation,
             messageMember: messageMember,
             isUnread: isUnread,
-            swimlaneBadge: swimlaneBadge,
-            onOpenSwimlane: onOpenSwimlane)
+            swimlaneBadge: swimlaneBadge)
     }
 
     func checkoutTitle(_ section: ConsoleWorkspaceSection) -> ConsoleCheckoutTitle {
@@ -738,8 +734,7 @@ extension ConsoleView {
                     precomputedPresentation: key.display.presentation,
                     messageMember: key.messageMember,
                     isUnread: key.isUnread,
-                    swimlaneBadge: key.swimlaneBadge,
-                    onOpenSwimlane: key.swimlaneBadge != nil ? { openSwimlaneSheet(for: key.agent) } : nil)
+                    swimlaneBadge: key.swimlaneBadge)
             }
             .equatable()
         } preview: {
@@ -792,6 +787,34 @@ extension ConsoleView {
         .hoverEffect(.highlight)
         .modifier(
             ConsoleRowContextMenu {
+                if !isSaved {
+                    Button("Open in Chat", systemImage: "bubble.left.and.text.bubble.right") {
+                        openAgentInChat(agent.id)
+                    }
+                    .accessibilityIdentifier("agents.row.context.open-chat")
+                    Button("Open in Terminal", systemImage: "terminal") {
+                        openAgentInTerminal(agent.id)
+                    }
+                    .accessibilityIdentifier("agents.row.context.open-terminal")
+                }
+                if let swimlaneBadge, !isSaved {
+                    Button(
+                        swimlaneBadge.isSwarm
+                            ? String(localized: "View Swarm Swimlane")
+                            : String(localized: "View Subagent Swimlane"),
+                        systemImage: swimlaneBadge.symbol
+                    ) {
+                        openSwimlaneSheet(for: agent)
+                    }
+                    .accessibilityIdentifier("agents.row.context.swimlane")
+                }
+                if coordinator?.settings.isEnabled == true, !isSaved {
+                    Button("Talk to Kev", systemImage: "waveform") {
+                        openCoordinator(scopedAgentID: agent.id)
+                    }
+                    .accessibilityIdentifier("agents.row.context.talk-to-kev")
+                }
+                Divider()
                 Button(
                     isPinned ? "Unpin" : "Pin",
                     systemImage: isPinned ? "pin.slash" : "pin"
@@ -822,17 +845,6 @@ extension ConsoleView {
                         let freshOrigin = StartAgentStore.LaunchOrigin(beside: latest, in: console)
                         startAgentRequest = StartAgentRequest(origin: freshOrigin ?? newAgentOrigin)
                     }
-                }
-                if let swimlaneBadge, !isSaved {
-                    Button(
-                        swimlaneBadge.isSwarm
-                            ? String(localized: "View Swarm Swimlane")
-                            : String(localized: "View Subagent Swimlane"),
-                        systemImage: swimlaneBadge.symbol
-                    ) {
-                        openSwimlaneSheet(for: agent)
-                    }
-                    .accessibilityIdentifier("agents.row.context.swimlane")
                 }
                 if console.offersHandOff(for: agent) {
                     Button(HandOffCopy.action, systemImage: HandOffCopy.symbol) {
