@@ -1680,6 +1680,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         var record: ClaudeRecord
         var resolvedToolResultIDs: [String] = []
         var assignedToolUseIDs: [String] = []
+        let isCompactionSummary = Self.isClaudeCompactionSummary(row, in: state)
 
         if rawType == "user" || normalizedRole == "user" {
             var blocks: [ClaudeContentBlock] = []
@@ -1722,6 +1723,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 uuid: uuid, parentUUID: parentUUID, kind: .user,
                 byteOffset: row.byteOff, byteLength: byteLength,
                 timestamp: timestamp, blocks: blocks)
+            record.isCompactSummary = isCompactionSummary
         } else if rawType == "assistant" || normalizedRole == "assistant" {
             var blocks: [ClaudeContentBlock] = []
             if let text = row.text, !text.isEmpty {
@@ -1754,7 +1756,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         } else {
             // Keep non-user/assistant records as lightweight chain nodes so parentUuid walks stay unbroken.
             record = ClaudeRecord(
-                uuid: uuid, parentUUID: parentUUID, kind: .system(""),
+                uuid: uuid, parentUUID: parentUUID,
+                kind: .system(Self.isClaudeCompactBoundary(row) ? "compact_boundary" : ""),
                 byteOffset: row.byteOff, byteLength: byteLength,
                 timestamp: timestamp)
         }
@@ -1769,6 +1772,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             lazyData: {
                 Self.serializeSynthesizedClaudeJSON(
                     for: capturedRow,
+                    isCompactionSummary: isCompactionSummary,
                     resolvedToolResultIDs: capturedResultIDs,
                     assignedToolUseIDs: capturedUseIDs
                 )
@@ -1776,8 +1780,48 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         )
     }
 
+    /// Whether a user row is a compaction's summary. A row carries a
+    /// record's type, role and text, not its `isCompactSummary` flag, so the
+    /// summary is known by Claude Code's fixed opening and by what the rows
+    /// held before it say: it follows the compaction's boundary row, or
+    /// rows that were not read, where the boundary may lie. A prompt the
+    /// user pasted with the same opening follows a message instead, and
+    /// stays a prompt. Chat previews a summary under the compaction divider.
+    private static func isClaudeCompactionSummary(_ row: ProjectedTranscriptRow, in state: ProjectedState) -> Bool {
+        guard row.text?.hasPrefix(ClaudeTranscriptProjection.compactionPreamble) == true,
+            row.tools?.isEmpty ?? true
+        else { return false }
+        // Claude Code writes records off the conversation between the two,
+        // each a row of its own.
+        for distance in 1...maxRowsFromCompactBoundaryToSummary {
+            let seq = row.seq - distance
+            guard seq >= 0 else { return false }
+            guard let earlier = state.rowsBySeq[seq] else { return true }
+            if isClaudeCompactBoundary(earlier) { return true }
+            let type = (earlier.type ?? earlier.role ?? "").lowercased()
+            if type == "user" || type == "assistant" { return false }
+        }
+        return false
+    }
+
+    /// Claude Code 2.1.358 writes one record between a boundary and its
+    /// summary; the allowance is for versions that write more.
+    private static let maxRowsFromCompactBoundaryToSummary = 8
+
+    /// Whether a row is a `compact_boundary` record, the one that places the
+    /// compaction divider. A row carries no subtype, so the boundary is
+    /// known by the fixed content Claude Code writes on it.
+    private static func isClaudeCompactBoundary(_ row: ProjectedTranscriptRow) -> Bool {
+        (row.type ?? "").lowercased() == "system" && row.text == claudeCompactBoundaryContent
+    }
+
+    /// The `content` of Claude Code's `compact_boundary` record (2.1.358),
+    /// matched against the Agent's own transcript, so it stays untranslated.
+    private static let claudeCompactBoundaryContent = "Conversation compacted"
+
     private static func serializeSynthesizedClaudeJSON(
         for row: ProjectedTranscriptRow,
+        isCompactionSummary: Bool,
         resolvedToolResultIDs: [String],
         assignedToolUseIDs: [String]
     ) -> Data {
@@ -1822,6 +1866,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 blocks.append(["type": "text", "text": "[image \(totalBytes) bytes]"])
             }
             payload["message"] = ["role": "user", "content": blocks]
+            if isCompactionSummary {
+                payload["isCompactSummary"] = true
+            }
         } else if rawType == "assistant" || normalizedRole == "assistant" {
             payload["type"] = "assistant"
             var blocks: [[String: Any]] = []
@@ -1847,6 +1894,10 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             payload["message"] = ["id": "proj-msg-\(row.seq)", "role": "assistant", "content": blocks]
         } else {
             payload["type"] = "system"
+            if isClaudeCompactBoundary(row) {
+                payload["subtype"] = "compact_boundary"
+                payload["content"] = claudeCompactBoundaryContent
+            }
         }
         return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
     }

@@ -7,6 +7,7 @@ import { suite, test } from "node:test";
 import { createKevindRouter } from "../helper/kevind/router.js";
 import { createSubscriptionManager } from "../helper/kevind/watchers.js";
 import { createPathValidator, invalidateAllowedRootsCache } from "../helper/transcript-index/paths.js";
+import { compactTranscriptRecord } from "../helper/transcript-index/compact.js";
 import { createTranscriptStore } from "../helper/transcript-index/store.js";
 
 function makeTempDir(t, prefix = "heeler-ti-") {
@@ -306,5 +307,50 @@ suite("kevind watchers", () => {
     }
     assert.equal(received.length >= 1, true);
     assert.equal(received.at(-1).res.nextSeq, 3);
+  });
+});
+
+suite("transcript-index Claude compaction rows", () => {
+  // The app knows a compaction by these two rows' type and text: a row has
+  // no isCompactSummary and no subtype (ProjectedTranscriptSource.swift).
+  const preamble =
+    "This session is being continued from a previous conversation that ran out of context. " +
+    "The summary below covers the earlier portion of the conversation.";
+
+  test("a compact_boundary record is a system row holding its content", () => {
+    const row = compactTranscriptRecord(
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        content: "Conversation compacted",
+        parentUuid: null,
+        compactMetadata: { trigger: "auto", preTokens: 236850 },
+      },
+      16,
+      1000,
+      400,
+    );
+    assert.equal(row.type, "system");
+    assert.equal(row.role, "system");
+    assert.equal(row.text, "Conversation compacted");
+  });
+
+  test("a compaction summary is a user row whose text keeps its opening", () => {
+    const summary = `${preamble}\n\nSummary:\n1. Primary Request and Intent:\n   ${"x".repeat(200_000)}`;
+    const row = compactTranscriptRecord(
+      {
+        type: "user",
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        message: { role: "user", content: summary },
+      },
+      18,
+      2000,
+      summary.length + 200,
+    );
+    assert.equal(row.type, "user");
+    assert.equal(row.role, "user");
+    assert.equal(row.text.startsWith(preamble), true);
+    assert.deepEqual(row.tools, []);
   });
 });

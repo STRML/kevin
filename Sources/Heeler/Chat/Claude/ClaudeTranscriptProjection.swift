@@ -940,9 +940,10 @@ enum ClaudeTranscriptProjection {
     static let compactionPreamble =
         "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation."
 
-    /// A summary without its fixed opening, its `Summary:` line and the
-    /// first section's heading, so the preview starts with what the
-    /// conversation was about. The whole summary when it opens otherwise.
+    /// A summary without its fixed opening, the reminder blocks that follow
+    /// it, its `Summary:` line and the first section's heading, so the
+    /// preview starts with what the conversation was about. The whole
+    /// summary when it opens otherwise.
     static func compactionPreview(_ summary: String) -> String {
         guard summary.hasPrefix(compactionPreamble) else { return summary }
         var lines = Array(
@@ -952,6 +953,17 @@ enum ClaudeTranscriptProjection {
             lines = Array(lines.drop { isDropped($0.trimmingCharacters(in: .whitespaces)) })
         }
         dropLeading(\.isEmpty)
+        // Claude Code 2.1.358 lists the tools used before the summary in a
+        // reminder block of its own, ahead of the `Summary:` line. Each
+        // leading block goes, whether it spans lines or sits on one.
+        while lines.first?.trimmingCharacters(in: .whitespaces).hasPrefix("<system-reminder>") == true,
+            let close = lines.firstIndex(where: {
+                $0.trimmingCharacters(in: .whitespaces).hasSuffix("</system-reminder>")
+            })
+        {
+            lines.removeSubrange(...close)
+            dropLeading(\.isEmpty)
+        }
         dropLeading { $0 == "Summary:" }
         dropLeading(\.isEmpty)
         // The first heading of Claude Code's own English summary, matched,

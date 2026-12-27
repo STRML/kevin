@@ -1195,6 +1195,40 @@ struct ClaudeSyntheticTranscriptTests {
         #expect(ClaudeTranscriptProjection.compactionPreview(bare) == bare)
     }
 
+    @Test("A compaction's preview skips the reminder block Claude Code writes before the summary")
+    func compactionPreviewSkipsLeadingReminder() {
+        // Claude Code 2.1.358.
+        let summary = ClaudeTranscriptProjection.compactionPreamble + """
+
+
+            <system-reminder>
+            <tools-used-before-summary>Bash, Edit, Read</tools-used-before-summary>
+            </system-reminder>
+            Summary:
+            1. Primary Request and Intent:
+               The user asked to add a retry to the payment sheet.
+            """
+        #expect(
+            ClaudeTranscriptProjection.compactionPreview(summary)
+                == "The user asked to add a retry to the payment sheet.")
+        // Several blocks, one of them on a single line.
+        let several = ClaudeTranscriptProjection.compactionPreamble + """
+
+
+            <system-reminder><tools-used-before-summary>Bash</tools-used-before-summary></system-reminder>
+
+            <system-reminder>
+            A hook ran.
+            </system-reminder>
+            Summary:
+            Add a retry.
+            """
+        #expect(ClaudeTranscriptProjection.compactionPreview(several) == "Add a retry.")
+        // A reminder that never closes is kept: nothing says where it ends.
+        let open = ClaudeTranscriptProjection.compactionPreamble + "\n\n<system-reminder>\nSummary:\nAdd a retry."
+        #expect(ClaudeTranscriptProjection.compactionPreview(open) == "<system-reminder>\nSummary:\nAdd a retry.")
+    }
+
     @Test("A compaction's preview keeps the first section's items at one level")
     func compactionPreviewFirstSectionLevel() {
         // Claude Code 2.1.302 (verify2 D-V1-02): several items under the

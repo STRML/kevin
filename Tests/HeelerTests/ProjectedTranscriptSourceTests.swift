@@ -216,6 +216,194 @@ struct ProjectedTranscriptSourceTests {
         #expect(sinceAfter == "6")
     }
 
+    /// An index client answering `/v1/tail` with `rows` and `/v1/since`
+    /// with `sinceRows`. The index's rows carry a record's type, role and
+    /// text, without `isCompactSummary` or a system record's subtype.
+    private static func claudeIndexClient(
+        rows: [[String: Any]], sinceRows: [[String: Any]] = []
+    ) throws -> ProjectedTranscriptClient {
+        let nextSeq = ((rows.last?["seq"] as? Int) ?? 0) + 1
+        let tail = try JSONSerialization.data(withJSONObject: [
+            "path": claudePath, "fileSize": 65_536, "totalRows": nextSeq, "nextSeq": nextSeq, "rows": rows,
+        ])
+        let since = try JSONSerialization.data(withJSONObject: [
+            "path": claudePath, "fileSize": 70_000, "totalRows": nextSeq + sinceRows.count,
+            "nextSeq": nextSeq + sinceRows.count, "reset": false, "rows": sinceRows,
+        ])
+        return ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9001}"#.utf8))
+                case "/v1/tail":
+                    return .init(statusCode: 200, body: tail)
+                case "/v1/since":
+                    return .init(statusCode: 200, body: since)
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+    }
+
+    private func claudeEngine(
+        rows: [[String: Any]], sinceRows: [[String: Any]] = []
+    ) async throws -> ChatConversationEngine {
+        let client = try Self.claudeIndexClient(rows: rows, sinceRows: sinceRows)
+        var adapter = try #require(ChatTranscriptAdapter.standard(for: .claude))
+        adapter.makeRecordSource = { sessionID, root in
+            ProjectedTranscriptSource(
+                program: .claude, sessionID: sessionID, transcriptRoot: root, explicitPath: Self.claudePath,
+                client: client)
+        }
+        let reference = ConversationReference(program: .claude, sessionID: Self.claudeSessionID)
+        return ChatConversationEngine(
+            reference: reference,
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .defaultSession, reference: reference),
+            files: await FakeSFTPFiles().hostFiles(),
+            cache: VolatileChatTranscriptCache(),
+            adapter: adapter,
+            now: { Self.nowDate }
+        )
+    }
+
+    private static let idle = ChatProjectionContext(activity: .idle)
+
+    private static func claudeRow(seq: Int, type: String, text: String) -> [String: Any] {
+        [
+            "seq": seq, "byteOff": seq * 1_000, "byteLen": 900, "type": type,
+            "role": type == "user" || type == "assistant" ? type : "system",
+            "ts": "2026-12-03T01:00:0\(seq)Z", "text": text,
+        ]
+    }
+
+    private static func userTexts(_ snapshot: ChatConversationSnapshot) -> [String] {
+        snapshot.transcript.entries.compactMap { entry in
+            if case .user(let message) = entry.content { return message.text }
+            return nil
+        }
+    }
+
+    private static func dividers(_ snapshot: ChatConversationSnapshot) -> [ChatDivider] {
+        snapshot.transcript.entries.compactMap { entry in
+            if case .divider(let divider) = entry.content { return divider }
+            return nil
+        }
+    }
+
+    /// As Claude Code 2.1.358 writes it, reminder block included.
+    private static let compactionSummary =
+        ClaudeTranscriptProjection.compactionPreamble + """
+
+
+            <system-reminder>
+            <tools-used-before-summary>Bash, Edit</tools-used-before-summary>
+            </system-reminder>
+            Summary:
+            1. Primary Request and Intent:
+               Add a retry to the payment call.
+
+            2. Key Technical Concepts:
+               - Backoff
+            """
+
+    /// Claude Code 2.1.358 writes a record off the conversation between a
+    /// boundary and its summary.
+    private static let compactionRows: [[String: Any]] = [
+        claudeRow(seq: 4, type: "system", text: "Conversation compacted"),
+        claudeRow(seq: 5, type: "data-flow-records", text: ""),
+        claudeRow(seq: 6, type: "user", text: compactionSummary),
+    ]
+
+    @Test func claudeCompactionSummaryRowPreviewsUnderTheDividerInsteadOfAsAUserMessage() async throws {
+        let engine = try await claudeEngine(
+            rows: [
+                Self.claudeRow(seq: 2, type: "user", text: "Prompt before compaction"),
+                Self.claudeRow(seq: 3, type: "assistant", text: "Reply before compaction"),
+            ] + Self.compactionRows + [Self.claudeRow(seq: 7, type: "assistant", text: "Reply after compaction")])
+        let opened = await engine.open(directories: ["/home/dev/proj"], context: Self.idle)
+        #expect(opened.phase == .following(path: Self.claudePath))
+        #expect(Self.userTexts(opened) == ["Prompt before compaction"])
+        #expect(Self.dividers(opened).map(\.kind) == [.compaction])
+        #expect(Self.dividers(opened).first?.detail?.hasPrefix("Add a retry to the payment call.") == true)
+        let assistantTexts = opened.transcript.entries.compactMap { entry -> String? in
+            if case .assistant(let message) = entry.content { return message.text }
+            return nil
+        }
+        #expect(assistantTexts == ["Reply before compaction", "Reply after compaction"])
+    }
+
+    @Test func claudeCompactionSummaryRowArrivingAfterItsBoundaryPreviewsUnderTheDivider() async throws {
+        let engine = try await claudeEngine(
+            rows: [
+                Self.claudeRow(seq: 3, type: "assistant", text: "Reply before compaction"),
+                Self.compactionRows[0],
+            ],
+            sinceRows: Array(Self.compactionRows.dropFirst()))
+        let opened = await engine.open(directories: ["/home/dev/proj"], context: Self.idle)
+        #expect(Self.dividers(opened).map(\.detail) == [nil])
+        let polled = await engine.poll(context: Self.idle)
+        #expect(Self.userTexts(polled).isEmpty)
+        #expect(Self.dividers(polled).first?.detail?.hasPrefix("Add a retry to the payment call.") == true)
+    }
+
+    @Test func claudeCompactionSummaryRowWithoutItsBoundaryAmongTheRowsReadStaysHidden() async throws {
+        // The rows read start at the summary, then one record before it.
+        for rows in [Array(Self.compactionRows.dropFirst(2)), Array(Self.compactionRows.dropFirst())] {
+            let engine = try await claudeEngine(
+                rows: rows + [Self.claudeRow(seq: 7, type: "assistant", text: "Reply after compaction")])
+            let opened = await engine.open(directories: ["/home/dev/proj"], context: Self.idle)
+            #expect(Self.userTexts(opened).isEmpty)
+            #expect(opened.transcript.entries.count == 1)
+        }
+    }
+
+    @Test func claudePromptPastedWithTheCompactionOpeningAfterAMessageStaysAUserMessage() async throws {
+        let before = [
+            Self.claudeRow(seq: 4, type: "user", text: "First prompt"),
+            Self.claudeRow(seq: 5, type: "assistant", text: "First reply"),
+        ]
+        let pasted = Self.claudeRow(seq: 6, type: "user", text: Self.compactionSummary)
+
+        // Read with the rows before it.
+        let together = try await claudeEngine(rows: before + [pasted])
+        let opened = await together.open(directories: ["/home/dev/proj"], context: Self.idle)
+        #expect(Self.userTexts(opened) == ["First prompt", Self.compactionSummary])
+        #expect(Self.dividers(opened).isEmpty)
+
+        // Arriving alone while Chat follows the conversation.
+        let live = try await claudeEngine(rows: before, sinceRows: [pasted])
+        _ = await live.open(directories: ["/home/dev/proj"], context: Self.idle)
+        let polled = await live.poll(context: Self.idle)
+        #expect(Self.userTexts(polled) == ["First prompt", Self.compactionSummary])
+        #expect(Self.dividers(polled).isEmpty)
+    }
+
+    @Test func claudeCompactionRowsKeepTheirMarksInTheLinesBytes() async throws {
+        var source = ProjectedTranscriptSource(
+            program: .claude, sessionID: Self.claudeSessionID, explicitPath: Self.claudePath,
+            client: try Self.claudeIndexClient(rows: Self.compactionRows))
+        let lines = try #require(try await source.open(await FakeSFTPFiles().hostFiles()))
+        #expect(lines.count == 3)
+
+        // What a reader of the bytes decodes matches the predecoded record.
+        let decoded = try lines.map { line in
+            try #require(try JSONSerialization.jsonObject(with: line.data) as? [String: Any])
+        }
+        #expect(decoded[0]["type"] as? String == "system")
+        #expect(decoded[0]["subtype"] as? String == "compact_boundary")
+        #expect(decoded[1]["subtype"] == nil)
+        #expect(decoded[2]["type"] as? String == "user")
+        #expect(decoded[2]["isCompactSummary"] as? Bool == true)
+
+        let records = lines.compactMap { line -> ClaudeRecord? in
+            if case .claude(let record) = line.predecoded { return record }
+            return nil
+        }
+        #expect(records.map(\.isCompactBoundary) == [true, false, false])
+        #expect(records.map(\.isCompactSummary) == [false, false, true])
+    }
+
     @Test func agyTailAndSinceWorkWithZeroSFTPReads() async throws {
         let sftp = FakeSFTPFiles()
         let pollPhase = Mutex(0)
