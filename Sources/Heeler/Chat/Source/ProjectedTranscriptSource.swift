@@ -2098,7 +2098,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 /// for every other session on the Host.
 private enum ProjectedSFTPFallbackPaths {
     private struct Key: Hashable, Sendable {
-        let clientID: ObjectIdentifier
+        let clientID: UUID
         let path: String
     }
 
@@ -2107,7 +2107,7 @@ private enum ProjectedSFTPFallbackPaths {
     private static let storage = OSAllocatedUnfairLock<[Key: ContinuousClock.Instant]>(initialState: [:])
 
     static func mark(client: ProjectedTranscriptClient, path: String) {
-        let key = Key(clientID: ObjectIdentifier(client), path: path)
+        let key = Key(clientID: client.identity, path: path)
         let now = ContinuousClock.now
         storage.withLock { map in
             map = map.filter { $0.value.duration(to: now) < ttl }
@@ -2119,7 +2119,7 @@ private enum ProjectedSFTPFallbackPaths {
     }
 
     static func isMarked(client: ProjectedTranscriptClient, path: String) -> Bool {
-        let key = Key(clientID: ObjectIdentifier(client), path: path)
+        let key = Key(clientID: client.identity, path: path)
         let now = ContinuousClock.now
         return storage.withLock { map in
             guard let stamped = map[key] else { return false }
