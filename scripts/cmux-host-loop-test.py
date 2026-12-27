@@ -2924,6 +2924,58 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertNotIn(key, loop.policy_held)
         self.assertEqual(len(self.policy_resets()), 1)
 
+    def test_clear_viewport_restore_uses_zero_scrollback_and_emits_alive_heartbeat(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 39, "take": True})
+        emitted = []
+        original_emit = loop.emit
+
+        def capture_emit(kind, **fields):
+            emitted.append(kind)
+            return original_emit(kind, **fields)
+
+        loop.emit = capture_emit
+        # Make the claim non-fresh so restore() executes the two replay RPCs before clearing.
+        key = (ONE, loop.attached[ONE].participant)
+        loop.held[key] = 0.0
+        replays_before = len(self.fake.called("mobile.terminal.replay"))
+
+        loop.clear_viewport({"surface_id": ONE, "attachment": identifier})
+        replays = self.fake.called("mobile.terminal.replay")[replays_before:]
+        self.assertEqual(len(replays), 2)
+        for params in replays:
+            self.assertEqual(params.get("max_scrollback_rows"), 0)
+        self.assertGreaterEqual(emitted.count("alive"), 3)
+
+    def test_backlogged_work_still_emits_alive_heartbeat(self):
+        loop = self.start()
+        emitted = []
+        original_emit = loop.emit
+
+        def capture_emit(kind, **fields):
+            emitted.append(kind)
+            return original_emit(kind, **fields)
+
+        loop.emit = capture_emit
+        loop.backlogged = lambda: True
+        loop.alive_at = 0.0
+        loop.work()
+        self.assertIn("alive", emitted)
+
+    def test_clamped_viewport_retry_does_not_force_full_grid_replay(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 14, "take": True})
+        attachment = loop.attached[ONE]
+        attachment.policy_set = True
+        attachment.mismatch_nudges = 4
+        attachment.forced = False
+        attachment.last_grid_size = (81, 39)
+        result = loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 81, "rows": 14, "take": False})
+        self.assertTrue(result.get("clamped"))
+        self.assertFalse(attachment.forced)
+
     def narrow_split(self):
         """A phone that fills a pane whose Mac split is only 25 columns wide."""
         self.fake.mac_split[ONE] = (25, 49)

@@ -2616,4 +2616,72 @@ struct TerminalNativeScrollTests {
         #expect(sortedStore.bodyRows[0].plainText == "hello world")
         #expect(sortedStore.bodyRows[1].plainText == "  abc   xyz")
     }
+
+    @Test("Primary incremental fast path uses O(1) hydratedScrollbackRows with carried openingHistory")
+    func primaryIncrementalFastPathPreservesCarriedOpeningHistory() throws {
+        func wireJSON(
+            maxScrollback: Int,
+            scrollbackRange: Range<Int>,
+            historyRows: Int,
+            live0: String
+        ) -> Data {
+            let sbSpans = scrollbackRange.enumerated().map { idx, lineNum in
+                #"{"row":\#(idx),"column":0,"text":"hist-\#(lineNum)","style_id":0}"#
+            }.joined(separator: ",")
+            let json = """
+            {
+              "format": "cmux.render-grid.v1",
+              "surface_id": "s1",
+              "render_epoch": "e1",
+              "columns": 20,
+              "rows": 2,
+              "full": true,
+              "active_screen": "primary",
+              "anchor": "screen",
+              "max_scrollback_rows": \(maxScrollback),
+              "scrollback_rows": \(scrollbackRange.count),
+              "history_rows": \(historyRows),
+              "row_space_revision": 1,
+              "scrollback_spans": [\(sbSpans)],
+              "row_spans": [
+                {"row": 0, "column": 0, "text": "\(live0)", "style_id": 0},
+                {"row": 1, "column": 0, "text": "live-1", "style_id": 0}
+              ]
+            }
+            """
+            return Data(json.utf8)
+        }
+
+        // Frame 0 (viewport-only opening), Frame 1 (deep backfill of 100 rows -> sets openingHistory),
+        // Frame 2 (smaller live window of 10 rows -> carries openingHistory).
+        let f0 = try CmuxGrid.decodeWire(from: wireJSON(maxScrollback: 0, scrollbackRange: 0..<0, historyRows: 100, live0: "live-0"), previous: nil)
+        let f1 = try CmuxGrid.decodeWire(from: wireJSON(maxScrollback: 100, scrollbackRange: 0..<100, historyRows: 100, live0: "live-0"), previous: f0)
+        #expect(f1.openingHistory != nil)
+        let f2 = try CmuxGrid.decodeWire(from: wireJSON(maxScrollback: 10, scrollbackRange: 90..<100, historyRows: 100, live0: "live-0"), previous: f1)
+        #expect(f2.openingHistory != nil)
+        #expect(f2.scrollbackRows == 10)
+        #expect(f2.hydratedScrollbackRows == 100)
+
+        var store = TerminalRowStore()
+        // Initial ingest with f2 triggers full rebuild and hydrates all 100 opening history rows.
+        _ = store.ingest(f2)
+        #expect(store.bodyRows.count == 102)
+        #expect(store.bodyRows[0].plainText == "hist-0")
+        #expect(store.bodyRows[99].plainText == "hist-99")
+
+        // Identical frame takes delta == 0 incremental fast path (zero dirty rows).
+        let f3 = try CmuxGrid.decodeWire(from: wireJSON(maxScrollback: 10, scrollbackRange: 90..<100, historyRows: 100, live0: "live-0"), previous: f2)
+        #expect(f3.hydratedScrollbackRows == 100)
+        let noop = store.ingest(f3)
+        #expect(noop.dirtyRowRange == nil)
+        #expect(store.bodyRows.count == 102)
+
+        // Single live-row change dirties only row 100 without rebuilding history.
+        let f4 = try CmuxGrid.decodeWire(from: wireJSON(maxScrollback: 10, scrollbackRange: 90..<100, historyRows: 100, live0: "spin-1"), previous: f3)
+        let tick = store.ingest(f4)
+        #expect(tick.dirtyRowRange == 100..<101)
+        #expect(store.bodyRows.count == 102)
+        #expect(store.bodyRows[0].plainText == "hist-0")
+        #expect(store.bodyRows[100].plainText == "spin-1")
+    }
 }

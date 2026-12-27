@@ -93,6 +93,18 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         static func == (lhs: OpeningHistory, rhs: OpeningHistory) -> Bool { lhs === rhs }
     }
 
+    /// Exact scrollback row count that `includingOpeningHistory` would produce,
+    /// computed in O(1) without filtering or copying scrollback spans.
+    var hydratedScrollbackRows: Int {
+        guard let seed = openingHistory else { return scrollbackRows }
+        let pushed = Self.growth(from: seed.total, to: historyRows) ?? 0
+        let prefix = seed.rows - (scrollbackRows - pushed)
+        guard prefix > 0, prefix <= seed.rows, prefix <= Limits.history - scrollbackRows else {
+            return scrollbackRows
+        }
+        return scrollbackRows + prefix
+    }
+
     /// Performed once by an encoder that missed the deep replay. Cells the
     /// current poll carries come from that poll; the seed supplies its prefix.
     func includingOpeningHistory(_ seed: OpeningHistory) -> Self {

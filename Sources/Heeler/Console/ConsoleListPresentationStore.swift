@@ -889,9 +889,9 @@ final class ConsoleListPresentationStore {
             let searched =
                 trimmedSearch.isEmpty
                 ? hostFiltered
-                : hostFiltered.filter { $0.matchesAgentSearch(trimmedSearch) }
+                : ordered.filter { $0.matchesAgentSearch(trimmedSearch) }
             let filtered =
-                !hasAgentFilter
+                (!trimmedSearch.isEmpty || !hasAgentFilter)
                 ? searched
                 : searched.filter {
                     admitsAgent($0, unreadAgentIDs: unreadAgentIDs, activityDates: activityDates, now: now)
@@ -1043,8 +1043,8 @@ final class ConsoleListPresentationStore {
         activityDates: [ConsoleAgent.ID: Date] = [:],
         now: Date = Date()
     ) -> [ConsoleWorkspaceSection] {
-        let isSearching = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || hasAgentFilter
+        let hasSearchQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isSearching = hasSearchQuery || hasAgentFilter
         let effectiveAgents = orderedAgents(agents, searchQuery: searchQuery)
         let collapsedIDs = collapsedWorkspaceIDs
         let searched = searchedAgents(
@@ -1054,7 +1054,9 @@ final class ConsoleListPresentationStore {
             activityDates: activityDates,
             now: now)
         let groups = ConsoleHostSectionGroup.grouping(
-            hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) })
+            hasSearchQuery
+                ? hosts
+                : hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) })
         let freezeSections = isOrderFrozen
         if freezeSections, frozenWorkspaceRanks.isEmpty, !lastDisplayedWorkspaceIDs.isEmpty {
             frozenWorkspaceRanks = Dictionary(
@@ -1708,8 +1710,8 @@ final class ConsoleListPresentationStore {
         now: Date = Date()
     ) -> [ConsoleHostSection] {
         // A status filter narrows like a query: only matches, never folded away.
-        let isNarrowed = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || hasAgentFilter
+        let hasSearchQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isNarrowed = hasSearchQuery || hasAgentFilter
         let effectiveAgents = orderedAgents(agents, searchQuery: searchQuery)
         let searched = searchedAgents(
             effectiveAgents,
@@ -1718,7 +1720,9 @@ final class ConsoleListPresentationStore {
             activityDates: activityDates,
             now: now)
         let agentsByHost = Dictionary(grouping: searched, by: \.hostID)
-        let visible = hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) }
+        let visible = hasSearchQuery
+            ? hosts
+            : hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) }
 
         return ConsoleHostSectionGroup.grouping(visible).compactMap { group in
             guard let first = group.servers.first else { return nil }
@@ -1768,7 +1772,9 @@ final class ConsoleListPresentationStore {
         }
     }
 
-    /// `agents` that the search, status/unread (OR), and recent-window filters keep, in order.
+    /// When a search query is typed, matches across all Agents regardless of
+    /// active status, unread, or recent-window filters. Without a query,
+    /// applies those filters in order.
     private func searchedAgents(
         _ agents: [ConsoleAgent],
         searchQuery: String,
@@ -1777,9 +1783,11 @@ final class ConsoleListPresentationStore {
         now: Date = Date()
     ) -> [ConsoleAgent] {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            return agents.filter { $0.matchesAgentSearch(trimmedQuery) }
+        }
         return agents.filter {
-            (trimmedQuery.isEmpty || $0.matchesAgentSearch(trimmedQuery))
-                && admitsAgent($0, unreadAgentIDs: unreadAgentIDs, activityDates: activityDates, now: now)
+            admitsAgent($0, unreadAgentIDs: unreadAgentIDs, activityDates: activityDates, now: now)
         }
     }
 

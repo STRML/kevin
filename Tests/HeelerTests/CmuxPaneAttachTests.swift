@@ -2026,4 +2026,42 @@ extension CmuxPaneAttachTests {
         try await settles { latestReport?.owner == "other" }
         await session.end()
     }
+
+    @Test(.timeLimit(.minutes(1))) func clampedViewportReplyStopsConvergenceRetries() async throws {
+        let line = Data(#"{"t":"result","id":9,"ok":true,"now":500,"surface_id":"S1","policy_set":true,"clamped":true,"nudges_exhausted":true,"server_size":[81,39]}"#.utf8)
+        let event = try #require(CmuxEvent(line: line))
+        guard case .result(9, .success(let clampedReply)) = event else {
+            Issue.record("Expected ok result event")
+            return
+        }
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(
+            surfaceID: pane,
+            sizeSettle: .milliseconds(10),
+            write: { writes.append($0) },
+            typedWrite: { input in
+                writes.append(input)
+                if case .viewport = input { return clampedReply }
+                return nil
+            },
+            release: {})
+        let session = attach.open(columns: 81, rows: 39, fitting: true)
+        try await settles { writes.contains(.viewport(81, 39, take: true)) }
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 81, rows: 39, activeScreen: .primary), sequence: 1)
+        writes.removeAll()
+
+        // Composer wraps to 14 rows while server remains clamped at 81x39: one viewport call, no retry loop.
+        session.resize(cols: 81, rows: 14)
+        try await settles { writes.contains(.viewport(81, 14, take: false)) }
+        try await Task.sleep(for: .milliseconds(80))
+        let retryCount = writes.filter { $0 == .viewport(81, 14, take: false) }.count
+        #expect(retryCount == 1)
+
+        // A repeated resize to the same already-clamped size sends no redundant settle RPCs.
+        session.resize(cols: 81, rows: 14)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(writes.filter { $0 == .viewport(81, 14, take: false) }.count == 1)
+        await session.end()
+    }
 }

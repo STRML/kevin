@@ -1549,7 +1549,12 @@ final class AgentChatStore {
             } else {
                 withdrawnSends = []
                 let transcript = conversation.transcript
-                let knownEntries = Set(transcript.entries.map(\.id) + transcript.recordedPrompts.compactMap(\.entryID))
+                var knownEntries = Set<ChatEntryID>(
+                    minimumCapacity: transcript.entries.count + transcript.recordedPrompts.count)
+                for entry in transcript.entries { knownEntries.insert(entry.id) }
+                for prompt in transcript.recordedPrompts {
+                    if let entryID = prompt.entryID { knownEntries.insert(entryID) }
+                }
                 sends.append(
                     TrackedSend(
                         id: message.id, key: source.adapter.echoKey(message.text), text: message.text,
@@ -3824,6 +3829,11 @@ final class AgentChatStore {
             claimedLayout = layout
             claimedPrompts = [:]
             claimedPromptImages = [:]
+        }
+        if sends.isEmpty && withdrawnSends.isEmpty && claimedPromptImages.isEmpty && withdrawnEntries.isEmpty {
+            if !sendStatuses.isEmpty { sendStatuses = [:] }
+            if !busySpells.isEmpty { busySpells.removeAll() }
+            return
         }
         struct Candidate {
             let claim: String

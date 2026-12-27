@@ -93,7 +93,7 @@ struct ConsoleAgentSearchTests {
         #expect(agent.matchesAgentSearch(""))
     }
 
-    @Test func searchComposesWithHostFilter() throws {
+    @Test func searchSearchesAllAgentsAcrossActiveHostAndStatusFilters() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }
         let store = ConsoleListPresentationStore(defaults: defaults)
@@ -104,21 +104,53 @@ struct ConsoleAgentSearchTests {
             makeAgent(host: hostB, paneID: "w1:p2", title: "Beta work"),
         ]
 
-        let filteredToMatchingHost = store.sections(
+        // Typing in the search box searches all hosts even when filteredHostIDs is set.
+        let matchingFilteredHost = store.sections(
             hosts: [hostA, hostB], agents: agents,
             filteredHostIDs: [hostA.id], searchQuery: "alpha")
-        #expect(filteredToMatchingHost.count == 1)
-        #expect(filteredToMatchingHost.first?.agents.count == 1)
+        #expect(matchingFilteredHost.count == 1)
+        #expect(matchingFilteredHost.first?.agents.count == 1)
 
-        let filteredToOtherHost = store.sections(
+        let matchingOtherHost = store.sections(
             hosts: [hostA, hostB], agents: agents,
             filteredHostIDs: [hostA.id], searchQuery: "beta")
-        #expect(filteredToOtherHost.isEmpty)
+        #expect(matchingOtherHost.count == 1)
+        #expect(matchingOtherHost.first?.hostID == hostB.id)
+        #expect(matchingOtherHost.first?.agents.map(\.agent.title) == ["Beta work"])
 
-        let unfiltered = store.sections(
-            hosts: [hostA, hostB], agents: agents, searchQuery: "beta")
-        #expect(unfiltered.count == 1)
-        #expect(unfiltered.first?.hostID == hostB.id)
+        let matchingOtherHostWorkspace = store.workspaceSections(
+            hosts: [hostA, hostB], agents: agents,
+            filteredHostIDs: [hostA.id], searchQuery: "beta")
+        #expect(matchingOtherHostWorkspace.flatMap(\.agents).map(\.agent.title) == ["Beta work"])
+
+        // Without a search query, the host filter still applies.
+        let filteredNoQuery = store.sections(
+            hosts: [hostA, hostB], agents: agents,
+            filteredHostIDs: [hostA.id], searchQuery: "")
+        #expect(filteredNoQuery.map(\.hostID) == [hostA.id])
+
+        // Status, unread, and recency filters are also bypassed while searching.
+        let workingOnA = makeAgent(host: hostA, paneID: "w1:p3", title: "Gamma active")
+        var workingAgent = workingOnA.agent
+        workingAgent.status = .working
+        let activeA = ConsoleAgent(
+            hostID: hostA.id, hostName: hostA.displayName, agent: workingAgent,
+            workspaceLabel: nil, repositoryCheckout: nil, tabLabel: nil, paneLabel: nil)
+        store.toggleStatusFilter(.working)
+        store.setUnreadFilter(true)
+        store.setRecentWindow(.minutes60)
+
+        let idleMatch = store.sections(
+            hosts: [hostA, hostB], agents: [activeA, agents[1]],
+            filteredHostIDs: [hostA.id], searchQuery: "beta")
+        #expect(idleMatch.count == 1)
+        #expect(idleMatch.first?.hostID == hostB.id)
+        #expect(idleMatch.first?.agents.map(\.agent.title) == ["Beta work"])
+
+        let noQueryFiltered = store.sections(
+            hosts: [hostA, hostB], agents: [activeA, agents[1]],
+            filteredHostIDs: [hostA.id], searchQuery: "")
+        #expect(noQueryFiltered.flatMap(\.agents).map(\.agent.title) == ["Gamma active"])
     }
 
     @Test func groupedModeHidesEmptySectionsOnlyWhileSearching() throws {

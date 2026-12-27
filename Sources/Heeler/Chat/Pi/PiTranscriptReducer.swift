@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Pi/OMP v2-v3 JSONL is an append-only tree. Replay the latest selected
 /// leaf's ancestry, including invisible extension/state entries. File order
@@ -16,6 +17,31 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
         var parent: String? { value["parentId"]?.stringValue }
     }
 
+    private struct CachedProjection: Sendable {
+        var lineage: UUID
+        var chain: [Record]
+        var title: String?
+        var directory: String?
+        var missingAncestor: Bool
+        var context: ChatProjectionContext?
+        var transcript: ChatTranscript?
+    }
+
+    private final class ProjectionCache: Sendable {
+        let storage = OSAllocatedUnfairLock<CachedProjection?>(initialState: nil)
+
+        func copy() -> ProjectionCache {
+            let clone = ProjectionCache()
+            let current = storage.withLock { $0 }
+            clone.storage.withLock { $0 = current }
+            return clone
+        }
+
+        func clear() {
+            storage.withLock { $0 = nil }
+        }
+    }
+
     private var records: [UInt64: Record] = [:]
     private var orderedRecords: [Record] = []
     /// Incrementally maintained active-branch chain for O(1) linear streaming appends.
@@ -25,9 +51,13 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
     private var cachedMissingAncestor = false
     private var cachedTitle: String?
     private var cachedDirectory: String?
+    private var carriedTitle: String?
+    private var carriedDirectory: String?
     private var chainDirty = false
     private var invalid: Set<UInt64> = []
     private var oversized: Set<UInt64> = []
+    private var lineage = UUID()
+    private var projectionCache = ProjectionCache()
     /// Oh My Pi flags every message that steered a running turn; only
     /// Pi's steers are told apart by when they were written.
     private let flagsSteers: Bool
@@ -36,7 +66,21 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
         flagsSteers = program == .omp
     }
 
+    private mutating func ownCache() {
+        if !isKnownUniquelyReferenced(&projectionCache) {
+            projectionCache = projectionCache.copy()
+        }
+    }
+
+    private mutating func invalidateProjection() {
+        ownCache()
+        projectionCache.clear()
+        lineage = UUID()
+    }
+
     mutating func append(_ lines: [ChatLine]) {
+        guard !lines.isEmpty else { return }
+        invalidateProjection()
         for line in lines {
             if line.isTruncated {
                 oversized.insert(line.offset)
@@ -79,7 +123,43 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
         }
     }
 
+    /// Where the window would start to hold at most `maxCount` of the newest
+    /// records and `maxBytes` of the ones before the newest, which may be as
+    /// long as a line can be; nil when it already does.
+    func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        var bytes = 0
+        for (count, index) in orderedRecords.indices.reversed().enumerated() {
+            if count > 0 { bytes += orderedRecords[index].length }
+            guard count + 1 > maxCount || bytes > maxBytes else { continue }
+            return index + 1 < orderedRecords.count ? orderedRecords[index + 1].offset : nil
+        }
+        return nil
+    }
+
+    /// Where the window would end to hold at most `maxCount` of the oldest
+    /// records and `maxBytes` of the ones after the oldest; nil when it
+    /// already does.
+    func evictOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        var bytes = 0
+        for (index, record) in orderedRecords.enumerated() {
+            if index > 0 { bytes += record.length }
+            guard index + 1 > maxCount || bytes > maxBytes else { continue }
+            return record.offset
+        }
+        return nil
+    }
+
     mutating func drop(before offset: UInt64) {
+        for record in orderedRecords where record.offset < offset {
+            if record.type == "session" || record.type == "title" {
+                if let name = record.value["title"]?.stringValue { carriedTitle = name }
+                if let cwd = record.value["cwd"]?.stringValue { carriedDirectory = cwd }
+            } else if record.type == "session_info" || record.type == "title_change" {
+                if let name = record.value["name"]?.stringValue ?? record.value["title"]?.stringValue {
+                    carriedTitle = name.isEmpty ? nil : name
+                }
+            }
+        }
         keepLines { $0 >= offset }
     }
 
@@ -88,13 +168,17 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
     }
 
     private mutating func keepLines(at isKept: (UInt64) -> Bool) {
+        let hadInvalid = invalid.count
+        let hadOversized = oversized.count
         invalid = invalid.filter(isKept)
         oversized = oversized.filter(isKept)
         let previousCount = orderedRecords.count
         orderedRecords.removeAll { !isKept($0.offset) }
-        guard orderedRecords.count != previousCount else { return }
+        guard orderedRecords.count != previousCount || invalid.count != hadInvalid || oversized.count != hadOversized
+        else { return }
         records = records.filter { isKept($0.key) }
         chainDirty = true
+        invalidateProjection()
     }
 
     private mutating func upsertOrdered(_ record: Record, existed: Bool) {
@@ -131,14 +215,23 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
     }
 
     func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
+        let cached = projectionCache.storage.withLock { $0 }
+        if let cached, cached.lineage == lineage, cached.context == context, let cachedTranscript = cached.transcript {
+            return cachedTranscript
+        }
         let chain: [Record]
         let title: String?
         let directory: String?
         let missingAncestor: Bool
-        if !chainDirty {
+        if let cached, cached.lineage == lineage {
+            chain = cached.chain
+            title = cached.title
+            directory = cached.directory
+            missingAncestor = cached.missingAncestor
+        } else if !chainDirty {
             chain = cachedChain
-            title = cachedTitle
-            directory = cachedDirectory
+            title = cachedTitle ?? carriedTitle
+            directory = cachedDirectory ?? carriedDirectory
             missingAncestor = cachedMissingAncestor
         } else {
             let ordered = orderedRecords
@@ -146,8 +239,8 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
             rebuiltByID.reserveCapacity(ordered.count)
             var leaf: String?
             var lastSelfSelectedLeaf: String?
-            var rebuiltTitle: String?
-            var rebuiltDirectory: String?
+            var rebuiltTitle: String? = carriedTitle
+            var rebuiltDirectory: String? = carriedDirectory
             for record in ordered {
                 if record.type == "session" || record.type == "title" {
                     if let name = record.value["title"]?.stringValue { rebuiltTitle = name }
@@ -612,6 +705,15 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
             }
             transcript.entries[index].content = .tool(tool)
         }
+        let snapshot = CachedProjection(
+            lineage: lineage,
+            chain: chain,
+            title: title,
+            directory: directory,
+            missingAncestor: missingAncestor,
+            context: context,
+            transcript: transcript)
+        projectionCache.storage.withLock { $0 = snapshot }
         return transcript
     }
 

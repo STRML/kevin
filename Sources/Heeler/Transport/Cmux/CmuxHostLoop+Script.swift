@@ -878,7 +878,7 @@ def replay_of(surface, **sizing):
     return dict(LIVE_SCREEN, surface_id=surface, **sizing)
 
 
-def restore(call, state, surface, participant, fresh=False, policy_held=False):
+def restore(call, state, surface, participant, fresh=False, policy_held=False, heartbeat=None):
     """Gives a pane back the size cmux holds for `participant`, or held and let lapse.
 
     The size policy belongs to the pane, not to one viewer, so it stays when another viewer has
@@ -887,6 +887,8 @@ def restore(call, state, surface, participant, fresh=False, policy_held=False):
     Clearing a name cmux has forgotten changes nothing, so one not renewed lately is named
     again first, at the size the pane has now: nothing moves if cmux already gave it back.
     """
+    if heartbeat is not None:
+        heartbeat()
     if policy_held:
         try:
             call("terminal.size_counts.set", {
@@ -903,18 +905,26 @@ def restore(call, state, surface, participant, fresh=False, policy_held=False):
                 except Failure:
                     pass
     if not fresh:
+        if heartbeat is not None:
+            heartbeat()
         # Refused for a viewer the Mac disconnected, which must not be sized again.
         call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
-        reply = call("mobile.terminal.replay", replay_of(surface))
+        # Restore only needs the pane's current dimensions; reading 240 scrollback rows
+        # twice on a long session stalls the single-threaded loop past outbound liveness.
+        reply = call("mobile.terminal.replay", replay_of(surface, max_scrollback_rows=0))
         grid = reply.get("render_grid") or reply
+        if heartbeat is not None:
+            heartbeat()
         try:
             call("mobile.terminal.replay", replay_of(
-                surface, client_id=participant,
+                surface, client_id=participant, max_scrollback_rows=0,
                 viewport_columns=grid.get("columns") or 80, viewport_rows=grid.get("rows") or 24))
         except Failure as error:
             # Refused while the pane resizes, with the size taken all the same.
             if error.code != "viewport_transition":
                 raise
+    if heartbeat is not None:
+        heartbeat()
     call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant, "clear": True})
 
 
@@ -2545,7 +2555,12 @@ class Loop:
 
     def give_back(self, key):
         try:
-            restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
+            restore(
+                self.call, self.state, *key,
+                fresh=self.fresh(key),
+                policy_held=(key in self.policy_held),
+                heartbeat=lambda: self.emit("alive", now=host_now()),
+            )
         except Failure as error:
             if error.code == "detached":
                 self.disconnected_size(*key)
@@ -2920,18 +2935,27 @@ class Loop:
         if was_asserting and attachment.size == target:
             # No retry for the same target may reset size_changed_at, and only a take may reset
             # mismatch_nudges: otherwise the stall nudge starves while cmux settles.
-            attachment.forced = True
-            attachment.poll_at = 0.0
+            diag = self.viewport_diagnostics(attachment)
             if take:
                 # cmux may have dropped or overridden the priority policy; re-apply
                 # counts/priority non-destructively so the holder keeps the pane.
+                attachment.forced = True
+                attachment.poll_at = 0.0
                 attachment.mismatch_nudges = 0
                 attachment.renew_at = 0.0
                 self.reapply_mobile_size_policy(attachment, propagate_disconnect=True)
                 attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
-            elif now - attachment.size_changed_at >= 0.5:
-                attachment.renew_at = min(attachment.renew_at, now)
-            return {"surface_id": attachment.surface, **self.viewport_diagnostics(attachment)}
+                diag = self.viewport_diagnostics(attachment)
+            else:
+                # Only force a full-grid replay when the server hasn't already converged
+                # or exhausted clamping; otherwise keep wire deltas active so retries
+                # don't flood the link with full 240-row JSON frames.
+                if not diag["clamped"] and attachment.last_grid_size != target:
+                    attachment.forced = True
+                    attachment.poll_at = 0.0
+                if now - attachment.size_changed_at >= 0.5:
+                    attachment.renew_at = min(attachment.renew_at, now)
+            return {"surface_id": attachment.surface, **diag}
         attachment.nudge_target = None
         attachment.nudge_restore_at = None
         attachment.nudge_deadline = 0.0
@@ -2976,7 +3000,12 @@ class Loop:
         if key not in self.held and key not in self.policy_held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
         try:
-            restore(self.call, self.state, *key, fresh=self.fresh(key), policy_held=(key in self.policy_held))
+            restore(
+                self.call, self.state, *key,
+                fresh=self.fresh(key),
+                policy_held=(key in self.policy_held),
+                heartbeat=lambda: self.emit("alive", now=host_now()),
+            )
         except Failure as error:
             if error.code == "detached":
                 # The disconnect dropped the size, so it is as clear as was asked.
@@ -3216,7 +3245,7 @@ class Loop:
         if self.cmux is None and time.monotonic() >= self.retry_at:
             self.connect()
         if self.output.buffer:
-            if not self.backlogged() and time.monotonic() >= self.alive_at:
+            if time.monotonic() >= self.alive_at:
                 self.alive_at = time.monotonic() + self.timing["heartbeat"]
                 self.emit("alive", now=host_now())
             return None

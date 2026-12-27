@@ -566,7 +566,9 @@ final class CmuxPaneAttach {
             await takeAsOpened()
             return
         }
-        if (changed || (serverMismatch && settling == nil)), holdsSize {
+        let needsResync = serverMismatch
+            && !(report.server.map { hasAutoResynced(for: grid, server: $0) } ?? false)
+        if (changed || (needsResync && settling == nil)), holdsSize {
             settle(after: sizeSettle, fatalOnError: changed)
         }
     }
@@ -653,19 +655,35 @@ final class CmuxPaneAttach {
         _ = try? await ask(target, take: true)
     }
 
+    private enum AskOutcome {
+        case accepted
+        case clamped
+        case refused
+    }
+
     private func askSettled(after delay: Duration, fatalOnError: Bool) async {
         let serverMatches = report.server == nil || report.server == size
         guard !closed, holdsSize, let size, size.rows >= 2, size != asked || !serverMatches else { return }
         do {
-            let accepted = try await ask(size, take: false)
-            if !accepted, holdsSize {
-                settle(after: min(delay * 2, .seconds(5)), fatalOnError: fatalOnError)
-            } else if accepted, holdsSize, let server = report.server, server != size, settling == nil,
-                      convergenceRetries < Self.maxConvergenceRetries
-            {
-                convergenceRetries += 1
-                settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
-                scheduleAutoResyncIfNeeded(for: size)
+            let outcome = try await ask(size, take: false)
+            switch outcome {
+            case .refused:
+                if holdsSize {
+                    settle(after: min(delay * 2, .seconds(5)), fatalOnError: fatalOnError)
+                }
+            case .clamped:
+                // Host already reported this size clamped after exhausting nudges;
+                // stop convergence retries instead of spamming full-grid replays while typing.
+                convergenceRetries = Self.maxConvergenceRetries
+            case .accepted:
+                if holdsSize, let server = report.server, server != size, settling == nil,
+                   !hasAutoResynced(for: size, server: server),
+                   convergenceRetries < Self.maxConvergenceRetries
+                {
+                    convergenceRetries += 1
+                    settle(after: min(sizeSettle * (3 * convergenceRetries), .seconds(2)), fatalOnError: false)
+                    scheduleAutoResyncIfNeeded(for: size)
+                }
             }
         } catch {
             if fatalOnError {
@@ -679,9 +697,9 @@ final class CmuxPaneAttach {
         }
     }
 
-    /// False when the Host refused for now and took nothing. Throws when its
+    /// `.refused` when the Host refused for now and took nothing. Throws when its
     /// answer was lost.
-    private func ask(_ grid: TerminalSizeReport.Grid, take: Bool) async throws -> Bool {
+    private func ask(_ grid: TerminalSizeReport.Grid, take: Bool) async throws -> AskOutcome {
         guard !closed else { throw TerminalAttachInputError.sessionEnded }
         let held = sizeMayBeHeld
         let before = asked
@@ -693,11 +711,11 @@ final class CmuxPaneAttach {
             reply = try await writeTyped(.viewport(grid.columns, grid.rows, take: take))
         } catch is SizeLost {
             if holdsSize { lostSize() }
-            return false
+            return .refused
         } catch TerminalAttachInputError.notSent {
             sizeMayBeHeld = held
             asked = before
-            return false
+            return .refused
         }
         if reply?.viewportClamped == true {
             let clampedServer = reply?.viewportServerSize.map {
@@ -709,8 +727,9 @@ final class CmuxPaneAttach {
                 recordAutoResync(columns: grid.columns, server: clampedServer)
                 cancelAutoResync()
             }
+            return .clamped
         }
-        return true
+        return .accepted
     }
 
     private func takeSize(onItsOwn: Bool) async -> TerminalSizeTake {
@@ -748,8 +767,11 @@ final class CmuxPaneAttach {
         reports.continuation.yield(report)
         var accepted = false
         defer { if !accepted { releaseSizeClaim() } }
-        accepted = try await ask(size, take: true)
-        if accepted, settling == nil,
+        let outcome = try await ask(size, take: true)
+        accepted = outcome != .refused
+        if outcome == .clamped {
+            convergenceRetries = Self.maxConvergenceRetries
+        } else if outcome == .accepted, settling == nil,
            convergenceRetries < Self.maxConvergenceRetries,
            (report.server == nil || report.server != size)
         {

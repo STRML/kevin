@@ -342,10 +342,6 @@ struct TerminalRowStore: Sendable {
         live: [TerminalStyledRow],
         geometryChanged: Bool
     ) -> TerminalRowStoreUpdate {
-        // Hydrate any carried opening backfill (e.g. 2,000 initial scrollback rows) when
-        // later polls dropped to the live window while the history overlay was hidden.
-        let hydratedGrid = grid.openingHistory.map { grid.includingOpeningHistory($0) } ?? grid
-
         if !geometryChanged,
            !bodyRows.isEmpty,
            let storedRev = rowSpaceRevision,
@@ -356,7 +352,7 @@ struct TerminalRowStore: Sendable {
         {
             let delta = Int(clamping: nextTotal - prevTotal)
             let storedHistoryCount = max(0, bodyRows.count - viewportRows)
-            let targetHistoryCount = min(max(0, maxRows - live.count), hydratedGrid.scrollbackRows)
+            let targetHistoryCount = min(max(0, maxRows - live.count), grid.hydratedScrollbackRows)
             if delta <= grid.scrollbackRows, storedHistoryCount + delta >= targetHistoryCount {
                 var update = TerminalRowStoreUpdate()
 
@@ -414,6 +410,8 @@ struct TerminalRowStore: Sendable {
         }
 
         // Full rebuild from incoming scrollback + live rows.
+        // Hydrate any carried opening backfill only when a full rebuild is actually needed.
+        let hydratedGrid = grid.openingHistory.map { grid.includingOpeningHistory($0) } ?? grid
         let scrollbackKeep = max(0, maxRows - live.count)
         let scrollbackStart = max(0, hydratedGrid.scrollbackRows - scrollbackKeep)
         var combined = Self.buildRows(

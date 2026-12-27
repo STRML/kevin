@@ -122,29 +122,6 @@ extension ConsoleView {
                         .hoverEffect(.highlight)
                         .accessibilityIdentifier("agents.status-filter.clear-empty")
                 }
-            } else if listPresentation.hasAgentFilter {
-                ContentUnavailableView {
-                    Label("No Results for \u{201C}\(agentSearchText)\u{201D}", systemImage: "magnifyingglass")
-                } description: {
-                    Text(
-                        listPresentation.recentWindow != nil
-                            ? String(localized: "The recent and agent filters are on.")
-                            : listPresentation.statusFilter.isEmpty
-                                ? String(localized: "The unread filter is on.")
-                                : listPresentation.showsUnreadOnly
-                                    ? String(localized: "The status and unread filters are on.")
-                                    : String(localized: "The status filter is on."))
-                } actions: {
-                    Button(
-                        listPresentation.statusFilter.isEmpty || listPresentation.recentWindow != nil
-                            ? String(localized: "Show All")
-                            : String(localized: "Show All Statuses")
-                    ) {
-                        listPresentation.clearAgentFilters()
-                    }
-                    .hoverEffect(.highlight)
-                    .accessibilityIdentifier("agents.status-filter.clear-search")
-                }
             } else {
                 ContentUnavailableView.search(text: agentSearchText)
             }
@@ -1071,8 +1048,11 @@ extension ConsoleView {
         defer { PerfTrace.end(span) }
         let isByWorkspace = listPresentation.mode == .byWorkspace
         let savedStructures = isByWorkspace ? console.savedWorkspaceStructures : [:]
+        let qualifierSource = agentSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? hostFilteredAgents
+            : searchedAgents
         return listPresentation.titleQualifiers(
-            for: hostFilteredAgents,
+            for: qualifierSource,
             isByWorkspace: isByWorkspace,
             savedStructures: savedStructures,
             rowLayout: { console.rowLayout(for: $0) })

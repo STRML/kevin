@@ -320,6 +320,48 @@ struct PiChatTests {
         #expect(trimmed.contextTokens == 10_000)
     }
 
+    @Test func piTranscriptReducerTrimsAndEvictsLongSessionsWhilePreservingMetadata() {
+        var rawLines = [
+            #"{"type":"session","version":3,"id":"trim-session","cwd":"/work/aeron","title":"Aeron Long Run"}"#,
+        ]
+        var parentID = "null"
+        for i in 1...60 {
+            let userID = "u\(i)"
+            let asstID = "a\(i)"
+            rawLines.append(
+                #"{"type":"message","id":"\#(userID)","parentId":\#(parentID),"message":{"role":"user","content":"prompt \#(i)"}}"#)
+            rawLines.append(
+                #"{"type":"message","id":"\#(asstID)","parentId":"\#(userID)","message":{"role":"assistant","content":[{"type":"text","text":"reply \#(i)"}],"stopReason":"stop"}}"#)
+            parentID = #""\#(asstID)""#
+        }
+        let lines = Self.lines(rawLines)
+        var reducer = PiTranscriptReducer(program: .omp)
+        reducer.append(lines)
+
+        // trimOffset keeps the newest maxCount records and returns the exact cut offset.
+        #expect(reducer.trimOffset(maxCount: 200, maxBytes: 1_000_000) == nil)
+        let trimCut = reducer.trimOffset(maxCount: 20, maxBytes: 1_000_000)
+        #expect(trimCut == lines[lines.count - 20].offset)
+
+        // evictOffset keeps the oldest maxCount records and returns the first evicted offset.
+        #expect(reducer.evictOffset(maxCount: 200, maxBytes: 1_000_000) == nil)
+        let evictCut = reducer.evictOffset(maxCount: 20, maxBytes: 1_000_000)
+        #expect(evictCut == lines[20].offset)
+
+        // Dropping before trimCut preserves the carried session title, marks older history, and caches projection.
+        if let trimCut {
+            reducer.drop(before: trimCut)
+        }
+        let context = ChatProjectionContext(windowStart: trimCut ?? 0)
+        let first = reducer.transcript(context)
+        let second = reducer.transcript(context)
+        #expect(first == second)
+        #expect(first.title == "Aeron Long Run")
+        #expect(first.needsOlderHistory == true)
+        #expect(first.entries.count == 20)
+        #expect(first.entries.last?.id == ChatEntryID("pi:a60:0"))
+    }
+
     @Test func doesNotJoinCachedPrefixesAcrossPiBranchSwitches() async throws {
         let old = #"{"type":"message","id":"old","parentId":null,"message":{"role":"user","content":"abandoned"}}"#
         let padding =

@@ -479,7 +479,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }
     }
 
-    private static let reconnectWaitBudget: Duration = .milliseconds(2500)
+    private static let reconnectWaitBudget: Duration = .milliseconds(6000)
     private static let reconnectPollInterval: Duration = .milliseconds(250)
 
     private func logSendFailure(
