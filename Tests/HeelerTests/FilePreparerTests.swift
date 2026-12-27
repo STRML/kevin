@@ -284,4 +284,44 @@ struct FilePreparerTests {
             inboxRoot: inboxRoot)
         #expect(empty == .unavailable)
     }
+
+    @Test @MainActor func clipboardAttachmentCurrentAllReadsEveryPastedImageInOrder() async throws {
+        let board = try #require(UIPasteboard(name: UIPasteboard.Name("test-multi-image-\(UUID().uuidString)"), create: true))
+        defer { UIPasteboard.remove(withName: board.name) }
+
+        let img1 = Data([0x89, 0x50, 0x4E, 0x47, 0x01])
+        let img2 = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x02])
+        let img3 = Data([0x89, 0x50, 0x4E, 0x47, 0x03])
+        board.setItems([
+            [UTType.png.identifier: img1],
+            [UTType.jpeg.identifier: img2],
+            [UTType.png.identifier: img3],
+        ])
+
+        let attachments = ClipboardAttachment.currentAll(pasteboard: board)
+        #expect(attachments.count == 3)
+
+        var loaded: [Data] = []
+        for attachment in attachments {
+            guard case .image(let selection) = attachment else {
+                Issue.record("Expected image attachment")
+                return
+            }
+            loaded.append(try await selection.loadData())
+        }
+        #expect(loaded == [img1, img2, img3])
+    }
+
+    @Test @MainActor func clipboardImageSelectionLoadsFromItemProvider() async throws {
+        let jpegBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46])
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.jpeg.identifier, visibility: .all) { completion in
+            completion(jpegBytes, nil)
+            return nil
+        }
+
+        let selection = ClipboardImageSelection.fromItemProvider(provider)
+        let data = try await selection.loadData()
+        #expect(data == jpegBytes)
+    }
 }

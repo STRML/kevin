@@ -667,27 +667,31 @@ struct TerminalClipboard {
     let hasImages: () -> Bool
     let types: () -> [String]
     let attachment: () -> ClipboardAttachment
+    let attachments: () -> [ClipboardAttachment]
 
     init(
         string: @escaping () -> String?,
         hasStrings: @escaping () -> Bool,
         hasImages: @escaping () -> Bool = { false },
         types: @escaping () -> [String] = { [] },
-        attachment: @escaping () -> ClipboardAttachment = { .image(ClipboardImageSelection(content: .noImage)) }
+        attachment: @escaping () -> ClipboardAttachment = { .image(ClipboardImageSelection(content: .noImage)) },
+        attachments: (() -> [ClipboardAttachment])? = nil
     ) {
         self.string = string
         self.hasStrings = hasStrings
         self.hasImages = hasImages
         self.types = types
         self.attachment = attachment
+        self.attachments = attachments ?? { [attachment()] }
     }
 
     static let system = TerminalClipboard(
         string: { UIPasteboard.general.string },
         hasStrings: { UIPasteboard.general.hasStrings },
         hasImages: { UIPasteboard.general.hasImages },
-        types: { UIPasteboard.general.types },
-        attachment: { ClipboardAttachment.current() })
+        types: { ClipboardAttachment.allTypes(in: UIPasteboard.general) },
+        attachment: { ClipboardAttachment.current() },
+        attachments: { ClipboardAttachment.currentAll() })
 }
 
 /// A handle on the live terminal for chrome that sits outside it. The reference
@@ -3252,7 +3256,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     override func paste(_ sender: Any?) {
         guard isLocalInputEnabled else { return }
         if pastesAttachment, let onPasteMedia {
-            onPasteMedia(clipboard.attachment())
+            for item in clipboard.attachments() {
+                onPasteMedia(item)
+            }
             return
         }
         guard let text = clipboard.string() else { return }
@@ -3325,15 +3331,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             return
         }
-        guard onPasteMedia != nil else { return }
-        for provider in itemProviders where provider.canLoadObject(ofClass: UIImage.self) {
-            provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-                guard let image = object as? UIImage, let data = image.pngData() else { return }
-                Task { @MainActor [weak self] in
-                    self?.onPasteMedia?(.image(ClipboardImageSelection(content: .image(data))))
-                }
-            }
-            return
+        guard let onPasteMedia else { return }
+        for provider in itemProviders where ClipboardImageSelection.providerHasImage(provider) {
+            onPasteMedia(.image(ClipboardImageSelection.fromItemProvider(provider)))
         }
     }
 
@@ -3341,7 +3341,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         isLocalInputEnabled
             && itemProviders.contains {
                 $0.canLoadObject(ofClass: NSString.self)
-                    || (onPasteMedia != nil && $0.canLoadObject(ofClass: UIImage.self))
+                    || (onPasteMedia != nil && ClipboardImageSelection.providerHasImage($0))
             }
     }
 

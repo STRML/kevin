@@ -1055,21 +1055,31 @@ struct CoordinatorChatView<TabMenu: View>: View {
     }
 
     private func pasteClipboardImage() {
-        let selection = ClipboardImageSelection.current()
-        switch selection.content {
-        case .image(let data):
-            if let image = UIImage(data: data),
-                let attachment = Self.makeImageAttachment(from: image, filename: "pasted-image.jpg")
-            {
-                pendingAttachments.append(attachment)
-                attachmentError = nil
-            } else {
+        let selections = ClipboardImageSelection.currentAll()
+        if selections.count == 1, case .noImage = selections[0].content {
+            attachmentError = String(localized: "No image is on the clipboard.")
+            return
+        }
+        attachmentError = nil
+        Task { @MainActor in
+            var added = 0
+            for (index, selection) in selections.enumerated() {
+                do {
+                    let data = try await selection.loadData()
+                    let filename = selections.count == 1 ? "pasted-image.jpg" : "pasted-image-\(index + 1).jpg"
+                    if let image = UIImage(data: data),
+                        let attachment = Self.makeImageAttachment(from: image, filename: filename)
+                    {
+                        pendingAttachments.append(attachment)
+                        added += 1
+                    }
+                } catch {
+                    continue
+                }
+            }
+            if added == 0 {
                 attachmentError = String(localized: "Couldn't read the pasted image.")
             }
-        case .noImage:
-            attachmentError = String(localized: "No image is on the clipboard.")
-        case .unreadable:
-            attachmentError = String(localized: "Couldn't read the image from the clipboard.")
         }
     }
 

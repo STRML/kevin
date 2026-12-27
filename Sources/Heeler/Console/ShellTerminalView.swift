@@ -347,7 +347,9 @@ struct ShellTerminalView: View {
             pasteImage: onPasteMedia == nil
                 ? nil
                 : { [onPasteMedia] in
-                    onPasteMedia?(.image(.current()))
+                    for attachment in ClipboardAttachment.currentAll() {
+                        onPasteMedia?(attachment)
+                    }
                 },
             addFile: nil,
             showAttachLinks: {},

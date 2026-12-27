@@ -181,14 +181,10 @@ final class PinnedPasteView: UIView {
             }
             return
         }
-        guard onPasteImage != nil,
-              let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: UIImage.self) })
-        else { return }
-        _ = provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-            guard let image = object as? UIImage, let data = image.pngData() else { return }
-            Task { @MainActor [weak self] in
-                self?.onPasteImage?(ClipboardImageSelection(content: .image(data)))
-            }
+        guard let onPasteImage else { return }
+        let imageProviders = itemProviders.filter { ClipboardImageSelection.providerHasImage($0) }
+        for provider in imageProviders {
+            onPasteImage(ClipboardImageSelection.fromItemProvider(provider))
         }
     }
 

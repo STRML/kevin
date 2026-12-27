@@ -2027,7 +2027,7 @@ final class AgentComposerUITextView: UITextView {
         let board = UIPasteboard.general
         return onPasteImage != nil
             && ClipboardAttachment.canPasteInTextView(
-                types: board.types,
+                types: ClipboardAttachment.allTypes(in: board),
                 hasImages: board.hasImages,
                 hasStrings: board.hasStrings)
     }

@@ -80,17 +80,24 @@ final class AgentComposerSession {
         return policy
     }
 
-    /// Routes clipboard media to file staging (when a video is present) or
-    /// image staging, so copied videos never degrade into their poster frame.
-    func pasteClipboard(_ attachment: ClipboardAttachment = .current()) {
-        switch attachment {
-        case .file(let selection):
-            if staging.begin(.fileSelection(selection)) == nil {
-                composer.enqueueFile(selection)
+    /// Routes every clipboard image and video to staging in item order, so
+    /// multi-photo copies stage all items and copied videos never degrade into
+    /// their poster frame.
+    func pasteClipboard(_ attachments: [ClipboardAttachment] = ClipboardAttachment.currentAll()) {
+        for attachment in attachments {
+            switch attachment {
+            case .file(let selection):
+                if staging.begin(.fileSelection(selection)) == nil {
+                    composer.enqueueFile(selection)
+                }
+            case .image(let selection):
+                composer.enqueueImages([selection])
             }
-        case .image(let selection):
-            composer.enqueueImages([selection])
         }
+    }
+
+    func pasteClipboard(_ attachment: ClipboardAttachment) {
+        pasteClipboard([attachment])
     }
 
     /// Enqueues photos and videos picked from the Photos library in selection
