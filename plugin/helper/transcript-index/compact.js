@@ -176,7 +176,14 @@ function compactAntigravityRecord(record, seq, byteOff, byteLen) {
     for (const item of record.media) {
       if (!item || typeof item !== "object") continue;
       const bytes = safeJsonByteLength(item.data ?? item.uri ?? item);
-      images.push({ blob: makeBlobRef(byteOff, byteLen, bytes) });
+      const ref = { blob: makeBlobRef(byteOff, byteLen, bytes) };
+      if (typeof item.mime_type === "string" && item.mime_type.length > 0) {
+        ref.mimeType = item.mime_type;
+      }
+      if (typeof item.uri === "string" && item.uri.length > 0 && !item.uri.startsWith("data:")) {
+        ref.uri = item.uri;
+      }
+      images.push(ref);
     }
   }
 

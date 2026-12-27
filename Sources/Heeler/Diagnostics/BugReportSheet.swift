@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -12,7 +13,12 @@ struct BugReportSheet: View {
     let onOpenAgent: (ConsoleAgent.ID) -> Void
 
     @FocusState private var isNoteFocused: Bool
-    @State private var isPreviewingScreenshot = false
+    @State private var previewImageData: Data?
+    @State private var isShowingPhotoPicker = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var isShowingCamera = false
+    @State private var isShowingCameraAccessAlert = false
+    @State private var isLoadingPhotos = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fitsAgentDetailToWindow) private var isDuoOuter
 
@@ -86,8 +92,43 @@ struct BugReportSheet: View {
                 }
             }
             .onDisappear { store.cancel() }
-            .sheet(isPresented: $isPreviewingScreenshot) {
-                if let png = store.request.screenshotPNG, let image = UIImage(data: png) {
+            .photosPicker(
+                isPresented: $isShowingPhotoPicker,
+                selection: $selectedPhotoItems,
+                maxSelectionCount: max(1, store.remainingPhotoSlots),
+                selectionBehavior: .ordered,
+                matching: .images)
+            .onChange(of: selectedPhotoItems) { _, items in
+                guard !items.isEmpty else { return }
+                selectedPhotoItems = []
+                Task { await loadPickedPhotos(items) }
+            }
+            .background {
+                Color.clear
+                    .fullScreenCover(isPresented: $isShowingCamera) {
+                        CameraPhotoPicker(
+                            onCapture: { image in
+                                isShowingCamera = false
+                                Task { await loadCapturedPhoto(image) }
+                            },
+                            onCancel: {
+                                isShowingCamera = false
+                            })
+                        .ignoresSafeArea()
+                    }
+            }
+            .alert("Camera Access Needed", isPresented: $isShowingCameraAccessAlert) {
+                Button("Open Settings") { CameraAccess.openSettings() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Allow camera access in Settings to take and attach photos.")
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { previewImageData != nil },
+                    set: { if !$0 { previewImageData = nil } })
+            ) {
+                if let data = previewImageData, let image = UIImage(data: data) {
                     NavigationStack {
                         ScrollView([.horizontal, .vertical]) {
                             Image(uiImage: image)
@@ -96,11 +137,11 @@ struct BugReportSheet: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .background(Color.black)
-                        .navigationTitle("Captured Screenshot")
+                        .navigationTitle("Attached Image")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
-                                Button("Done") { isPreviewingScreenshot = false }
+                                Button("Done") { previewImageData = nil }
                             }
                         }
                     }
@@ -132,51 +173,17 @@ struct BugReportSheet: View {
             }
 
             Section {
-                HStack(alignment: .top, spacing: 12) {
-                    if let png = store.request.screenshotPNG, let image = UIImage(data: png) {
-                        VStack(spacing: 6) {
-                            Button {
-                                isPreviewingScreenshot = true
-                            } label: {
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 62, height: 96)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(.separator, lineWidth: 1))
-                                    .opacity(store.includeScreenshot ? 1.0 : 0.35)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Preview screenshot")
+                TextField(
+                    "What went wrong?",
+                    text: $bindable.note,
+                    axis: .vertical
+                )
+                .lineLimit(3...10)
+                .focused($isNoteFocused)
+                .disabled(store.isSending)
+                .accessibilityIdentifier("bugReport.note")
 
-                            Button {
-                                bindable.includeScreenshot.toggle()
-                            } label: {
-                                Label(
-                                    store.includeScreenshot ? "Shot" : "No Shot",
-                                    systemImage: store.includeScreenshot ? "checkmark.circle.fill" : "circle"
-                                )
-                                .font(.caption2)
-                                .foregroundStyle(store.includeScreenshot ? Color.accentColor : .secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(store.isSending)
-                        }
-                    }
-
-                    TextField(
-                        "What went wrong?",
-                        text: $bindable.note,
-                        axis: .vertical
-                    )
-                    .lineLimit(4...10)
-                    .focused($isNoteFocused)
-                    .disabled(store.isSending)
-                    .accessibilityIdentifier("bugReport.note")
-                }
-                .padding(.vertical, 2)
+                attachmentsStrip(store)
             }
 
             Section {
@@ -303,6 +310,166 @@ struct BugReportSheet: View {
             return String(localized: "New Agent in \(ws.label)")
         }
         return String(localized: "Create New \(store.settings.sessionMatchQuery) Session")
+    }
+
+    @ViewBuilder
+    private func attachmentsStrip(_ store: BugReportStore) -> some View {
+        @Bindable var bindable = store
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 10) {
+                if let png = store.request.screenshotPNG, let image = UIImage(data: png) {
+                    VStack(spacing: 4) {
+                        Button {
+                            previewImageData = png
+                        } label: {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 60, height: 84)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(.separator, lineWidth: 1))
+                                .opacity(store.includeScreenshot ? 1.0 : 0.35)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Preview screenshot")
+
+                        Button {
+                            bindable.includeScreenshot.toggle()
+                        } label: {
+                            Label(
+                                store.includeScreenshot ? "Shot" : "No Shot",
+                                systemImage: store.includeScreenshot ? "checkmark.circle.fill" : "circle"
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(store.includeScreenshot ? Color.accentColor : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isSending)
+                    }
+                }
+
+                ForEach(store.extraPhotos) { photo in
+                    if let image = UIImage(data: photo.data) {
+                        ZStack(alignment: .topTrailing) {
+                            Button {
+                                previewImageData = photo.data
+                            } label: {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 60, height: 84)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(.separator, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Preview attached photo")
+
+                            Button {
+                                store.removePhoto(id: photo.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 18))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, Color.black.opacity(0.75))
+                            }
+                            .buttonStyle(.plain)
+                            .offset(x: 5, y: -5)
+                            .disabled(store.isSending)
+                            .accessibilityLabel("Remove attached photo")
+                        }
+                    }
+                }
+
+                if store.remainingPhotoSlots > 0 {
+                    Button {
+                        isNoteFocused = false
+                        isShowingPhotoPicker = true
+                    } label: {
+                        VStack(spacing: 4) {
+                            if isLoadingPhotos {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "photo.badge.plus")
+                                    .font(.system(size: 20))
+                            }
+                            Text("Photos")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(.secondary)
+                        .frame(width: 60, height: 84)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(.separator, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isSending || isLoadingPhotos)
+                    .accessibilityLabel("Attach photos")
+                    .accessibilityIdentifier("bugReport.addPhotos")
+
+                    if CameraAccess.isAvailable {
+                        Button {
+                            isNoteFocused = false
+                            Task { @MainActor in
+                                switch await CameraAccess.request() {
+                                case .authorized: isShowingCamera = true
+                                case .denied: isShowingCameraAccessAlert = true
+                                case .unavailable: break
+                                }
+                            }
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "camera")
+                                    .font(.system(size: 20))
+                                Text("Camera")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(.secondary)
+                            .frame(width: 60, height: 84)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(.separator, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isSending || isLoadingPhotos)
+                        .accessibilityLabel("Take photo")
+                        .accessibilityIdentifier("bugReport.takePhoto")
+                    }
+                }
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .padding(.trailing, 6)
+        }
+    }
+
+    private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty else { return }
+        isLoadingPhotos = true
+        defer { isLoadingPhotos = false }
+        let preparer = ImagePreparer()
+        for item in items {
+            guard store.remainingPhotoSlots > 0 else { break }
+            let selection = PhotosPickerImageSelection(item: item)
+            guard let prepared = try? await preparer.prepare(selection) else { continue }
+            defer { try? prepared.remove() }
+            guard let data = try? Data(contentsOf: prepared.fileURL), !data.isEmpty else { continue }
+            store.appendPhoto(BugReportPhotoAttachment(data: data, fileExtension: prepared.format.fileExtension))
+        }
+    }
+
+    private func loadCapturedPhoto(_ image: UIImage) async {
+        guard store.remainingPhotoSlots > 0 else { return }
+        isLoadingPhotos = true
+        defer { isLoadingPhotos = false }
+        let preparer = ImagePreparer()
+        guard let prepared = try? await preparer.prepare(CameraImageSelection(image: image)) else { return }
+        defer { try? prepared.remove() }
+        guard let data = try? Data(contentsOf: prepared.fileURL), !data.isEmpty else { return }
+        store.appendPhoto(BugReportPhotoAttachment(data: data, fileExtension: prepared.format.fileExtension))
     }
 
     private func agentOptionLabel(_ agent: ConsoleAgent) -> String {

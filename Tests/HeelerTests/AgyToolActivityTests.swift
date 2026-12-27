@@ -424,4 +424,49 @@ struct AgyToolActivityTests {
         #expect(edit.fileChanges == nil)
         #expect(edit.preview?.text.contains("user denied permission") == true)
     }
+
+    @Test func projectedReadFileOnImageFallsBackToFilePathAndStaysUngrouped() throws {
+        // Mirrors kevind's ProjectedTranscriptSource: result media carries the placeholder
+        // `projected://blob` URI while `read_file` carries `Path` to the image on disk.
+        let prompt = #"""
+        {"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nCheck screenshots\n</USER_REQUEST>","media":[{"mime_type":"image/png","uri":"/tmp/user_upload.png"}]}
+        """#
+        let plan = #"""
+        {"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"/tmp/lv3/lv3_cockpit.png"}},{"name":"read_file","args":{"Path":"/tmp/lv3/lv3_dash.png"}}]}
+        """#
+        let projectedResult = #"""
+        {"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Showing binary file of type image/png","media":[{"mime_type":"image/png","uri":"projected://blob"}]}
+        """#
+        let realMediaResult = #"""
+        {"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Showing binary file of type image/png","media":[{"mime_type":"image/png","uri":"/Users/dev/.brain/.tempmediaStorage/media_dash.png"}]}
+        """#
+        var reducer = AgyTranscriptReducer()
+        var offset: UInt64 = 0
+        for raw in [prompt, plan, projectedResult, realMediaResult] {
+            let data = Data(raw.utf8)
+            reducer.append([ChatLine(offset: offset, data: data)])
+            offset += UInt64(data.count + 1)
+        }
+        let transcript = reducer.transcript(.init())
+
+        // User prompt media URI is exposed as a viewable imagePath.
+        if case .user(let userMsg) = transcript.entries.first?.content {
+            #expect(userMsg.imagePaths == ["/tmp/user_upload.png"])
+        } else {
+            Issue.record("Expected user entry")
+        }
+
+        // First read_file had `projected://blob`, so it falls back to `filePath`.
+        let firstRead = try #require(Self.tool("agy:1:tool:0", in: transcript))
+        #expect(firstRead.imagePath == "/tmp/lv3/lv3_cockpit.png")
+
+        // Second read_file had a real media URI, which takes precedence over `filePath`.
+        let secondRead = try #require(Self.tool("agy:1:tool:1", in: transcript))
+        #expect(secondRead.imagePath == "/Users/dev/.brain/.tempmediaStorage/media_dash.png")
+
+        // Neither image read_file may collapse into a tool group.
+        let firstEntry = try #require(transcript.entries.first { $0.id == ChatEntryID("agy:1:tool:0") })
+        let row = ChatRow(id: .entry(firstEntry.id), content: .tool(firstRead), revision: 1, topSpacing: 0)
+        #expect(!ChatTimelineProjection.isGroupable(row))
+    }
 }

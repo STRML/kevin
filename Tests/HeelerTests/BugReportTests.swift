@@ -394,4 +394,79 @@ struct BugReportTests {
         }
         #expect(result.delivery == .stagedInComposer(newAgentID, reason: "Input box not confirmed"))
     }
+
+    @Test func storeUploadsMultipleAttachedPhotosAndListsThemInReportAndPrompt() async throws {
+        let temp = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let mac = makeHost(name: "Dev Mac")
+        let kevinAgent = makeAgent(host: mac, paneID: "p-kevin", name: "kevin", cwd: "/srv/dev/git/oss/kevin", repoName: "kevin")
+        let hostFiles = InMemoryHostFiles(home: "/srv/dev")
+        let settings = BugReportSettings(defaults: defaults)
+        let spool = AppLogSpool(directory: temp.appending(path: "spool"), sessionID: "br3")
+        let diag = DiagnosticsStore(folder: DiagnosticsFolder(directory: temp.appending(path: "diag")))
+
+        var deliveredPrompts: [String] = []
+        let request = BugReportRequest(
+            activeAgent: kevinAgent,
+            screenshotPNG: Data([0x89, 0x50, 0x4E, 0x47]),
+            appState: makeMinimalAppState())
+
+        let store = BugReportStore(
+            request: request,
+            hosts: [mac],
+            connectedHostIDs: [mac.id],
+            agents: [kevinAgent],
+            savedAgentIDs: [],
+            workspacesByHost: [:],
+            remoteLogHostID: nil,
+            canStartAgentsForHost: { _ in true },
+            uploadBundle: { _, bundle in try await BugReportUploader.upload(bundle, using: hostFiles) },
+            resolveCreateDirectory: { _, _ in "/srv/dev/git/oss/kevin" },
+            launchSession: { _, _, _, _ in kevinAgent.id },
+            deliverPrompt: { prompt, id in
+                deliveredPrompts.append(prompt)
+                return .sent(id)
+            },
+            settings: settings,
+            spool: spool,
+            diagnostics: diag,
+            includeOSLog: false)
+
+        let p1 = BugReportPhotoAttachment(data: Data("jpeg-bytes-1".utf8), fileExtension: "jpg")
+        let p2 = BugReportPhotoAttachment(data: Data("png-bytes-2".utf8), fileExtension: "png")
+        let p3 = BugReportPhotoAttachment(data: Data("removed".utf8), fileExtension: "jpg")
+        store.appendPhoto(p1)
+        store.appendPhoto(p2)
+        store.appendPhoto(p3)
+        store.removePhoto(id: p3.id)
+        #expect(store.extraPhotos.count == 2)
+
+        store.note = "Two extra screenshots attached"
+        await store.submit()
+
+        guard case .completed(let result) = store.phase else {
+            Issue.record("Expected completed phase, got \(store.phase)")
+            return
+        }
+        #expect(result.uploaded.extraPhotoPaths.count == 2)
+        #expect(result.uploaded.extraPhotoPaths[0].hasSuffix("/photo-1.jpg"))
+        #expect(result.uploaded.extraPhotoPaths[1].hasSuffix("/photo-2.png"))
+        let saved1 = await hostFiles.files[result.uploaded.extraPhotoPaths[0]]
+        let saved2 = await hostFiles.files[result.uploaded.extraPhotoPaths[1]]
+        #expect(saved1 == Data("jpeg-bytes-1".utf8))
+        #expect(saved2 == Data("png-bytes-2".utf8))
+
+        let reportData = try #require(await hostFiles.files[result.uploaded.reportPath])
+        let reportMD = String(decoding: reportData, as: UTF8.self)
+        #expect(reportMD.contains("photo-1.jpg"))
+        #expect(reportMD.contains("photo-2.png"))
+        #expect(deliveredPrompts.count == 1)
+        #expect(deliveredPrompts[0].contains("Attached photo 1:"))
+        #expect(deliveredPrompts[0].contains("photo-1.jpg"))
+        #expect(deliveredPrompts[0].contains("Attached photo 2:"))
+        #expect(deliveredPrompts[0].contains("photo-2.png"))
+    }
 }

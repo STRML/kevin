@@ -407,9 +407,21 @@ struct AgyToolCall: Sendable {
 
     /// The image a read showed: agy attaches a copy to the result as media,
     /// a `file:` URL under the conversation's folder or an absolute path.
+    /// When a projected transcript omits the real media URI (or uses a
+    /// `projected://blob` placeholder), fall back to the tool's image file path.
     private var imagePath: String? {
-        guard let media = result?.media.first(where: { $0.mimeType?.hasPrefix("image/") == true }) else { return nil }
-        return ChatImagePath.resolve(media.uri, cwd: nil)
+        if let media = result?.media.first(where: { $0.mimeType?.hasPrefix("image/") == true }),
+            let resolved = ChatImagePath.resolve(media.uri, cwd: nil)
+        {
+            return resolved
+        }
+        if let filePath,
+            let resolved = ChatImagePath.resolve(filePath, cwd: nil),
+            ChatImagePath.hasImageExtension(resolved)
+        {
+            return resolved
+        }
+        return nil
     }
 
     // MARK: Arguments

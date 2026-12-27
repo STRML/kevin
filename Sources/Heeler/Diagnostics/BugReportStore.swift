@@ -6,8 +6,38 @@ struct UploadedBugReport: Equatable, Sendable {
     let folderPath: String
     let reportPath: String
     let screenshotPath: String?
+    let extraPhotoPaths: [String]
     let appStatePath: String
     let logsPath: String?
+
+    init(
+        folderPath: String,
+        reportPath: String,
+        screenshotPath: String?,
+        extraPhotoPaths: [String] = [],
+        appStatePath: String,
+        logsPath: String?
+    ) {
+        self.folderPath = folderPath
+        self.reportPath = reportPath
+        self.screenshotPath = screenshotPath
+        self.extraPhotoPaths = extraPhotoPaths
+        self.appStatePath = appStatePath
+        self.logsPath = logsPath
+    }
+}
+
+/// An extra photo attached by the user in the Report Bug sheet.
+struct BugReportPhotoAttachment: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let data: Data
+    let fileExtension: String
+
+    init(id: UUID = UUID(), data: Data, fileExtension: String = "jpg") {
+        self.id = id
+        self.data = data
+        self.fileExtension = fileExtension
+    }
 }
 
 /// How the bug report should be delivered after the bundle is written to the
@@ -239,6 +269,13 @@ enum BugReportUploader {
             screenshotPath = path
         }
 
+        var extraPhotoPaths: [String] = []
+        for photo in bundle.extraPhotos where !photo.data.isEmpty {
+            let path = "\(reportFolder)/\(photo.fileName)"
+            try await services.replaceHostTextFile(path: path, expected: nil, contents: photo.data)
+            extraPhotoPaths.append(path)
+        }
+
         let appStatePath = "\(reportFolder)/app-state.json"
         try await services.replaceHostTextFile(path: appStatePath, expected: nil, contents: bundle.appStateJSON)
 
@@ -266,6 +303,7 @@ enum BugReportUploader {
             folderPath: reportFolder,
             reportPath: reportPath,
             screenshotPath: screenshotPath,
+            extraPhotoPaths: extraPhotoPaths,
             appStatePath: appStatePath,
             logsPath: logsPath)
     }
@@ -315,9 +353,12 @@ final class BugReportStore {
         case failed(String)
     }
 
+    static let maxExtraPhotos = 10
+
     let request: BugReportRequest
     var note: String = ""
     var includeScreenshot: Bool
+    var extraPhotos: [BugReportPhotoAttachment] = []
     var selectedHostID: Host.ID?
     var deliveryMode: BugReportDeliveryMode = .saveFilesOnly
     var newSessionKind: SupportedAgentKind
@@ -438,6 +479,19 @@ final class BugReportStore {
         !isSending && selectedHostID != nil && isSelectedHostConnected
     }
 
+    var remainingPhotoSlots: Int {
+        max(0, Self.maxExtraPhotos - extraPhotos.count)
+    }
+
+    func appendPhoto(_ photo: BugReportPhotoAttachment) {
+        guard extraPhotos.count < Self.maxExtraPhotos, !photo.data.isEmpty else { return }
+        extraPhotos.append(photo)
+    }
+
+    func removePhoto(id: UUID) {
+        extraPhotos.removeAll { $0.id == id }
+    }
+
     func selectHost(_ hostID: Host.ID?) {
         guard selectedHostID != hostID else { return }
         selectedHostID = hostID
@@ -484,10 +538,16 @@ final class BugReportStore {
         let task = Task { @MainActor [self] in
             do {
                 phase = .sending(String(localized: "Collecting logs and app state…"))
+                let photoAttachments = extraPhotos.enumerated().map { index, item in
+                    BugReportBundle.PhotoAttachment(
+                        fileName: "photo-\(index + 1).\(item.fileExtension)",
+                        data: item.data)
+                }
                 let bundle = await BugReportBuilder.buildBundle(
                     userNote: note,
                     appState: request.appState,
                     screenshotPNG: includeScreenshot ? request.screenshotPNG : nil,
+                    extraPhotos: photoAttachments,
                     spool: spool,
                     diagnostics: diagnostics,
                     includeOSLog: includeOSLog)

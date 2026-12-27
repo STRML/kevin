@@ -8128,6 +8128,22 @@ extension ConsoleStore {
         return BugReportRequest(activeAgent: activeAgent, screenshotPNG: screenshot, appState: appState)
     }
 
+    /// Waits for the `+` menu dismissal animation to finish before capturing
+    /// the screenshot and live app state so the menu never occludes the shot.
+    func captureBugReportRequest(
+        activeAgent: ConsoleAgent?,
+        hosts: [Host],
+        session: AgentComposerSession? = nil
+    ) async -> BugReportRequest {
+        let screenshot = await BugReportScreenshot.captureKeyWindowAfterMenuDismissalPNG()
+        let appState = BugReportBuilder.captureState(
+            activeAgent: activeAgent,
+            console: self,
+            hosts: hosts,
+            session: session)
+        return BugReportRequest(activeAgent: activeAgent, screenshotPNG: screenshot, appState: appState)
+    }
+
     private func copyDiagnosticsToConnectedHosts() {
         copyDiagnostics(to: Array(projections.values))
     }

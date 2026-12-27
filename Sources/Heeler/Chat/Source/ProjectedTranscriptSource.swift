@@ -1883,8 +1883,11 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         var media: [AgyStep.Media] = []
         if let images = row.images, !images.isEmpty {
             media.reserveCapacity(images.count)
-            for _ in images {
-                media.append(AgyStep.Media(mimeType: "image/png", uri: "projected://blob"))
+            for image in images {
+                media.append(
+                    AgyStep.Media(
+                        mimeType: image.mimeType ?? "image/png",
+                        uri: image.uri ?? "projected://blob"))
             }
         }
 
@@ -1947,7 +1950,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
         }
         if let images = row.images, !images.isEmpty {
-            payload["media"] = images.map { _ in ["mime_type": "image/png", "uri": "projected://blob"] }
+            payload["media"] = images.map {
+                ["mime_type": $0.mimeType ?? "image/png", "uri": $0.uri ?? "projected://blob"]
+            }
         }
         return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
     }

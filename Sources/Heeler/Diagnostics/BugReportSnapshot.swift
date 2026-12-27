@@ -5,33 +5,61 @@ import UIKit
 /// neither the `+` context menu overlay nor the report sheet enters the shot.
 @MainActor
 enum BugReportScreenshot {
-    static func captureKeyWindowPNG(maxScale: CGFloat = 2.0) -> Data? {
+    static func captureKeyWindowPNG(maxScale: CGFloat = 2.0, afterScreenUpdates: Bool = false) -> Data? {
+        guard let window = activeNormalWindow() else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(window.screen.scale, maxScale)
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
+        let image = renderer.image { ctx in
+            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: afterScreenUpdates) {
+                window.layer.render(in: ctx.cgContext)
+            }
+        }
+        return image.pngData()
+    }
+
+    /// Waits for SwiftUI/UIKit's `+` context menu to finish dismissing before
+    /// capturing the key window so the menu overlay never occludes the bug
+    /// report screenshot.
+    static func captureKeyWindowAfterMenuDismissalPNG(
+        maxScale: CGFloat = 2.0,
+        maxWait: Duration = .milliseconds(550)
+    ) async -> Data? {
+        // Give UIKit a beat to begin the menu dismissal animation.
+        try? await Task.sleep(for: .milliseconds(140))
+        let deadline = ContinuousClock.now + maxWait
+        while ContinuousClock.now < deadline, let window = activeNormalWindow(), hasVisibleMenuOverlay(in: window) {
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        // Let the final fade-out frame commit before snapshotting.
+        try? await Task.sleep(for: .milliseconds(50))
+        return captureKeyWindowPNG(maxScale: maxScale, afterScreenUpdates: true)
+    }
+
+    private static func activeNormalWindow() -> UIWindow? {
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
         let activeScene = scenes.first(where: { $0.activationState == .foregroundActive })
             ?? scenes.first(where: { $0.activationState == .foregroundInactive })
             ?? scenes.first
         guard let scene = activeScene else { return nil }
-
-        // Context menus and popovers live in elevated window levels above `.normal`.
-        // Selecting the visible `.normal` window captures the underlying app UI cleanly.
         let normalWindows = scene.windows.filter {
             $0.windowLevel == .normal && !$0.isHidden && $0.alpha > 0.01 && !$0.bounds.isEmpty
         }
-        guard let window = normalWindows.first(where: \.isKeyWindow) ?? normalWindows.last else {
-            return nil
-        }
+        return normalWindows.first(where: \.isKeyWindow) ?? normalWindows.last
+    }
 
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = min(window.screen.scale, maxScale)
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
-        let image = renderer.image { ctx in
-            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: false) {
-                window.layer.render(in: ctx.cgContext)
-            }
+    private static func hasVisibleMenuOverlay(in view: UIView) -> Bool {
+        guard !view.isHidden, view.alpha > 0.01 else { return false }
+        let className = NSStringFromClass(type(of: view))
+        if className.contains("ContextMenu") || className.contains("MenuPlatter") {
+            return true
         }
-        return image.pngData()
+        for subview in view.subviews {
+            if hasVisibleMenuOverlay(in: subview) { return true }
+        }
+        return false
     }
 }
 
@@ -238,6 +266,11 @@ struct BugReportBundle: Sendable, Equatable {
         let data: Data
     }
 
+    struct PhotoAttachment: Sendable, Equatable {
+        let fileName: String
+        let data: Data
+    }
+
     let id: String
     let capturedAt: Date
     let userNote: String
@@ -245,7 +278,30 @@ struct BugReportBundle: Sendable, Equatable {
     let appStateJSON: Data
     let recentLogsJSONL: Data
     let screenshotPNG: Data?
+    let extraPhotos: [PhotoAttachment]
     let crashReports: [CrashAttachment]
+
+    init(
+        id: String,
+        capturedAt: Date,
+        userNote: String,
+        appState: BugReportAppState,
+        appStateJSON: Data,
+        recentLogsJSONL: Data,
+        screenshotPNG: Data?,
+        extraPhotos: [PhotoAttachment] = [],
+        crashReports: [CrashAttachment]
+    ) {
+        self.id = id
+        self.capturedAt = capturedAt
+        self.userNote = userNote
+        self.appState = appState
+        self.appStateJSON = appStateJSON
+        self.recentLogsJSONL = recentLogsJSONL
+        self.screenshotPNG = screenshotPNG
+        self.extraPhotos = extraPhotos
+        self.crashReports = crashReports
+    }
 
     /// Renders `report.md` with exact absolute Host paths once the remote folder
     /// is known.
@@ -286,6 +342,9 @@ struct BugReportBundle: Sendable, Equatable {
         lines.append("")
         if screenshotPNG != nil {
             lines.append("- **Screenshot:** `\(remoteFolder)/screenshot.png`")
+        }
+        for (index, photo) in extraPhotos.enumerated() {
+            lines.append("- **Attached Photo \(index + 1):** `\(remoteFolder)/\(photo.fileName)`")
         }
         lines.append("- **Full App State JSON:** `\(remoteFolder)/app-state.json`")
         if !recentLogsJSONL.isEmpty {
@@ -331,6 +390,9 @@ struct BugReportBundle: Sendable, Equatable {
         lines.append("Files saved on this machine:")
         if screenshotPNG != nil {
             lines.append("- Screenshot: \(remoteFolder)/screenshot.png")
+        }
+        for (index, photo) in extraPhotos.enumerated() {
+            lines.append("- Attached photo \(index + 1): \(remoteFolder)/\(photo.fileName)")
         }
         lines.append("- Report summary: \(remoteFolder)/report.md")
         lines.append("- Full app state: \(remoteFolder)/app-state.json")
@@ -547,6 +609,7 @@ enum BugReportBuilder {
         userNote: String,
         appState: BugReportAppState,
         screenshotPNG: Data?,
+        extraPhotos: [BugReportBundle.PhotoAttachment] = [],
         spool: AppLogSpool = .shared,
         diagnostics: DiagnosticsStore = .shared,
         includeOSLog: Bool = true,
@@ -576,6 +639,7 @@ enum BugReportBuilder {
             appStateJSON: stateJSON,
             recentLogsJSONL: logsData,
             screenshotPNG: screenshotPNG,
+            extraPhotos: extraPhotos,
             crashReports: crashAttachments)
     }
 

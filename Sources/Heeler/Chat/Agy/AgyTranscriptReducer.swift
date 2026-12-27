@@ -720,13 +720,15 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
             let request = step.request
             let text = request?.text ?? ""
-            let images = step.media.filter { $0.mimeType?.hasPrefix("image/") == true }.count
+            let imageMedia = step.media.filter { $0.mimeType?.hasPrefix("image/") == true }
+            let images = imageMedia.count
+            let imagePaths = imageMedia.compactMap { ChatImagePath.resolve($0.uri, cwd: nil) }
             open = OpenTurn(turn: nil, isAboveWindow: false, startedAt: step.createdAt, isCompact: text == "/compact")
             let id = Self.id(step)
             let content: ChatEntry.Content =
                 text.isEmpty && images == 0
                 ? .notice(ChatNotice(kind: .system, title: String(localized: "Message exceeds the preview limit")))
-                : .user(ChatUserMessage(text: text, imageCount: images))
+                : .user(ChatUserMessage(text: text, imageCount: images, imagePaths: imagePaths))
             place(content, id: id, step)
             transcript.latestPromptOffset = step.offset
             if let request, request.isComplete, !request.text.isEmpty {

@@ -23,6 +23,14 @@ struct ProjectedToolCall: Codable, Equatable, Sendable {
 
 struct ProjectedImageRef: Codable, Equatable, Sendable {
     let blob: ProjectedBlobRef
+    let mimeType: String?
+    let uri: String?
+
+    init(blob: ProjectedBlobRef, mimeType: String? = nil, uri: String? = nil) {
+        self.blob = blob
+        self.mimeType = mimeType
+        self.uri = uri
+    }
 }
 
 struct ProjectedTranscriptRow: Codable, Equatable, Sendable, Identifiable {

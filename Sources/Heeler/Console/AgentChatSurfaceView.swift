@@ -2329,8 +2329,10 @@ struct AgentChatSurfaceView: View {
                 : nil,
             removesSavedChat: removesSavedChat,
             reportBug: {
-                sharedModals.bugReportRequest = console.makeBugReportRequest(
-                    activeAgent: agent, hosts: hosts, session: session)
+                Task { @MainActor in
+                    sharedModals.bugReportRequest = await console.captureBugReportRequest(
+                        activeAgent: agent, hosts: hosts, session: session)
+                }
             },
             talkToAgent: talkToAgent == nil ? nil : { [id = agent.id] in talkToAgent?(id) })
     }
