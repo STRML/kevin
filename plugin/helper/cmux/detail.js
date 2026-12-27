@@ -105,24 +105,40 @@ const planDetail = (text) => {
 
 const FEED_KINDS = {
   question: (item) => questionDetail(item.questions, "prompt"),
-  permissionRequest: (item) => permissionDetail(item.tool_name, item.tool_input),
+  permissionRequest: (item) =>
+    permissionDetail(
+      item.tool_name ?? item.tool,
+      item.tool_input ?? (typeof item.command === "string" ? { command: item.command } : null),
+    ),
   exitPlan: (item) => planDetail(item.plan_summary || item.plan),
 };
 
 async function fromFeed({ feed, pane, turn }) {
+  if (feed === undefined) return null;
   const workstream = pane.session?.workstream;
-  if (!workstream || feed === undefined) return null;
+  const sessionId = pane.session?.id ?? null;
+  const tabId = pane.surface ?? null;
+  if (!workstream && !sessionId && !tabId) return null;
   const answer = await feed();
   const fitting = listIn(answer?.items).filter((item) => {
-    const at = instant(item?.created_at);
-    return (
-      item.workstream_id === workstream &&
-      item.status === "pending" &&
-      Object.hasOwn(FEED_KINDS, item.kind) &&
-      at !== null &&
-      at + SECOND_MS > Math.max(turn.start, turn.end - REQUEST_LEAD_MS) &&
-      at <= turn.latest
-    );
+    const isNextSource = item?.source === "acpmux" || item?.source === "cmux";
+    const isPending = item?.status === "pending" || (item?.status === undefined && isNextSource);
+    if (!isPending || !Object.hasOwn(FEED_KINDS, item.kind)) return false;
+    // Classic cmux feed items match by workstream_id + timestamp window.
+    if (workstream && item.workstream_id === workstream) {
+      const at = instant(item?.created_at);
+      return (
+        at !== null &&
+        at + SECOND_MS > Math.max(turn.start, turn.end - REQUEST_LEAD_MS) &&
+        at <= turn.latest
+      );
+    }
+    // cmux-next AgentDialogDesk feed items carry session_id / agent_session / tab_id (no workstream_id / created_at).
+    if (item.source === "acpmux" || item.source === "cmux") {
+      if (sessionId && (item.session_id === sessionId || item.agent_session === sessionId)) return true;
+      if (tabId && typeof item.tab_id === "string" && item.tab_id.toUpperCase() === tabId.toUpperCase()) return true;
+    }
+    return false;
   });
   // Two that fit leave no telling which the notification is about.
   return fitting.length === 1 ? FEED_KINDS[fitting[0].kind](fitting[0]) : null;

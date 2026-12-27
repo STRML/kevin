@@ -14,8 +14,9 @@ import { processInspector, processStarts, processSurface, userActivityReader } f
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, holdsDialog, isDialog, isOmpTitle, noticesBySurface, paneSignal } from "./signals.js";
-import { isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
+import { detectCmuxBackend, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 import { cmuxStatuses, cmuxSummaries } from "./summaries.js";
+import { watchCmuxNext } from "./next-follower.js";
 
 const TIMINGS = {
   pollMs: 2000,
@@ -88,7 +89,7 @@ async function snapshot(requests) {
  * The session each wanted pane holds by cmux's own hook files, with each process
  * the book has not judged yet judged as a report of it would be.
  */
-async function seedsFor(terminals, { directory, seeder }) {
+export async function seedsFor(terminals, { directory, seeder }) {
   if (!includesText(directory)) return new Map();
   return seeder.read(terminals.map((terminal) => terminal.id.toUpperCase()));
 }
@@ -100,7 +101,7 @@ async function seedsFor(terminals, { directory, seeder }) {
  * leaves the pane to itself. Seeds read under one boot are judged only while the
  * book is still on it.
  */
-async function adoptSeeds(seeds, { book, judged, boot }) {
+export async function adoptSeeds(seeds, { book, judged, boot }) {
   for (const [surface, seed] of seeds) {
     if (book.boot !== boot || !takesSeed(book.paneFor(surface), seed)) continue;
     const key = `${boot}\u0000${seed.kind}\u0000${seed.pid}`;
@@ -110,7 +111,7 @@ async function adoptSeeds(seeds, { book, judged, boot }) {
   }
 }
 
-function resolvedKind(pane, terminal) {
+export function resolvedKind(pane, terminal) {
   const explicit = pane.session
     ? (pane.kind ?? agentKindNamed(terminal.agent_source))
     : (agentKindNamed(terminal.agent_source) ?? pane.kind);
@@ -172,7 +173,7 @@ function fallbackStatusFor(pane) {
 }
 
 /** The panes whose resolved status is mirrored to cmux/statuses.json. */
-function statusItems(notifier, records) {
+export function statusItems(notifier, records) {
   const { terminals } = notifier.sessionNamed(CMUX_SESSION);
   return [...records].flatMap(([address, pane]) => {
     const turns = terminals.get(address)?.turns;
@@ -184,7 +185,7 @@ function statusItems(notifier, records) {
 }
 
 /** A wait that a wake ends early, one asked for before the wait began included. */
-function alarm() {
+export function alarm() {
   let isDue = false;
   let ring = null;
   return {
@@ -553,7 +554,7 @@ async function watch({ directory, home, connect, book, notifier, summaries, stat
 // The panes' own times say what is old news, so a cmux seen for the first time is
 // not settled wholesale: that would swallow a turn finished since the first look.
 // Only a notifier that has lost what it said of this cmux is settled.
-function report(notifier, book, records, isFirst) {
+export function report(notifier, book, records, isFirst) {
   const known = notifier.sessionNamed(CMUX_SESSION).core;
   if (known !== book.boot) notifier.noteConnected(CMUX_SESSION, book.boot, book.isNotified ? records : new Map());
   notifier.foldSnapshot(CMUX_SESSION, notifier.sessionNamed(CMUX_SESSION), records, {
@@ -571,7 +572,7 @@ export function start({
   directory,
   log = () => {},
   socketPath,
-  connect = socketConnector(socketPath),
+  connect,
   inspectProcess = processInspector(),
   userActive = userActivityReader(),
   sendAlert,
@@ -581,6 +582,8 @@ export function start({
   surfaceOf = processSurface(),
   timings = {},
 }) {
+  const hasExplicitConnect = connect !== undefined || socketPath !== undefined;
+  const resolvedConnect = connect ?? socketConnector(socketPath);
   const pace = { ...TIMINGS, ...timings };
   const stopping = new AbortController();
   const { signal } = stopping;
@@ -629,10 +632,62 @@ export function start({
         continue;
       }
       try {
+        if (!hasExplicitConnect) {
+          const backend = await detectCmuxBackend(process.env, home);
+          if (backend === null) {
+            say("waiting for cmux to run");
+            await delay(wait, undefined, { signal }).catch(() => {});
+            wait = Math.min(wait * 2, pace.retryCeilingMs);
+            continue;
+          }
+          if (backend.kind === "cmux-next") {
+            await watchCmuxNext({
+              directory,
+              home,
+              daemonConnect: socketConnector(backend.daemonSocket),
+              appConnect: backend.appSocket ? socketConnector(backend.appSocket) : null,
+              book,
+              notifier,
+              summaries,
+              statuses,
+              seeder,
+              userActive,
+              timings: pace,
+              signal,
+              say,
+              complain,
+              health,
+              onSettled: () => {
+                wait = pace.retryDelayMs;
+              },
+            });
+            continue;
+          }
+          await watch({
+            directory,
+            home,
+            connect: socketConnector(backend.socket),
+            book,
+            notifier,
+            summaries,
+            statuses,
+            seeder,
+            userActive,
+            timings: pace,
+            signal,
+            say,
+            complain,
+            health,
+            onSettled: () => {
+              wait = pace.retryDelayMs;
+            },
+          });
+          continue;
+        }
         await watch({
           directory,
           home,
-          connect,
+          connect: resolvedConnect,
           book,
           notifier,
           summaries,

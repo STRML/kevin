@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { hookSessions } from "../cmux/hook-sessions.js";
 import { processStarts, processSurface } from "../cmux/host.js";
-import { resolveCmuxSocket } from "../cmux/socket.js";
+import { hasAnyCmuxSocket } from "../cmux/socket.js";
 import { readProcessEnvironment } from "../shared/usage/process-environment.js";
 import { ACCOUNT_PROGRAMS } from "../shared/usage/programs.js";
 import { ENVIRONMENT_NAMES, readUsageRuntime, writeUsageRuntime } from "../shared/usage/runtime-record.js";
@@ -55,7 +55,10 @@ async function agentEnvironment(seeder, readEnvironment) {
     const environment = await readEnvironment(pid, AGENT_NAMES, Date.now() + READ_TIME_LIMIT_MS);
     if (!isSet(environment?.PATH)) continue;
     // cmux puts a folder of wrappers for one surface on that surface's PATH.
-    const PATH = environment.PATH.split(delimiter).filter((folder) => !folder.includes("/cmux-cli-shims/")).join(delimiter);
+    const PATH = environment.PATH
+      .split(delimiter)
+      .filter((folder) => !folder.includes("/cmux-cli-shims/") && !folder.includes("/cmux-tui/builds/"))
+      .join(delimiter);
     return Object.fromEntries(AGENT_NAMES.map((name) => [name, name === "PATH" ? PATH : (environment[name] ?? null)]));
   }
   return null;
@@ -72,7 +75,7 @@ export function cmuxUsage({
   directory,
   log = () => {},
   home = homedir(),
-  hasCmux = () => existsSync(resolveCmuxSocket()),
+  hasCmux = () => hasAnyCmuxSocket(process.env, home),
   seeder = hookSessions({ home, starts: processStarts(), surfaceOf: processSurface() }),
   readEnvironment = readProcessEnvironment,
   pollMs = POLL_MS,

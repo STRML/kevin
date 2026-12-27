@@ -1,5 +1,5 @@
 {
-  "version": "0.5.40",
+  "version": "0.5.41",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -7,19 +7,23 @@
     },
     {
       "path": "cmux/detail.js",
-      "sha256": "9fa2547303f1aa449c5adf2dce9e53086322fa9936330b6e8674388d7bce06d6"
+      "sha256": "b58338d5a61a227655fe7412d92ed4b03f7f5b39eece284e6ab2d8ad6e51a62f"
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "dd2a2fd715a4d01383ca560cea7d6d587b01568aaa566b245ebb6e08bac93252"
+      "sha256": "c512103993d5f7fd5f0f389ba225421c473cf413fa882ddfbe64b1f62f20d2ed"
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "d961c60e4c527e47f1c05275509b4cb2ac38514a1ab628bd82a12a748172a928"
+      "sha256": "510dd9e34f69fc7adef10e1197cb8c5dffaa3be5d021e88471c54754510dbaa9"
     },
     {
       "path": "cmux/host.js",
-      "sha256": "135b88f17cdaecbc57c7066c387391794b5c7b29a58a31add65df091d3416559"
+      "sha256": "58cd5131cd31a5f6d4add37a8ebd1399a7caabc0aea511a2f4cbca435e2c42b7"
+    },
+    {
+      "path": "cmux/next-follower.js",
+      "sha256": "eda9af22559bef78c7ef2d2fd0be2d55c3ca3b04baee70510a564d5143a14108"
     },
     {
       "path": "cmux/notifier.js",
@@ -31,11 +35,11 @@
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "ca01901a3da2e38b33a71b754f27473e3e09d846f31a571059c193d6829e793c"
+      "sha256": "4c6aa818321afb71683d75ebec5095ea7bb82a14c7bb0d3acbdba56b3407e0a3"
     },
     {
       "path": "cmux/socket.js",
-      "sha256": "1347885d3dd413820d39da7f3cd1be1383532129130059c85922fa3b4c397d37"
+      "sha256": "886817ae1e3789c4f07b02732c3dd10c34b42d229baef6eefab1171d250da160"
     },
     {
       "path": "cmux/summaries.js",
@@ -95,7 +99,7 @@
     },
     {
       "path": "extensions/kevin-session.js",
-      "sha256": "16f8f0929022aa916a12c995a33697f73fb35f1ecaf59ae9a2c2ad1905336d6a"
+      "sha256": "51c13631c2af206a22ae595f3aac5c89e874379af5093e1cf879c5a5b6d0267c"
     },
     {
       "path": "extensions/opencode/index.js",
@@ -387,7 +391,7 @@
     },
     {
       "path": "transcript-index/compact.js",
-      "sha256": "97e9d2a60212fc81d2c63e763bf42bf067f70f78789fe14d4d0c157e6158b217"
+      "sha256": "99b5996db57443876732d6f65392f12726cd7fbeb5bf15bd8241671e12ab720e"
     },
     {
       "path": "transcript-index/index.js",
@@ -431,7 +435,7 @@
     },
     {
       "path": "usage/cmux.js",
-      "sha256": "b45db0c784965e62592b3876b6b1ee5dec455ad13eb3c94bed65824da74054df"
+      "sha256": "56399fc50104986a82382b9f3b3944cb9af78c12d57963295d1edff44f88f33e"
     },
     {
       "path": "usage/layout.js",
@@ -447,7 +451,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "05e019344bd836f597b3d5f29f028ed44c7ff97014d4f76ea8b7d345b0c95e90"
+      "sha256": "ffea9d4ec2910f6a994344f28b30627a3dc7e57f088176db6e4d209afaa08496"
     }
   ]
 }

@@ -730,8 +730,26 @@ suite("which surface a process was started in", () => {
   const surface = "0BB6A771-1111-4222-8333-444455556666";
 
   test("is the upper-cased CMUX_SURFACE_ID of its environment", async () => {
-    const of = processSurface({ readEnvironment: async (pid, names) => (assert.deepEqual(names, ["CMUX_SURFACE_ID"]), { CMUX_SURFACE_ID: surface.toLowerCase() }) });
+    const of = processSurface({
+      readEnvironment: async (pid, names) => (
+        assert.deepEqual(names, ["CMUX_SURFACE_ID", "CMUX_TUI_TERMINAL_ID"]),
+        { CMUX_SURFACE_ID: surface.toLowerCase() }
+      ),
+    });
     assert.equal(await of(4242), surface);
+  });
+
+  test("maps CMUX_TUI_TERMINAL_ID to a deterministic UUIDv5 on cmux-next", async () => {
+    const of = processSurface({
+      readEnvironment: async (pid, names) => (
+        assert.deepEqual(names, ["CMUX_SURFACE_ID", "CMUX_TUI_TERMINAL_ID"]),
+        { CMUX_TUI_TERMINAL_ID: "term_abc123" }
+      ),
+    });
+    const first = await of(4242);
+    const second = await of(4242);
+    assert.match(first, /^[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/);
+    assert.equal(first, second);
   });
 
   test("is null for a process that does not carry one, or whose environment cannot be read", async () => {

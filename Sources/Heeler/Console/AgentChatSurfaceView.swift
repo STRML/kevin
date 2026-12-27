@@ -2222,6 +2222,11 @@ struct AgentChatSurfaceView: View {
     /// zero with the last row.
     private var backgroundWorkStrip: some View {
         VStack(spacing: 0) {
+            if let feedDialog = console.pendingCmuxFeedDialog(for: agent), blockedCard == nil {
+                CmuxFeedDialogCardView(dialog: feedDialog) { selections, mode in
+                    try await console.replyToCmuxFeedDialog(feedDialog, on: agent.hostID, selections: selections, mode: mode)
+                }
+            }
             if let chat, presentation == .timeline {
                 if let notice = chat.blocked.headsUp {
                     ClaudeHeadsUpNotice(shown: notice, store: chat.blocked)

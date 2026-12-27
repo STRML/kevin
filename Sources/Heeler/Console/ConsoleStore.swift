@@ -2176,6 +2176,23 @@ final class ConsoleStore {
         return ClaudePermissionMode.Launch(pid: pid, facts: process)
     }
 
+    /// Pending `cmux-next` `feed.list` question or permission dialog for this pane, if any.
+    func pendingCmuxFeedDialog(for agent: ConsoleAgent) -> CmuxFeedDialog? {
+        guard let cmux = projections[agent.hostID] as? CmuxConsoleProjection else { return nil }
+        return cmux.pendingFeedDialog(for: agent.agent.paneID)
+    }
+
+    /// Sends a `feed.question.reply` or `feed.permission.reply` for a `cmux-next` dialog.
+    func replyToCmuxFeedDialog(
+        _ dialog: CmuxFeedDialog, on hostID: Host.ID, selections: [String]?, mode: String?
+    ) async throws {
+        guard let cmux = projections[hostID] as? CmuxConsoleProjection else {
+            throw CmuxFailure.notConnected
+        }
+        let kind = dialog.isQuestion ? "question" : "permission"
+        try await cmux.sendFeedReply(requestID: dialog.requestID, kind: kind, selections: selections, mode: mode)
+    }
+
     /// The Agent's Chat (ADR 0024), made on first use and kept while the
     /// Agent and its Host entry last. Nil when the Host is not in the
     /// catalog or the program has no transcript adapter.
@@ -2199,9 +2216,12 @@ final class ConsoleStore {
             touchChatStore(agent.id)
             return existing
         }
-        guard let hostProjection = projections[agent.hostID], let adapter = chatAdapter(program) else {
+        guard let hostProjection = projections[agent.hostID], let defaultAdapter = chatAdapter(program) else {
             return nil
         }
+        let cmuxProjection = hostProjection as? CmuxConsoleProjection
+        let acpmuxConnection = cmuxProjection?.acpmuxChatConnection(for: agent.agent.paneID)
+        let adapter = acpmuxConnection != nil ? ChatTranscriptAdapter.acpmux : defaultAdapter
         let host = hostProjection.host
         let processBound = hostProjection.usesProcessBoundChat ? hostProjection : nil
         let resolvedCoreScope = processBound.flatMap {
@@ -2212,6 +2232,9 @@ final class ConsoleStore {
         let hostID = agent.hostID
         let paneID = agent.agent.paneID
         var files = chatHostFiles(for: hostID, agentID: agent.id)
+        if let acpmuxConnection {
+            files.acpmux = acpmuxConnection
+        }
         if program == .amp {
             guard hostProjection is any AmpChatProjection else { return nil }
             let readOnly = capabilities.readOnlyChatPrograms.contains(.amp)
@@ -2338,6 +2361,10 @@ final class ConsoleStore {
             if amp.isReadOnly { source.screen = .unavailable }
             source.picks = nil
             source.sessionEvidence = { try await amp.evidence() }
+        }
+        if files.acpmux != nil {
+            source.screen = .unavailable
+            source.picks = nil
         }
         if !capabilities.readOnlyChatPrograms.contains(program),
            !(program == .agy && capabilities.requiresBoundAntigravity),

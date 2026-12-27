@@ -50,9 +50,71 @@ extension CmuxConsoleProjection {
                                       processScope: .cmux(surfaceID: id, tty: tty))
     }
 
+    func acpmuxTerminal(for paneID: String) -> CmuxInventory.Terminal? {
+        guard let terminal = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == paneID }),
+              terminal.isAcpmux
+        else { return nil }
+        return terminal
+    }
+
+    func pendingFeedDialog(for paneID: String) -> CmuxFeedDialog? {
+        inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == paneID })?.pendingDialog
+    }
+
+    func acpmuxChatConnection(for paneID: String) -> AcpmuxChatConnection? {
+        guard let terminal = acpmuxTerminal(for: paneID),
+              let sessionID = terminal.acpmuxSessionID
+        else { return nil }
+        return AcpmuxChatConnection(
+            sessionID: sessionID,
+            read: { [weak self] afterSeq in
+                guard let self else { throw CmuxFailure.notConnected }
+                return try await self.readAcpmux(sessionID: sessionID, afterSeq: afterSeq)
+            },
+            prompt: { [weak self] text, steer in
+                guard let self else { throw CmuxFailure.notConnected }
+                try await self.promptAcpmux(sessionID: sessionID, text: text, steer: steer)
+            },
+            cancel: { [weak self] in
+                guard let self else { throw CmuxFailure.notConnected }
+                try await self.cancelAcpmux(sessionID: sessionID)
+            },
+            feedReply: { [weak self] requestID, kind, selections, mode in
+                guard let self else { throw CmuxFailure.notConnected }
+                try await self.sendFeedReply(requestID: requestID, kind: kind, selections: selections, mode: mode)
+            })
+    }
+
+    private func readAcpmux(sessionID: String, afterSeq: Int?) async throws -> AcpmuxReadPage {
+        guard let transport, let generation else { throw CmuxFailure.notConnected }
+        let reply = try await transport.send(.acpmuxRead(sessionID: sessionID, afterSeq: afterSeq), generation: generation)
+        guard let data = reply.acpmuxData else { return AcpmuxReadPage(events: [], lastSeq: afterSeq ?? 0) }
+        return AcpmuxReadPage.decode(from: data)
+    }
+
+    private func promptAcpmux(sessionID: String, text: String, steer: Bool) async throws {
+        guard let transport, let generation else { throw CmuxFailure.notConnected }
+        _ = try await transport.send(.acpmuxPrompt(sessionID: sessionID, text: text, steer: steer), generation: generation)
+    }
+
+    private func cancelAcpmux(sessionID: String) async throws {
+        guard let transport, let generation else { throw CmuxFailure.notConnected }
+        _ = try await transport.send(.acpmuxCancel(sessionID: sessionID), generation: generation)
+    }
+
+    func sendFeedReply(requestID: String, kind: String, selections: [String]?, mode: String?) async throws {
+        guard let transport, let generation else { throw CmuxFailure.notConnected }
+        _ = try await transport.send(
+            .feedReply(requestID: requestID, kind: kind, selections: selections, mode: mode),
+            generation: generation)
+    }
+
     func checkChatSession(paneID: String, program: ChatProgram) async throws -> ChatSessionEvidence {
         guard status == .connected, transport != nil, inventory != nil else {
             throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection is not ready."))
+        }
+        if let terminal = acpmuxTerminal(for: paneID), let sessionID = terminal.acpmuxSessionID {
+            return .bound(sessionID: sessionID, transcriptRoot: nil, directory: terminal.currentDirectory)
         }
         let epoch = connectionID
         guard let record = try? chatRecord(paneID, program: program) else { return .unavailable(chatCannotTell(program)) }
@@ -158,6 +220,9 @@ extension CmuxConsoleProjection {
 
     func checkedComposerSend(for paneID: String, keepingTo corePin: TerminalCorePin,
                              live: @escaping @MainActor () -> (any ConsoleHostProjection)?) -> (any CheckedComposerSend)? {
+        if let acpmux = acpmuxChatConnection(for: paneID) {
+            return AcpmuxComposerSend(connection: acpmux)
+        }
         _ = corePin.admits(agent: agentsByPane[paneID]?.agent.kind, at: paneID)
         return CmuxComposerSend(typing: { self.typing(paneID) }) { [weak self] in
             guard let self, live() === self, let current = self.inventoryCore else { return false }

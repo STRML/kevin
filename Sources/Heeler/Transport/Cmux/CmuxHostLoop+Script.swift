@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+import uuid
 
 _REAL_SUBPROCESS_RUN = subprocess.run
 
@@ -108,6 +109,7 @@ NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
     r"(?<!\S)CMUX_SURFACE_ID=([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})(?!\S)")
+CMUX_TUI_TERMINAL_VARIABLE = re.compile(r"(?<!\S)CMUX_TUI_TERMINAL_ID=([^\s]+)(?!\S)")
 EXIT_FLUSH_SECONDS = 1.0
 PS_COLUMNS = "pid=,pgid=,tpgid=,tty=,lstart=,comm="
 PS_ENVIRONMENTS = ("/bin/ps", "-axEww", "-o", "pid=,ppid=,tty=,command=")
@@ -171,6 +173,32 @@ WORKSPACE_KEYS = (
 TERMINAL_KEYS = (
     "id", "title", "current_directory", "is_focused", "is_ready", "agent_source", "agent_state",
 )
+OPTIONAL_TERMINAL_KEYS = (
+    "surface_kind", "acpmux_session_id", "acpmux_harness", "pending_dialog",
+)
+
+CMUX_NEXT_APP_SOCKET_ORDER = (
+    "cmux.sock",
+    "cmux-nightly.sock",
+    "cmux-nightly-cmux-next.sock",
+    "cmux-rc.sock",
+    "cmux-staging.sock",
+)
+CMUX_TUI_SESSION_ORDER = (
+    "cmux-app.sock",
+    "cmux-app-nightly.sock",
+    "cmux-app-cmux-next.sock",
+    "cmux-app-rc.sock",
+    "cmux-app-staging.sock",
+)
+
+
+def cmux_next_uuid(kind, raw_id):
+    """Deterministic RFC 4122 UUIDv5 matching Swift and Node byte-for-byte."""
+    value = str(raw_id or "")
+    if UUID.match(value):
+        return value.upper()
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, "cmux-next:%s:%s" % (kind, value))).upper()
 
 
 class Unavailable(Exception):
@@ -383,12 +411,78 @@ def size_record(surface, participant):
     return "sized-%s-%s" % (surface, participant)
 
 
-def connect_socket():
-    path = os.environ.get("CMUX_SOCKET_PATH") or os.path.expanduser(DEFAULT_SOCKET)
+def _is_owned_unix_socket(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid()
+
+
+def _ordered_sockets_in_dir(directory, preferred_names, prefix_filter=None):
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if not name.endswith(".sock"):
+            continue
+        if prefix_filter is not None and not name.startswith(prefix_filter):
+            continue
+        full = os.path.join(directory, name)
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+            continue
+        try:
+            rank = preferred_names.index(name)
+        except ValueError:
+            rank = len(preferred_names) if name.startswith("cmux-app") else len(preferred_names) + 1
+        found.append((rank, -st.st_mtime, full))
+    found.sort()
+    return [full for _, _, full in found]
+
+
+def _discover_cmux_next_app_sockets():
+    candidates = []
+    explicit = os.environ.get("CMUX_NEXT_SOCKET_PATH")
+    if explicit and _is_owned_unix_socket(explicit):
+        candidates.append(explicit)
+    state_dir = os.path.expanduser("~/.local/state/cmux-next")
+    for path in _ordered_sockets_in_dir(state_dir, CMUX_NEXT_APP_SOCKET_ORDER, prefix_filter="cmux"):
+        if path not in candidates:
+            candidates.append(path)
+    return candidates
+
+
+def _discover_cmux_tui_sockets():
+    candidates = []
+    for env_key in ("CMUX_TUI_SOCKET", "CMUX_MUX_SOCKET"):
+        explicit = os.environ.get(env_key)
+        if explicit and explicit not in candidates and _is_owned_unix_socket(explicit):
+            candidates.append(explicit)
+    uid = os.getuid()
+    dirs = []
+    for base in (os.environ.get("DARWIN_USER_TEMP_DIR"), os.environ.get("TMPDIR"), "/tmp"):
+        if base:
+            d = os.path.join(base, "cmux-tui-%d" % uid)
+            if d not in dirs:
+                dirs.append(d)
+    for d in dirs:
+        for path in _ordered_sockets_in_dir(d, CMUX_TUI_SESSION_ORDER):
+            if path not in candidates:
+                candidates.append(path)
+    return candidates
+
+
+def _open_unix_socket(path, timeout):
     if os.stat(path).st_uid != os.getuid():
         raise Unavailable("foreign_socket", "Another user owns " + path)
     connection = socket.socket(socket.AF_UNIX)
-    connection.settimeout(TIMING["call"])
+    connection.settimeout(timeout)
     try:
         connection.connect(path)
     except OSError as error:
@@ -396,6 +490,121 @@ def connect_socket():
         if error.errno is None:
             raise OSError("%s: %s" % (error, path))
         raise OSError(error.errno, error.strerror, path)
+    return connection
+
+
+def _probe_cmux_next_app(app_path):
+    try:
+        conn = _open_unix_socket(app_path, min(1.5, TIMING["call"]))
+    except (OSError, Unavailable):
+        return None
+    try:
+        req = {"id": "k-probe", "method": "agent.acpmux", "params": {"include_daemon": True}}
+        conn.sendall((json.dumps(req, separators=(",", ":")) + "\n").encode("utf-8"))
+        buf = b""
+        deadline = time.monotonic() + min(1.5, TIMING["call"])
+        while b"\n" not in buf and len(buf) < 65536:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            conn.settimeout(rem)
+            chunk = conn.recv(65536)
+            if not chunk:
+                return None
+            buf += chunk
+        frame = json.loads(buf.split(b"\n", 1)[0])
+        if isinstance(frame, dict) and frame.get("ok") is True and isinstance(frame.get("result"), dict):
+            return frame["result"]
+    except (OSError, ValueError):
+        return None
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+    return None
+
+
+def _probe_cmux_tui_connection(daemon_path):
+    conn = _open_unix_socket(daemon_path, TIMING["call"])
+    try:
+        conn.sendall(b'{"id":1,"cmd":"identify"}\n')
+        buf = b""
+        deadline = time.monotonic() + min(2.0, TIMING["call"])
+        while b"\n" not in buf and len(buf) < 65536:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                conn.close()
+                return None, None, b""
+            conn.settimeout(rem)
+            chunk = conn.recv(65536)
+            if not chunk:
+                conn.close()
+                return None, None, b""
+            buf += chunk
+        line, rest = buf.split(b"\n", 1)
+        frame = json.loads(line)
+        if isinstance(frame, dict) and frame.get("ok") is True:
+            data = frame.get("data") or {}
+            if isinstance(data, dict) and data.get("app") == "cmux-tui":
+                return conn, data, rest
+    except (OSError, ValueError):
+        pass
+    try:
+        conn.close()
+    except OSError:
+        pass
+    return None, None, b""
+
+
+def connect_socket():
+    explicit_classic = os.environ.get("CMUX_SOCKET_PATH")
+    if explicit_classic:
+        connection = _open_unix_socket(explicit_classic, TIMING["call"])
+        return connection, explicit_classic
+
+    # Auto-detect cmux-next (app control socket + cmux-tui daemon + acpmux).
+    app_socket = None
+    acpmux_socket = None
+    daemon_candidates = []
+    for candidate_app in _discover_cmux_next_app_sockets():
+        info = _probe_cmux_next_app(candidate_app)
+        if info is not None:
+            app_socket = candidate_app
+            if isinstance(info.get("socket_path"), str) and info["socket_path"]:
+                acpmux_socket = info["socket_path"]
+            if isinstance(info.get("daemon_socket_path"), str) and info["daemon_socket_path"]:
+                daemon_candidates.append(info["daemon_socket_path"])
+            break
+    for candidate_daemon in _discover_cmux_tui_sockets():
+        if candidate_daemon not in daemon_candidates:
+            daemon_candidates.append(candidate_daemon)
+    if acpmux_socket is None:
+        default_acp = os.path.expanduser("~/.acpmux/acpmux.sock")
+        if _is_owned_unix_socket(default_acp):
+            acpmux_socket = default_acp
+    for daemon_path in daemon_candidates:
+        try:
+            conn, identify, leftover = _probe_cmux_tui_connection(daemon_path)
+        except Unavailable:
+            raise
+        except OSError:
+            continue
+        if conn is not None:
+            meta = {
+                "backend": "cmux-next",
+                "app_socket": app_socket,
+                "acpmux_socket": acpmux_socket,
+                "identify": identify,
+                "leftover": leftover,
+            }
+            return conn, daemon_path, meta
+
+    path = os.path.expanduser(DEFAULT_SOCKET)
+    legacy = os.path.expanduser("~/Library/Application Support/cmux/cmux.sock")
+    if not os.path.exists(path) and os.path.exists(legacy):
+        path = legacy
+    connection = _open_unix_socket(path, TIMING["call"])
     return connection, path
 
 
@@ -547,8 +756,10 @@ def ttys_by_environment(table):
     for line in table.splitlines():
         fields = line.split(None, 3)
         if len(fields) == 4 and fields[0].isdigit() and fields[1].isdigit():
-            surfaces = frozenset(SURFACE_VARIABLE.findall(fields[3]))
-            processes[int(fields[0])] = (int(fields[1]), fields[2], surfaces)
+            surfaces = set(SURFACE_VARIABLE.findall(fields[3]))
+            for raw_term in CMUX_TUI_TERMINAL_VARIABLE.findall(fields[3]):
+                surfaces.add(cmux_next_uuid("term", raw_term))
+            processes[int(fields[0])] = (int(fields[1]), fields[2], frozenset(surfaces))
     found = {}
     for parent, tty, surfaces in processes.values():
         tty = tty_name(tty)
@@ -961,10 +1172,15 @@ def give_back_held(held, connect, timing, state, client, policy_held=None):
         # Long enough for cmux to finish whatever the loop last asked of it.
         time.sleep(delay)
         try:
-            connection, _ = connect()
+            connected = connect()
+            if len(connected) == 3 and isinstance(connected[2], dict) and connected[2].get("backend") == "cmux-next":
+                connection, path, meta = connected
+                cmux = CmuxNext(connection, path, timing["call"], meta=meta)
+            else:
+                connection, _ = connected[:2]
+                cmux = Cmux(connection, timing["call"])
         except (OSError, Unavailable):
             continue
-        cmux = Cmux(connection, timing["call"])
         for key in list(held | policy_held):
             try:
                 restore(cmux.call, state, *key, policy_held=(key in policy_held))
@@ -1102,6 +1318,1121 @@ class Cmux:
             self.connection.close()
         except OSError:
             pass
+
+
+def _display_width(text):
+    total = 0
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if cat in ("Mn", "Me", "Cf"):
+            continue
+        total += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return total
+
+
+def _map_next_agent_state(raw):
+    if not isinstance(raw, str):
+        return None
+    low = raw.strip().lower()
+    if low in ("running", "working", "thinking", "active"):
+        return "working"
+    if low in ("blocked", "waiting", "needs_input", "needs-input", "question", "permission", "approval"):
+        return "blocked"
+    if low in ("error", "failed"):
+        return "error"
+    if low in ("idle", "done", "completed", "stopped"):
+        return "idle"
+    return None
+
+
+class _LazyJsonClient:
+    def __init__(self, path, timeout):
+        self.path = path
+        self.timeout = timeout
+        self.conn = None
+        self.buffer = b""
+        self.count = 0
+
+    def close(self):
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+            self.conn = None
+        self.buffer = b""
+
+    def _ensure_open(self):
+        if not self.path:
+            raise Failure("unavailable", "Companion socket is not available")
+        if self.conn is None:
+            try:
+                self.conn = _open_unix_socket(self.path, self.timeout)
+            except (OSError, Unavailable) as error:
+                raise Failure("unavailable", str(error))
+
+    def _read_line(self, deadline):
+        while b"\n" not in self.buffer:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                self.close()
+                raise Failure("disconnected", "Companion socket timed out")
+            try:
+                self.conn.settimeout(rem)
+                chunk = self.conn.recv(65536)
+            except OSError as error:
+                self.close()
+                raise Failure("disconnected", str(error))
+            if not chunk:
+                self.close()
+                raise Failure("disconnected", "Companion socket closed")
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return line
+
+
+class CmuxNextAppClient(_LazyJsonClient):
+    """NDJSON client for the cmux-next macOS app control socket (`feed.*`)."""
+
+    def call(self, method, params):
+        self._ensure_open()
+        self.count += 1
+        req_id = "k-app-%d" % self.count
+        payload = json.dumps({"id": req_id, "method": method, "params": params}, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+        deadline = time.monotonic() + self.timeout
+        try:
+            self.conn.settimeout(self.timeout)
+            self.conn.sendall(payload)
+        except OSError as error:
+            self.close()
+            raise Failure("disconnected", str(error))
+        while True:
+            line = self._read_line(deadline)
+            if line.startswith(b"ERROR:"):
+                self.close()
+                raise Failure("refused", line.decode("utf-8", "replace"))
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(reply, dict) or reply.get("id") != req_id:
+                continue
+            if reply.get("ok") is True:
+                return reply.get("result") or {}
+            err = reply.get("error") or {}
+            code = str(err.get("code") or "error") if isinstance(err, dict) else "error"
+            msg = str(err.get("message") or err) if isinstance(err, dict) else str(err)
+            raise Failure(code, msg)
+
+
+class AcpmuxClient(_LazyJsonClient):
+    """JSON-RPC 2.0 NDJSON client for the cmux-next acpmux daemon socket."""
+
+    def __init__(self, path, timeout):
+        super().__init__(path, timeout)
+        self.initialized = False
+
+    def close(self):
+        self.initialized = False
+        super().close()
+
+    def _raw_call(self, method, params):
+        self._ensure_open()
+        self.count += 1
+        req_id = self.count
+        payload = json.dumps(
+            {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params},
+            ensure_ascii=False,
+        ).encode("utf-8", "replace") + b"\n"
+        deadline = time.monotonic() + self.timeout
+        try:
+            self.conn.settimeout(self.timeout)
+            self.conn.sendall(payload)
+        except OSError as error:
+            self.close()
+            raise Failure("disconnected", str(error))
+        while True:
+            line = self._read_line(deadline)
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(reply, dict) or reply.get("id") != req_id:
+                continue
+            if "error" in reply and reply["error"] is not None:
+                err = reply["error"]
+                code = str(err.get("code") or "error") if isinstance(err, dict) else "error"
+                msg = str(err.get("message") or err) if isinstance(err, dict) else str(err)
+                raise Failure(code, msg)
+            return reply.get("result") if reply.get("result") is not None else {}
+
+    def call(self, method, params):
+        if not self.initialized:
+            self._raw_call("initialize", {
+                "protocolVersion": 1,
+                "clientInfo": {"name": "kevin", "version": "1.0"},
+                "clientCapabilities": {},
+            })
+            self.initialized = True
+        return self._raw_call(method, params)
+
+
+class CmuxNext:
+    """Drop-in backend adapter translating Kevin's Cmux RPC surface onto cmux-next
+    (`cmux-tui` Rust daemon v12 + v2 `terminal.input.mouse` + `acpmux` + app `feed.*`)."""
+
+    def __init__(self, connection, path, timeout, meta=None):
+        meta = meta or {}
+        self.connection = connection
+        self.path = path
+        self.timeout = timeout
+        self.buffer = meta.get("leftover") or b""
+        self.count = 1
+        self.v2_count = 0
+        self.app_client = CmuxNextAppClient(meta.get("app_socket"), min(2.0, timeout)) if meta.get("app_socket") else None
+        self.acpmux_client = AcpmuxClient(meta.get("acpmux_socket"), timeout) if meta.get("acpmux_socket") else None
+        self.identify = meta.get("identify") or {}
+        if not self.identify:
+            self.identify = self._tui_call("identify", {})
+        if self.identify.get("app") != "cmux-tui":
+            raise Unavailable("socket_error", "Socket is not a cmux-tui daemon")
+        self.boot_id = "cmux-next:%s:%s" % (
+            self.identify.get("session_id") or self.identify.get("session") or "default",
+            self.identify.get("generation") if self.identify.get("generation") is not None else (self.identify.get("pid") or 0),
+        )
+        # Advertise shared sizing and conversation/agent-session tabs, then subscribe to live events.
+        try:
+            self._tui_call("set-client-info", {
+                "name": "kevin",
+                "kind": "mobile",
+                "capabilities": ["shared-sizing-v1", "conversation-tabs-v1", "agent-session-tabs-v1"],
+            })
+        except Failure:
+            pass
+        try:
+            self._tui_call("subscribe", {"tree_events": "coarse"})
+        except Failure:
+            pass
+
+        self.surface_uuid_to_num = {}
+        self.surface_num_to_uuid = {}
+        self.surface_uuid_to_term_id = {}
+        self.surface_uuid_to_term_res_id = {}
+        self.surface_uuid_to_size = {}
+        self.surface_uuid_to_acpmux = {}
+        self.workspace_uuid_to_raw = {}
+        self.render_attached = {}  # surface_num -> (cols, rows)
+        self.render_grids = {}  # surface_num -> dict
+        self.scrollback_cache = {}  # surface_num -> (history_epoch, scrollback_rows, want, rows_list)
+        self.process_cache = {}  # surface_uuid -> (expires_at, info_dict)
+        self.live_agent_state = {}  # surface_uuid -> (state, source, updated_at_ms)
+        self.live_program_status = {}  # surface_uuid -> (status, ts)
+        self.event_dirty = False
+        self.render_dirty_surfaces = set()
+        self.detached_surfaces = set()
+        self.process_info_by_surface = {}
+
+    def close(self):
+        if self.app_client is not None:
+            self.app_client.close()
+        if self.acpmux_client is not None:
+            self.acpmux_client.close()
+        try:
+            self.connection.close()
+        except OSError:
+            pass
+
+    def _tui_call(self, cmd, params):
+        self.count += 1
+        req_id = self.count
+        payload = dict(params)
+        payload["id"] = req_id
+        payload["cmd"] = cmd
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+        deadline = time.monotonic() + self.timeout
+        try:
+            self.connection.settimeout(self.timeout)
+            self.connection.sendall(data)
+        except OSError as error:
+            raise Lost(str(error))
+        return self._await_tui_reply(req_id, deadline)
+
+    def _v2_call(self, operation, params):
+        self.v2_count += 1
+        req_id = "k-v2-%d" % self.v2_count
+        request = {
+            "protocol": "cmux.protocol/2",
+            "type": "request",
+            "id": req_id,
+            "operation": operation,
+            "params": params,
+        }
+        data = json.dumps(request, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+        deadline = time.monotonic() + self.timeout
+        try:
+            self.connection.settimeout(self.timeout)
+            self.connection.sendall(data)
+        except OSError as error:
+            raise Lost(str(error))
+        while True:
+            line = self._read_line(deadline)
+            try:
+                frame = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(frame, dict):
+                continue
+            if isinstance(frame.get("event"), str):
+                self._handle_event(frame)
+                continue
+            if frame.get("id") != req_id:
+                continue
+            if frame.get("ok") is True or frame.get("type") == "response":
+                if frame.get("ok") is False or "error" in frame and frame["error"]:
+                    err = frame.get("error") or {}
+                    code = str(err.get("code") or "error") if isinstance(err, dict) else "error"
+                    msg = str(err.get("message") or err) if isinstance(err, dict) else str(err)
+                    raise Failure(code, msg)
+                return frame.get("data") or frame.get("result") or {}
+            err = frame.get("error") or {}
+            code = str(err.get("code") or "error") if isinstance(err, dict) else "error"
+            msg = str(err.get("message") or err) if isinstance(err, dict) else str(err)
+            raise Failure(code, msg)
+
+    def _await_tui_reply(self, req_id, deadline):
+        while True:
+            line = self._read_line(deadline)
+            if line.startswith(b"ERROR:"):
+                text = line.decode("utf-8", "replace")
+                reason = "auth_required" if "Authentication" in text else "refused"
+                raise Unavailable(reason, text)
+            try:
+                frame = json.loads(line)
+            except ValueError as error:
+                raise Lost("cmux-tui sent an unreadable reply: %s" % error)
+            if not isinstance(frame, dict):
+                continue
+            if isinstance(frame.get("event"), str):
+                self._handle_event(frame)
+                continue
+            if frame.get("id") != req_id:
+                continue
+            if frame.get("ok") is True:
+                data = frame.get("data")
+                return data if isinstance(data, dict) else (frame.get("result") or {})
+            err = frame.get("error")
+            if isinstance(err, dict):
+                code = str(err.get("code") or "error")
+                message = str(err.get("message") or "")
+            else:
+                code = str(err or "error")
+                message = code
+            if "not_found" in code or "unknown surface" in message.lower() or "no such surface" in message.lower():
+                raise Failure("not_found", message or "Terminal surface not found")
+            if code == "home.not_closable":
+                raise Failure("invalid_state", "The Home workspace cannot be closed.")
+            raise Failure(code, message)
+
+    def _read_line(self, deadline):
+        while b"\n" not in self.buffer:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Lost("cmux-tui did not answer in time")
+            try:
+                self.connection.settimeout(remaining)
+                data = self.connection.recv(65536)
+            except OSError as error:
+                raise Lost(str(error) or "cmux-tui did not answer in time")
+            if not data:
+                raise Lost("cmux-tui closed the connection")
+            self.buffer += data
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return line
+
+    def drain_events(self, wait=0.0):
+        """Non-blockingly reads and applies any pushed cmux-tui frames currently buffered."""
+        try:
+            self.connection.settimeout(wait)
+            while True:
+                r, _, _ = select.select([self.connection], [], [], wait)
+                wait = 0.0
+                if not r:
+                    break
+                try:
+                    chunk = self.connection.recv(65536)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    raise Lost("cmux-tui closed the connection")
+                self.buffer += chunk
+                if len(self.buffer) > COMMAND_LIMIT:
+                    break
+        except Lost:
+            raise
+        except OSError:
+            pass
+        finally:
+            try:
+                self.connection.settimeout(self.timeout)
+            except OSError:
+                pass
+        while b"\n" in self.buffer:
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            try:
+                frame = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(frame, dict) and isinstance(frame.get("event"), str):
+                self._handle_event(frame)
+
+    def _event_surface_uuid(self, frame):
+        raw_tid = frame.get("terminal_id")
+        if isinstance(raw_tid, str) and raw_tid:
+            return cmux_next_uuid("term", raw_tid)
+        num = frame.get("surface")
+        if isinstance(num, int):
+            return self.surface_num_to_uuid.get(num)
+        return None
+
+    def _handle_event(self, frame):
+        ev = frame.get("event")
+        if ev == "render-state":
+            snum = frame.get("surface")
+            if not isinstance(snum, int):
+                return
+            size = frame.get("size") or {}
+            cols = int(size.get("cols") or 80)
+            rows_cnt = int(size.get("rows") or 24)
+            rows_map = {}
+            for row_obj in frame.get("rows") or []:
+                if isinstance(row_obj, dict) and isinstance(row_obj.get("row"), int):
+                    rows_map[row_obj["row"]] = row_obj.get("runs") or []
+            prev = self.render_grids.get(snum)
+            rev = (prev["render_revision"] + 1) if prev else 1
+            self.render_grids[snum] = {
+                "cols": cols,
+                "rows_count": rows_cnt,
+                "rows": rows_map,
+                "cursor": frame.get("cursor"),
+                "default_fg": frame.get("default_fg"),
+                "default_bg": frame.get("default_bg"),
+                "scrollback_rows": int(frame.get("scrollback_rows") or 0),
+                "history_epoch": int(frame.get("history_epoch") or 0),
+                "render_revision": rev,
+            }
+            suuid = self.surface_num_to_uuid.get(snum)
+            if suuid:
+                self.render_dirty_surfaces.add(suuid)
+        elif ev == "render-delta":
+            snum = frame.get("surface")
+            if not isinstance(snum, int):
+                return
+            state = self.render_grids.get(snum)
+            if state is None:
+                state = {
+                    "cols": 80, "rows_count": 24, "rows": {},
+                    "cursor": None, "default_fg": None, "default_bg": None,
+                    "scrollback_rows": 0, "history_epoch": 0, "render_revision": 0,
+                }
+                self.render_grids[snum] = state
+            if frame.get("full") is True:
+                state["rows"] = {}
+            if isinstance(frame.get("size"), dict):
+                state["cols"] = int(frame["size"].get("cols") or state["cols"])
+                state["rows_count"] = int(frame["size"].get("rows") or state["rows_count"])
+            if frame.get("cursor") is not None:
+                state["cursor"] = frame["cursor"]
+            if frame.get("default_fg") is not None:
+                state["default_fg"] = frame["default_fg"]
+            if frame.get("default_bg") is not None:
+                state["default_bg"] = frame["default_bg"]
+            if frame.get("scrollback_rows") is not None:
+                state["scrollback_rows"] = int(frame["scrollback_rows"])
+            if frame.get("history_epoch") is not None:
+                state["history_epoch"] = int(frame["history_epoch"])
+            for row_obj in frame.get("rows") or []:
+                if isinstance(row_obj, dict) and isinstance(row_obj.get("row"), int):
+                    state["rows"][row_obj["row"]] = row_obj.get("runs") or []
+            state["render_revision"] += 1
+            suuid = self.surface_num_to_uuid.get(snum)
+            if suuid:
+                self.render_dirty_surfaces.add(suuid)
+        elif ev == "scroll-changed":
+            snum = frame.get("surface")
+            if isinstance(snum, int):
+                self.scrollback_cache.pop(snum, None)
+        elif ev == "detached":
+            snum = frame.get("surface")
+            if isinstance(snum, int):
+                self.render_attached.pop(snum, None)
+                suuid = self.surface_num_to_uuid.get(snum)
+                if suuid:
+                    self.detached_surfaces.add(suuid)
+        elif ev == "agent-changed":
+            suuid = self._event_surface_uuid(frame)
+            if suuid:
+                mapped = _map_next_agent_state(frame.get("state"))
+                src = frame.get("agent") or frame.get("source")
+                self.live_agent_state[suuid] = (mapped, src if isinstance(src, str) else None, frame.get("updated_at_ms"))
+                self.event_dirty = True
+        elif ev == "program-status-changed":
+            suuid = self._event_surface_uuid(frame)
+            if suuid:
+                ps = frame.get("program_status")
+                if ps is None:
+                    self.live_program_status.pop(suuid, None)
+                else:
+                    raw = ps.get("state") if isinstance(ps, dict) else ps
+                    norm = normalize_program_status(raw)
+                    if norm == "clear":
+                        self.live_program_status.pop(suuid, None)
+                    elif norm is not None:
+                        self.live_program_status[suuid] = (norm, time.time())
+                self.event_dirty = True
+        elif ev in ("notification", "surface-exited", "workspace-changed"):
+            self.event_dirty = True
+
+    def _style_id_for(self, run, style_table, styles_out):
+        attrs = int(run.get("attrs") or 0)
+        fg = run.get("fg") if isinstance(run.get("fg"), str) else None
+        bg = run.get("bg") if isinstance(run.get("bg"), str) else None
+        underline = bool(run.get("underline"))
+        key = (fg, bg, attrs, underline)
+        sid = style_table.get(key)
+        if sid is not None:
+            return sid
+        sid = len(styles_out) + 1
+        style_table[key] = sid
+        entry = {"id": sid}
+        if fg:
+            entry["foreground"] = fg
+            entry["foreground_source"] = "rgb"
+        else:
+            entry["foreground_source"] = "default"
+        if bg:
+            entry["background"] = bg
+            entry["background_source"] = "rgb"
+        else:
+            entry["background_source"] = "default"
+        if attrs & 0x01:
+            entry["bold"] = True
+        if attrs & 0x02:
+            entry["italic"] = True
+        if attrs & 0x04:
+            entry["strikethrough"] = True
+        if attrs & 0x08:
+            entry["inverse"] = True
+        if attrs & 0x10:
+            entry["faint"] = True
+        if attrs & 0x20:
+            entry["invisible"] = True
+        if attrs & 0x40:
+            entry["blink"] = True
+        if underline:
+            entry["underline"] = True
+        styles_out.append(entry)
+        return sid
+
+    def _runs_to_spans(self, row_index, runs, style_table, styles_out):
+        spans = []
+        col = 0
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            text = run.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            width_hint = run.get("width_hint")
+            cell_w = int(width_hint) if isinstance(width_hint, int) and width_hint > 0 else max(1, _display_width(text))
+            sid = self._style_id_for(run, style_table, styles_out)
+            spans.append({
+                "row": row_index,
+                "column": col,
+                "text": text,
+                "style_id": sid,
+                "cell_width": cell_w,
+            })
+            col += cell_w
+        return spans
+
+    def _build_render_grid_v1(self, surface_uuid, surface_num, max_scrollback_rows):
+        state = self.render_grids.get(surface_num)
+        if state is None:
+            return None
+        style_table = {}
+        styles_out = []
+        row_spans = []
+        rows_count = state["rows_count"]
+        for r in range(rows_count):
+            runs = state["rows"].get(r)
+            if runs:
+                row_spans.extend(self._runs_to_spans(r, runs, style_table, styles_out))
+
+        scrollback_spans = []
+        total_sb = state["scrollback_rows"]
+        epoch = state["history_epoch"]
+        want_sb = min(max(0, int(max_scrollback_rows or 0)), total_sb, INITIAL_SCROLLBACK_ROWS)
+        sb_rows_included = 0
+        if want_sb > 0:
+            cached = self.scrollback_cache.get(surface_num)
+            sb_row_objs = None
+            if cached is not None and cached[0] == epoch and cached[1] == total_sb and cached[2] >= want_sb:
+                sb_row_objs = cached[3][-want_sb:]
+            else:
+                try:
+                    start_idx = max(0, total_sb - want_sb)
+                    sb_reply = self._tui_call("read-scrollback", {
+                        "surface": surface_num,
+                        "start": start_idx,
+                        "count": want_sb,
+                    })
+                    sb_row_objs = sb_reply.get("rows") or []
+                    self.scrollback_cache[surface_num] = (epoch, total_sb, want_sb, sb_row_objs)
+                except Failure:
+                    sb_row_objs = []
+            sb_rows_included = len(sb_row_objs)
+            for idx, row_obj in enumerate(sb_row_objs):
+                runs = row_obj.get("runs") if isinstance(row_obj, dict) else None
+                if runs:
+                    scrollback_spans.extend(self._runs_to_spans(idx, runs, style_table, styles_out))
+
+        cursor_out = None
+        cursor_color = None
+        raw_cur = state.get("cursor")
+        if isinstance(raw_cur, dict):
+            c_style = raw_cur.get("style") or "block"
+            if c_style not in ("block", "bar", "underline", "block_hollow"):
+                c_style = "block"
+            cursor_out = {
+                "row": int(raw_cur.get("y") or 0),
+                "column": int(raw_cur.get("x") or 0),
+                "visible": bool(raw_cur.get("visible", True)),
+                "style": c_style,
+                "blinking": bool(raw_cur.get("blink", False)),
+            }
+            if isinstance(raw_cur.get("color"), str):
+                cursor_color = raw_cur["color"]
+
+        grid = {
+            "format": "cmux.render-grid.v1",
+            "surface_id": surface_uuid,
+            "anchor": "screen",
+            "render_epoch": str(epoch),
+            "render_revision": state["render_revision"],
+            "columns": state["cols"],
+            "rows": rows_count,
+            "full": True,
+            "active_screen": "primary",
+            "modes": [],
+            "styles": styles_out,
+            "row_spans": row_spans,
+            "scrollback_spans": scrollback_spans,
+            "scrollback_rows": sb_rows_included,
+            "history_rows": total_sb,
+            "row_space_revision": epoch,
+        }
+        if cursor_out is not None:
+            grid["cursor"] = cursor_out
+        if isinstance(state.get("default_fg"), str):
+            grid["terminal_foreground"] = state["default_fg"]
+        if isinstance(state.get("default_bg"), str):
+            grid["terminal_background"] = state["default_bg"]
+        if cursor_color is not None:
+            grid["terminal_cursor_color"] = cursor_color
+        return grid
+
+    def _cached_process_info(self, surface_uuid, surface_num):
+        now = time.monotonic()
+        cached = self.process_cache.get(surface_uuid)
+        if cached is not None and now < cached[0]:
+            return cached[1]
+        try:
+            info = self._tui_call("process-info", {"surface": surface_num})
+        except Failure:
+            info = {}
+        self.process_cache[surface_uuid] = (now + TIMING["processes"], info)
+        return info
+
+    def _fetch_acpmux_sessions(self):
+        if self.acpmux_client is None:
+            return {}
+        try:
+            result = self.acpmux_client.call("_acpmux/sessions", {})
+        except Failure:
+            return {}
+        sessions = result.get("sessions") if isinstance(result, dict) else []
+        by_id = {}
+        for item in sessions or []:
+            if isinstance(item, dict) and isinstance(item.get("sessionId"), str):
+                by_id[item["sessionId"]] = item
+        return by_id
+
+    def _fetch_feed_dialogs(self):
+        if self.app_client is None:
+            return []
+        try:
+            result = self.app_client.call("feed.list", {"pending_only": True})
+        except Failure:
+            return []
+        items = result.get("items") if isinstance(result, dict) else []
+        return [item for item in (items or []) if isinstance(item, dict)]
+
+    def _dialog_for_tab(self, dialogs, tab_id=None, terminal_id=None, session_id=None):
+        for item in dialogs:
+            if session_id and (item.get("session_id") == session_id or item.get("agent_session") == session_id):
+                return item
+            if tab_id and item.get("tab_id") == tab_id:
+                return item
+            if terminal_id and (item.get("terminal_id") == terminal_id or item.get("surface_id") == terminal_id):
+                return item
+        return None
+
+    def _list_workspaces(self):
+        data = self._tui_call("list-workspaces", {})
+        try:
+            notif_data = self._tui_call("list-notifications", {"limit": 256})
+        except Failure:
+            notif_data = {}
+        acpmux_sessions = self._fetch_acpmux_sessions()
+        feed_dialogs = self._fetch_feed_dialogs()
+
+        unread_by_term = {}
+        unread_by_ws = {}
+        for notif in notif_data.get("notifications") or []:
+            if not isinstance(notif, dict) or notif.get("acknowledged") is True:
+                continue
+            tid = notif.get("terminal_id")
+            if isinstance(tid, str) and tid:
+                suuid = cmux_next_uuid("term", tid)
+                unread_by_term.setdefault(suuid, []).append(notif)
+            ws_id = notif.get("workspace_id")
+            if isinstance(ws_id, str) and ws_id:
+                unread_by_ws.setdefault(ws_id, []).append(notif)
+
+        groups = []
+        for g in data.get("groups") or []:
+            if not isinstance(g, dict):
+                continue
+            raw_gid = str(g.get("id") or g.get("name") or "")
+            if not raw_gid:
+                continue
+            groups.append({
+                "id": cmux_next_uuid("grp", raw_gid),
+                "name": g.get("name") or "",
+                "is_collapsed": bool(g.get("collapsed") or g.get("is_collapsed")),
+                "is_pinned": bool(g.get("pinned") or g.get("is_pinned")),
+            })
+
+        new_uuid_to_num = {}
+        new_num_to_uuid = {}
+        new_uuid_to_term_id = {}
+        new_uuid_to_term_res_id = {}
+        new_uuid_to_size = {}
+        new_uuid_to_acpmux = {}
+        new_ws_to_raw = {}
+        new_proc_info = {}
+        workspaces = []
+
+        for ws in data.get("workspaces") or []:
+            if not isinstance(ws, dict):
+                continue
+            raw_ws_id = str(ws.get("id") or ws.get("key") or ws.get("name") or "")
+            if not raw_ws_id:
+                continue
+            ws_uuid = cmux_next_uuid("ws", raw_ws_id)
+            new_ws_to_raw[ws_uuid] = raw_ws_id
+            ws_title = ws.get("title") or ws.get("name") or ""
+            ws_cwd = ws.get("cwd") or ws.get("current_directory")
+            ws_terminals = []
+            ws_unread_count = len(unread_by_ws.get(raw_ws_id) or [])
+            ws_preview = None
+            ws_preview_at = None
+
+            for screen in ws.get("screens") or []:
+                if not isinstance(screen, dict):
+                    continue
+                for pane in screen.get("panes") or []:
+                    if not isinstance(pane, dict):
+                        continue
+                    for tab in pane.get("tabs") or []:
+                        if not isinstance(tab, dict) or tab.get("dead") is True:
+                            continue
+                        kind = tab.get("kind") or "pty"
+                        tab_res_id = tab.get("tab_resource_id")
+                        if kind == "conversation":
+                            conv = tab.get("conversation") or {}
+                            acp = conv.get("agent_session") if isinstance(conv, dict) else None
+                            if not isinstance(acp, dict) or not acp.get("session"):
+                                continue
+                            sid = str(acp["session"])
+                            harness = acp.get("harness") if isinstance(acp.get("harness"), str) else None
+                            suuid = cmux_next_uuid("acpmux", sid)
+                            new_uuid_to_acpmux[suuid] = {
+                                "session_id": sid,
+                                "harness": harness,
+                                "tab_resource_id": tab_res_id,
+                            }
+                            summary = acpmux_sessions.get(sid) or {}
+                            title = (
+                                tab.get("title") or tab.get("name")
+                                or summary.get("displayName") or summary.get("name")
+                                or harness or "Agent"
+                            )
+                            cwd = tab.get("cwd") or summary.get("cwd") or ws_cwd
+                            if ws_cwd is None and cwd:
+                                ws_cwd = cwd
+                            dialog = self._dialog_for_tab(feed_dialogs, tab_id=tab_res_id, session_id=sid)
+                            state = _map_next_agent_state(summary.get("state") or summary.get("status"))
+                            if dialog is not None:
+                                state = "blocked"
+                                ws_unread_count += 1
+                            term_entry = {
+                                "id": suuid,
+                                "title": title,
+                                "current_directory": cwd,
+                                "is_focused": bool(tab.get("focused") or tab.get("selected")),
+                                "is_ready": True,
+                                "agent_source": harness or summary.get("harness") or "claude",
+                                "agent_state": state,
+                                "surface_kind": "acpmux",
+                                "acpmux_session_id": sid,
+                                "acpmux_harness": harness or summary.get("harness"),
+                            }
+                            if dialog is not None:
+                                term_entry["pending_dialog"] = dialog
+                            ws_terminals.append(term_entry)
+                            continue
+
+                        if kind not in ("pty", "remote-terminal"):
+                            continue
+                        snum = tab.get("surface")
+                        raw_tid = tab.get("terminal_id")
+                        if not isinstance(raw_tid, str) or not raw_tid:
+                            if not isinstance(snum, int):
+                                continue
+                            raw_tid = "surface:%d" % snum
+                        suuid = cmux_next_uuid("term", raw_tid)
+                        if isinstance(snum, int):
+                            new_uuid_to_num[suuid] = snum
+                            new_num_to_uuid[snum] = suuid
+                        new_uuid_to_term_id[suuid] = raw_tid
+                        if isinstance(tab.get("terminal_resource_id"), str) and tab["terminal_resource_id"]:
+                            new_uuid_to_term_res_id[suuid] = tab["terminal_resource_id"]
+                        size = tab.get("size")
+                        if isinstance(size, dict) and isinstance(size.get("cols"), int) and isinstance(size.get("rows"), int):
+                            new_uuid_to_size[suuid] = (size["cols"], size["rows"])
+
+                        is_ready = tab.get("terminal_state") != "unstarted"
+                        pinfo = self._cached_process_info(suuid, snum) if (is_ready and isinstance(snum, int)) else {}
+                        if pinfo:
+                            new_proc_info[suuid] = pinfo
+                        cwd = pinfo.get("foreground_cwd") or tab.get("cwd") or pinfo.get("cwd") or ws_cwd
+                        if ws_cwd is None and cwd:
+                            ws_cwd = cwd
+
+                        live_agent = self.live_agent_state.get(suuid)
+                        live_prog = self.live_program_status.get(suuid)
+                        tab_ps = tab.get("program_status")
+                        tab_ps_state = normalize_program_status(
+                            tab_ps.get("state") if isinstance(tab_ps, dict) else tab_ps
+                        )
+                        dialog = self._dialog_for_tab(feed_dialogs, tab_id=tab_res_id, terminal_id=raw_tid)
+                        unread = unread_by_term.get(suuid) or []
+                        ws_unread_count += len(unread)
+                        if unread and ws_preview is None:
+                            top = unread[-1]
+                            ws_preview = top.get("body") or top.get("subtitle") or top.get("title")
+                            if isinstance(top.get("created_at_ms"), (int, float)):
+                                ws_preview_at = float(top["created_at_ms"]) / 1000.0
+
+                        agent_source = tab.get("agent") or (live_agent[1] if live_agent else None)
+                        agent_state = None
+                        if dialog is not None:
+                            agent_state = "blocked"
+                        elif live_prog is not None:
+                            agent_state = live_prog[0]
+                        elif tab_ps_state and tab_ps_state != "clear":
+                            agent_state = tab_ps_state
+                        elif live_agent is not None and live_agent[0]:
+                            agent_state = live_agent[0]
+
+                        term_entry = {
+                            "id": suuid,
+                            "title": tab.get("title") or tab.get("name") or "",
+                            "current_directory": cwd,
+                            "is_focused": bool(tab.get("focused") or tab.get("selected")),
+                            "is_ready": is_ready,
+                            "agent_source": agent_source,
+                            "agent_state": agent_state,
+                            "surface_kind": "pty",
+                        }
+                        if dialog is not None:
+                            term_entry["pending_dialog"] = dialog
+                        ws_terminals.append(term_entry)
+
+            gid = ws.get("group_id")
+            workspaces.append({
+                "id": ws_uuid,
+                "window_id": ws.get("window_id"),
+                "title": ws_title,
+                "current_directory": ws_cwd,
+                "is_selected": bool(ws.get("selected") or ws.get("is_selected") or ws.get("active")),
+                "is_pinned": bool(ws.get("pinned") or ws.get("is_pinned")),
+                "group_id": cmux_next_uuid("grp", str(gid)) if gid else None,
+                "has_unread": ws_unread_count > 0,
+                "unread_count": ws_unread_count,
+                "preview": ws_preview,
+                "preview_at": ws_preview_at,
+                "last_activity_at": None,
+                "terminals": ws_terminals,
+            })
+
+        self.surface_uuid_to_num = new_uuid_to_num
+        self.surface_num_to_uuid = new_num_to_uuid
+        self.surface_uuid_to_term_id = new_uuid_to_term_id
+        self.surface_uuid_to_term_res_id = new_uuid_to_term_res_id
+        self.surface_uuid_to_size = new_uuid_to_size
+        self.surface_uuid_to_acpmux = new_uuid_to_acpmux
+        self.workspace_uuid_to_raw = new_ws_to_raw
+        self.process_info_by_surface = new_proc_info
+        return {"groups": groups, "workspaces": workspaces}
+
+    def _require_surface_num(self, surface_uuid):
+        snum = self.surface_uuid_to_num.get(surface_uuid)
+        if snum is None:
+            raise Failure("not_found", "Terminal surface not found")
+        return snum
+
+    def call(self, method, params):
+        if method == "mobile.workspace.list":
+            return self._list_workspaces()
+        if method == "system.tree":
+            return {"windows": []}
+        if method == "mobile.terminal.viewport":
+            suuid = params.get("surface_id")
+            snum = self.surface_uuid_to_num.get(suuid)
+            if snum is None:
+                if suuid in self.surface_uuid_to_acpmux:
+                    return {}
+                raise Failure("not_found", "Terminal surface not found")
+            if params.get("clear") is True:
+                if snum in self.render_attached:
+                    try:
+                        self._tui_call("release-attached-view-size", {"surface": snum})
+                    except Failure:
+                        pass
+                    try:
+                        self._tui_call("detach-attached-view", {"surface": snum})
+                    except Failure:
+                        pass
+                    self.render_attached.pop(snum, None)
+            return {}
+        if method == "terminal.size_counts.set":
+            snum = self.surface_uuid_to_num.get(params.get("surface_id"))
+            if snum is not None:
+                try:
+                    self._tui_call("set-size-counts", {"surface": snum, "counts": params.get("counts")})
+                except Failure:
+                    pass
+            return {}
+        if method == "terminal.size_policy.set":
+            snum = self.surface_uuid_to_num.get(params.get("surface_id"))
+            if snum is not None:
+                try:
+                    self._tui_call("set-size-policy", {"surface": snum, "policy": params.get("policy")})
+                except Failure:
+                    pass
+            return {}
+        if method == "mobile.terminal.replay":
+            suuid = params.get("surface_id")
+            snum = self._require_surface_num(suuid)
+            want_cols = params.get("viewport_columns")
+            want_rows = params.get("viewport_rows")
+            if snum not in self.render_attached:
+                default_cols, default_rows = self.surface_uuid_to_size.get(snum, self.surface_uuid_to_size.get(suuid, (80, 24)))
+                cols = int(want_cols) if isinstance(want_cols, int) else default_cols
+                rows = int(want_rows) if isinstance(want_rows, int) else default_rows
+                self._tui_call("attach-surface", {
+                    "surface": snum,
+                    "mode": "render",
+                    "cols": cols,
+                    "rows": rows,
+                })
+                self.render_attached[snum] = (cols, rows)
+                # Wait briefly for the immediate render-state event if not yet drained.
+                if snum not in self.render_grids:
+                    self.drain_events(wait=0.25)
+            elif isinstance(want_cols, int) and isinstance(want_rows, int):
+                if self.render_attached.get(snum) != (want_cols, want_rows):
+                    try:
+                        self._tui_call("resize-attached-view", {
+                            "surface": snum,
+                            "cols": want_cols,
+                            "rows": want_rows,
+                        })
+                        self.render_attached[snum] = (want_cols, want_rows)
+                    except Failure:
+                        pass
+            self.drain_events(wait=0.0)
+            grid = self._build_render_grid_v1(suuid, snum, params.get("max_scrollback_rows", 0))
+            return {"render_grid": grid} if grid is not None else {}
+        if method in ("mobile.terminal.input", "mobile.terminal.paste"):
+            snum = self._require_surface_num(params.get("surface_id"))
+            self._tui_call("send", {
+                "surface": snum,
+                "text": params.get("text") or "",
+                "paste": (method == "mobile.terminal.paste"),
+                "submit": False,
+            })
+            return {}
+        if method == "surface.send_key":
+            snum = self._require_surface_num(params.get("surface_id"))
+            key = params.get("key") or ""
+            self._tui_call("send-key", {"surface": snum, "keys": [key]})
+            return {}
+        if method == "mobile.terminal.scroll":
+            suuid = params.get("surface_id")
+            snum = self._require_surface_num(suuid)
+            delta_lines = int(params.get("delta_lines") or 0)
+            term_res = self.surface_uuid_to_term_res_id.get(suuid)
+            if term_res:
+                try:
+                    self._v2_call("terminal.input.mouse", {
+                        "terminal": term_res,
+                        "kind": "wheel",
+                        "row": int(params.get("row") or 0),
+                        "column": int(params.get("col") or 0),
+                        "delta_rows": -delta_lines,
+                    })
+                    return {}
+                except Failure:
+                    pass
+            self._tui_call("scroll-surface", {"surface": snum, "delta": -delta_lines})
+            return {}
+        if method == "mobile.terminal.mouse":
+            suuid = params.get("surface_id")
+            self._require_surface_num(suuid)
+            term_res = self.surface_uuid_to_term_res_id.get(suuid)
+            if not term_res:
+                raise Failure("no_mouse", "Terminal does not expose a v2 mouse target")
+            row = int(params.get("row") or 0)
+            col = int(params.get("col") or 0)
+            self._v2_call("terminal.input.mouse", {
+                "terminal": term_res, "kind": "down", "button": "left", "row": row, "column": col,
+            })
+            self._v2_call("terminal.input.mouse", {
+                "terminal": term_res, "kind": "up", "button": "left", "row": row, "column": col,
+            })
+            return {}
+        if method == "surface.create":
+            req = {}
+            ws_uuid = params.get("workspace_id")
+            if ws_uuid and ws_uuid in self.workspace_uuid_to_raw:
+                req["workspace"] = self.workspace_uuid_to_raw[ws_uuid]
+            if params.get("working_directory"):
+                req["cwd"] = params["working_directory"]
+            if params.get("initial_command"):
+                req["command"] = params["initial_command"]
+            if isinstance(params.get("startup_environment"), dict):
+                req["env"] = params["startup_environment"]
+            created = self._tui_call("create-terminal", req)
+            raw_tid = created.get("terminal_id") or ("surface:%s" % created.get("surface"))
+            raw_ws = str(created.get("workspace") or created.get("workspace_id") or (ws_uuid or "default"))
+            suuid = cmux_next_uuid("term", raw_tid)
+            wuuid = ws_uuid if (ws_uuid and not created.get("workspace")) else cmux_next_uuid("ws", raw_ws)
+            if isinstance(created.get("surface"), int):
+                self.surface_uuid_to_num[suuid] = created["surface"]
+                self.surface_num_to_uuid[created["surface"]] = suuid
+            self.surface_uuid_to_term_id[suuid] = raw_tid
+            if isinstance(created.get("terminal_resource_id"), str):
+                self.surface_uuid_to_term_res_id[suuid] = created["terminal_resource_id"]
+            self.workspace_uuid_to_raw[wuuid] = raw_ws
+            return {"surface_id": suuid, "workspace_id": wuuid}
+        if method == "workspace.create":
+            req = {"create_workspace": True}
+            if params.get("title"):
+                req["workspace_name"] = params["title"]
+            if params.get("cwd"):
+                req["cwd"] = params["cwd"]
+            if params.get("initial_command"):
+                req["command"] = params["initial_command"]
+            created = self._tui_call("create-terminal", req)
+            raw_tid = created.get("terminal_id") or ("surface:%s" % created.get("surface"))
+            raw_ws = str(created.get("workspace") or created.get("workspace_id") or "default")
+            suuid = cmux_next_uuid("term", raw_tid)
+            wuuid = cmux_next_uuid("ws", raw_ws)
+            if isinstance(created.get("surface"), int):
+                self.surface_uuid_to_num[suuid] = created["surface"]
+                self.surface_num_to_uuid[created["surface"]] = suuid
+            self.surface_uuid_to_term_id[suuid] = raw_tid
+            if isinstance(created.get("terminal_resource_id"), str):
+                self.surface_uuid_to_term_res_id[suuid] = created["terminal_resource_id"]
+            self.workspace_uuid_to_raw[wuuid] = raw_ws
+            return {"surface_id": suuid, "workspace_id": wuuid}
+        if method == "surface.close":
+            suuid = params.get("surface_id")
+            snum = self._require_surface_num(suuid)
+            self._tui_call("close-surface", {"surface": snum})
+            self.render_attached.pop(snum, None)
+            self.render_grids.pop(snum, None)
+            return {}
+        if method == "workspace.close":
+            wuuid = params.get("workspace_id")
+            raw_ws = self.workspace_uuid_to_raw.get(wuuid)
+            if not raw_ws:
+                raise Failure("not_found", "Workspace not found")
+            self._tui_call("close-workspace", {"workspace": raw_ws})
+            return {}
+        raise Failure("unsupported", "Unsupported cmux-next method: " + str(method))
+
+    def acpmux_read(self, session_id, after_seq=None):
+        if self.acpmux_client is None:
+            raise Failure("unavailable", "acpmux is not available on this Host")
+        params = {"sessionId": session_id}
+        if isinstance(after_seq, int) and after_seq > 0:
+            params["afterSeq"] = after_seq
+        result = self.acpmux_client.call("_acpmux/attach", params)
+        return result if isinstance(result, dict) else {}
+
+    def acpmux_prompt(self, session_id, text, steer=False):
+        if self.acpmux_client is None:
+            raise Failure("unavailable", "acpmux is not available on this Host")
+        params = {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }
+        if steer:
+            params["steerOnly"] = True
+        result = self.acpmux_client.call("session/prompt", params)
+        return result if isinstance(result, dict) else {}
+
+    def acpmux_cancel(self, session_id):
+        if self.acpmux_client is None:
+            raise Failure("unavailable", "acpmux is not available on this Host")
+        result = self.acpmux_client.call("session/cancel", {"sessionId": session_id})
+        return result if isinstance(result, dict) else {}
+
+    def feed_list(self):
+        return {"items": self._fetch_feed_dialogs()}
+
+    def feed_reply(self, request_id, kind, selections=None, mode=None):
+        if self.app_client is None:
+            raise Failure("unavailable", "cmux-next app control socket is not available")
+        if kind == "question":
+            if not isinstance(selections, list) or not all(isinstance(s, str) for s in selections):
+                raise Failure("invalid", "selections must be a list of strings")
+            return self.app_client.call("feed.question.reply", {
+                "request_id": request_id,
+                "selections": selections,
+            })
+        if kind == "permission":
+            if mode != "deny":
+                raise Failure("person_required", "Approving this permission requires confirming in the cmux window on the Mac.")
+            return self.app_client.call("feed.permission.reply", {
+                "request_id": request_id,
+                "mode": "deny",
+            })
+        raise Failure("invalid", "kind must be question or permission")
 
 
 class Output:
@@ -1345,13 +2676,22 @@ def pick(value, keys):
     return {key: value.get(key) for key in keys}
 
 
+def _pick_terminal(terminal):
+    out = pick(terminal, TERMINAL_KEYS)
+    for key in OPTIONAL_TERMINAL_KEYS:
+        val = terminal.get(key)
+        if val is not None:
+            out[key] = val
+    return out
+
+
 def inventory_of(listing):
     return {
         "groups": [pick(group, GROUP_KEYS) for group in listing.get("groups") or []],
         "workspaces": [
             dict(
                 pick(workspace, WORKSPACE_KEYS),
-                terminals=[pick(terminal, TERMINAL_KEYS) for terminal in workspace.get("terminals") or []])
+                terminals=[_pick_terminal(terminal) for terminal in workspace.get("terminals") or []])
             for workspace in listing.get("workspaces") or []
         ],
     }
@@ -1445,6 +2785,11 @@ class Loop:
             "create_terminal": self.create_terminal,
             "create_workspace": self.create_workspace,
             "close": self.close_target,
+            "acpmux_read": self.acpmux_read,
+            "acpmux_prompt": self.acpmux_prompt,
+            "acpmux_cancel": self.acpmux_cancel,
+            "feed_list": self.feed_list,
+            "feed_reply": self.feed_reply,
         }
 
     def claim_execution(self):
@@ -1465,8 +2810,13 @@ class Loop:
     def connect(self):
         cmux = None
         try:
-            connection, path = self.connector()
-            cmux = Cmux(connection, self.timing["call"])
+            connected = self.connector()
+            if len(connected) == 3 and isinstance(connected[2], dict) and connected[2].get("backend") == "cmux-next":
+                connection, path, meta = connected
+                cmux = CmuxNext(connection, path, self.timing["call"], meta=meta)
+            else:
+                connection, path = connected[:2]
+                cmux = Cmux(connection, self.timing["call"])
             listing = cmux.call("mobile.workspace.list", {})
         except Unavailable as error:
             self.unavailable(error.reason, error.detail, cmux)
@@ -1486,14 +2836,16 @@ class Loop:
             self.environment_ttys.clear()
             self.missing_ttys.clear()
             self.environments_at = 0.0
-            self.boot, self.boot_retry_at = None, -math.inf
+            self.boot = cmux.boot_id if isinstance(cmux, CmuxNext) else None
+            self.boot_retry_at = -math.inf
             self.summaries, self.summaries_stamp, self.summaries_checked_at = {}, None, -math.inf
             self.summaries_wrote, self.occupants = None, {}
             self.statuses, self.statuses_stamp, self.statuses_checked_at = {}, None, -math.inf
             self.statuses_wrote, self.status_occupants = None, {}
             self.key_sent_at.clear()
             self.fast_list_deadlines.clear()
-            self.open_event_stream()
+            if not isinstance(cmux, CmuxNext):
+                self.open_event_stream()
             self.event("connected", socket=path, now=host_now())
             self.publish(listing)
             # What an earlier link left sized.
@@ -1904,10 +3256,21 @@ class Loop:
             return
         self.refresh_summaries()
         omp_surfaces = set()
+        next_procs = self.cmux.process_info_by_surface if isinstance(self.cmux, CmuxNext) else {}
         for workspace in inventory["workspaces"]:
             workspace_dir = workspace.get("current_directory")
             for terminal in workspace["terminals"]:
                 tty, pid, command, born = found.get(terminal["id"], (None, None, None, None))
+                pinfo = next_procs.get(terminal["id"])
+                if pinfo:
+                    if pid is None and isinstance(pinfo.get("foreground_pid"), int):
+                        pid = pinfo["foreground_pid"]
+                    elif pid is None and isinstance(pinfo.get("pid"), int):
+                        pid = pinfo["pid"]
+                    if not command and isinstance(pinfo.get("foreground_executable"), str) and pinfo["foreground_executable"]:
+                        command = pinfo["foreground_executable"]
+                    elif not command and isinstance(pinfo.get("command"), str) and pinfo["command"]:
+                        command = pinfo["command"]
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command, foreground_start=born)
                 raw_title = terminal.get("title") or ""
                 src_low = (terminal.get("agent_source") or "").lower()
@@ -2742,8 +4105,9 @@ class Loop:
         # Positive is toward older.
         lines = max(-SCROLL_LIMIT, min(SCROLL_LIMIT, lines))
         params = {"surface_id": attachment.surface, "delta_lines": lines, "col": column, "row": row}
+        check = None if isinstance(self.cmux, CmuxNext) else (lambda: self.require_mouse(attachment.surface))
         return self.send(
-            attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface),
+            attachment, "mobile.terminal.scroll", params, check,
             fence=True, boost=True)
 
     def click(self, command):
@@ -2752,8 +4116,9 @@ class Loop:
         if any(type(cell) is not int or cell < 0 for cell in (column, row)):
             raise Failure("invalid", "column and row must be a cell of the pane, counted from 0")
         params = {"surface_id": attachment.surface, "col": column, "row": row}
+        check = None if isinstance(self.cmux, CmuxNext) else (lambda: self.require_mouse(attachment.surface, False))
         return self.send(
-            attachment, "mobile.terminal.mouse", params, lambda: self.require_mouse(attachment.surface, False),
+            attachment, "mobile.terminal.mouse", params, check,
             fence=True)
 
     def require_mouse(self, surface, alternate_only=True):
@@ -3127,6 +4492,66 @@ class Loop:
         self.list_at = 0.0
         return {"surface_id": surface}
 
+    def acpmux_read(self, command):
+        if not isinstance(self.cmux, CmuxNext):
+            raise Failure("unavailable", "acpmux is only available on cmux-next")
+        session_id = command.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            raise Failure("invalid", "session_id must be a non-empty string")
+        after_seq = command.get("after_seq")
+        if after_seq is not None and type(after_seq) is not int:
+            raise Failure("invalid", "after_seq must be an integer")
+        data = self.cmux.acpmux_read(session_id, after_seq=after_seq)
+        return {"session_id": session_id, "acpmux_data": data}
+
+    def acpmux_prompt(self, command):
+        if not isinstance(self.cmux, CmuxNext):
+            raise Failure("unavailable", "acpmux is only available on cmux-next")
+        session_id = command.get("session_id")
+        text = command.get("text")
+        if not isinstance(session_id, str) or not session_id:
+            raise Failure("invalid", "session_id must be a non-empty string")
+        if not isinstance(text, str) or not text:
+            raise Failure("invalid", "text must be a non-empty string")
+        steer = command.get("steer") is True
+        data = self.cmux.acpmux_prompt(session_id, text, steer=steer)
+        self.list_at = min(self.list_at, time.monotonic() + 0.08)
+        return {"session_id": session_id, "acpmux_data": data}
+
+    def acpmux_cancel(self, command):
+        if not isinstance(self.cmux, CmuxNext):
+            raise Failure("unavailable", "acpmux is only available on cmux-next")
+        session_id = command.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            raise Failure("invalid", "session_id must be a non-empty string")
+        data = self.cmux.acpmux_cancel(session_id)
+        self.list_at = min(self.list_at, time.monotonic() + 0.08)
+        return {"session_id": session_id, "acpmux_data": data}
+
+    def feed_list(self, command):
+        if not isinstance(self.cmux, CmuxNext):
+            return {"feed_items": []}
+        data = self.cmux.feed_list()
+        return {"feed_items": data.get("items") or []}
+
+    def feed_reply(self, command):
+        if not isinstance(self.cmux, CmuxNext):
+            raise Failure("unavailable", "feed_reply is only available on cmux-next")
+        request_id = command.get("request_id")
+        kind = command.get("kind")
+        if not isinstance(request_id, str) or not request_id:
+            raise Failure("invalid", "request_id must be a non-empty string")
+        if kind not in ("question", "permission"):
+            raise Failure("invalid", "kind must be question or permission")
+        result = self.cmux.feed_reply(
+            request_id,
+            kind,
+            selections=command.get("selections"),
+            mode=command.get("mode"),
+        )
+        self.list_at = min(self.list_at, time.monotonic() + 0.08)
+        return {"request_id": request_id, "feed_result": result}
+
     def admit(self, command):
         self.require_cmux()
         if command.get("gen") != self.generation:
@@ -3297,12 +4722,35 @@ class Loop:
                 readers = [] if waiting or self.backlogged() else [descriptor]
                 if self.event_sock is not None and not self.backlogged():
                     readers.append(self.event_sock)
+                next_sock = self.cmux.connection if isinstance(self.cmux, CmuxNext) and not self.backlogged() else None
+                if next_sock is not None:
+                    readers.append(next_sock)
                 readable, writable, _ = select.select(readers, writers, [], wait)
                 if writable:
                     held_back = self.backlogged()
                     if self.output.flush() and held_back:
                         # Nothing is read meanwhile, so output being taken is the sign of life.
                         self.heard_at = time.monotonic()
+                if next_sock is not None and next_sock in readable and not self.stopping:
+                    try:
+                        self.cmux.drain_events(wait=0.0)
+                    except Lost:
+                        self.disconnect()
+                    else:
+                        if self.cmux.event_dirty:
+                            self.cmux.event_dirty = False
+                            self.list_at = min(self.list_at, time.monotonic() + 0.02)
+                            self.summaries_checked_at = -math.inf
+                            self.statuses_checked_at = -math.inf
+                        for suuid in list(self.cmux.render_dirty_surfaces):
+                            self.cmux.render_dirty_surfaces.discard(suuid)
+                            att = self.attached.get(suuid)
+                            if att is not None and not att.paused:
+                                att.poll_at = 0.0
+                        for suuid in list(self.cmux.detached_surfaces):
+                            self.cmux.detached_surfaces.discard(suuid)
+                            if suuid in self.attached:
+                                self.drop(suuid, "closed")
                 if self.event_sock is not None and self.event_sock in readable and not self.stopping:
                     self.read_events()
                 if descriptor in readable and not self.stopping:

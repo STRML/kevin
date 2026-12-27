@@ -12,12 +12,17 @@ const NOTICE_WORDS = [
   ["confirm", "permission"],
   ["input needed", "permission"],
   ["needs attention", "permission"],
+  ["needs approval", "permission"],
+  ["needs sign-in", "permission"],
   ["question", "question"],
+  ["asks a question", "question"],
   ["error", "error"],
+  ["failed", "error"],
   ["completed", "completed"],
   ["turn complete", "completed"],
   ["task complete", "completed"],
   ["done", "completed"],
+  ["is done", "completed"],
   ["stopped", "completed"],
   ["waiting", "waiting"],
   ["needs input", "waiting"],
@@ -81,9 +86,10 @@ const OMP_TITLE_PREFIX =
 export const isOmpTitle = (title) => typeof title === "string" && OMP_TITLE_PREFIX.test(title);
 
 const BODY_NOTICE_PATTERNS = [
-  [/\b(?:needs? your permission|permission required|requires? permission|approval required|needs? approval)\b/i, "permission"],
+  [/\b(?:needs? your permission|permission required|requires? permission|approval required|needs? approval|needs? sign-in)\b/i, "permission"],
   [/\b(?:needs? your input|waiting for input|needs? input)\b/i, "waiting"],
-  [/\b(?:has a question|asking a question)\b/i, "question"],
+  [/\b(?:has a question|asking a question|asks a question)\b/i, "question"],
+  [/\b(?:is done)\b/i, "completed"],
 ];
 
 export function noticeClass(subtitle, body = null) {

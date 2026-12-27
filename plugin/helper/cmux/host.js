@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { readProcessEnvironment } from "../shared/usage/process-environment.js";
+import { cmuxNextUUID } from "./socket.js";
 
 const TIMEOUT_MS = 2000;
 const IDLE_LIMIT_MS = 120_000;
@@ -178,14 +179,19 @@ export function processStarts({ ps = runPs } = {}) {
 
 /**
  * `surfaceOf(pid)` resolves to the cmux surface the process was started in, which
- * is its `CMUX_SURFACE_ID` (upper-cased), or null when it carries none or its
+ * is its `CMUX_SURFACE_ID` (upper-cased) on classic cmux or the deterministic UUIDv5
+ * of `CMUX_TUI_TERMINAL_ID` on cmux-next, or null when it carries neither or its
  * environment cannot be read. A process keeps the terminal it was started under.
  */
 export function processSurface({ readEnvironment = readProcessEnvironment } = {}) {
   return async (pid) => {
     try {
-      const value = (await readEnvironment(pid, ["CMUX_SURFACE_ID"], Date.now() + TIMEOUT_MS))?.CMUX_SURFACE_ID;
-      return typeof value === "string" && value !== "" ? value.toUpperCase() : null;
+      const env = await readEnvironment(pid, ["CMUX_SURFACE_ID", "CMUX_TUI_TERMINAL_ID"], Date.now() + TIMEOUT_MS);
+      const classic = env?.CMUX_SURFACE_ID;
+      if (typeof classic === "string" && classic !== "") return classic.toUpperCase();
+      const nextTerm = env?.CMUX_TUI_TERMINAL_ID;
+      if (typeof nextTerm === "string" && nextTerm !== "") return cmuxNextUUID("term", nextTerm);
+      return null;
     } catch {
       return null;
     }

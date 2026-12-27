@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What a check of a herdr-core Agent's process found (ADR 0034).
@@ -515,14 +516,17 @@ struct HerdrCoreSessionBinder: Sendable {
                 guard visited.insert(currentRoot).inserted else { return nil }
                 let request = HostProcessReader.Request(
                     pids: [currentRoot], readsStart: true,
-                    valuesOf: [HerdrCoreTerminalProcesses.cmuxSurfaceVariable] + ask.values,
+                    valuesOf: [
+                        HerdrCoreTerminalProcesses.cmuxSurfaceVariable,
+                        HerdrCoreTerminalProcesses.cmuxTuiTerminalVariable,
+                    ] + ask.values,
                     namesOf: HerdrCoreTerminalProcesses.coreOwnerNames + ask.namesOf,
                     readsOpenFiles: ask.readsOpenFiles,
                     openFilePathContains: ask.openFilePathContains,
                     openFilePathSampleContains: ask.openFilePathSampleContains,
                     argumentsAmong: ask.arguments,
                     preservesArgumentOrder: ask.preservesArgumentOrder, descendantsOf: currentRoot,
-                    darwinForegroundTTY: tty)
+                    darwinForegroundTTY: tty.isEmpty ? nil : tty)
                 let facts = try await processes(request)
                 let tree = HerdrCoreTerminalProcesses(facts: facts, root: currentRoot, scope: .cmux(surface))
                 guard tree.sharesScope(currentRoot), let name = facts[currentRoot]?.name else { return nil }
@@ -744,6 +748,7 @@ struct HerdrCoreTerminalProcesses: Sendable {
     static let tmuxPaneVariable = "TMUX_PANE"
     static let coreOwnerNames = [scopeVariable, "HC_TERMINAL_ID"]
     static let cmuxSurfaceVariable = "CMUX_SURFACE_ID"
+    static let cmuxTuiTerminalVariable = "CMUX_TUI_TERMINAL_ID"
     /// What Rex sets for every program in a terminal: its block id, and up
     /// to 0.1.0-preview.14 its session id. Rex 0.1.0-preview.23 sets
     /// `REX_BLOCK` and no `REX_SESSION`, on macOS and Windows alike, and a
@@ -813,6 +818,29 @@ struct HerdrCoreTerminalProcesses: Sendable {
         self.init(facts: facts, root: root, scope: scope.map(Scope.herdrCore), rootIsForeground: true)
     }
 
+    /// Maps a `cmux-next` (`cmux-tui`) `CMUX_TUI_TERMINAL_ID` onto a deterministic
+    /// RFC 4122 UUIDv5 (DNS namespace over `"cmux-next:term:<id>"`), matching
+    /// `CmuxHostLoop` and the Host Helper byte-for-byte. Already-valid UUIDs pass
+    /// through unchanged.
+    static func cmuxNextTerminalUUID(_ rawID: String) -> UUID {
+        if let direct = UUID(uuidString: rawID) { return direct }
+        var payload = Data([
+            0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
+            0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
+        ])
+        payload.append(contentsOf: "cmux-next:term:\(rawID)".utf8)
+        let digest = Array(Insecure.SHA1.hash(data: payload))
+        var bytes = Array(digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
     /// Parses `<socket>,<server pid>,<session>` from `TMUX`, allowing commas inside
     /// `<socket>`.
     static func parseTmuxEnvironment(_ value: String) -> TmuxEnvironment? {
@@ -836,9 +864,19 @@ struct HerdrCoreTerminalProcesses: Sendable {
         case .herdrCore(let expected):
             return variables[Self.scopeVariable] == .value(expected)
         case .cmux(let surface):
-            guard case .value(let value)? = variables[Self.cmuxSurfaceVariable],
-                  case .value(let names)? = facts[pid]?.nonEmptyNames else { return false }
-            return UUID(uuidString: value) == surface && names.isDisjoint(with: Self.coreOwnerNames)
+            guard case .value(let names)? = facts[pid]?.nonEmptyNames,
+                  names.isDisjoint(with: Self.coreOwnerNames) else { return false }
+            if case .value(let value)? = variables[Self.cmuxSurfaceVariable],
+               UUID(uuidString: value) == surface
+            {
+                return true
+            }
+            if case .value(let termID)? = variables[Self.cmuxTuiTerminalVariable],
+               !termID.isEmpty
+            {
+                return UUID(uuidString: termID) == surface || Self.cmuxNextTerminalUUID(termID) == surface
+            }
+            return false
         case .tmux(let paneID, let socketPath, let serverPID, let macOS):
             guard variables[Self.tmuxPaneVariable] == .value(paneID),
                 case .value(let rawTmux)? = variables[Self.tmuxVariable],
@@ -864,6 +902,7 @@ struct HerdrCoreTerminalProcesses: Sendable {
             return variables[Self.tmuxVariable] == .unavailable || variables[Self.tmuxPaneVariable] == .unavailable
         case .cmux:
             return variables[Self.cmuxSurfaceVariable] == .unavailable
+                && variables[Self.cmuxTuiTerminalVariable] == .unavailable
         case .rex:
             return variables[Self.rexBlockVariable] == .unavailable
         }

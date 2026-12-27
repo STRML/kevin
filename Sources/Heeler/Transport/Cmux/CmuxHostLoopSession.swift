@@ -802,7 +802,8 @@ actor CmuxHostLoopSession {
             if case .failure = result {
                 current.gridResyncPending.remove(attachment)
             }
-        case .refresh, .input, .key, .viewport, .scroll, .click, .wheel, .createTerminal, .createWorkspace, .closeWorkspace:
+        case .refresh, .input, .key, .viewport, .scroll, .click, .wheel, .createTerminal, .createWorkspace, .closeWorkspace,
+            .acpmuxRead, .acpmuxPrompt, .acpmuxCancel, .feedList, .feedReply:
             break
         }
     }
@@ -993,7 +994,7 @@ extension CmuxCommand {
         switch self {
         case .detach, .clearViewport: true
         case .attach, .attachWithViewport, .refresh, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .createWorkspace, .closeSurface,
-            .closeWorkspace:
+            .closeWorkspace, .acpmuxRead, .acpmuxPrompt, .acpmuxCancel, .feedList, .feedReply:
             false
         }
     }

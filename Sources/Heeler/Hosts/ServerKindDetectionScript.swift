@@ -47,10 +47,24 @@ enum ServerKindDetectionScript {
         return script
     }
 
-    /// Asks a Mac that has cmux whether its socket answers.
+    /// Asks a Mac that has classic cmux or cmux-next (v2) whether its socket answers.
     static func cmuxPart(nonce: String) -> String {
         """
-        if [ "$(uname -s)" = Darwin ] && { [ -S "${CMUX_SOCKET_PATH:-$HOME/.local/state/cmux/cmux.sock}" ] || [ -d /Applications/cmux.app ] || [ -d "$HOME/Applications/cmux.app" ]; }; then
+        if [ "$(uname -s)" = Darwin ] && {
+          [ -S "${CMUX_SOCKET_PATH:-$HOME/.local/state/cmux/cmux.sock}" ] \
+          || [ -S "$HOME/Library/Application Support/cmux/cmux.sock" ] \
+          || [ -S "${CMUX_NEXT_SOCKET_PATH:-$HOME/.local/state/cmux-next/cmux.sock}" ] \
+          || [ -S "${CMUX_TUI_SOCKET:-}" ] \
+          || [ -S "${CMUX_MUX_SOCKET:-}" ] \
+          || ls "$HOME/.local/state/cmux-next/"*.sock >/dev/null 2>&1 \
+          || ls "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)/cmux-tui-$(id -u)/"*.sock >/dev/null 2>&1 \
+          || ls "/tmp/cmux-tui-$(id -u)/"*.sock >/dev/null 2>&1 \
+          || [ -d /Applications/cmux.app ] || [ -d "$HOME/Applications/cmux.app" ] \
+          || [ -d "/Applications/cmux NIGHTLY.app" ] || [ -d "$HOME/Applications/cmux NIGHTLY.app" ] \
+          || [ -d "/Applications/cmux NEXT.app" ] || [ -d "$HOME/Applications/cmux NEXT.app" ] \
+          || [ -d "/Applications/cmux NEXT Stable.app" ] || [ -d "$HOME/Applications/cmux NEXT Stable.app" ] \
+          || [ -d "/Applications/cmux DEV.app" ] || [ -d "$HOME/Applications/cmux DEV.app" ];
+        }; then
         printf '\\n%s cmux begin\\n' '\(nonce)'
         (
         \(CmuxProbe.script())

@@ -455,7 +455,7 @@ async function reportToTmux(program, target) {
  * the terminal's own, so `TMUX` leaves this inert.
  */
 export function rexSessionFile(env, extension = import.meta.url) {
-  if ((!env.REX_BLOCK && !env.CMUX_SURFACE_ID) || env.TMUX) return null;
+  if ((!env.REX_BLOCK && !env.CMUX_SURFACE_ID && !env.CMUX_TUI_TERMINAL_ID) || env.TMUX) return null;
   try {
     const folder = dirname(fileURLToPath(extension));
     return basename(folder) === "extensions" ? join(dirname(folder), REX_SESSION_FOLDER, `${process.pid}.json`) : null;
@@ -546,7 +546,7 @@ async function reportToRex(program, path) {
             swept = true;
             await sweepRexSessions(folder).catch(() => {});
           }
-          const surface = process.env.CMUX_SURFACE_ID?.trim();
+          const surface = process.env.CMUX_SURFACE_ID?.trim() || process.env.CMUX_TUI_TERMINAL_ID?.trim();
           const cwd = surface
             ? (() => {
                 try {

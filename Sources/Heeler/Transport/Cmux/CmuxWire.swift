@@ -117,6 +117,16 @@ enum CmuxCommand: Equatable, Sendable {
         title: String? = nil, cwd: String? = nil, argv: [String] = [], environment: [String: String] = [:])
     case closeSurface(CmuxAttachment, force: Bool)
     case closeWorkspace(workspaceID: String, force: Bool)
+    /// Reads events for a `cmux-next` native `acpmux` conversation tab.
+    case acpmuxRead(sessionID: String, afterSeq: Int? = nil)
+    /// Sends a user prompt to a `cmux-next` native `acpmux` conversation tab.
+    case acpmuxPrompt(sessionID: String, text: String, steer: Bool = false)
+    /// Cancels the active turn of a `cmux-next` native `acpmux` conversation tab.
+    case acpmuxCancel(sessionID: String)
+    /// Fetches pending `cmux-next` `feed.list` dialogs.
+    case feedList
+    /// Answers a pending `cmux-next` `feed.list` question or denies a permission dialog.
+    case feedReply(requestID: String, kind: String, selections: [String]? = nil, mode: String? = nil)
 
     static let ping = Data("{\"cmd\":\"ping\"}\n".utf8)
 
@@ -144,12 +154,22 @@ enum CmuxCommand: Equatable, Sendable {
         var cwd: String?
         var argv: [String]?
         var env: [String: String]?
+        var sessionID: String?
+        var afterSeq: Int?
+        var steer: Bool?
+        var requestID: String?
+        var kind: String?
+        var selections: [String]?
+        var mode: String?
 
         enum CodingKeys: String, CodingKey {
             case id, gen, cmd, deadline, attachment, text, paste, key, columns, rows, take, lines, column, row
-            case direction, force, reopen, title, cwd, argv, env
+            case direction, force, reopen, title, cwd, argv, env, steer, kind, selections, mode
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
+            case sessionID = "session_id"
+            case afterSeq = "after_seq"
+            case requestID = "request_id"
         }
     }
 
@@ -161,7 +181,8 @@ enum CmuxCommand: Equatable, Sendable {
             .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _),
             .wheel(let attachment, _, _, _, _):
             attachment
-        case .attach, .attachWithViewport, .refresh, .createTerminal, .createWorkspace, .closeWorkspace:
+        case .attach, .attachWithViewport, .refresh, .createTerminal, .createWorkspace, .closeWorkspace,
+            .acpmuxRead, .acpmuxPrompt, .acpmuxCancel, .feedList, .feedReply:
             nil
         }
     }
@@ -220,6 +241,22 @@ enum CmuxCommand: Equatable, Sendable {
         case .closeWorkspace(let workspace, let force):
             line.workspaceID = workspace
             line.force = force
+        case .acpmuxRead(let sessionID, let afterSeq):
+            line.sessionID = sessionID
+            line.afterSeq = afterSeq
+        case .acpmuxPrompt(let sessionID, let text, let steer):
+            line.sessionID = sessionID
+            line.text = text
+            line.steer = steer ? true : nil
+        case .acpmuxCancel(let sessionID):
+            line.sessionID = sessionID
+        case .feedList:
+            break
+        case .feedReply(let requestID, let kind, let selections, let mode):
+            line.requestID = requestID
+            line.kind = kind
+            line.selections = selections
+            line.mode = mode
         }
         var data = try JSONEncoder().encode(line)
         data.append(UInt8(ascii: "\n"))
@@ -242,6 +279,11 @@ enum CmuxCommand: Equatable, Sendable {
         case .createTerminal: "create_terminal"
         case .createWorkspace: "create_workspace"
         case .closeSurface, .closeWorkspace: "close"
+        case .acpmuxRead: "acpmux_read"
+        case .acpmuxPrompt: "acpmux_prompt"
+        case .acpmuxCancel: "acpmux_cancel"
+        case .feedList: "feed_list"
+        case .feedReply: "feed_reply"
         }
     }
 }
@@ -280,6 +322,130 @@ struct CmuxAgentSummary: Decodable, Equatable, Sendable {
              0x2028...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF: false
         default: true
         }
+    }
+}
+
+/// A pending question or permission dialog reported by `cmux-next`'s `feed.list`.
+struct CmuxFeedDialog: Equatable, Sendable, Decodable, Identifiable {
+    struct Option: Equatable, Sendable, Decodable, Identifiable {
+        let id: String
+        let label: String
+
+        enum CodingKeys: String, CodingKey { case id, label, name }
+
+        init(id: String, label: String) {
+            self.id = id
+            self.label = label
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let decodedLabel = try values.decodeIfPresent(String.self, forKey: .label)
+                ?? values.decodeIfPresent(String.self, forKey: .name)
+                ?? ""
+            label = decodedLabel
+            id = try values.decodeIfPresent(String.self, forKey: .id) ?? decodedLabel
+        }
+    }
+
+    struct Question: Equatable, Sendable, Decodable, Identifiable {
+        let id: String
+        let header: String?
+        let prompt: String
+        let multiSelect: Bool
+        let allowsOther: Bool
+        let options: [Option]
+
+        enum CodingKeys: String, CodingKey {
+            case id, header, prompt, question, options
+            case multiSelect = "multi_select"
+            case allowsOther = "allows_other"
+        }
+
+        init(
+            id: String, header: String? = nil, prompt: String,
+            multiSelect: Bool = false, allowsOther: Bool = false, options: [Option] = []
+        ) {
+            self.id = id
+            self.header = header
+            self.prompt = prompt
+            self.multiSelect = multiSelect
+            self.allowsOther = allowsOther
+            self.options = options
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let text = try values.decodeIfPresent(String.self, forKey: .prompt)
+                ?? values.decodeIfPresent(String.self, forKey: .question)
+                ?? ""
+            prompt = text
+            id = try values.decodeIfPresent(String.self, forKey: .id) ?? text
+            header = try values.decodeIfPresent(String.self, forKey: .header)
+            multiSelect = try values.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+            allowsOther = try values.decodeIfPresent(Bool.self, forKey: .allowsOther) ?? false
+            options = try values.decodeIfPresent([Option].self, forKey: .options) ?? []
+        }
+    }
+
+    struct PermissionOption: Equatable, Sendable, Decodable, Identifiable {
+        let id: String
+        let kind: String?
+        let name: String
+    }
+
+    let id: String
+    let requestID: String
+    let source: String?
+    let kind: String
+    let title: String?
+    let sessionName: String?
+    let tool: String?
+    let command: String?
+    let questions: [Question]
+    let options: [PermissionOption]
+
+    var isQuestion: Bool { kind == "question" }
+    var isPermission: Bool { kind == "permissionRequest" || kind == "permission" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, source, kind, title, tool, command, questions, options
+        case requestID = "request_id"
+        case sessionName = "session_name"
+    }
+
+    init(
+        id: String, requestID: String, source: String? = nil, kind: String,
+        title: String? = nil, sessionName: String? = nil, tool: String? = nil, command: String? = nil,
+        questions: [Question] = [], options: [PermissionOption] = []
+    ) {
+        self.id = id
+        self.requestID = requestID
+        self.source = source
+        self.kind = kind
+        self.title = title
+        self.sessionName = sessionName
+        self.tool = tool
+        self.command = command
+        self.questions = questions
+        self.options = options
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let reqID = try values.decodeIfPresent(String.self, forKey: .requestID)
+            ?? values.decodeIfPresent(String.self, forKey: .id)
+            ?? ""
+        requestID = reqID
+        id = try values.decodeIfPresent(String.self, forKey: .id) ?? reqID
+        source = try values.decodeIfPresent(String.self, forKey: .source)
+        kind = try values.decodeIfPresent(String.self, forKey: .kind) ?? "question"
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        sessionName = try values.decodeIfPresent(String.self, forKey: .sessionName)
+        tool = try values.decodeIfPresent(String.self, forKey: .tool)
+        command = try values.decodeIfPresent(String.self, forKey: .command)
+        questions = try values.decodeIfPresent([Question].self, forKey: .questions) ?? []
+        options = try values.decodeIfPresent([PermissionOption].self, forKey: .options) ?? []
     }
 }
 
@@ -375,8 +541,17 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         let repoRoot: String?
         let checkoutPath: String?
         let isLinkedWorktree: Bool
+        /// `"pty"` for standard terminals, `"acpmux"` for `cmux-next` native conversation tabs.
+        let surfaceKind: String?
+        let acpmuxSessionID: String?
+        let acpmuxHarness: String?
+        fileprivate(set) var pendingDialog: CmuxFeedDialog?
         fileprivate(set) var summary: CmuxAgentSummary?
         fileprivate(set) var outputAt: Int?
+
+        var isAcpmux: Bool {
+            surfaceKind == "acpmux" && acpmuxSessionID != nil
+        }
 
         enum CodingKeys: String, CodingKey {
             case id, title, tty, summary
@@ -393,6 +568,10 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             case repoRoot = "repo_root"
             case checkoutPath = "checkout_path"
             case isLinkedWorktree = "is_linked_worktree"
+            case surfaceKind = "surface_kind"
+            case acpmuxSessionID = "acpmux_session_id"
+            case acpmuxHarness = "acpmux_harness"
+            case pendingDialog = "pending_dialog"
         }
 
         init(from decoder: any Decoder) throws {
@@ -412,6 +591,10 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             repoRoot = try values.decodeIfPresent(String.self, forKey: .repoRoot)
             checkoutPath = try values.decodeIfPresent(String.self, forKey: .checkoutPath)
             isLinkedWorktree = try values.decodeIfPresent(Bool.self, forKey: .isLinkedWorktree) ?? false
+            surfaceKind = try values.decodeIfPresent(String.self, forKey: .surfaceKind)
+            acpmuxSessionID = try values.decodeIfPresent(String.self, forKey: .acpmuxSessionID)
+            acpmuxHarness = try values.decodeIfPresent(String.self, forKey: .acpmuxHarness)
+            pendingDialog = try? values.decodeIfPresent(CmuxFeedDialog.self, forKey: .pendingDialog)
             summary = try? values.decode(CmuxAgentSummary.self, forKey: .summary)
             if let stamp = try? values.decode(Int.self, forKey: .outputAt), (1...253_402_300_799_999).contains(stamp) {
                 outputAt = stamp
@@ -608,6 +791,10 @@ struct CmuxReply: Equatable, Sendable {
     /// Viewport clamp diagnostics from the Host loop's `viewport` reply.
     var viewportClamped: Bool?
     var viewportServerSize: ViewportSize?
+    /// Raw JSON bytes of `acpmux_data` returned by `acpmux_read` / `acpmux_prompt` / `acpmux_cancel`.
+    var acpmuxData: Data?
+    /// Pending dialogs returned by `feed_list`.
+    var feedItems: [CmuxFeedDialog]?
 
     enum Feature: String, Sendable {
         /// A reply to typed input, a paste or a key names the screens out when it was sent.
@@ -647,6 +834,8 @@ struct CmuxCommandError: Error, Equatable, Sendable {
         static let paced = Code(rawValue: "paced")
         /// A wheel while this Host has them off. Nothing was sent.
         static let unavailable = Code(rawValue: "unavailable")
+        /// `cmux-next` requires confirming a permission approval directly in the Mac window.
+        static let personRequired = Code(rawValue: "person_required")
     }
 
     let code: Code
@@ -683,6 +872,8 @@ extension CmuxFailure: LocalizedError {
             String(localized: "Not sent: this device was disconnected from the terminal on the Mac.")
         case .command(let error) where error.code == .busy:
             String(localized: "Not sent: too much input is still waiting.")
+        case .command(let error) where error.code == .personRequired:
+            String(localized: "Approving this permission requires confirming in the cmux window on the Mac.")
         case .command(let error):
             String(localized: "cmux: \(error.message)")
         case .deliveryUnknown:
@@ -794,6 +985,8 @@ enum CmuxEvent: Equatable, Sendable {
         let serverSize: [Int]?
         let error: Failure?
         let grid: Presence?
+        let feedItems: [CmuxFeedDialog]?
+        let hasAcpmuxData: Presence?
 
         enum CodingKeys: String, CodingKey {
             case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid, features, clamped
@@ -802,6 +995,8 @@ enum CmuxEvent: Equatable, Sendable {
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
             case serverSize = "server_size"
+            case feedItems = "feed_items"
+            case hasAcpmuxData = "acpmux_data"
         }
     }
 
@@ -826,7 +1021,7 @@ enum CmuxEvent: Equatable, Sendable {
             case "grid": Self.gridEvent(header, line: line, decodeGrid: decodeGrid)
             case "detached": Self.detached(header)
             case "viewport": Self.viewportLost(header)
-            case "result": Self.result(header)
+            case "result": Self.result(header, line: line)
             case "alive": .alive
             default: nil
             }
@@ -886,17 +1081,26 @@ enum CmuxEvent: Equatable, Sendable {
         return CmuxAttachment(surfaceID: surface, id: id)
     }
 
-    private static func result(_ header: Header) -> CmuxEvent? {
+    private static func result(_ header: Header, line: Data) -> CmuxEvent? {
         guard let id = header.id, let ok = header.ok else { return nil }
         if ok {
             let serverSize: CmuxReply.ViewportSize? = if let dims = header.serverSize, dims.count == 2, dims[0] > 0, dims[1] > 0 {
                 CmuxReply.ViewportSize(columns: dims[0], rows: dims[1])
             } else { nil }
+            var acpmuxData: Data?
+            if header.hasAcpmuxData != nil,
+               let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+               let nested = object["acpmux_data"],
+               JSONSerialization.isValidJSONObject(nested)
+            {
+                acpmuxData = try? JSONSerialization.data(withJSONObject: nested)
+            }
             let reply = CmuxReply(
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
                 sizeReleased: header.released ?? false, viewportApplied: header.viewportApplied ?? false, queued: header.queued ?? false, gridSequence: header.seq,
                 afterSeq: header.afterSeq, features: Set(header.features ?? []),
-                viewportClamped: header.clamped, viewportServerSize: serverSize)
+                viewportClamped: header.clamped, viewportServerSize: serverSize,
+                acpmuxData: acpmuxData, feedItems: header.feedItems)
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }

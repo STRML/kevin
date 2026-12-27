@@ -10,6 +10,8 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
+import { agentKindNamed } from "./signals.js";
+import { cmuxNextUUID } from "./socket.js";
 import { isSessionId, reached } from "./transcript.js";
 
 const FILES = { claude: "claude-hook-sessions.json", codex: "codex-hook-sessions.json", agy: "antigravity-hook-sessions.json" };
@@ -200,6 +202,122 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
     return dirs;
   }
 
+  async function readNextSessionLedger(surfaces, alreadySeeded) {
+    const missing = surfaces.filter((surface) => !alreadySeeded.has(surface));
+    if (missing.length === 0) return [];
+    const wantedSurfaces = new Set(missing);
+    const ledgerDir = process.env.CMUX_SESSIONS_DIR || join(home, ".cmux", "sessions");
+    let names;
+    try {
+      names = await readdir(ledgerDir);
+    } catch {
+      return [];
+    }
+    const activeByKey = new Map();
+    for (const name of names) {
+      if (!name.endsWith(".jsonl")) continue;
+      let file;
+      try {
+        const path = join(ledgerDir, name);
+        file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.uid !== process.getuid() || stat.size > MAX_FILE_BYTES) continue;
+        const buf = Buffer.allocUnsafe(stat.size);
+        const { bytesRead } = await file.read(buf, 0, stat.size, 0);
+        const text = buf.subarray(0, bytesRead).toString("utf8");
+        for (const rawLine of text.split("\n")) {
+          if (!rawLine) continue;
+          let rec;
+          try {
+            rec = JSON.parse(rawLine);
+          } catch {
+            continue;
+          }
+          if (!isRecord(rec) || rec.interactive === false) continue;
+          const rawTerm = rec.cmux?.terminal;
+          if (typeof rawTerm !== "string" || rawTerm === "") continue;
+          const surface = cmuxNextUUID("term", rawTerm);
+          if (!wantedSurfaces.has(surface)) continue;
+          const kind = agentKindNamed(rec.harness);
+          if (!kind || !isSessionId(rec.session)) continue;
+          const pid = rec.pid;
+          if (!isPid(pid)) continue;
+          const key = `${surface}\u0000${rec.session}`;
+          if (rec.event === "end") {
+            activeByKey.delete(key);
+          } else if (rec.event === "start") {
+            activeByKey.set(key, {
+              surface,
+              kind,
+              id: rec.session,
+              pid,
+              cwd: typeof rec.cwd === "string" && rec.cwd.startsWith("/") ? rec.cwd : null,
+              transcript: typeof rec.transcript === "string" && rec.transcript.startsWith("/") ? rec.transcript : null,
+              updatedAt: Number.isFinite(rec.at_ms) ? Math.round(rec.at_ms) : Math.round(stat.mtimeMs),
+            });
+          }
+        }
+      } catch {
+        continue;
+      } finally {
+        await file?.close().catch(() => {});
+      }
+    }
+    if (activeByKey.size === 0) return [];
+    const records = [...activeByKey.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    const pids = [...new Set(records.map((r) => r.pid))];
+    const wantedPids = pids.filter((pid) => !(now() - (proofs.get(pid)?.at ?? -Infinity) < PROOF_LIFE_MS));
+    if (wantedPids.length > 0) {
+      let alive;
+      try {
+        alive = await starts(wantedPids);
+      } catch {
+        return [];
+      }
+      const checkedAt = now();
+      for (const pid of wantedPids) {
+        const alone = alive.get(pid) ?? { start: null, isForeground: false };
+        let surface = null;
+        if (alone.start == null) {
+          surfaceCache.delete(pid);
+        } else if (alone.isForeground) {
+          const cached = surfaceCache.get(pid);
+          if (cached && cached.start === alone.start) {
+            surface = cached.surface;
+          } else {
+            surface = ((await surfaceOf(pid).catch(() => null)) ?? null)?.toUpperCase() ?? null;
+            if (surface !== null) surfaceCache.set(pid, { start: alone.start, surface });
+          }
+        }
+        proofs.set(pid, { at: checkedAt, ...alone, surface });
+      }
+    }
+    const matched = [];
+    const seenSurfaces = new Set();
+    for (const rec of records) {
+      if (seenSurfaces.has(rec.surface)) continue;
+      const info = proofs.get(rec.pid);
+      if (!info?.start || !info.isForeground || info.surface !== rec.surface) continue;
+      seenSurfaces.add(rec.surface);
+      matched.push({
+        surface: rec.surface,
+        seed: {
+          kind: rec.kind,
+          id: rec.id,
+          pid: rec.pid,
+          cwd: rec.cwd,
+          transcript: rec.transcript,
+          updatedAt: rec.updatedAt,
+          provenAt: info.at,
+          lastBody: "",
+          lastSubtitle: "",
+          lifecycle: "",
+        },
+      });
+    }
+    return matched;
+  }
+
   async function readOmpSessions(surfaces, alreadySeeded) {
     const missing = surfaces.filter((surface) => !alreadySeeded.has(surface));
     if (missing.length === 0) return [];
@@ -234,11 +352,12 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
               : Date.parse(`${rawStart} UTC`)
             : NaN;
           const startedAt = Number.isFinite(parsedStart) ? Math.floor(parsedStart / 1000) : null;
+          const rawSurface = typeof doc.surface === "string" && doc.surface !== "" ? doc.surface : null;
           records.push({
             pid,
             id: doc.session,
             cwd: typeof doc.cwd === "string" && doc.cwd.startsWith("/") ? doc.cwd : null,
-            surface: typeof doc.surface === "string" && doc.surface !== "" ? doc.surface.toUpperCase() : null,
+            surface: rawSurface ? cmuxNextUUID("term", rawSurface) : null,
             startedAt,
             transcript: typeof doc.file === "string" && doc.file.startsWith("/") ? doc.file : null,
             updatedAt: Math.round(stat.mtimeMs),
@@ -326,6 +445,9 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
           }
         }
       }
+      for (const { surface, seed } of await readNextSessionLedger(surfaces, seeds)) {
+        if (!seeds.has(surface)) seeds.set(surface, seed);
+      }
       for (const { surface, seed } of await readOmpSessions(surfaces, seeds)) {
         if (!seeds.has(surface)) seeds.set(surface, seed);
       }
@@ -334,7 +456,42 @@ export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
     /** Every surface the files list, whether or not anything proves its process. */
     async listed() {
       await readFiles();
-      return [...new Set([...files.values()].flatMap(({ bySurface }) => [...bySurface.keys()]))];
+      const set = new Set([...files.values()].flatMap(({ bySurface }) => [...bySurface.keys()]));
+      const ledgerDir = process.env.CMUX_SESSIONS_DIR || join(home, ".cmux", "sessions");
+      try {
+        const names = await readdir(ledgerDir);
+        for (const name of names) {
+          if (!name.endsWith(".jsonl")) continue;
+          let file;
+          try {
+            file = await open(join(ledgerDir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            const stat = await file.stat();
+            if (!stat.isFile() || stat.uid !== process.getuid() || stat.size > MAX_FILE_BYTES) continue;
+            const buf = Buffer.allocUnsafe(stat.size);
+            const { bytesRead } = await file.read(buf, 0, stat.size, 0);
+            for (const rawLine of buf.subarray(0, bytesRead).toString("utf8").split("\n")) {
+              if (!rawLine) continue;
+              let rec;
+              try {
+                rec = JSON.parse(rawLine);
+              } catch {
+                continue;
+              }
+              const rawTerm = rec?.cmux?.terminal;
+              if (typeof rawTerm === "string" && rawTerm !== "") {
+                set.add(cmuxNextUUID("term", rawTerm));
+              }
+            }
+          } catch {
+            continue;
+          } finally {
+            await file?.close().catch(() => {});
+          }
+        }
+      } catch {
+        // Ledger dir absent is normal on classic cmux.
+      }
+      return [...set];
     },
     /** Takes what was proven for nothing: the next read asks the process table again. */
     invalidate() {
