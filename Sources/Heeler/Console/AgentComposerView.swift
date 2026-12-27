@@ -98,6 +98,7 @@ struct AgentComposerActions {
     let attachLinkCount: Int
     /// Nil hides the entry, as it does for every optional action here: a Host
     /// that does not offer it.
+    var takePhoto: (() -> Void)? = nil
     let addImage: (() -> Void)?
     /// Stages the clipboard's image as Add Image would. Nil hides the entry.
     var pasteImage: (() -> Void)? = nil
@@ -866,7 +867,7 @@ struct AgentComposerView<InputReplacement: View>: View {
     }
 
     private var offersAdd: Bool {
-        actions.addImage != nil || actions.addFile != nil
+        actions.takePhoto != nil || actions.addImage != nil || actions.addFile != nil
     }
 
     private var addMenu: some View {

@@ -3,6 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AgentSurfaceModalState {
+    var isTakingPhoto = false
+    var isShowingCameraAccessAlert = false
     var isSelectingPhoto = false
     var isSelectingFile = false
     var selectedPhotos: [PhotosPickerItem] = []
@@ -21,7 +23,9 @@ struct AgentSurfaceModalState {
     var fileImportErrorMessage: String?
 
     var isPresenting: Bool {
-        isSelectingPhoto
+        isTakingPhoto
+            || isShowingCameraAccessAlert
+            || isSelectingPhoto
             || isSelectingFile
             || isStartingAgent
             || tabRename != nil
@@ -55,6 +59,20 @@ struct AgentSurfaceSheetsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .background {
+                Color.clear
+                    .fullScreenCover(isPresented: $modals.isTakingPhoto) {
+                        CameraPhotoPicker(
+                            onCapture: { image in
+                                modals.isTakingPhoto = false
+                                session.enqueuePickedMedia([.image(CameraImageSelection(image: image))])
+                            },
+                            onCancel: {
+                                modals.isTakingPhoto = false
+                            })
+                        .ignoresSafeArea()
+                    }
+            }
             .photosPicker(
                 isPresented: $modals.isSelectingPhoto,
                 selection: $modals.selectedPhotos,
@@ -161,6 +179,15 @@ struct AgentSurfaceSheetsModifier: ViewModifier {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(modals.closeErrorMessage ?? "")
+            }
+            .alert(
+                "Camera Access Needed",
+                isPresented: $modals.isShowingCameraAccessAlert
+            ) {
+                Button("Open Settings") { CameraAccess.openSettings() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Allow camera access in Settings to take and attach photos.")
             }
             .alert(
                 "Couldn't Import File",

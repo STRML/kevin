@@ -2284,6 +2284,16 @@ struct AgentChatSurfaceView: View {
         return AgentComposerActions(
             canBegin: session.staging.canBegin,
             attachLinkCount: 0,
+            takePhoto: offers.attachments && program != .amp && CameraAccess.isAvailable
+                ? {
+                    Task { @MainActor in
+                        switch await CameraAccess.request() {
+                        case .authorized: sharedModals.isTakingPhoto = true
+                        case .denied: sharedModals.isShowingCameraAccessAlert = true
+                        case .unavailable: break
+                        }
+                    }
+                } : nil,
             addImage: offers.attachments && program != .amp ? { sharedModals.isSelectingPhoto = true } : nil,
             pasteImage: offers.attachments && program != .amp
                 ? { session.pasteClipboard() } : nil,

@@ -1073,6 +1073,16 @@ struct AgentTerminalView: View {
         return AgentComposerActions(
             canBegin: session.staging.canBegin,
             attachLinkCount: attach.attachLinks.count,
+            takePhoto: offers.attachments && CameraAccess.isAvailable
+                ? {
+                    Task { @MainActor in
+                        switch await CameraAccess.request() {
+                        case .authorized: sharedModals.isTakingPhoto = true
+                        case .denied: sharedModals.isShowingCameraAccessAlert = true
+                        case .unavailable: break
+                        }
+                    }
+                } : nil,
             addImage: offers.attachments ? { sharedModals.isSelectingPhoto = true } : nil,
             pasteImage: offers.attachments
                 ? { session.pasteClipboard() } : nil,

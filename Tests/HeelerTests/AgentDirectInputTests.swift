@@ -82,7 +82,7 @@ struct AgentDirectInputTests {
             AgentActionMenuSection.navigation.items == [.backToConsole])
         #expect(
             AgentActionMenuSection.addAttachments.items
-                == [.addImage, .pasteImage, .addFile])
+                == [.takePhoto, .addImage, .pasteImage, .addFile])
         #expect(
             AgentActionMenuSection.sessionTools.items
                 == [
@@ -98,6 +98,7 @@ struct AgentDirectInputTests {
 
         let metadata: [(AgentActionMenuItem, String, AgentGlyph, Bool, Bool)] = [
             (.backToConsole, "Back to Console", .symbol("chevron.left"), false, false),
+            (.takePhoto, "Take Photo", .symbol("camera"), false, true),
             (.addImage, "Add Image", .symbol("photo"), false, true),
             (.pasteImage, "Paste Image", .symbol("doc.on.clipboard"), false, true),
             (.addFile, "Add File", .symbol("doc"), false, true),
@@ -137,13 +138,14 @@ struct AgentDirectInputTests {
 
     @Test func sharedActionMenuAvailabilityAndDispatchCoverAllGates() {
         enum Event: Equatable {
-            case back, addImage, addFile, showChat, showAgentTerminal, openTerminal, changes
+            case back, takePhoto, addImage, addFile, showChat, showAgentTerminal, openTerminal, changes
             case startAgent, skills, snippets, reportBug, worktree, renameAgent, renameWorkspace, closeAgent
         }
         var events: [Event] = []
         let gated = AgentComposerActions(
             canBegin: false,
             attachLinkCount: 0,
+            takePhoto: { events.append(.takePhoto) },
             addImage: { events.append(.addImage) },
             addFile: { events.append(.addFile) },
             showAttachLinks: {},
@@ -178,6 +180,7 @@ struct AgentDirectInputTests {
         let ready = AgentComposerActions(
             canBegin: true,
             attachLinkCount: 0,
+            takePhoto: { events.append(.takePhoto) },
             addImage: { events.append(.addImage) },
             addFile: { events.append(.addFile) },
             showAttachLinks: {},
@@ -197,6 +200,9 @@ struct AgentDirectInputTests {
             reportBug: { events.append(.reportBug) })
 
         let availability: [(AgentActionMenuItem, AgentComposerActions, Bool, Bool)] = [
+            (.takePhoto, gated, true, false),
+            (.takePhoto, busy, false, true),
+            (.takePhoto, ready, true, true),
             (.addImage, gated, true, false),
             (.addFile, gated, true, false),
             // Each switch shows only where the other surface is on screen,
@@ -244,7 +250,7 @@ struct AgentDirectInputTests {
         }
         #expect(
             events == [
-                .back, .addImage, .addFile, .showChat, .showAgentTerminal, .openTerminal,
+                .back, .takePhoto, .addImage, .addFile, .showChat, .showAgentTerminal, .openTerminal,
                 .changes, .startAgent, .skills, .snippets, .reportBug, .worktree, .renameAgent,
                 .renameWorkspace, .closeAgent,
             ])
@@ -259,6 +265,7 @@ struct AgentDirectInputTests {
         let actions = AgentComposerActions(
             canBegin: true,
             attachLinkCount: 0,
+            takePhoto: { steps.append(.action(.takePhoto)) },
             addImage: { steps.append(.action(.addImage)) },
             pasteImage: { steps.append(.action(.pasteImage)) },
             addFile: { steps.append(.action(.addFile)) },
@@ -291,6 +298,7 @@ struct AgentDirectInputTests {
         #expect(
             steps == [
                 .action(.backToConsole),
+                .restore, .action(.takePhoto),
                 .restore, .action(.addImage),
                 .restore, .action(.pasteImage),
                 .restore, .action(.addFile),
@@ -313,9 +321,27 @@ struct AgentDirectInputTests {
         }
         #expect(
             steps == [
-                .action(.addImage), .action(.pasteImage), .action(.addFile),
+                .action(.takePhoto), .action(.addImage), .action(.pasteImage), .action(.addFile),
                 .action(.skills), .action(.snippets),
             ])
+    }
+
+    @Test func cameraImageSelectionEncodesCapturedPhotoForImagePreparer() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 24), format: format)
+        let rendered = renderer.image { context in
+            UIColor.systemGreen.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 24))
+        }
+        let rotated = UIImage(cgImage: try #require(rendered.cgImage), scale: 1, orientation: .right)
+        let selection = CameraImageSelection(image: rotated)
+        let prepared = try await ImagePreparer().prepare(selection)
+        defer { try? prepared.remove() }
+        // ImagePreparer applies the `.right` EXIF orientation transform so 40x24 becomes 24x40 upright.
+        #expect(prepared.pixelWidth == 24)
+        #expect(prepared.pixelHeight == 40)
+        #expect(prepared.byteCount > 0)
     }
 
     @Test func keyboardClaimPolicyUnifiesReplacementAndAgentSwitchGates() {

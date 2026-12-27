@@ -52,6 +52,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @State private var draftClearGeneration = 0
     @State private var pendingAttachments: [CoordinatorAttachment] = []
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var isShowingCamera = false
+    @State private var isShowingCameraAccessAlert = false
     @State private var isShowingPhotoPicker = false
     @State private var isShowingFileImporter = false
     @State private var attachmentError: String?
@@ -328,6 +330,30 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 onClearScope: { scopedAgentID = nil },
                 onExit: { controller.isDriveModeRequested = false })
         }
+        .background {
+            Color.clear
+                .fullScreenCover(isPresented: $isShowingCamera) {
+                    CameraPhotoPicker(
+                        onCapture: { image in
+                            isShowingCamera = false
+                            if let attachment = Self.makeImageAttachment(from: image, filename: "camera-photo.jpg") {
+                                pendingAttachments.append(attachment)
+                            } else {
+                                attachmentError = "Couldn't read captured photo."
+                            }
+                        },
+                        onCancel: {
+                            isShowingCamera = false
+                        })
+                    .ignoresSafeArea()
+                }
+        }
+        .alert("Camera Access Needed", isPresented: $isShowingCameraAccessAlert) {
+            Button("Open Settings") { CameraAccess.openSettings() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Allow camera access in Settings to take and attach photos.")
+        }
         .photosPicker(
             isPresented: $isShowingPhotoPicker,
             selection: $selectedPhotoItems,
@@ -521,6 +547,16 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 attachmentError: $attachmentError,
                 clearGeneration: draftClearGeneration,
                 onMicTap: { Task { await handleMicButtonTap(store: store) } },
+                onTakePhoto: CameraAccess.isAvailable
+                    ? {
+                        Task { @MainActor in
+                            switch await CameraAccess.request() {
+                            case .authorized: isShowingCamera = true
+                            case .denied: isShowingCameraAccessAlert = true
+                            case .unavailable: break
+                            }
+                        }
+                    } : nil,
                 onShowPhotoPicker: { isShowingPhotoPicker = true },
                 onPasteImage: { pasteClipboardImage() },
                 onShowFileImporter: { isShowingFileImporter = true },
@@ -1819,6 +1855,7 @@ private struct CoordinatorComposerBar: View {
     @Binding var attachmentError: String?
     let clearGeneration: Int
     let onMicTap: () -> Void
+    let onTakePhoto: (() -> Void)?
     let onShowPhotoPicker: () -> Void
     let onPasteImage: () -> Void
     let onShowFileImporter: () -> Void
@@ -1892,6 +1929,9 @@ private struct CoordinatorComposerBar: View {
                 .accessibilityIdentifier("coordinator.voiceOrb")
 
                 Menu {
+                    if let onTakePhoto {
+                        Button("Take Photo", systemImage: "camera", action: onTakePhoto)
+                    }
                     Button("Add Photo", systemImage: "photo.on.rectangle", action: onShowPhotoPicker)
                     Button("Paste Image", systemImage: "doc.on.clipboard", action: onPasteImage)
                     Button("Add File", systemImage: "doc", action: onShowFileImporter)

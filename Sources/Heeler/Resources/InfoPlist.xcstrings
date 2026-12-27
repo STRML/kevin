@@ -43,7 +43,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything."
+            "value" : "Kevin uses the camera to scan pairing codes and to take photos you attach to an Agent or the Coordinator."
           }
         },
         "ja" : {

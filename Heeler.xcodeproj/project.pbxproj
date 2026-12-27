@@ -513,6 +513,7 @@
 		4F625873930C848C90B4CFFE /* HerdrCoreChatPickBinderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9E42F5E7C21A3E65AC22271 /* HerdrCoreChatPickBinderTests.swift */; };
 		4F7640BFEBE281C9796F08A4 /* AgyPromptHistoryWitnessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21F628ADBD5C56632A59B1AE /* AgyPromptHistoryWitnessTests.swift */; };
 		4F8D9B9E42FA5D87E04FBEE3 /* CmuxEditorLocatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7444234C27F91E297130DE85 /* CmuxEditorLocatorTests.swift */; };
+		4FBE4AAD9CA632D5DEE257C5 /* CameraPhotoPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9CA1DAE876033BDC6F6CE8B /* CameraPhotoPicker.swift */; };
 		502CC9754DEAD577549E7A73 /* HostUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9735151D6DC37702FEB53E53 /* HostUpdates.swift */; };
 		508C2D139F16F1C1F2C2C6DD /* ClaudeWindowTrimTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CF1AE9DBBAA5D886FCFA676 /* ClaudeWindowTrimTests.swift */; };
 		50CBC054DCA15E70DC9DC083 /* QuestionFormTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBFF2FB93A9E434CE394A193 /* QuestionFormTests.swift */; };
@@ -3091,6 +3092,7 @@
 		D970BD303E41C7DF8D07827A /* HarnessConfigJSONCList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessConfigJSONCList.swift; sourceTree = "<group>"; };
 		D98C291FF5279ECEDF232B5D /* TerminalMessageJumpControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalMessageJumpControllerTests.swift; sourceTree = "<group>"; };
 		D99466206A9C7E6006EE17CB /* PortPreviewTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortPreviewTarget.swift; sourceTree = "<group>"; };
+		D9CA1DAE876033BDC6F6CE8B /* CameraPhotoPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPhotoPicker.swift; sourceTree = "<group>"; };
 		D9F58F5D2E46C04C137D093F /* HangulInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HangulInputTests.swift; sourceTree = "<group>"; };
 		DA1ADF8C0B73AD8E16B630DF /* ChangesReferenceMenus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangesReferenceMenus.swift; sourceTree = "<group>"; };
 		DA5434768FDE9237B7BD721E /* Snippet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snippet.swift; sourceTree = "<group>"; };
@@ -4859,6 +4861,7 @@
 		767FC01958BC8BD821273A6E /* Images */ = {
 			isa = PBXGroup;
 			children = (
+				D9CA1DAE876033BDC6F6CE8B /* CameraPhotoPicker.swift */,
 				FAF5D79337402EF6FA70F9CA /* ImagePreparer.swift */,
 				1A3BD235B5209892137FCAF9 /* PhotosPickerImageSelection.swift */,
 			);
@@ -6207,6 +6210,7 @@
 				AA5AE74E1466736979DF4874 /* BugReportSheet.swift in Sources */,
 				94DD783B6F8044B5F2DD952A /* BugReportSnapshot.swift in Sources */,
 				A4AFF24EA747A7E68BD6C193 /* BugReportStore.swift in Sources */,
+				4FBE4AAD9CA632D5DEE257C5 /* CameraPhotoPicker.swift in Sources */,
 				67486EFA58929515182AD527 /* ChangesBadge.swift in Sources */,
 				2421B1820D5785CFD3BC5963 /* ChangesCountsViews.swift in Sources */,
 				0AB7FF8F1C28AD1987E50669 /* ChangesFreshness.swift in Sources */,
@@ -7910,7 +7914,7 @@
 				INFOPLIST_FILE = Sources/Heeler/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Kevin;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan pairing codes and to take photos you attach to an Agent or the Coordinator.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH.";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted.";
@@ -7985,7 +7989,7 @@
 				INFOPLIST_FILE = "Sources/Heeler/Info-AppStore.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Kevin;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan pairing codes and to take photos you attach to an Agent or the Coordinator.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Kevin records your voice when you tap the microphone in the Composer or talk to the optional Coordinator, and turns it into text on this device or with the service you chose in Settings.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save.";
@@ -8205,7 +8209,7 @@
 				INFOPLIST_FILE = Sources/Heeler/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Kevin;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Kevin uses the camera to scan pairing codes and to take photos you attach to an Agent or the Coordinator.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH.";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open in the background when you choose Location keepalive in Settings. Coordinates are never stored or transmitted.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Optional: Kevin can use coarse 3 km cell/Wi-Fi location (no GPS) to keep SSH connections open while you switch apps. Coordinates are never stored or transmitted.";

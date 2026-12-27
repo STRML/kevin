@@ -6,6 +6,7 @@ import UIKit
 /// restore-Composer hop for draft-owned actions.
 enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
     case backToConsole
+    case takePhoto
     case addImage
     case pasteImage
     case addFile
@@ -25,6 +26,7 @@ enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
     var title: String {
         switch self {
         case .backToConsole: String(localized: "Back to Console")
+        case .takePhoto: String(localized: "Take Photo")
         case .addImage: String(localized: "Add Image")
         case .pasteImage: String(localized: "Paste Image")
         case .addFile: String(localized: "Add File")
@@ -46,6 +48,7 @@ enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
     var glyph: AgentGlyph {
         switch self {
         case .backToConsole: .symbol("chevron.left")
+        case .takePhoto: .symbol("camera")
         case .addImage: .symbol("photo")
         case .pasteImage: .symbol("doc.on.clipboard")
         case .addFile: .symbol("doc")
@@ -75,7 +78,7 @@ enum AgentActionMenuItem: Equatable, Hashable, Sendable, CaseIterable {
     /// Direct Input restores Composer before running them (ADR 0016).
     var isDraftOwned: Bool {
         switch self {
-        case .addImage, .pasteImage, .addFile, .skills, .snippets:
+        case .takePhoto, .addImage, .pasteImage, .addFile, .skills, .snippets:
             true
         case .backToConsole, .showChat, .showAgentTerminal, .openTerminal, .changes, .newAgent,
             .reportBug, .worktreeDetails, .renameAgent, .renameWorkspace, .closeAgent:
@@ -101,7 +104,7 @@ enum AgentActionMenuSection: Equatable, Hashable, Sendable, CaseIterable {
         case .navigation:
             [.backToConsole]
         case .addAttachments:
-            [.addImage, .pasteImage, .addFile]
+            [.takePhoto, .addImage, .pasteImage, .addFile]
         case .sessionTools:
             [.showChat, .showAgentTerminal, .openTerminal, .changes, .newAgent, .skills, .snippets, .reportBug]
         case .agentLifecycle:
@@ -127,6 +130,8 @@ enum AgentActionMenuPolicy {
         actions: AgentComposerActions
     ) -> Bool {
         switch item {
+        case .takePhoto:
+            actions.takePhoto != nil
         case .addImage:
             actions.addImage != nil
         case .pasteImage:
@@ -170,7 +175,7 @@ enum AgentActionMenuPolicy {
         actions: AgentComposerActions
     ) -> Bool {
         switch item {
-        case .addImage, .pasteImage, .addFile:
+        case .takePhoto, .addImage, .pasteImage, .addFile:
             actions.canBegin
         case .openTerminal:
             actions.openTerminal != nil && !actions.isOpeningTerminal
@@ -186,6 +191,8 @@ enum AgentActionMenuPolicy {
         switch item {
         case .backToConsole:
             actions.backToConsole()
+        case .takePhoto:
+            actions.takePhoto?()
         case .addImage:
             actions.addImage?()
         case .pasteImage:
