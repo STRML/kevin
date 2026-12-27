@@ -557,33 +557,27 @@ def _probe_cmux_tui_connection(daemon_path):
     return None, None, b""
 
 
-def connect_socket():
-    explicit_classic = os.environ.get("CMUX_SOCKET_PATH")
-    if explicit_classic:
-        connection = _open_unix_socket(explicit_classic, TIMING["call"])
-        return connection, explicit_classic
-
-    # Auto-detect cmux-next (app control socket + cmux-tui daemon + acpmux).
+def _connect_cmux_next(app_candidates, daemon_candidates):
     app_socket = None
     acpmux_socket = None
-    daemon_candidates = []
-    for candidate_app in _discover_cmux_next_app_sockets():
+    resolved_daemons = []
+    for candidate_app in app_candidates:
         info = _probe_cmux_next_app(candidate_app)
         if info is not None:
             app_socket = candidate_app
             if isinstance(info.get("socket_path"), str) and info["socket_path"]:
                 acpmux_socket = info["socket_path"]
             if isinstance(info.get("daemon_socket_path"), str) and info["daemon_socket_path"]:
-                daemon_candidates.append(info["daemon_socket_path"])
+                resolved_daemons.append(info["daemon_socket_path"])
             break
-    for candidate_daemon in _discover_cmux_tui_sockets():
-        if candidate_daemon not in daemon_candidates:
-            daemon_candidates.append(candidate_daemon)
+    for candidate_daemon in daemon_candidates:
+        if candidate_daemon not in resolved_daemons:
+            resolved_daemons.append(candidate_daemon)
     if acpmux_socket is None:
         default_acp = os.path.expanduser("~/.acpmux/acpmux.sock")
         if _is_owned_unix_socket(default_acp):
             acpmux_socket = default_acp
-    for daemon_path in daemon_candidates:
+    for daemon_path in resolved_daemons:
         try:
             conn, identify, leftover = _probe_cmux_tui_connection(daemon_path)
         except Unavailable:
@@ -599,13 +593,56 @@ def connect_socket():
                 "leftover": leftover,
             }
             return conn, daemon_path, meta
+    return None
 
-    path = os.path.expanduser(DEFAULT_SOCKET)
+
+def connect_socket():
+    # 1. Explicit classic override.
+    explicit_classic = os.environ.get("CMUX_SOCKET_PATH")
+    if explicit_classic:
+        connection = _open_unix_socket(explicit_classic, TIMING["call"])
+        return connection, explicit_classic
+
+    # 2. Explicit cmux-next override.
+    explicit_next_app = os.environ.get("CMUX_NEXT_SOCKET_PATH")
+    explicit_tui = [
+        p for p in (os.environ.get("CMUX_TUI_SOCKET"), os.environ.get("CMUX_MUX_SOCKET"))
+        if p and _is_owned_unix_socket(p)
+    ]
+    if explicit_next_app or explicit_tui:
+        app_list = [explicit_next_app] if (explicit_next_app and _is_owned_unix_socket(explicit_next_app)) else []
+        found = _connect_cmux_next(app_list, explicit_tui)
+        if found is not None:
+            return found
+
+    # 3. Production cmux-next (~/.local/state/cmux-next/cmux.sock) when upgraded in place.
+    prod_next_app = os.path.expanduser("~/.local/state/cmux-next/cmux.sock")
+    if _is_owned_unix_socket(prod_next_app):
+        found = _connect_cmux_next([prod_next_app], [])
+        if found is not None:
+            return found
+
+    # 4. Live classic cmux (~/.local/state/cmux/cmux.sock or legacy Application Support path).
+    #    Prefer an active classic cmux over side-by-side nightly/dev/debug cmux-next builds.
+    classic_path = os.path.expanduser(DEFAULT_SOCKET)
     legacy = os.path.expanduser("~/Library/Application Support/cmux/cmux.sock")
-    if not os.path.exists(path) and os.path.exists(legacy):
-        path = legacy
-    connection = _open_unix_socket(path, TIMING["call"])
-    return connection, path
+    if not os.path.exists(classic_path) and os.path.exists(legacy):
+        classic_path = legacy
+    classic_error = None
+    try:
+        connection = _open_unix_socket(classic_path, TIMING["call"])
+        return connection, classic_path
+    except Unavailable:
+        raise
+    except OSError as error:
+        classic_error = error
+
+    # 5. Fallback to any live cmux-next nightly/dev/debug app or standalone cmux-tui daemon.
+    found = _connect_cmux_next(_discover_cmux_next_app_sockets(), _discover_cmux_tui_sockets())
+    if found is not None:
+        return found
+
+    raise classic_error
 
 
 def tty_name(value):

@@ -1,5 +1,5 @@
 {
-  "version": "0.5.41",
+  "version": "0.5.42",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -39,7 +39,7 @@
     },
     {
       "path": "cmux/socket.js",
-      "sha256": "886817ae1e3789c4f07b02732c3dd10c34b42d229baef6eefab1171d250da160"
+      "sha256": "84acab32498065029b43b650aa1520d64f51b114458a7b8fcb4d173401ec7d72"
     },
     {
       "path": "cmux/summaries.js",
@@ -451,7 +451,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "ffea9d4ec2910f6a994344f28b30627a3dc7e57f088176db6e4d209afaa08496"
+      "sha256": "07837917fa9360446fc648c1353082736ba71cf148e24ed927290bfcd97b63d5"
     }
   ]
 }

@@ -149,6 +149,44 @@ suite("cmux-next (v2) Host Helper support", () => {
     }
   });
 
+  test("detectCmuxBackend prefers live classic cmux over a side-by-side cmux-next debug build, falling back when classic stops", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kevin-cmux-sidebyside-"));
+    const classicDir = join(dir, ".local", "state", "cmux");
+    const nextDir = join(dir, ".local", "state", "cmux-next");
+    mkdirSync(classicDir, { recursive: true });
+    mkdirSync(nextDir, { recursive: true });
+    const classicSock = join(classicDir, "cmux.sock");
+    const debugAppSock = join(nextDir, "cmux-debug-next.sock");
+    const daemonSock = join(dir, "cmux-app-next.sock");
+    const classicServer = await listenUnix(classicSock, () => null);
+    const appServer = await listenUnix(debugAppSock, (frame) =>
+      frame.method === "agent.acpmux"
+        ? { id: frame.id, ok: true, result: { daemon_socket_path: daemonSock } }
+        : { id: frame.id, ok: false },
+    );
+    const daemonServer = await listenUnix(daemonSock, (frame) =>
+      frame.cmd === "identify"
+        ? { id: frame.id, ok: true, data: { app: "cmux-tui", protocol: 12, session: "cmux-app-next", generation: 1 } }
+        : { id: frame.id, ok: true, data: {} },
+    );
+    try {
+      const env = { HOME: dir };
+      const whileClassicLive = await detectCmuxBackend(env, dir);
+      assert.equal(whileClassicLive?.kind, "classic");
+      assert.equal(whileClassicLive?.socket, classicSock);
+
+      await new Promise((resolve) => classicServer.close(resolve));
+      const afterClassicStops = await detectCmuxBackend(env, dir);
+      assert.equal(afterClassicStops?.kind, "cmux-next");
+      assert.equal(afterClassicStops?.daemonSocket, daemonSock);
+      assert.equal(afterClassicStops?.appSocket, debugAppSock);
+    } finally {
+      appServer.close();
+      daemonServer.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("hookSessions reads ~/.cmux/sessions/<machine>.jsonl ledger and respects end & non-interactive entries", async () => {
     const home = mkdtempSync(join(tmpdir(), "kevin-cmux-ledger-"));
     const ledgerDir = join(home, ".cmux", "sessions");

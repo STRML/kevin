@@ -349,13 +349,25 @@ async function probeCmuxNextApp(socketPath) {
   }
 }
 
-/**
- * Auto-detects whether `cmux-next` (`cmux-tui` daemon + optional app socket) or
- * classic `cmux` is currently running. Prefers a live `cmux-next` app/daemon when
- * present and reachable; falls back to classic `cmux`.
- */
-export async function detectCmuxBackend(env = process.env, home = homedir()) {
-  const appSockets = resolveCmuxNextAppSockets(env, home);
+function probeClassicSocket(socketPath) {
+  if (!isLiveSocketPath(socketPath)) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const sock = createConnection(socketPath);
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), 800);
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
+}
+
+async function connectCmuxNextFrom(appSockets, daemonSockets) {
   let liveAppSocket = null;
   for (const appSocket of appSockets) {
     const info = await probeCmuxNextApp(appSocket);
@@ -368,16 +380,47 @@ export async function detectCmuxBackend(env = process.env, home = homedir()) {
       }
     }
   }
-  for (const daemonSocket of resolveCmuxTuiSockets(env)) {
+  for (const daemonSocket of daemonSockets) {
     const daemonInfo = await probeCmuxTui(daemonSocket);
     if (daemonInfo) {
       return { kind: "cmux-next", daemonSocket, appSocket: liveAppSocket, daemonInfo };
     }
   }
+  return null;
+}
+
+/**
+ * Auto-detects whether `cmux-next` (`cmux-tui` daemon + optional app socket) or
+ * classic `cmux` is currently running.
+ * Precedence:
+ * 1. Explicit `CMUX_SOCKET_PATH` -> classic
+ * 2. Explicit `CMUX_NEXT_SOCKET_PATH` / `CMUX_TUI_SOCKET` / `CMUX_MUX_SOCKET` -> cmux-next
+ * 3. Production `~/.local/state/cmux-next/cmux.sock` -> cmux-next
+ * 4. Live classic `~/.local/state/cmux/cmux.sock` (or legacy Application Support path) -> classic
+ *    (so side-by-side nightly/dev/debug cmux-next builds never hijack an active classic cmux)
+ * 5. Any other live cmux-next nightly/dev/debug app or standalone `cmux-tui` daemon -> cmux-next
+ */
+export async function detectCmuxBackend(env = process.env, home = homedir()) {
+  if (env.CMUX_SOCKET_PATH) {
+    return existsSync(env.CMUX_SOCKET_PATH) ? { kind: "classic", socket: env.CMUX_SOCKET_PATH } : null;
+  }
+  const explicitApp = env.CMUX_NEXT_SOCKET_PATH && isLiveSocketPath(env.CMUX_NEXT_SOCKET_PATH) ? [env.CMUX_NEXT_SOCKET_PATH] : [];
+  const explicitDaemons = [env.CMUX_TUI_SOCKET, env.CMUX_MUX_SOCKET].filter((p) => p && isLiveSocketPath(p));
+  if (explicitApp.length > 0 || explicitDaemons.length > 0) {
+    const explicitNext = await connectCmuxNextFrom(explicitApp, explicitDaemons);
+    if (explicitNext) return explicitNext;
+  }
+  const prodNextApp = join(home, ".local", "state", "cmux-next", "cmux.sock");
+  if (isLiveSocketPath(prodNextApp)) {
+    const prodNext = await connectCmuxNextFrom([prodNextApp], []);
+    if (prodNext) return prodNext;
+  }
   const classicSocket = resolveCmuxSocket(env, home);
-  if (existsSync(classicSocket)) {
+  if (await probeClassicSocket(classicSocket)) {
     return { kind: "classic", socket: classicSocket };
   }
+  const fallbackNext = await connectCmuxNextFrom(resolveCmuxNextAppSockets(env, home), resolveCmuxTuiSockets(env));
+  if (fallbackNext) return fallbackNext;
   return null;
 }
 
