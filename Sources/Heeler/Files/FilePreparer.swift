@@ -313,7 +313,7 @@ enum FileInbox {
 /// The private copy keeps retries independent from the provider's security scope
 /// and has a random local name. The picked name, cleaned, names only the Host copy.
 actor FilePreparer: FilePreparing {
-    static let maximumByteCount = 64 * 1_024 * 1_024
+    static let maximumByteCount = 1_024 * 1_024 * 1_024
     static let rootDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("HeelerPreparedFiles", isDirectory: true)
     static let launchDirectoryName = UUID().uuidString.lowercased()

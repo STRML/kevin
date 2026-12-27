@@ -757,7 +757,7 @@ final class ComposerStagingStore {
         case FilePreparationError.sourceTooLarge:
             Failure(
                 medium: medium,
-                message: String(localized: "The selected file exceeds the 64 MiB upload limit."),
+                message: String(localized: "The selected file exceeds the 1 GiB upload limit."),
                 isRetryable: false)
         case FilePreparationError.localStorageFailed:
             Failure(

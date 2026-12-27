@@ -11,8 +11,8 @@ import Observation
 @MainActor
 @Observable
 final class HostFilePreview: Identifiable {
-    /// The largest file Files copies to this device, as an upload's is.
-    static let copyLimit: UInt64 = 64 << 20
+    /// The largest file Files copies to this device, matching the upload limit.
+    static let copyLimit: UInt64 = 1 << 30
     /// How much text one read shows.
     static let textWindow: UInt64 = 1 << 20
     /// Markdown past this size is shown as its source: laying it out all at

@@ -1382,7 +1382,7 @@ struct AgentComposerStoreTests {
         }
         if case .failed(let failure) = session.staging.state {
             #expect(failure.medium == .file)
-            #expect(failure.message.contains("64 MiB"))
+            #expect(failure.message.contains("1 GiB"))
         } else {
             Issue.record("Expected failed staging state")
         }
