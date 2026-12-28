@@ -1,5 +1,112 @@
 import SwiftUI
 
+extension BlockedCard {
+    /// Multiple-choice questions open in a full-height resizable drawer so all
+    /// options are visible at once, while letting the user drag down to peek
+    /// at conversation scrollback.
+    var opensFullScreenDrawer: Bool {
+        if QuestionForm(card: self) != nil { return true }
+        switch dialog.kind {
+        case .claudeQuestion, .codexQuestion, .codexAsyncQuestion, .ompQuestion,
+             .grokQuestion, .openCodeQuestion, .agyQuestion, .devinQuestion,
+             .droidQuestion, .claudeQuestionReview, .ompQuestionReview,
+             .droidQuestionReview:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+enum BlockedDrawerDetent: Equatable, Sendable {
+    case full
+    case standard
+    case peek
+}
+
+enum BlockedDrawerSnapOutcome: Equatable, Sendable {
+    case detent(BlockedDrawerDetent)
+    case collapse
+}
+
+/// Pure height and drag-snap math for the resizable blocked-card drawer.
+struct BlockedDrawerSizing: Equatable, Sendable {
+    let standardMaxHeight: CGFloat
+    let fullMaxHeight: CGFloat
+    let defaultsToFull: Bool
+
+    init(standardMaxHeight: CGFloat, fullMaxHeight: CGFloat?, defaultsToFull: Bool) {
+        let safeStandard = max(120, standardMaxHeight)
+        self.standardMaxHeight = safeStandard
+        self.fullMaxHeight = max(safeStandard, fullMaxHeight ?? safeStandard)
+        self.defaultsToFull = defaultsToFull
+    }
+
+    var isResizable: Bool {
+        fullMaxHeight > peekMaxHeight + 24
+    }
+
+    var defaultDetent: BlockedDrawerDetent {
+        defaultsToFull ? .full : .standard
+    }
+
+    var peekMaxHeight: CGFloat {
+        let target = (fullMaxHeight * 0.42).rounded()
+        return min(standardMaxHeight, max(180, target))
+    }
+
+    var collapseThreshold: CGFloat {
+        max(120, peekMaxHeight - 64)
+    }
+
+    func height(for detent: BlockedDrawerDetent) -> CGFloat {
+        switch detent {
+        case .full: fullMaxHeight
+        case .standard: standardMaxHeight
+        case .peek: peekMaxHeight
+        }
+    }
+
+    func draggedHeight(from startHeight: CGFloat, translationY: CGFloat) -> CGFloat {
+        let clampedStart = min(max(startHeight, 132), fullMaxHeight)
+        return min(fullMaxHeight, max(132, (clampedStart - translationY).rounded()))
+    }
+
+    func snapOutcome(
+        from startHeight: CGFloat,
+        translationY: CGFloat,
+        predictedEndTranslationY: CGFloat
+    ) -> BlockedDrawerSnapOutcome {
+        let projected = startHeight - predictedEndTranslationY
+        if projected < collapseThreshold {
+            return .collapse
+        }
+        let candidates: [BlockedDrawerDetent] =
+            if defaultsToFull {
+                [.full, .peek]
+            } else if fullMaxHeight - standardMaxHeight > 40, standardMaxHeight - peekMaxHeight > 40 {
+                [.full, .standard, .peek]
+            } else {
+                [.full, .peek]
+            }
+        let clampedProjected = min(fullMaxHeight, max(peekMaxHeight, projected))
+        let best = candidates.min { abs(height(for: $0) - clampedProjected) < abs(height(for: $1) - clampedProjected) }
+            ?? defaultDetent
+        return .detent(best)
+    }
+
+    func toggledDetent(from current: BlockedDrawerDetent) -> BlockedDrawerDetent {
+        if defaultsToFull {
+            return current == .full ? .peek : .full
+        }
+        switch current {
+        case .full: return .standard
+        case .standard: return .full
+        case .peek: return .standard
+        }
+    }
+}
+
 /// A Blocked Agent's dialog in the Composer's place (ADR 0024): the
 /// program's own choices as native buttons, answered with keys. Labels are
 /// the program's text. The first plain way to go on is the card's one
@@ -9,68 +116,198 @@ import SwiftUI
 /// confirmation and nothing can be undone, as in the terminal.
 struct BlockedCardView: View {
     let store: BlockedCardStore
-    /// The tallest the card's content grows before it scrolls.
+    /// The tallest the card's content grows before it scrolls in standard mode.
     let maxHeight: CGFloat
+    /// Full available height for full-screen drawers (multiple-choice questions
+    /// open here by default; any card can be dragged up to this height or down
+    /// to peek at scrollback).
+    var fullMaxHeight: CGFloat? = nil
     let openTerminal: () -> Void
+    @State private var userDetent: BlockedDrawerDetent?
+    @State private var dragStartHeight: CGFloat?
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var measuredCardHeight: CGFloat = 0
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let grabberStripHeight: CGFloat = 18
+
+    private var activeCard: BlockedCard? {
+        if case .card(let card) = store.content { return card }
+        return nil
+    }
+
+    private var drawerSizing: BlockedDrawerSizing {
+        BlockedDrawerSizing(
+            standardMaxHeight: maxHeight,
+            fullMaxHeight: fullMaxHeight,
+            defaultsToFull: activeCard?.opensFullScreenDrawer == true)
+    }
+
+    private var activeDetent: BlockedDrawerDetent {
+        userDetent ?? drawerSizing.defaultDetent
+    }
+
+    private var showsResizeGrabber: Bool {
+        store.delivery == nil
+            && !store.isCollapsed
+            && store.content != nil
+            && drawerSizing.isResizable
+    }
+
+    private var effectiveMaxHeight: CGFloat {
+        if let dragStartHeight {
+            return drawerSizing.draggedHeight(from: dragStartHeight, translationY: dragTranslationY)
+        }
+        return drawerSizing.height(for: activeDetent)
+    }
+
+    private var contentMaxHeight: CGFloat {
+        let grabberReserve = showsResizeGrabber ? Self.grabberStripHeight : 0
+        return max(120, effectiveMaxHeight - grabberReserve)
+    }
 
     private var isCompactLayout: Bool {
-        verticalSizeClass == .compact || fitsAgentDetailToWindow || maxHeight <= 360
+        verticalSizeClass == .compact || fitsAgentDetailToWindow || contentMaxHeight <= 360
     }
 
     private var isVeryCompactHeight: Bool {
-        verticalSizeClass == .compact || maxHeight <= 280
+        verticalSizeClass == .compact || contentMaxHeight <= 280
     }
 
     private var cardPadding: EdgeInsets {
+        let topBase: CGFloat = isVeryCompactHeight ? 8 : (isCompactLayout ? 10 : 12)
+        let top: CGFloat = showsResizeGrabber ? max(2, topBase - 8) : topBase
         if isVeryCompactHeight {
-            EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
+            return EdgeInsets(top: top, leading: 10, bottom: 8, trailing: 10)
         } else if isCompactLayout {
-            EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+            return EdgeInsets(top: top, leading: 10, bottom: 10, trailing: 10)
         } else {
-            EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+            return EdgeInsets(top: top, leading: 12, bottom: 12, trailing: 12)
         }
     }
 
-    var body: some View {
-        Group {
-            if let delivery = store.delivery, let card = delivery.request.card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: card.dialog.subject.question ?? card.dialog.title)
-                        .font(.headline).lineLimit(3)
-                    AnswerDeliveryRow(delivery: delivery, store: store)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(delivery.phase == .sent ? 0.68 : 1)
-            } else if store.isCollapsed {
-                BlockedCollapsedBar(store: store)
-            } else {
-                switch store.content {
-                case .card(let card):
-                    Group {
-                        if let form = QuestionForm(card: card) {
-                            QuestionFormCard(card: card, form: form, store: store, maxHeight: maxHeight)
-                        } else {
-                            BlockedDialogCard(card: card, store: store, maxHeight: maxHeight)
-                        }
-                    }
-                    .id(store.dialogGeneration)
-                case .generic(let excerpt):
-                    GenericDialogCard(excerpt: excerpt, store: store, maxHeight: maxHeight, openTerminal: openTerminal)
-                case .unreadable:
-                    UnreadableDialogCard(store: store, openTerminal: openTerminal)
-                case .none:
-                    BlockedReadingCard()
-                }
+    private func toggleDrawerDetent() {
+        let next = drawerSizing.toggledDetent(from: activeDetent)
+        if reduceMotion {
+            userDetent = next
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                userDetent = next
             }
         }
-        .padding(cardPadding)
+    }
+
+    private var resizeGrabber: some View {
+        Capsule()
+            .fill(Color.secondary.opacity(0.45))
+            .frame(width: 36, height: 4)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.grabberStripHeight)
+            .contentShape(.rect)
+            .onTapGesture {
+                toggleDrawerDetent()
+            }
+            .gesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                    .onChanged { value in
+                        if dragStartHeight == nil {
+                            let base = drawerSizing.height(for: activeDetent)
+                            dragStartHeight = measuredCardHeight > 0 ? min(base, measuredCardHeight) : base
+                        }
+                        dragTranslationY = value.translation.height
+                    }
+                    .onEnded { value in
+                        let start = dragStartHeight ?? drawerSizing.height(for: activeDetent)
+                        let outcome = drawerSizing.snapOutcome(
+                            from: start,
+                            translationY: value.translation.height,
+                            predictedEndTranslationY: value.predictedEndTranslation.height)
+                        let apply = {
+                            dragStartHeight = nil
+                            dragTranslationY = 0
+                            switch outcome {
+                            case .detent(let detent):
+                                userDetent = detent
+                            case .collapse:
+                                userDetent = nil
+                                store.isCollapsed = true
+                            }
+                        }
+                        if reduceMotion {
+                            apply()
+                        } else {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86), apply)
+                        }
+                    }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(activeDetent == .full ? String(localized: "Resize drawer down") : String(localized: "Expand drawer"))
+            .accessibilityHint(String(localized: "Drag up or down to resize, or tap to toggle between full height and peek view."))
+            .accessibilityAction { toggleDrawerDetent() }
+            .accessibilityIdentifier("chat.blocked-card.grabber")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if showsResizeGrabber {
+                resizeGrabber
+            }
+            Group {
+                if let delivery = store.delivery, let card = delivery.request.card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(verbatim: card.dialog.subject.question ?? card.dialog.title)
+                            .font(.headline).lineLimit(3)
+                        AnswerDeliveryRow(delivery: delivery, store: store)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(delivery.phase == .sent ? 0.68 : 1)
+                } else if store.isCollapsed {
+                    BlockedCollapsedBar(store: store)
+                } else {
+                    switch store.content {
+                    case .card(let card):
+                        Group {
+                            if let form = QuestionForm(card: card) {
+                                QuestionFormCard(card: card, form: form, store: store, maxHeight: contentMaxHeight)
+                            } else {
+                                BlockedDialogCard(card: card, store: store, maxHeight: contentMaxHeight)
+                            }
+                        }
+                        .id(store.dialogGeneration)
+                    case .generic(let excerpt):
+                        GenericDialogCard(excerpt: excerpt, store: store, maxHeight: contentMaxHeight, openTerminal: openTerminal)
+                    case .unreadable:
+                        UnreadableDialogCard(store: store, openTerminal: openTerminal)
+                    case .none:
+                        BlockedReadingCard()
+                    }
+                }
+            }
+            .padding(cardPadding)
+        }
         .background(ChatVisualStyle.approvalCardBackground, in: BlockedCardStyle.cardShape)
         .overlay(
             BlockedCardStyle.cardShape
                 .strokeBorder(ChatVisualStyle.approvalCardBorder, lineWidth: 1)
                 .allowsHitTesting(false))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+            if abs(height - measuredCardHeight) > 0.5 { measuredCardHeight = height }
+        }
+        .onChange(of: store.dialogGeneration) { _, _ in
+            userDetent = nil
+            dragStartHeight = nil
+            dragTranslationY = 0
+        }
+        .onChange(of: store.isCollapsed) { wasCollapsed, isCollapsed in
+            if wasCollapsed && !isCollapsed {
+                userDetent = nil
+                dragStartHeight = nil
+                dragTranslationY = 0
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.blocked-card")
     }

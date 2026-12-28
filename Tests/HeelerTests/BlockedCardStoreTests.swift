@@ -5258,4 +5258,43 @@ struct BlockedRequestMatchTests {
         #expect(BlockedRequestMatch.request(for: fileAccessDialog, in: [otherRead, writeSamePath, readReq])?.callID == "r1")
         #expect(BlockedRequestMatch.request(for: fileAccessDialog, in: [otherRead, writeSamePath]) == nil)
     }
+
+    @Test func questionCardsOpenInFullScreenResizableDrawerWhilePermissionsKeepStandardDefault() throws {
+        let agyQuestionDialog = try dialog("agy-41-ask-question-single-120x40")
+        let agyQuestionCard = BlockedCard(dialog: agyQuestionDialog, request: nil)
+        #expect(agyQuestionCard.opensFullScreenDrawer)
+
+        let agyEditDialog = try dialog("agy-47-perm-file-edit-default-120x40")
+        let agyEditCard = BlockedCard(dialog: agyEditDialog, request: nil)
+        #expect(!agyEditCard.opensFullScreenDrawer)
+
+        // Question drawer: defaults to full height (~670pt), resizes smoothly down to peek or collapse.
+        let questionSizing = BlockedDrawerSizing(
+            standardMaxHeight: 330,
+            fullMaxHeight: 670,
+            defaultsToFull: true)
+        #expect(questionSizing.isResizable)
+        #expect(questionSizing.defaultDetent == .full)
+        #expect(questionSizing.height(for: .full) == 670)
+        #expect(questionSizing.peekMaxHeight < 330)
+        #expect(questionSizing.toggledDetent(from: .full) == .peek)
+        #expect(questionSizing.toggledDetent(from: .peek) == .full)
+
+        // Dragging down 320pt from 670pt tracks smoothly and snaps to peek.
+        #expect(questionSizing.draggedHeight(from: 670, translationY: 320) == 350)
+        #expect(questionSizing.snapOutcome(from: 670, translationY: 350, predictedEndTranslationY: 380) == .detent(.peek))
+        // Dragging back up from peek snaps to full.
+        #expect(questionSizing.snapOutcome(from: questionSizing.peekMaxHeight, translationY: -220, predictedEndTranslationY: -280) == .detent(.full))
+        // Dragging past the collapse threshold minimizes the drawer.
+        #expect(questionSizing.snapOutcome(from: questionSizing.peekMaxHeight, translationY: 160, predictedEndTranslationY: 240) == .collapse)
+
+        // Non-question card: defaults to standard height, still allows drag/toggle up to full.
+        let permissionSizing = BlockedDrawerSizing(
+            standardMaxHeight: 330,
+            fullMaxHeight: 670,
+            defaultsToFull: false)
+        #expect(permissionSizing.defaultDetent == .standard)
+        #expect(permissionSizing.toggledDetent(from: .standard) == .full)
+        #expect(permissionSizing.toggledDetent(from: .full) == .standard)
+    }
 }

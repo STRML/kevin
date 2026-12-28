@@ -1257,6 +1257,7 @@ struct AgentChatSurfaceView: View {
     private var composerChromeKey: ComposerChromeKey {
         let showsBlocked = showsBlockedCard
         let blockedAllowance: CGFloat = showsBlocked ? blockedCardMaxHeight : 0
+        let blockedFullAllowance: CGFloat = showsBlocked ? blockedCardFullMaxHeight : 0
         return ComposerChromeKey(
             agent: agent,
             program: program,
@@ -1281,6 +1282,7 @@ struct AgentChatSurfaceView: View {
             codexChoicesCount: codexModelCatalog.choices.count,
             showsBlockedCard: showsBlocked,
             blockedAllowance: blockedAllowance,
+            blockedFullAllowance: blockedFullAllowance,
             keyboardPresentation: composerKeyboardPresentation,
             focusRequest: chat?.blocked.composerFocusRequest ?? 0,
             keyboardDismissRequest: composerKeyboardDismissRequest,
@@ -2203,6 +2205,17 @@ struct AgentChatSurfaceView: View {
         return min(cap, max(120, desired)).rounded()
     }
 
+    /// Full-screen drawer height budget for multiple-choice questions and
+    /// user-expanded blocked cards, reaching up to just under the top safe area
+    /// while keeping the bottom bar and any active background-work strip clear.
+    private var blockedCardFullMaxHeight: CGFloat {
+        let bottomBarEstimate: CGFloat = 64
+        let keyboardInsetHeight = composerKeyboardLayout.contentInset
+        let available = max(0, surfaceHeight - keyboardInsetHeight - topInset - bottomBarEstimate - backgroundWorkHeight)
+        let minTopReserve: CGFloat = keyboardInsetHeight > 0 ? 4 : 8
+        return max(blockedCardMaxHeight, (available - minTopReserve).rounded())
+    }
+
     /// A Blocked Agent's dialog, answered in the Composer's place, or a sign
     /// that Chat is reading it (`showsBlockedCard`).
     private var blockedCard: BlockedCardView? {
@@ -2212,6 +2225,7 @@ struct AgentChatSurfaceView: View {
             // Leaves the conversation room above, keyboard up or not;
             // the Background Work line comes out of the card's share.
             maxHeight: blockedCardMaxHeight,
+            fullMaxHeight: blockedCardFullMaxHeight,
             openTerminal: { showAgentTerminal() })
     }
 
@@ -2910,6 +2924,7 @@ private struct ComposerChromeKey: Equatable, Sendable {
     var codexChoicesCount: Int
     var showsBlockedCard: Bool
     var blockedAllowance: CGFloat
+    var blockedFullAllowance: CGFloat
     var keyboardPresentation: AgentComposerKeyboardPresentation
     var focusRequest: Int
     var keyboardDismissRequest: Int
