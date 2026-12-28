@@ -32,6 +32,8 @@ struct ChatTimelineActions {
     fileprivate var canPreviewFiles: Bool { offersFiles && previewFile != nil }
     /// The pictures image rows show; nil without a conversation store.
     var thumbnails: ChatImageThumbnails?
+    /// Inline HTML page previews for `.html`/`.htm` links in assistant replies.
+    var htmlPreviews: ChatHTMLPreviews?
     /// Opens a link that names the Host's loopback interface in a port
     /// preview. False when it names another place, or this Host has none:
     /// the link is then the browser's.
@@ -60,6 +62,8 @@ struct ChatRowActions {
     var olderPull: ChatOlderPull?
     /// The pictures image rows show.
     var thumbnails: ChatImageThumbnails?
+    /// Inline HTML page previews for `.html`/`.htm` links in assistant replies.
+    var htmlPreviews: ChatHTMLPreviews?
     /// Opens an image row's file in the zoomable sheet, showing an optional
     /// display title and the thumbnail, when there is one, until the file is read.
     var previewImage: @MainActor (String, String?, UIImage?) -> Void = { _, _, _ in }
@@ -83,6 +87,7 @@ struct ChatRowActions {
         retryOutput: @escaping @MainActor (ChatRowID) -> Void = { _ in },
         olderPull: ChatOlderPull? = nil,
         thumbnails: ChatImageThumbnails? = nil,
+        htmlPreviews: ChatHTMLPreviews? = nil,
         previewImage: @escaping @MainActor (String, String?, UIImage?) -> Void = { _, _, _ in },
         previewFile: (@MainActor (String, String?) -> Void)? = nil,
         openHostLink: @escaping @MainActor (URL) -> Bool = { _ in false }
@@ -98,6 +103,7 @@ struct ChatRowActions {
         self.retryOutput = retryOutput
         self.olderPull = olderPull
         self.thumbnails = thumbnails
+        self.htmlPreviews = htmlPreviews
         self.previewImage = previewImage
         self.previewFile = previewFile
         self.openHostLink = openHostLink
@@ -522,6 +528,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     func updateActions(_ next: ChatTimelineActions) {
         let rowsChanged = actions.thumbnails !== next.thumbnails
+            || actions.htmlPreviews !== next.htmlPreviews
             || actions.missingOutputText != next.missingOutputText
             || actions.canPreviewFiles != next.canPreviewFiles
         actions = next
@@ -920,6 +927,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             retryOutput: { [weak self] id in self?.retryOutput(id) },
             olderPull: olderPull,
             thumbnails: actions.thumbnails,
+            htmlPreviews: actions.htmlPreviews,
             previewImage: { [weak self] path, title, thumbnail in
                 self?.previewImage(path, title: title, thumbnail: thumbnail)
             },

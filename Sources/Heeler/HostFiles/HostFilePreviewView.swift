@@ -124,6 +124,14 @@ struct HostFilePreviewView: View {
                     preview.showsMarkdownSource.toggle()
                 }
             }
+            if case .text(let document) = preview.phase, document.renderedHTML != nil {
+                Button(
+                    preview.showsHTMLSource ? "View Rendered" : "View Source",
+                    systemImage: preview.showsHTMLSource ? "globe" : "chevron.left.forwardslash.chevron.right"
+                ) {
+                    preview.showsHTMLSource.toggle()
+                }
+            }
             Button("Copy Path", systemImage: "doc.on.doc") { copyPath() }
             if let insertPath {
                 Button("Add Path to Message", systemImage: "text.insert", action: insertPath)
@@ -193,6 +201,9 @@ private struct HostFileTextPage: View {
                         .frame(maxWidth: .infinity)
                 }
                 .accessibilityIdentifier("host-files-markdown")
+            } else if let renderedHTML = document.renderedHTML, !preview.showsHTMLSource {
+                HostFileHTMLView(html: renderedHTML)
+                    .ignoresSafeArea(edges: .bottom)
             } else {
                 HostFileTextView(
                     text: document.text,

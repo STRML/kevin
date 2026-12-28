@@ -354,18 +354,21 @@ actor ChatRowBuilder {
         let builtContent = Self.content(for: source, blocks: blocks)
         let markedText: AttributedString?
         let messageImages: [ChatImageLink.Reference]
+        let htmlPaths: [String]
         let inlineDiffs: [String: ChatFileDiff]
         let minimumLines: Int?
         let userDisplayedBytes: Int?
         if let existing, existing.source == source {
             markedText = existing.row.precomputedMarkedText
             messageImages = existing.row.precomputedMessageImages ?? []
+            htmlPaths = existing.row.precomputedHTMLPaths
             inlineDiffs = existing.row.precomputedInlineDiffs
             minimumLines = existing.row.precomputedMinimumLines
             userDisplayedBytes = existing.row.precomputedUserDisplayedBytes
         } else {
             markedText = ChatRow.computeMarkedText(for: builtContent)
             messageImages = ChatRow.computeMessageImages(for: builtContent, markedText: markedText)
+            htmlPaths = ChatRow.computeHTMLPaths(for: builtContent)
             inlineDiffs = ChatRow.computeInlineDiffs(for: builtContent)
             minimumLines = ChatRow.computeMinimumLines(for: builtContent)
             userDisplayedBytes = ChatRow.computeUserDisplayedBytes(for: builtContent, markedText: markedText)
@@ -377,6 +380,7 @@ actor ChatRowBuilder {
             topSpacing: spacing,
             precomputedMarkedText: markedText,
             precomputedMessageImages: messageImages,
+            precomputedHTMLPaths: htmlPaths,
             precomputedInlineDiffs: inlineDiffs,
             precomputedMinimumLines: minimumLines,
             precomputedUserDisplayedBytes: userDisplayedBytes)

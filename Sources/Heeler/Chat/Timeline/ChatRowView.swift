@@ -66,7 +66,18 @@ struct ChatRowView: View {
         case .user(let message):
             ChatUserBubble(message: message, precomputedMarked: row.precomputedMarkedText)
         case .assistant(_, let blocks):
-            ChatMarkdownView(blocks: blocks, isMuted: row.isMuted)
+            if !row.precomputedHTMLPaths.isEmpty, let previewFile = actions.previewFile {
+                VStack(alignment: .leading, spacing: 10) {
+                    ChatMarkdownView(blocks: blocks, isMuted: row.isMuted)
+                    ForEach(row.precomputedHTMLPaths, id: \.self) { path in
+                        ChatHTMLPreviewCard(path: path, previews: actions.htmlPreviews) {
+                            previewFile(path, nil)
+                        }
+                    }
+                }
+            } else {
+                ChatMarkdownView(blocks: blocks, isMuted: row.isMuted)
+            }
         case .reasoning(let reasoning):
             ChatReasoningRow(reasoning: reasoning, isExpanded: isExpanded) { actions.toggle(row.id) }
         case .tool(let tool):

@@ -104,6 +104,7 @@ struct ChatRow: Identifiable, Sendable {
         let revision: Int
         let precomputedMarkedText: AttributedString?
         let precomputedMessageImages: [ChatImageLink.Reference]?
+        let precomputedHTMLPaths: [String]
         let precomputedInlineDiffs: [String: ChatFileDiff]
         let precomputedMinimumLines: Int?
         let precomputedUserDisplayedBytes: Int?
@@ -114,6 +115,7 @@ struct ChatRow: Identifiable, Sendable {
             revision: Int,
             precomputedMarkedText: AttributedString?,
             precomputedMessageImages: [ChatImageLink.Reference]?,
+            precomputedHTMLPaths: [String],
             precomputedInlineDiffs: [String: ChatFileDiff],
             precomputedMinimumLines: Int?,
             precomputedUserDisplayedBytes: Int?
@@ -123,6 +125,7 @@ struct ChatRow: Identifiable, Sendable {
             self.revision = revision
             self.precomputedMarkedText = precomputedMarkedText
             self.precomputedMessageImages = precomputedMessageImages
+            self.precomputedHTMLPaths = precomputedHTMLPaths
             self.precomputedInlineDiffs = precomputedInlineDiffs
             self.precomputedMinimumLines = precomputedMinimumLines
             self.precomputedUserDisplayedBytes = precomputedUserDisplayedBytes
@@ -153,6 +156,9 @@ struct ChatRow: Identifiable, Sendable {
     /// Pre-extracted image/video references, computed off `@MainActor` in
     /// `ChatRowBuilder`.
     var precomputedMessageImages: [ChatImageLink.Reference]? { storage.precomputedMessageImages }
+    /// Pre-extracted `.html`/`.htm` file links from assistant Markdown blocks,
+    /// computed off `@MainActor` in `ChatRowBuilder`.
+    var precomputedHTMLPaths: [String] { storage.precomputedHTMLPaths }
     /// Pre-built inline file diffs (up to `ChatFileChanges.rowLimits`) keyed
     /// by recorded file path, computed off `@MainActor` in `ChatRowBuilder`.
     var precomputedInlineDiffs: [String: ChatFileDiff] { storage.precomputedInlineDiffs }
@@ -173,6 +179,7 @@ struct ChatRow: Identifiable, Sendable {
         isMuted: Bool = false,
         precomputedMarkedText: AttributedString? = nil,
         precomputedMessageImages: [ChatImageLink.Reference]? = nil,
+        precomputedHTMLPaths: [String] = [],
         precomputedInlineDiffs: [String: ChatFileDiff] = [:],
         precomputedMinimumLines: Int? = nil,
         precomputedUserDisplayedBytes: Int? = nil
@@ -183,6 +190,7 @@ struct ChatRow: Identifiable, Sendable {
             revision: revision,
             precomputedMarkedText: precomputedMarkedText,
             precomputedMessageImages: precomputedMessageImages,
+            precomputedHTMLPaths: precomputedHTMLPaths,
             precomputedInlineDiffs: precomputedInlineDiffs,
             precomputedMinimumLines: precomputedMinimumLines,
             precomputedUserDisplayedBytes: precomputedUserDisplayedBytes)
@@ -364,10 +372,21 @@ struct ChatRow: Identifiable, Sendable {
     /// VoiceOver must reach one by one rather than as one element: changed
     /// files to open, a diff with View All, or an image to open.
     var hasInnerControls: Bool {
-        guard case .tool(let tool) = content else { return false }
-        if tool.imagePath != nil { return true }
-        guard let changes = tool.fileChanges else { return false }
-        return tool.showsDiffAsOutput || !changes.files.isEmpty
+        switch content {
+        case .assistant:
+            return !precomputedHTMLPaths.isEmpty
+        case .tool(let tool):
+            if tool.imagePath != nil { return true }
+            guard let changes = tool.fileChanges else { return false }
+            return tool.showsDiffAsOutput || !changes.files.isEmpty
+        default:
+            return false
+        }
+    }
+
+    static func computeHTMLPaths(for content: Content) -> [String] {
+        guard case .assistant(_, let blocks) = content else { return [] }
+        return HostFileHTMLAssets.htmlLinks(in: blocks)
     }
 
     /// Whether a tap shows more of the row.

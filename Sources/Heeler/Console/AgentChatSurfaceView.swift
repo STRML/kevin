@@ -1090,6 +1090,7 @@ struct AgentChatSurfaceView: View {
             },
             offersFiles: showFiles != nil,
             thumbnails: chat?.thumbnails,
+            htmlPreviews: chat?.htmlPreviews,
             openHostLink: { [portPreview] link in
                 guard let portPreview, portPreview.accepts(link) else { return false }
                 // With the keyboard down, as Files opens.

@@ -30,6 +30,8 @@ final class HostFilePreview: Identifiable {
         let portion: TextPortion
         /// Markdown that fits, laid out; nil for anything else.
         let markdown: [ChatMarkdownBlock]?
+        /// Self-contained HTML ready for `HostFileHTMLView`; nil for anything else.
+        let renderedHTML: String?
         /// Pre-tokenized syntax highlight spans computed off `@MainActor`.
         let syntaxSpans: [ChatCodeSyntaxHighlighter.Span]
 
@@ -37,11 +39,13 @@ final class HostFilePreview: Identifiable {
             text: String,
             portion: TextPortion,
             markdown: [ChatMarkdownBlock]? = nil,
+            renderedHTML: String? = nil,
             syntaxSpans: [ChatCodeSyntaxHighlighter.Span] = []
         ) {
             self.text = text
             self.portion = portion
             self.markdown = markdown
+            self.renderedHTML = renderedHTML
             self.syntaxSpans = syntaxSpans
         }
     }
@@ -93,6 +97,8 @@ final class HostFilePreview: Identifiable {
     var exportFailure: String?
     /// Markdown shows laid out until its source is asked for.
     var showsMarkdownSource = false
+    /// HTML renders in a sandboxed web view until its source is asked for.
+    var showsHTMLSource = false
 
     /// The whole file on this device.
     private enum Copy {
@@ -288,7 +294,7 @@ final class HostFilePreview: Identifiable {
                 copy = .kept(kept)
             }
             guard !Task.isCancelled else { return }
-            if size == 0, kind != .markdown, kind != .other {
+            if size == 0, kind != .markdown, kind != .html, kind != .other {
                 // Nothing for a viewer to open.
                 phase = .noPreview
                 return
@@ -303,7 +309,7 @@ final class HostFilePreview: Identifiable {
             case .image:
                 // Past what the image viewer takes, and not text either.
                 phase = size <= Self.copyLimit ? .noPreview : .tooLarge
-            case .markdown, .other:
+            case .markdown, .html, .other:
                 try await loadText(size: size)
             }
         } catch {
@@ -324,7 +330,25 @@ final class HostFilePreview: Identifiable {
         }
         let isWhole = window == size
         if isWhole, copy == nil { wholeText = start }
-        phase = .text(await Self.document(from: start, portion: isWhole ? .whole : .start, kind: kind, fileName: name))
+        let filePath = path
+        let hostFiles = files
+        let readAsset: (@Sendable (String) async -> Data?)?
+        if kind == .html {
+            readAsset = { assetPath in
+                await ChatHTMLPreviews.readAsset(at: assetPath, files: hostFiles)
+            }
+        } else {
+            readAsset = nil
+        }
+        let doc = await Self.document(
+            from: start,
+            portion: isWhole ? .whole : .start,
+            kind: kind,
+            fileName: name,
+            filePath: filePath,
+            readAsset: readAsset)
+        guard !Task.isCancelled else { return }
+        phase = .text(doc)
         // Kept, so the file opens from this device next time.
         if let wholeText, key != nil { _ = try? await write(wholeText) }
     }
@@ -338,20 +362,42 @@ final class HostFilePreview: Identifiable {
     }
 
     static func document(
-        from data: Data, portion: TextPortion, kind: HostFileKind, fileName: String = ""
+        from data: Data,
+        portion: TextPortion,
+        kind: HostFileKind,
+        fileName: String = "",
+        filePath: String = "",
+        readAsset: (@Sendable (String) async -> Data?)? = nil
     ) async -> TextDocument {
         let markdownLimit = renderedMarkdownLimit
-        // Decoding, Markdown parsing, and syntax tokenization all stay off the main actor.
+        let htmlLimit = HostFileHTMLAssets.renderedHTMLLimit
+        // Decoding, Markdown parsing, HTML asset inlining, and syntax
+        // tokenization all stay off the main actor.
         return await Task.detached {
             let text = HostFileText.decode(
                 data, cutAtStart: portion == .end, cutAtEnd: portion == .start)
             let rendersMarkdown = kind == .markdown && portion == .whole
                 && data.count <= markdownLimit
             let markdown = rendersMarkdown ? ChatMarkdown.blocks(from: text) : nil
+            let rendersHTML = kind == .html && portion == .whole
+                && !text.isEmpty
+                && data.count <= htmlLimit
+            let renderedHTML: String?
+            if rendersHTML {
+                if let readAsset, !filePath.isEmpty {
+                    let inlined = await HostFileHTMLAssets.inlined(text, at: filePath, readData: readAsset)
+                    renderedHTML = inlined.html
+                } else {
+                    renderedHTML = text
+                }
+            } else {
+                renderedHTML = nil
+            }
             let syntaxSpans = rendersMarkdown ? [] : ChatCodeSyntaxHighlighter.highlightText(text, fileName: fileName)
             return TextDocument(
                 text: text, portion: portion,
                 markdown: markdown,
+                renderedHTML: renderedHTML,
                 syntaxSpans: syntaxSpans)
         }.value
     }
