@@ -12,13 +12,14 @@ struct BugReportSheet: View {
     let connectedHostIDs: Set<Host.ID>
     let onOpenAgent: (ConsoleAgent.ID) -> Void
 
-    @FocusState private var isNoteFocused: Bool
+    @State private var isNoteFocused = false
     @State private var previewImageData: Data?
     @State private var isShowingPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isShowingCamera = false
     @State private var isShowingCameraAccessAlert = false
     @State private var isLoadingPhotos = false
+    @State private var hasClipboardImages = UIPasteboard.general.hasImages
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fitsAgentDetailToWindow) private var isDuoOuter
 
@@ -87,9 +88,16 @@ struct BugReportSheet: View {
                 }
             }
             .onAppear {
+                hasClipboardImages = UIPasteboard.general.hasImages
                 if case .composing = store.phase {
                     isNoteFocused = true
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+                hasClipboardImages = UIPasteboard.general.hasImages
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                hasClipboardImages = UIPasteboard.general.hasImages
             }
             .onDisappear { store.cancel() }
             .photosPicker(
@@ -173,15 +181,17 @@ struct BugReportSheet: View {
             }
 
             Section {
-                TextField(
-                    "What went wrong?",
+                BugReportNoteField(
+                    placeholder: String(localized: "What went wrong?"),
                     text: $bindable.note,
-                    axis: .vertical
-                )
-                .lineLimit(3...10)
-                .focused($isNoteFocused)
-                .disabled(store.isSending)
-                .accessibilityIdentifier("bugReport.note")
+                    isFocused: $isNoteFocused,
+                    isDisabled: store.isSending,
+                    onPasteImages: {
+                        guard store.remainingPhotoSlots > 0, !store.isSending else { return }
+                        let attachments = ClipboardAttachment.currentAll()
+                        Task { await loadPastedAttachments(attachments) }
+                    })
+                    .accessibilityIdentifier("bugReport.note")
 
                 attachmentsStrip(store)
             }
@@ -385,6 +395,29 @@ struct BugReportSheet: View {
                 }
 
                 if store.remainingPhotoSlots > 0 {
+                    if hasClipboardImages {
+                        Button {
+                            let attachments = ClipboardAttachment.currentAll()
+                            Task { await loadPastedAttachments(attachments) }
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "doc.on.clipboard")
+                                    .font(.system(size: 20))
+                                Text("Paste")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(.secondary)
+                            .frame(width: 60, height: 84)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(.separator, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isSending || isLoadingPhotos)
+                        .accessibilityLabel("Paste image from clipboard")
+                        .accessibilityIdentifier("bugReport.pastePhoto")
+                    }
+
                     Button {
                         isNoteFocused = false
                         isShowingPhotoPicker = true
@@ -470,6 +503,21 @@ struct BugReportSheet: View {
         defer { try? prepared.remove() }
         guard let data = try? Data(contentsOf: prepared.fileURL), !data.isEmpty else { return }
         store.appendPhoto(BugReportPhotoAttachment(data: data, fileExtension: prepared.format.fileExtension))
+    }
+
+    private func loadPastedAttachments(_ attachments: [ClipboardAttachment]) async {
+        guard !attachments.isEmpty, store.remainingPhotoSlots > 0 else { return }
+        isLoadingPhotos = true
+        defer { isLoadingPhotos = false }
+        let preparer = ImagePreparer()
+        for attachment in attachments {
+            guard store.remainingPhotoSlots > 0 else { break }
+            guard case .image(let selection) = attachment else { continue }
+            guard let prepared = try? await preparer.prepare(selection) else { continue }
+            defer { try? prepared.remove() }
+            guard let data = try? Data(contentsOf: prepared.fileURL), !data.isEmpty else { continue }
+            store.appendPhoto(BugReportPhotoAttachment(data: data, fileExtension: prepared.format.fileExtension))
+        }
     }
 
     private func agentOptionLabel(_ agent: ConsoleAgent) -> String {
@@ -561,5 +609,162 @@ struct BugReportSheetPresenter: ViewModifier {
                 .modifier(ConsoleSheetPresentationModifier(presentation: presentation))
             }
         }
+    }
+}
+
+/// Multiline note editor for `BugReportSheet` that accepts pasted clipboard
+/// images directly via Paste / ⌘V in addition to normal text input.
+private struct BugReportNoteField: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let isDisabled: Bool
+    let onPasteImages: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> BugReportNoteUITextView {
+        let view = BugReportNoteUITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = .label
+        view.textContainerInset = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.placeholderText = placeholder
+        view.text = text
+        view.isEditable = !isDisabled
+        view.onPasteImages = onPasteImages
+        view.accessibilityIdentifier = "bugReport.note"
+        return view
+    }
+
+    func updateUIView(_ view: BugReportNoteUITextView, context: Context) {
+        context.coordinator.parent = self
+        view.placeholderText = placeholder
+        view.isEditable = !isDisabled
+        view.onPasteImages = onPasteImages
+        if view.text != text {
+            view.text = text
+            view.updatePlaceholderVisibility()
+            view.invalidateIntrinsicContentSize()
+        }
+        if isFocused, !isDisabled, view.window != nil, !view.isFirstResponder {
+            DispatchQueue.main.async {
+                if self.isFocused, !self.isDisabled, view.window != nil, !view.isFirstResponder {
+                    _ = view.becomeFirstResponder()
+                }
+            }
+        } else if (!isFocused || isDisabled), view.isFirstResponder {
+            view.resignFirstResponder()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: BugReportNoteUITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.bounds.width
+        guard width > 0 else { return nil }
+        let lineHeight = (uiView.font ?? .preferredFont(forTextStyle: .body)).lineHeight
+        let minHeight = ceil(lineHeight * 3 + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+        let maxHeight = ceil(lineHeight * 10 + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let shouldScroll = measured > maxHeight + 1
+        if uiView.isScrollEnabled != shouldScroll {
+            uiView.isScrollEnabled = shouldScroll
+        }
+        return CGSize(width: width, height: min(max(measured, minHeight), maxHeight))
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: BugReportNoteField
+
+        init(parent: BugReportNoteField) {
+            self.parent = parent
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            if let noteView = textView as? BugReportNoteUITextView {
+                noteView.updatePlaceholderVisibility()
+            }
+            if parent.text != textView.text {
+                parent.text = textView.text ?? ""
+            }
+            textView.invalidateIntrinsicContentSize()
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused {
+                parent.isFocused = true
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                parent.isFocused = false
+            }
+        }
+    }
+}
+
+private final class BugReportNoteUITextView: UITextView {
+    var onPasteImages: (() -> Void)?
+    private let placeholderLabel = UILabel()
+
+    var placeholderText: String? {
+        didSet {
+            placeholderLabel.text = placeholderText
+            updatePlaceholderVisibility()
+        }
+    }
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        placeholderLabel.textColor = .placeholderText
+        placeholderLabel.font = .preferredFont(forTextStyle: .body)
+        placeholderLabel.adjustsFontForContentSizeCategory = true
+        placeholderLabel.numberOfLines = 0
+        placeholderLabel.isUserInteractionEnabled = false
+        addSubview(placeholderLabel)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let inset = textContainerInset
+        let width = max(0, bounds.width - inset.left - inset.right)
+        let size = placeholderLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        placeholderLabel.frame = CGRect(x: inset.left, y: inset.top, width: width, height: size.height)
+    }
+
+    func updatePlaceholderVisibility() {
+        placeholderLabel.isHidden = !(text ?? "").isEmpty
+    }
+
+    private var pastesImage: Bool {
+        guard onPasteImages != nil else { return false }
+        let board = UIPasteboard.general
+        return board.hasImages && !board.hasStrings
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.paste(_:)), pastesImage {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if pastesImage, let onPasteImages {
+            onPasteImages()
+            return
+        }
+        super.paste(sender)
     }
 }

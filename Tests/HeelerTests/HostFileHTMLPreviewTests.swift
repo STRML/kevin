@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import UIKit
+import WebKit
 
 @testable import Heeler
 
@@ -164,5 +166,64 @@ struct HostFileHTMLPreviewTests {
 
         store.disappear("report.html")
         store.disappear("huge.html")
+    }
+
+    @Test("HostFileHTMLView dark mode renders unstyled and transparent-bg HTML as white on black while preserving explicit light pages")
+    @MainActor
+    func darkModeHTMLPreviewContrast() async throws {
+        final class LoadWaiter: NSObject, WKNavigationDelegate {
+            var continuation: CheckedContinuation<Void, Never>?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                continuation?.resume()
+                continuation = nil
+            }
+        }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.overrideUserInterfaceStyle = .dark
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        func render(_ html: String) async throws -> (bg: String, fg: String) {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            HostFileHTMLView.installPreviewScripts(on: config.userContentController)
+            let webView = WKWebView(frame: window.bounds, configuration: config)
+            webView.overrideUserInterfaceStyle = .dark
+            webView.isOpaque = false
+            webView.backgroundColor = .systemBackground
+            let waiter = LoadWaiter()
+            webView.navigationDelegate = waiter
+            root.view.addSubview(webView)
+            defer { webView.removeFromSuperview() }
+            await withCheckedContinuation { continuation in
+                waiter.continuation = continuation
+                webView.loadHTMLString(html, baseURL: nil)
+            }
+            let raw = try await webView.evaluateJavaScript(
+                "[getComputedStyle(document.body).backgroundColor, getComputedStyle(document.body).color]"
+            ) as? [String]
+            let values = try #require(raw)
+            return (values[0], values[1])
+        }
+
+        // 1. Plain email-style HTML with no body colors -> white text on black background.
+        let plain = try await render("<p>Hello <code>25210</code></p>")
+        #expect(plain.bg == "rgb(0, 0, 0)")
+        #expect(plain.fg == "rgb(255, 255, 255)")
+
+        // 2. HTML specifying dark text on transparent body -> lifted to white text on black.
+        let darkOnTransparent = try await render(#"<html><body style="color: #111111"><p>Draft</p></body></html>"#)
+        #expect(darkOnTransparent.bg == "rgb(0, 0, 0)")
+        #expect(darkOnTransparent.fg == "rgb(255, 255, 255)")
+
+        // 3. Explicit white-background document -> preserves author's white paper + dark ink.
+        let explicitLight = try await render(#"<html><body style="background-color: #ffffff; color: #111111"><p>Paper</p></body></html>"#)
+        #expect(explicitLight.bg == "rgb(255, 255, 255)")
+        #expect(explicitLight.fg == "rgb(17, 17, 17)")
     }
 }

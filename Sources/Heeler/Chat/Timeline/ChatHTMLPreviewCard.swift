@@ -98,9 +98,9 @@ struct ChatHTMLPreviewCard: View {
         case .loaded(let page):
             ZStack(alignment: .bottom) {
                 ChatInlineHTMLWebView(html: page.html)
-                    .background(Color.white)
+                    .background(Color(uiColor: .systemBackground))
                 LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.18)],
+                    colors: [.clear, Color(uiColor: .systemBackground).opacity(0.65)],
                     startPoint: .top,
                     endPoint: .bottom)
                     .frame(height: 28)
@@ -162,17 +162,14 @@ struct ChatHTMLPreviewCard: View {
 /// preview cards so the timeline retains full scroll control.
 private struct ChatInlineHTMLWebView: UIViewRepresentable {
     let html: String
+    @Environment(\.colorScheme) private var colorScheme
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.addUserScript(
-            WKUserScript(
-                source: HostFileHTMLView.viewportScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true))
+        HostFileHTMLView.installPreviewScripts(on: config.userContentController)
         config.userContentController.addUserScript(
             WKUserScript(
                 source: "document.documentElement.style.overflow = 'hidden';",
@@ -180,8 +177,10 @@ private struct ChatInlineHTMLWebView: UIViewRepresentable {
                 forMainFrameOnly: true))
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
+        view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         view.isOpaque = false
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
+        view.scrollView.backgroundColor = .systemBackground
         view.scrollView.isScrollEnabled = false
         view.isUserInteractionEnabled = false
         context.coordinator.shown = html
@@ -190,6 +189,10 @@ private struct ChatInlineHTMLWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        let targetStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        if view.overrideUserInterfaceStyle != targetStyle {
+            view.overrideUserInterfaceStyle = targetStyle
+        }
         guard context.coordinator.shown != html else { return }
         context.coordinator.shown = html
         view.loadHTMLString(html, baseURL: nil)
