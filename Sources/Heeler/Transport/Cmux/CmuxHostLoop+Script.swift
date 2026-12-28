@@ -3356,6 +3356,16 @@ class Loop:
                     and summary is not None
                     and prog_at > (summary.get("at", 0) / 1000.0)
                 )
+                stale_agy_untracked_running = (
+                    src_low in ("antigravity", "agy")
+                    and is_cmux_working_state(terminal.get("agent_state"))
+                    and prog_status is None
+                    and helper_status is None
+                    and self.statuses_wrote is not None
+                    and not has_title_spinner
+                    and not recent_key
+                    and (output_at is None or (int(time.time() * 1000) - output_at) > 120_000)
+                )
                 if prog_status in ("blocked", "error") and not stale_prog_status:
                     terminal["agent_state"] = prog_status
                 elif helper_status in ("blocked", "error") and not stale_helper_status:
@@ -3376,7 +3386,7 @@ class Loop:
                       and not is_cmux_working_state(terminal.get("agent_state"))
                       and not is_cmux_attention_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "working"
-                elif ((prog_status == "idle" or helper_status == "idle")
+                elif ((prog_status == "idle" or helper_status == "idle" or stale_agy_untracked_running)
                       and not has_title_spinner and not omp_active_output
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"

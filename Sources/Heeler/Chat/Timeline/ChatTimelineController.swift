@@ -404,6 +404,22 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private var topJumpHoldLoadTask: Task<Void, Never>?
     private var pendingTopJumpLoad: PendingTopJumpLoad?
     private var topJumpHoldSawFailure = false
+    private struct BackgroundScrollSnapshot {
+        let anchor: ScrollAnchor
+        let wasFollowing: Bool
+        let generation: Int?
+    }
+    /// True from `willResignActive` / `didEnterBackground` until `didBecomeActive`.
+    /// Prevents transient background keyboard/safe-area transitions from clamping
+    /// `contentOffset.y` or mutating `latch.isFollowing`.
+    private var isAppInactive = false
+    private var backgroundSnapshot: BackgroundScrollSnapshot?
+    /// Re-applied across the brief foreground settle window (keyboard restoration,
+    /// reconnect banners, bounds/trait layout passes) and cleared immediately on
+    /// any user scroll, navigation command, or conversation switch.
+    private var pendingForegroundRestore: BackgroundScrollSnapshot?
+    private var foregroundRestoreClearTask: Task<Void, Never>?
+    private static let foregroundRestoreSettleWindow: Duration = .milliseconds(450)
     private var hasReportedFirstLayout = false
     /// Pre-positions `contentOffset.y` to the estimated bottom before the
     /// first real cell-layout pass on an initial or empty-to-populated
@@ -665,9 +681,45 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             selector: #selector(didReceiveMemoryWarningNotification),
             name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appWillResignActiveNotification),
+            name: UIApplication.willResignActiveNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidEnterBackgroundNotification),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidBecomeActiveNotification),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self, ChatPercentTrait.self, ChatDensityTrait.self, ChatReadingTrait.self]) {
             (self: Self, _: UITraitCollection) in
-            self.layout.invalidateLayout()
+            self.handleTrackedTraitChange()
+        }
+    }
+
+    private func handleTrackedTraitChange() {
+        guard isViewLoaded else { return }
+        guard !shownIDs.isEmpty,
+              !latch.isUserScrolling,
+              !collectionView.isTracking,
+              !collectionView.isDecelerating
+        else {
+            layout.invalidateLayout()
+            return
+        }
+        let anchor = (isAppInactive ? backgroundSnapshot?.anchor : pendingForegroundRestore?.anchor) ?? captureAnchor()
+        UIView.performWithoutAnimation {
+            let wasUpdating = isUpdatingRows
+            isUpdatingRows = true
+            layout.invalidateLayout()
+            collectionView.layoutIfNeeded()
+            restore(anchor)
+            isUpdatingRows = wasUpdating
         }
     }
 
@@ -680,10 +732,104 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         shedRenderMemory()
     }
 
+    @objc private func appWillResignActiveNotification() {
+        captureBackgroundScrollSnapshotIfNeeded()
+    }
+
+    @objc private func appDidEnterBackgroundNotification() {
+        captureBackgroundScrollSnapshotIfNeeded()
+    }
+
+    @objc private func appDidBecomeActiveNotification() {
+        isAppInactive = false
+        reconcileStaleUserScrollSessionIfNeeded()
+        guard let saved = backgroundSnapshot ?? pendingForegroundRestore else { return }
+        backgroundSnapshot = nil
+        guard isViewLoaded,
+              collectionView.window != nil,
+              saved.generation == applied?.generation,
+              !shownIDs.isEmpty,
+              !latch.isUserScrolling,
+              !collectionView.isTracking,
+              !collectionView.isDecelerating
+        else {
+            clearPendingForegroundRestore()
+            return
+        }
+        pendingForegroundRestore = saved
+        restoreForegroundAnchorIfNeeded()
+        foregroundRestoreClearTask?.cancel()
+        foregroundRestoreClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.foregroundRestoreSettleWindow)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingForegroundRestore = nil
+            self.foregroundRestoreClearTask = nil
+        }
+    }
+
+    private func captureBackgroundScrollSnapshotIfNeeded() {
+        isAppInactive = true
+        foregroundRestoreClearTask?.cancel()
+        foregroundRestoreClearTask = nil
+        if backgroundSnapshot == nil, let pending = pendingForegroundRestore {
+            backgroundSnapshot = pending
+            pendingForegroundRestore = nil
+            return
+        }
+        pendingForegroundRestore = nil
+        guard backgroundSnapshot == nil,
+              isViewLoaded,
+              collectionView.window != nil,
+              !shownIDs.isEmpty
+        else { return }
+        backgroundSnapshot = BackgroundScrollSnapshot(
+            anchor: captureAnchor(),
+            wasFollowing: latch.isFollowing,
+            generation: applied?.generation)
+    }
+
+    private func clearPendingForegroundRestore() {
+        foregroundRestoreClearTask?.cancel()
+        foregroundRestoreClearTask = nil
+        pendingForegroundRestore = nil
+    }
+
+    private func restoreForegroundAnchorIfNeeded() {
+        guard !isAppInactive,
+              let saved = pendingForegroundRestore,
+              isViewLoaded,
+              collectionView.window != nil,
+              saved.generation == applied?.generation,
+              !shownIDs.isEmpty,
+              !latch.isUserScrolling,
+              !collectionView.isTracking,
+              !collectionView.isDecelerating
+        else { return }
+        if saved.wasFollowing {
+            if !latch.isFollowing {
+                latch.reset()
+                noteFollowing()
+            }
+        } else if latch.isFollowing {
+            latch.disclosureSettled(isAtEnd: false)
+            noteFollowing()
+        }
+        UIView.performWithoutAnimation {
+            let wasUpdating = isUpdatingRows
+            isUpdatingRows = true
+            collectionView.layoutIfNeeded()
+            restore(saved.anchor)
+            isUpdatingRows = wasUpdating
+        }
+    }
+
     private func shedRenderMemory() {
         projectionCache.removeAll()
         ChatMarkdownRenderCache.shared.removeAll()
-        if isViewLoaded {
+        // Only drop measured heights when off-screen. Keeping the bounded height
+        // table (~64 B/row) while mounted avoids a page-sized scroll jump when
+        // returning from Safari after a background memory warning.
+        if isViewLoaded, collectionView.window == nil {
             let visibleIDs = Set(
                 collectionView.indexPathsForVisibleItems.compactMap { layout.id(at: $0.item) })
             layout.forgetMeasurements(keeping: visibleIDs)
@@ -707,6 +853,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         cancelTopJumpHoldLoad()
         pendingTopJumpLoad = nil
         topJumpHoldSawFailure = false
+        backgroundSnapshot = nil
+        clearPendingForegroundRestore()
         PerfTrace.setContext("chat", nil)
     }
 
@@ -747,6 +895,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         let span = PerfTrace.begin("chat.did-layout")
         defer { PerfTrace.end(span) }
         updateBottomObstruction()
+        restoreForegroundAnchorIfNeeded()
         liftEndClearOfCollapseControl()
         reportFirstLayoutIfReady()
         requestOlderIfShort()
@@ -900,6 +1049,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             pendingTopJumpLoad = nil
             topJumpHoldSawFailure = false
             activeMessageJumpTarget = nil
+            backgroundSnapshot = nil
+            clearPendingForegroundRestore()
             latch.reset()
             noteFollowing()
             if let model = timelineModel,
@@ -944,7 +1095,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             return
         }
 
-        let anchor = captureAnchor()
+        let anchor: ScrollAnchor =
+            if let pending = pendingForegroundRestore, pending.generation == state.generation {
+                pending.anchor
+            } else {
+                captureAnchor()
+            }
         if activeMessageJumpTarget != nil || isTopJumpAnimating {
             activeMessageJumpTarget = nil
             isTopJumpAnimating = false
@@ -1399,8 +1555,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             }
             invalidateShortContentLayoutIfNeeded()
         }
-        guard transition.animates else {
+        guard transition.animates, pendingForegroundRestore == nil else {
             applyTopInset()
+            restoreForegroundAnchorIfNeeded()
             collectionView.setNeedsLayout()
             return
         }
@@ -1455,6 +1612,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         guard bottomObstruction != height else { return }
         bottomObstruction = height
         guard chromeChanged, chromeHandover == nil, collectionView.window != nil,
+            !isAppInactive, pendingForegroundRestore == nil,
             !collectionView.isTracking, !collectionView.isDecelerating, !latch.isUserScrolling
         else {
             settleBottomObstruction()
@@ -1473,6 +1631,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private func settleBottomObstruction() {
         applyBottomInset()
         invalidateShortContentLayoutIfNeeded()
+        restoreForegroundAnchorIfNeeded()
         collectionView.setNeedsLayout()
     }
 
@@ -1571,7 +1730,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             collectionView.verticalScrollIndicatorInsets.bottom = bottomObstruction
         }
         // Room given back leaves no blank space past the end at rest.
-        if !collectionView.isTracking, !collectionView.isDecelerating, !latch.isUserScrolling,
+        if !isAppInactive, pendingForegroundRestore == nil,
+            !collectionView.isTracking, !collectionView.isDecelerating, !latch.isUserScrolling,
             collectionView.contentOffset.y > collectionView.maxOffsetY + 0.25
         {
             collectionView.contentOffset.y = collectionView.maxOffsetY
@@ -1603,6 +1763,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     /// Back to the newest row and following, as after a send. Waits for the
     /// layout the send's inset changes cause before pinning.
     func followLatest() {
+        clearPendingForegroundRestore()
         cancelProgrammaticJump()
         disclosureAnchor = nil
         latch.reset()
@@ -1829,6 +1990,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     }
 
     private func animateToMessageJump(_ target: MessageJumpTarget) {
+        clearPendingForegroundRestore()
         cancelProgrammaticJump()
         disclosureAnchor = target.id
         layout.holdTopPadding()
@@ -1861,6 +2023,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     /// Jump to Top: animates directly to the start of the timeline, stepping
     /// within one screen first when far away.
     func jumpToTop() {
+        clearPendingForegroundRestore()
         collectionView.layoutIfNeeded()
         guard collectionView.contentOffset.y > collectionView.minOffsetY + 0.5 else {
             notePreviousMessageAvailability()
@@ -2014,6 +2177,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     /// above the end from far away, so no blank screen of unmeasured rows
     /// scrolls past.
     func jumpToLatest() {
+        clearPendingForegroundRestore()
         cancelProgrammaticJump()
         disclosureAnchor = nil
         latch.reset()
@@ -2324,6 +2488,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     }
 
     private func beginDisclosure(_ id: ChatRowID) -> ScrollAnchor {
+        clearPendingForegroundRestore()
         flushHeldStateForCommand()
         let anchor = ScrollAnchor.rows([(id, rowTop(id))])
         disclosureAnchor = id
@@ -2525,6 +2690,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     // MARK: Scrolling
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        clearPendingForegroundRestore()
         cancelTopJumpHoldLoad()
         disclosureAnchor = nil
         isJumpAnimating = false
@@ -2554,7 +2720,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         if isPulling || scrollView.isDecelerating {
             lastScrollOffsetY = currentY
         }
-        if disclosureAnchor == nil { latch.scrolled(isAtEnd: isAtEnd) }
+        if !isAppInactive, disclosureAnchor == nil { latch.scrolled(isAtEnd: isAtEnd) }
         noteFollowing()
         releaseHoldIfBack()
         notePull(isMovingUp: isMovingUp)
@@ -2591,6 +2757,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        clearPendingForegroundRestore()
         cancelTopJumpHoldLoad()
         disclosureAnchor = nil
         isJumpAnimating = false

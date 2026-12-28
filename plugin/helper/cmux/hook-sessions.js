@@ -38,6 +38,12 @@ export function statusOfEntry(entry, now = Date.now()) {
       return "idle";
     }
   }
+  // SessionStart with an unset/unknown lifecycle (cmux restart or fresh resume
+  // before any prompt turn) sits idle at the prompt; cmux bug #11305 otherwise
+  // leaves antigravity stuck on sidebar agent_state "Running".
+  if (entry.hookEvent === "SessionStart" && (entry.lifecycle === "unknown" || entry.lifecycle === "")) {
+    return "idle";
+  }
   return LIFECYCLE_STATUS[entry.lifecycle] ?? "unknown";
 }
 

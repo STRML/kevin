@@ -3925,6 +3925,19 @@ class SummaryTests(unittest.TestCase):
             e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
             for e in loop.seen), what="agy resumes working")
 
+    def test_agy_untracked_stuck_running_downgrades_to_idle_when_helper_active(self):
+        fake = FakeCmux()
+        # Pane ONE is actively tracked as working by Helper; pane TWO was resumed idle
+        # (omitted from older Helper statuses.json) while cmux left agent_state="Running".
+        fake.workspaces[0]["terminals"][0].update(agent_source="antigravity", agent_state="Running")
+        fake.workspaces[0]["terminals"][1].update(agent_source="antigravity", agent_state="Running")
+        write_statuses(fake, {
+            ONE: {"session": "s1", "status": "working"},
+        })
+        first = self.start(fake).expect("inventory")["workspaces"][0]["terminals"]
+        self.assertEqual(first[0]["agent_state"], "Running")
+        self.assertEqual(first[1]["agent_state"], "idle")
+
     def test_post_key_fast_inventory_suppresses_stale_helper_blocked_override(self):
         fake = FakeCmux()
         fake.workspaces[0]["terminals"][0].update(agent_source="claude", agent_state="blocked")

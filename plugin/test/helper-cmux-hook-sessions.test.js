@@ -280,7 +280,29 @@ suite("Antigravity hook session status edge cases", () => {
       "antigravity-hook-sessions.json",
     );
     const blockedSeed = (await sessions().read(wanted())).get(SURFACE);
+    assert.equal(blockedSeed.kind, "agy");
     assert.equal(statusOfEntry(blockedSeed, clock), "blocked");
+
+    // SessionStart with agentLifecycle "unknown" (resumed idle pane after cmux restart) -> idle
+    store(
+      [
+        entry({
+          agentLifecycle: "unknown",
+          hookEventName: "SessionStart",
+          updatedAt: (clock - 4 * 3600 * 1000) / 1000,
+        }),
+      ],
+      "antigravity-hook-sessions.json",
+    );
+    const resumedSeed = (await sessions().read(wanted())).get(SURFACE);
+    assert.equal(resumedSeed.kind, "agy");
+    assert.equal(statusOfEntry(resumedSeed, clock), "idle");
+
+    // Codex SessionStart with agentLifecycle "unknown" -> idle as well
+    assert.equal(
+      statusOfEntry({ kind: "codex", hookEvent: "SessionStart", lifecycle: "unknown", updatedAt: clock - 10_000 }, clock),
+      "idle",
+    );
   });
 });
 

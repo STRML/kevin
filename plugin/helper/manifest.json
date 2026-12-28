@@ -1,5 +1,5 @@
 {
-  "version": "0.5.42",
+  "version": "0.5.43",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -15,7 +15,7 @@
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "510dd9e34f69fc7adef10e1197cb8c5dffaa3be5d021e88471c54754510dbaa9"
+      "sha256": "07be5eacc0afeeb94670aaff6fee6d70d2c9546503073099ddc3e40597937e6c"
     },
     {
       "path": "cmux/host.js",
@@ -451,7 +451,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "07837917fa9360446fc648c1353082736ba71cf148e24ed927290bfcd97b63d5"
+      "sha256": "0c0a72f37b65278675b9ada783aed91e0960a5d97fc6faadb5ed4c3325f8aac3"
     }
   ]
 }

@@ -462,5 +462,108 @@ struct ChatTimelineControllerPlanTests {
         let collidedB = ChatTimelineInput(entries: secondVisitEntries, entriesRevision: 99)
         #expect(collidedA != collidedB)
     }
+
+    @MainActor @Test func backgroundRoundTripPreservesScrolledUpPositionAcrossKeyboardDropAndMemoryWarning() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let model = ChatTimelineModel()
+        controller.timelineModel = model
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let entries = ChatTimelineFixture.entries(0..<60)
+        model.updateIfNeeded(
+            conversation: 1,
+            input: ChatTimelineInput(entries: entries, entriesRevision: 1),
+            isReady: true)
+        await model.settled()
+        controller.apply(model.state)
+        // Simulate keyboard up (~340pt + 110pt chrome -> bottomEdge at 394 in 844pt window).
+        controller.setBottomEdge(394, keyboardLift: 340, keyboardIsFalling: false)
+        window.layoutIfNeeded()
+
+        let timeline = controller.timeline
+        let rowLayout = try #require(timeline.collectionViewLayout as? ChatTimelineLayout)
+
+        // Scroll up to row 30 (non-following) where the user taps a link.
+        let anchorRowID = ChatRowID.entry(ChatEntryID("e30"))
+        let anchorIndex = try #require(rowLayout.itemIDs().firstIndex(of: anchorRowID))
+        let anchorAttrs = try #require(timeline.layoutAttributesForItem(at: IndexPath(item: anchorIndex, section: 0)))
+        let scrollTarget = max(
+            timeline.minOffsetY,
+            min(anchorAttrs.frame.minY - 120, timeline.maxOffsetY - 80))
+        controller.scrollViewWillBeginDragging(timeline)
+        timeline.setContentOffset(CGPoint(x: 0, y: scrollTarget), animated: false)
+        controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+        window.layoutIfNeeded()
+        #expect(!controller.isFollowing)
+
+        let measuredBefore = rowLayout.measuredCount
+        let screenTopBefore =
+            try #require(timeline.layoutAttributesForItem(at: IndexPath(item: anchorIndex, section: 0))).frame.minY
+            - timeline.contentOffset.y
+
+        // Simulate tapping a link -> Safari opens -> keyboard dismisses + memory warning fires.
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        controller.setBottomEdge(734, keyboardLift: 0, keyboardIsFalling: true)
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        window.layoutIfNeeded()
+
+        // Mounted controller keeps its measured row heights across a background memory warning.
+        #expect(rowLayout.measuredCount >= measuredBefore)
+
+        // Switch back to Kevin -> keyboard restores + layout settles.
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        controller.setBottomEdge(394, keyboardLift: 340, keyboardIsFalling: false)
+        window.layoutIfNeeded()
+
+        #expect(!controller.isFollowing, "background keyboard drop must not flip isFollowing to true")
+        let screenTopAfter =
+            try #require(timeline.layoutAttributesForItem(at: IndexPath(item: anchorIndex, section: 0))).frame.minY
+            - timeline.contentOffset.y
+        #expect(abs(screenTopAfter - screenTopBefore) < 2, "row shifted by \(screenTopAfter - screenTopBefore) pt")
+    }
+
+    @MainActor @Test func backgroundRoundTripKeepsFollowingPinnedToEnd() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let model = ChatTimelineModel()
+        controller.timelineModel = model
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let entries = ChatTimelineFixture.entries(0..<50)
+        model.updateIfNeeded(
+            conversation: 1,
+            input: ChatTimelineInput(entries: entries, entriesRevision: 1),
+            isReady: true)
+        await model.settled()
+        controller.apply(model.state)
+        controller.setBottomEdge(394, keyboardLift: 340, keyboardIsFalling: false)
+        window.layoutIfNeeded()
+        #expect(controller.isFollowing)
+
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        controller.setBottomEdge(734, keyboardLift: 0, keyboardIsFalling: true)
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        window.layoutIfNeeded()
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        controller.setBottomEdge(394, keyboardLift: 340, keyboardIsFalling: false)
+        window.layoutIfNeeded()
+
+        let timeline = controller.timeline
+        #expect(controller.isFollowing)
+        #expect(abs(timeline.contentOffset.y - timeline.maxOffsetY) <= 1.0)
+    }
 }
 
