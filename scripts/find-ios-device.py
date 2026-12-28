@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the first physical iPhone or iPad UDID reported by devicectl."""
+"""Print the best available physical iPhone or iPad UDID reported by devicectl."""
 
 from __future__ import annotations
 
@@ -9,6 +9,52 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+
+def device_hardware(device: dict) -> dict:
+    hardware = device.get("properties", {}).get("hardware")
+    if hardware is None:
+        hardware = device.get("hardwareProperties", {})
+    return hardware or {}
+
+
+def device_connection(device: dict) -> dict:
+    conn = device.get("properties", {}).get("connection")
+    if conn is None:
+        conn = device.get("connectionProperties", {})
+    return conn or {}
+
+
+def device_rank(device: dict) -> tuple[int, int, str]:
+    """Prefer active/reachable devices over unavailable ones, wired over Wi-Fi, then most recently seen."""
+    conn = device_connection(device)
+    tunnel = conn.get("tunnelState") or ""
+    transport = conn.get("transportType") or ""
+    if tunnel == "connected":
+        state_rank = 3
+    elif tunnel != "unavailable" and transport:
+        state_rank = 2
+    elif tunnel != "unavailable":
+        state_rank = 1
+    else:
+        state_rank = 0
+    transport_rank = 2 if transport == "wired" else (1 if transport == "localNetwork" else 0)
+    last_seen = conn.get("lastConnectionDate") or ""
+    return (state_rank, transport_rank, last_seen)
+
+
+def pick_device(devices: list[dict], device_type: str) -> str | None:
+    candidates = [
+        device
+        for device in devices
+        if device_hardware(device).get("deviceType") == device_type
+        and device_hardware(device).get("reality") == "physical"
+        and device_hardware(device).get("udid")
+    ]
+    if not candidates:
+        return None
+    best = max(candidates, key=device_rank)
+    return device_hardware(best)["udid"]
 
 
 def main() -> int:
@@ -28,17 +74,10 @@ def main() -> int:
             return result.returncode
         devices = json.loads(output.read_text())["result"]["devices"]
 
-    for device in devices:
-        hardware = device.get("properties", {}).get("hardware")
-        if hardware is None:
-            hardware = device.get("hardwareProperties", {})
-        if (
-            hardware.get("deviceType") == arguments.device_type
-            and hardware.get("reality") == "physical"
-            and hardware.get("udid")
-        ):
-            print(hardware["udid"])
-            return 0
+    udid = pick_device(devices, arguments.device_type)
+    if udid:
+        print(udid)
+        return 0
     return 1
 
 
