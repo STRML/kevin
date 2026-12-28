@@ -534,7 +534,9 @@ final class ConsoleChatCache {
     private func flushPendingDirectoryWrite(for id: Host.ID) {
         debounceTasks.removeValue(forKey: id)?.cancel()
         guard let pending = pendingDirectoryContents.removeValue(forKey: id) else { return }
-        writes[id] = Task { [previous = writes[id], cache] in
+        let previous = writes[id]
+        let cache = self.cache
+        writes[id] = Task.detached(priority: .utility) {
             await previous?.value
             await cache.saveAgentDirectory(pending.contents, for: pending.host)
         }

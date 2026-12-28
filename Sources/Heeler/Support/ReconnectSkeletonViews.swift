@@ -374,13 +374,16 @@ struct ConsoleListSkeleton: View {
     let caption: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isSidebarListShown) private var isSidebarListShown
 
     private static let period: TimeInterval = 1.85
     private static let titleFractions: [CGFloat] = [0.56, 0.44, 0.62, 0.49]
     private static let subtitleFractions: [CGFloat] = [0.76, 0.68, 0.82, 0.61]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion || scenePhase != .active)) { context in
+        TimelineView(
+            .animation(minimumInterval: 1.0 / 12.0, paused: reduceMotion || scenePhase != .active || !isSidebarListShown)
+        ) { context in
             let raw = reduceMotion
                 ? 0.5
                 : (context.date.timeIntervalSinceReferenceDate / Self.period)

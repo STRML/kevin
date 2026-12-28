@@ -594,7 +594,7 @@ final class ConsoleStore {
         self.hostHelperBundle = hostHelperBundle
         self.chatCache = chatCache
         self.hostFileCache = hostFileCache
-        cachedChats = ConsoleChatCache(cache: chatCache)
+        cachedChats = ConsoleChatCache(cache: chatCache, writeDebounce: .seconds(5))
         self.usageWidgets = usageWidgets
         self.usageSettings = usageSettings
         gitHub = GitHubStore(settings: gitHubSettings, cache: gitHubCache)
@@ -2441,6 +2441,9 @@ final class ConsoleStore {
         source.onWillPerformVisibleRead = { [weak self] in
             self?.preemptBackgroundPrefetchForVisibleChat(agent.id)
         }
+        source.onDidFinishVisibleRead = { [weak self] in
+            self?.notifyForegroundChatLoadStateChanged(on: hostID)
+        }
         source.yieldToVisibleChat = { [weak self] in
             await self?.yieldToForegroundChatLoad(on: hostID)
         }
@@ -3127,9 +3130,7 @@ final class ConsoleStore {
                 }
                 return loading
             },
-            pollsWhileLoading: {
-                !chatStores.contains { $0.key.hostID == hostID && $0.value.isPerformingForegroundInitialLoad }
-            },
+            pollsWhileLoading: { false },
             changed: { [weak self] in self?.notifyForegroundChatLoadStateChanged(on: hostID) })
         if !stillLoading || !isActive {
             resumeAllForegroundChatLoadWaiters(on: hostID)

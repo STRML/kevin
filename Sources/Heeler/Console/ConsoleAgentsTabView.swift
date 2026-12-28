@@ -141,6 +141,7 @@ extension ConsoleView {
                             KeyedContent(key: key) {
                                 agentRow(key)
                             }
+                            .equatable()
                         }
                     case .grouped:
                         ForEach(snapshot.groupedSections) { @Sendable entry in
@@ -151,6 +152,7 @@ extension ConsoleView {
                                             KeyedContent(key: key) {
                                                 agentRow(key)
                                             }
+                                            .equatable()
                                         }
                                     }
                                 } header: {
@@ -176,6 +178,7 @@ extension ConsoleView {
                                         KeyedContent(key: key) {
                                             workspaceCardRow(key)
                                         }
+                                        .equatable()
                                     }
                                 }
                             }

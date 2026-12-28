@@ -55,6 +55,9 @@ struct AgentChatSource: Sendable {
     /// Notifies listeners when a visible Chat begins a network poll/open step so
     /// in-flight background prefetches yield SFTP immediately.
     var onWillPerformVisibleRead: (@MainActor @Sendable () -> Void)? = nil
+    /// Notifies listeners when a visible Chat finishes a network poll/open step
+    /// so waiters wake immediately without a polling timer.
+    var onDidFinishVisibleRead: (@MainActor @Sendable () -> Void)? = nil
     /// Yields hidden background-work loops while a foreground Chat is reading.
     var yieldToVisibleChat: (@MainActor @Sendable () async -> Void)? = nil
     /// Whether any Chat on this Host is currently visible on screen.
@@ -1772,6 +1775,7 @@ final class AgentChatStore {
             if runningVisible {
                 isPerformingVisibleStep = false
                 if !Task.isCancelled { completedVisibleSteps &+= 1 }
+                source.onDidFinishVisibleRead?()
             }
             if isRetrying, retries == retryRequests, !Task.isCancelled { isRetrying = false }
             if stepReadTheHost, !Task.isCancelled { noteReadOutcome() }

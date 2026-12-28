@@ -2024,12 +2024,7 @@ final class AgentComposerUITextView: UITextView {
     var onPasteImage: (() -> Void)?
 
     private var pastesAttachment: Bool {
-        let board = UIPasteboard.general
-        return onPasteImage != nil
-            && ClipboardAttachment.canPasteInTextView(
-                types: ClipboardAttachment.allTypes(in: board),
-                hasImages: board.hasImages,
-                hasStrings: board.hasStrings)
+        onPasteImage != nil && ClipboardAttachment.canPasteInTextView(in: .general)
     }
 
     /// The keyboard's clipboard suggestion, the edit menu and ⌘V all send this.
@@ -2231,8 +2226,15 @@ final class AgentComposerUITextView: UITextView {
             invalidateIntrinsicContentSize()
         }
         let size = bounds.size
-        if size.width > 0, size.height > 0 {
+        if size.width > 0, size.height > 0,
+           textLayoutManager?.textContentManager?.hasEditingTransaction != true,
+           hasPendingHeightInvalidation
+            || lastReportedHeight?.width != size.width
+            || lastReportedHeight?.lineLimit != activeLineLimit
+            || lastMeasuredDraftRevision != draftRevision
+        {
             let committed = measureClampedHeight(fitting: size.width, lineLimit: activeLineLimit)
+            lastMeasuredDraftRevision = draftRevision
             if abs(size.height - committed) <= 1.0 {
                 lastReportedHeight = (size.width, activeLineLimit, committed)
                 hasPendingHeightInvalidation = false
@@ -2273,8 +2275,24 @@ final class AgentComposerUITextView: UITextView {
         // viewport determines whether UIKit's vertical pan recognizer is enabled.
         let expanded = textContainer.maximumNumberOfLines == 0
         let fittedHeight = expanded ? draftSize(fitting: size.width).height : 0
-        let lastCaret = expanded ? caretRect(for: endOfDocument) : .zero
-        let lastLineBottom = lastCaret.isEmpty ? 0 : ceil(lastCaret.maxY + textContainerInset.bottom)
+        let lastLineBottom: CGFloat
+        if expanded {
+            let key = DraftFitting(
+                width: size.width, revision: draftRevision, font: font, inset: textContainerInset,
+                padding: textContainer.lineFragmentPadding, maximumLines: textContainer.maximumNumberOfLines)
+            if let cached = cachedEndOfDraftBottom, cached.key == key {
+                lastLineBottom = cached.bottom
+            } else {
+                let lastCaret = caretRect(for: endOfDocument)
+                let computed = lastCaret.isEmpty ? 0 : ceil(lastCaret.maxY + textContainerInset.bottom)
+                if !lastCaret.isEmpty {
+                    cachedEndOfDraftBottom = (key, computed)
+                }
+                lastLineBottom = computed
+            }
+        } else {
+            lastLineBottom = 0
+        }
         let draftHeight = max(fittedHeight, lastLineBottom)
         let scrolls = expanded && draftHeight > size.height + 1.5
         let minimumHeight = scrolls ? draftHeight : 0
@@ -2335,9 +2353,10 @@ final class AgentComposerUITextView: UITextView {
         let key = DraftFitting(
             width: width, revision: draftRevision, font: font, inset: textContainerInset,
             padding: textContainer.lineFragmentPadding, maximumLines: textContainer.maximumNumberOfLines)
-        if let fitted, fitted.key == key { return fitted.size }
+        if let match = fittedCache.first(where: { $0.key == key }) { return match.size }
         let size = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        fitted = (key, size)
+        if fittedCache.count >= 4 { fittedCache.removeFirst() }
+        fittedCache.append((key, size))
         return size
     }
 
@@ -2351,7 +2370,9 @@ final class AgentComposerUITextView: UITextView {
         let maximumLines: Int
     }
 
-    private var fitted: (key: DraftFitting, size: CGSize)?
+    private var fittedCache: [(key: DraftFitting, size: CGSize)] = []
+    private var cachedEndOfDraftBottom: (key: DraftFitting, bottom: CGFloat)?
+    private var lastMeasuredDraftRevision = -1
     private var activeLineLimit = 5
     private var lastReportedHeight: (width: CGFloat, lineLimit: Int, height: CGFloat)?
     private var hasPendingHeightInvalidation = false
@@ -2366,6 +2387,7 @@ final class AgentComposerUITextView: UITextView {
 
     func resetReportedHeight() {
         lastReportedHeight = nil
+        lastMeasuredDraftRevision = -1
         hasPendingHeightInvalidation = false
         deferredIntrinsicInvalidation = false
     }
@@ -2445,7 +2467,16 @@ final class AgentComposerUITextView: UITextView {
         super.scrollRectToVisible(rect.inset(by: padding), animated: animated)
     }
 
+    private struct EdgeFadeState: Equatable {
+        let bounds: CGRect
+        let fadesTop: Bool
+        let fadesBottom: Bool
+        let insetTop: CGFloat
+        let insetBottom: CGFloat
+    }
+
     private lazy var edgeFade = CAGradientLayer()
+    private var lastEdgeFadeState: EdgeFadeState?
 
     /// A draft taller than the editor fades out across the inset at the
     /// edge it continues past, rather than a line cut off against the
@@ -2455,9 +2486,15 @@ final class AgentComposerUITextView: UITextView {
         let fadesTop = isScrollEnabled && overflow > 0.5 && contentOffset.y > 0.5
         let fadesBottom = isScrollEnabled && overflow > 0.5 && contentOffset.y < overflow - 0.5
         guard fadesTop || fadesBottom, bounds.height > 0 else {
+            lastEdgeFadeState = nil
             if layer.mask != nil { layer.mask = nil }
             return
         }
+        let nextState = EdgeFadeState(
+            bounds: bounds, fadesTop: fadesTop, fadesBottom: fadesBottom,
+            insetTop: textContainerInset.top, insetBottom: textContainerInset.bottom)
+        if lastEdgeFadeState == nextState, layer.mask === edgeFade { return }
+        lastEdgeFadeState = nextState
         // Clear through most of the inset, where only the next line's edge
         // shows, and opaque just past it, where a whole line starts.
         func stop(_ y: CGFloat) -> NSNumber { NSNumber(value: Double(min(1, max(0, y / bounds.height)))) }

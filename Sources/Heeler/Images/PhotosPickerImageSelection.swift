@@ -146,6 +146,29 @@ enum ClipboardAttachment: Sendable {
         return hasImages && !hasStrings
     }
 
+    @MainActor
+    private static var cachedCanPasteTextView: (boardID: ObjectIdentifier, changeCount: Int, value: Bool)?
+
+    /// Cached wrapper over ``canPasteInTextView(types:hasImages:hasStrings:)``
+    /// keyed by `pasteboard.changeCount`. UIKit calls `canPerformAction(_:withSender:)`
+    /// synchronously on every keystroke, selection change, and toolbar refresh;
+    /// caching avoids repeated `UIPasteboard` IPC and `UTType` conformance checks
+    /// when the pasteboard contents have not changed.
+    @MainActor
+    static func canPasteInTextView(in pasteboard: UIPasteboard = .general) -> Bool {
+        let boardID = ObjectIdentifier(pasteboard)
+        let count = pasteboard.changeCount
+        if let cached = cachedCanPasteTextView, cached.boardID == boardID, cached.changeCount == count {
+            return cached.value
+        }
+        let value = canPasteInTextView(
+            types: allTypes(in: pasteboard),
+            hasImages: pasteboard.hasImages,
+            hasStrings: pasteboard.hasStrings)
+        cachedCanPasteTextView = (boardID, count, value)
+        return value
+    }
+
     /// Returns the video `UTType` advertised in `types`, if any. Prefers the
     /// first concrete type with a safe filename extension (matching the source's
     /// native format order) over abstract `public.movie` / `public.video`.

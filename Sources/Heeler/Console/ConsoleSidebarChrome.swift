@@ -900,17 +900,23 @@ struct NavigationBarTopReader: UIViewRepresentable {
 
     func updateUIView(_ view: ReaderView, context: Context) {
         view.onChange = onChange
-        view.scheduleReport(settle: true)
+        if !view.hasReported {
+            view.scheduleReport(settle: true)
+        }
     }
 
     final class ReaderView: UIView {
         var onChange: @MainActor (NavigationBarBand) -> Void
         private var reported: NavigationBarBand?
+        var hasReported: Bool { reported != nil }
         private weak var measuredBar: UINavigationBar?
+        private weak var observedBar: UINavigationBar?
+        private var observedBarSubviewCount = -1
         private var observedBarIDs: [ObjectIdentifier] = []
         private var barObservations: [NSKeyValueObservation] = []
         private var pendingAsyncReport = false
         private var settleTask: Task<Void, Never>?
+        private static var hostedViewTypeCache: [ObjectIdentifier: Bool] = [:]
 
         init(onChange: @escaping @MainActor (NavigationBarBand) -> Void) {
             self.onChange = onChange
@@ -944,18 +950,19 @@ struct NavigationBarTopReader: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            report()
             scheduleReport(settle: false)
         }
 
         func scheduleReport(settle: Bool) {
-            report()
+            if reported == nil {
+                report(refreshObservations: true)
+            }
             if !pendingAsyncReport {
                 pendingAsyncReport = true
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.pendingAsyncReport = false
-                    self.report()
+                    self.report(refreshObservations: false)
                 }
             }
             if settle {
@@ -963,10 +970,10 @@ struct NavigationBarTopReader: UIViewRepresentable {
                 settleTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(150))
                     guard !Task.isCancelled, let self, self.window != nil else { return }
-                    self.report()
+                    self.report(refreshObservations: true)
                     try? await Task.sleep(for: .milliseconds(250))
                     guard !Task.isCancelled, self.window != nil else { return }
-                    self.report()
+                    self.report(refreshObservations: true)
                 }
             }
         }
@@ -974,12 +981,20 @@ struct NavigationBarTopReader: UIViewRepresentable {
         private func clearBarObservations() {
             barObservations.removeAll()
             observedBarIDs.removeAll()
+            observedBar = nil
+            observedBarSubviewCount = -1
         }
 
         /// Observes the bar and its button-container subviews so bar button
         /// insertions or Duo portrait toolbar shifts immediately re-report
         /// without waiting for this background view to lay out again.
-        private func refreshBarObservations(for bar: UINavigationBar) {
+        private func refreshBarObservations(for bar: UINavigationBar, force: Bool) {
+            let subviewCount = bar.subviews.count
+            if !force, observedBar === bar, observedBarSubviewCount == subviewCount, !barObservations.isEmpty {
+                return
+            }
+            observedBar = bar
+            observedBarSubviewCount = subviewCount
             var targets: [UIView] = [bar]
             func collect(_ view: UIView, depth: Int) {
                 guard depth < 5 else { return }
@@ -1010,10 +1025,11 @@ struct NavigationBarTopReader: UIViewRepresentable {
             }
         }
 
-        func report() {
+        func report(refreshObservations: Bool = true) {
             guard let window, let bar = enclosingBar(in: window) else { return }
+            let barChanged = measuredBar !== bar
             measuredBar = bar
-            refreshBarObservations(for: bar)
+            refreshBarObservations(for: bar, force: refreshObservations || barChanged)
             let frame = bar.convert(bar.bounds, to: window)
             let usableMaxX = Self.usableTrailingEdge(for: frame, in: window)
             let edges = Self.controlEdges(in: bar, window: window, barFrame: frame, usableMaxX: usableMaxX)
@@ -1047,7 +1063,11 @@ struct NavigationBarTopReader: UIViewRepresentable {
         }
 
         private static func isToolbarHostedView(_ view: UIView) -> Bool {
-            String(describing: type(of: view)).contains("Hosting")
+            let typeKey = ObjectIdentifier(type(of: view))
+            if let cached = hostedViewTypeCache[typeKey] { return cached }
+            let isHosted = String(describing: type(of: view)).contains("Hosting")
+            hostedViewTypeCache[typeKey] = isHosted
+            return isHosted
         }
 
         private static func controlEdges(
@@ -1080,6 +1100,7 @@ struct NavigationBarTopReader: UIViewRepresentable {
                 return bar.window === window && !bar.isHidden && bar.alpha > 0 && frame.intersects(window.bounds)
                     && frame.minX <= centerX && centerX <= frame.maxX
             }
+            if let measuredBar, coversColumn(measuredBar) { return measuredBar }
             var responder: UIResponder? = self
             while let current = responder {
                 if let controller = current as? UIViewController {
@@ -1090,7 +1111,6 @@ struct NavigationBarTopReader: UIViewRepresentable {
                 }
                 responder = current.next
             }
-            if let measuredBar, coversColumn(measuredBar) { return measuredBar }
 
             // A SwiftUI stack can host the UIKit bar beside the detail, outside
             // the reader's controller chain. Search the nearest shared ancestor first.
