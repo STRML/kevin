@@ -79,6 +79,7 @@ Native iOS companion app for [herdr](https://herdr.dev) and tmux, an agent conso
   `plugin/test-vectors/` change with their Swift/Node consumers and
   [Live Activity contract](docs/agents/live-activity-contract.md).
 - Swift 6 strict concurrency. No force unwraps or `try!` outside tests.
+- Public hygiene: run `python3 scripts/check-public-hygiene.py` before committing; it rejects em-dashes (`\u2014`) and local user-home absolute path literals even inside test fixtures (use `/var/empty`).
 - User-visible text is a SwiftUI literal or `String(localized:)` where it is
   created; text that is matched, persisted, or sent to a program stays a plain
   literal ([ADR 0041](docs/adr/0041-localize-display-text-where-it-is-created.md)).
