@@ -235,8 +235,24 @@ struct HerdrCoreMacOSSessionBinderTests {
         #expect(try await binder.check(unsampled) == Self.cannotTell(.claude))
     }
 
-    @Test(arguments: [["/opt/bin/agy"], ["agy", "--conversation", "other"], ["agy", "unrecognized"], []])
-    func freshCmuxAgyRequiresTheKernelsBareArgumentCount(argv: [String]) async throws {
+    @Test(arguments: [
+        (["/opt/bin/agy"], true),
+        (["/opt/bin/agy", "--project=swarm"], true),
+        (["/opt/bin/agy", "--project", "swarm", "--model=gemini-neon", "--sandbox=true", "--sandbox"], true),
+        (["agy", "--effort", "high", "--add-dir", "/var/empty", "--dangerously-skip-permissions"], true),
+        (["agy", "--conversation", "other"], false),
+        (["agy", "--project=swarm", "--resume=abc"], false),
+        (["agy", "-c"], false),
+        (["agy", "-r", "other"], false),
+        (["agy", "acp"], false),
+        (["agy", "unrecognized"], false),
+        (["agy", "--project"], false),
+        (["agy", "--project", "--sandbox"], false),
+        (["agy", "--", "--project=swarm"], false),
+        (["agy", "--unknown=value"], false),
+        ([], false),
+    ])
+    func freshCmuxAgyAllowsSafeInteractiveFlagsAndRejectsResumingOrUnknownArgs(argv: [String], fresh: Bool) async throws {
         var (binder, original, _) = try await Self.agyBinder("at-prompt")
         var row = try #require(HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene("at-prompt").processes?.first)
         row.environment = ["CMUX_SURFACE_ID": Self.surfaceID, "HOME": Self.home]
@@ -247,7 +263,7 @@ struct HerdrCoreMacOSSessionBinderTests {
         binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
         let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: row.pid,
                                              kind: "agy", cwd: original.cwd)
-        let expected: ChatSessionEvidence = argv.count == 1 ? .unavailable(.noConversationYet(.agy)) : Self.cannotTell(.agy)
+        let expected: ChatSessionEvidence = fresh ? .unavailable(.noConversationYet(.agy)) : Self.cannotTell(.agy)
         #expect(try await binder.check(record) == expected)
     }
 

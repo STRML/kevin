@@ -1312,4 +1312,39 @@ extension CmuxChatProjectionTests {
         outOfBounds.cursor = CmuxGrid.Cursor(row: 99, column: 2, visible: true)
         #expect(outOfBounds.chatScreen.cursor == nil)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func checkChatSessionReturnsLaunchingUntilCmuxResolvesForegroundPIDThenNoConversationYetForFreshAgy() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+
+        // Brand-new cmux surface reported with agent_source before foreground_pid/tty arrive.
+        try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"Swarm","terminals":[{"id":"\#(f.pane)","agent_source":"agy","agent_state":"idle","current_directory":"/var/empty"}]}],"groups":[]}"#)
+        try await waitForProjection("agy terminal without foreground_pid") {
+            p.agentsByPane[f.pane]?.agent.kind == "agy"
+                && p.inventory?.workspaces.first?.terminals.first?.foregroundPID == nil
+        }
+
+        let beforeRevision = p.sessionEventRevision(of: f.pane)
+        #expect(try await p.checkChatSession(paneID: f.pane, program: .agy) == .launching)
+
+        // Once cmux resolves foreground_pid + tty, the revision advances and a fresh shimmed agy
+        // (`--project=swarm`) resolves to noConversationYet instead of cannotTellSession.
+        await f.link.files.setProcessEnvironment(
+            ["CMUX_SURFACE_ID": f.pane, "HOME": "/var/empty"],
+            forProcess: 42,
+            name: "agy",
+            start: "Mon Dec 28 21:28:18 2026",
+            argv: ["/opt/bin/agy", "--project=swarm"],
+            openFiles: []
+        )
+        try f.list(1, foreground: 42, program: "agy", state: "idle", title: "Swarm")
+        try await waitForProjection("resolved foreground_pid for agy") {
+            p.inventory?.workspaces.first?.terminals.first?.foregroundPID == 42
+                && p.sessionEventRevision(of: f.pane) != beforeRevision
+        }
+
+        #expect(try await p.checkChatSession(paneID: f.pane, program: .agy) == .unavailable(.noConversationYet(.agy)))
+    }
 }

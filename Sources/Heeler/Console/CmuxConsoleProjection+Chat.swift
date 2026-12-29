@@ -109,6 +109,15 @@ extension CmuxConsoleProjection {
             generation: generation)
     }
 
+    private func isAwaitingForegroundProcess(_ id: String, program: ChatProgram) -> Bool {
+        guard let agent = agentsByPane[id]?.agent, agent.kind == program.rawValue,
+              let terminal = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })
+        else { return false }
+        let hasPID = (terminal.foregroundPID ?? 0) > 0
+        let hasTTY = terminal.tty.map { !$0.isEmpty } ?? false
+        return !hasPID || !hasTTY
+    }
+
     func checkChatSession(paneID: String, program: ChatProgram) async throws -> ChatSessionEvidence {
         guard status == .connected, transport != nil, inventory != nil else {
             throw TransportError.sshUnreachable(detail: String(localized: "The cmux connection is not ready."))
@@ -117,6 +126,9 @@ extension CmuxConsoleProjection {
             return .bound(sessionID: sessionID, transcriptRoot: nil, directory: terminal.currentDirectory)
         }
         let epoch = connectionID
+        if isAwaitingForegroundProcess(paneID, program: program) {
+            return .launching
+        }
         guard let record = try? chatRecord(paneID, program: program) else { return .unavailable(chatCannotTell(program)) }
         let reader = try await binder(paneID, program: program)
         let result = try await AsyncDeadline.run(for: chatDeadline) { try await reader.check(record) }

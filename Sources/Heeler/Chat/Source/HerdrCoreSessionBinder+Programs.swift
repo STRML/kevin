@@ -450,8 +450,10 @@ extension HerdrCoreSessionBinder {
         if launch != nil, pid == tree.root { return .launching }
         guard let foreground = record.foreground, foreground.pid.map(String.init) == pid else { return cannotTell }
         if case .cmux = processScope {
-            guard case .value(let argv) = process.argumentVector, argv.count == 1 else { return cannotTell }
-        } else if foreground.argv.count != 1 {
+            guard case .value(let argv) = process.argumentVector,
+                Self.isFreshInteractiveAntigravityArgv(argv, isRedacted: true)
+            else { return cannotTell }
+        } else if !Self.isFreshInteractiveAntigravityArgv(foreground.argv, isRedacted: false) {
             return cannotTell
         }
         return .unavailable(.noConversationYet(program))
@@ -525,6 +527,48 @@ extension HerdrCoreSessionBinder {
         }
     }
 
+    /// Interactive `agy` flags that configure a new session without resuming an
+    /// existing conversation or entering non-interactive / subcommand mode.
+    static let safeAntigravityValueFlags: Set<String> = [
+        "--add-dir", "--agent", "--effort", "--log-file", "--mode", "--model", "--project", "--settings",
+    ]
+
+    /// Boolean `agy` flags (also accepted in Go `--flag=bool` form, e.g.
+    /// `--sandbox=true`) that do not resume an existing conversation or enter
+    /// non-interactive mode.
+    static let safeAntigravityBooleanFlags: Set<String> = [
+        "--dangerously-skip-permissions", "--disable-slash-commands", "--new-project",
+        "--no-server", "--remote-control", "--sandbox", "--server",
+    ]
+
+    /// Whether an `agy` argv starts a fresh interactive session (no `--conversation`,
+    /// `--resume`, `-r`, `--continue`, `-c`, print/prompt flags, subcommands, or
+    /// unknown options). When `isRedacted` is true (from `HostProcessReader` ordered
+    /// argv reads on cmux), non-flag values are `""`, unknown flags are `"-"`, and
+    /// allowlisted `--flag=value` options arrive as `"--flag="`.
+    static func isFreshInteractiveAntigravityArgv(_ argv: [String], isRedacted: Bool) -> Bool {
+        guard !argv.isEmpty else { return false }
+        var index = 1
+        while index < argv.count {
+            let argument = argv[index]
+            if argument.hasPrefix("--"), let equals = argument.firstIndex(of: "=") {
+                let flag = String(argument[..<equals])
+                if isRedacted, !argument[argument.index(after: equals)...].isEmpty { return false }
+                guard safeAntigravityValueFlags.contains(flag) || safeAntigravityBooleanFlags.contains(flag)
+                else { return false }
+                index += 1
+            } else if safeAntigravityBooleanFlags.contains(argument) {
+                index += 1
+            } else if safeAntigravityValueFlags.contains(argument) {
+                guard index + 1 < argv.count, !argv[index + 1].hasPrefix("-") else { return false }
+                index += 2
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
     /// `HOME`, for the data root a pick and the candidate list read under.
     /// Long-lived `agy` processes can hold thousands of `/brain/` watcher FDs, so
     /// filter on the Host: report all `/presence/` and `/conversations/` paths and
@@ -533,8 +577,10 @@ extension HerdrCoreSessionBinder {
         let primary = ["/presence/", "/conversations/"]
         let sample = ["/brain/"]
         if case .cmux = processScope {
+            let arguments =
+                ["agy"] + Self.safeAntigravityValueFlags.sorted() + Self.safeAntigravityBooleanFlags.sorted()
             return ProcessAsk(
-                values: [Self.homeVariable], arguments: ["agy"], preservesArgumentOrder: true,
+                values: [Self.homeVariable], arguments: arguments, preservesArgumentOrder: true,
                 readsOpenFiles: true, openFilePathContains: primary, openFilePathSampleContains: sample)
         }
         return ProcessAsk(

@@ -885,6 +885,26 @@ struct HerdrCoreProgramBinderTests {
         #expect(try await rig.binder.check(unnamed) == .unavailable(.cannotTellSession(.agy)))
     }
 
+    /// Safe interactive startup flags (such as the shim's `--project=<id>` or
+    /// `--sandbox=true`) still start a fresh conversation with no messages yet,
+    /// while resuming, print-mode, subcommand, or unknown arguments cannot tell.
+    @Test(arguments: [
+        (["/opt/bin/agy", "--project=swarm"], true),
+        (["agy", "--project", "swarm", "--model=gemini-neon", "--sandbox=true"], true),
+        (["agy", "--project=swarm", "--resume=other"], false),
+        (["agy", "-c"], false),
+        (["agy", "acp"], false),
+        (["agy", "--project"], false),
+    ])
+    func atItsPromptAntigravityCLIAcceptsSafeInteractiveFlags(argv: [String], fresh: Bool) async throws {
+        let (rig, _) = try await Self.agyRig("at-prompt")
+        let row = try Self.firstRow(try HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene("at-prompt"))
+        let record = try Self.record(pid: row.pid, argv: argv, name: row.name)
+        let expected: ChatSessionEvidence =
+            fresh ? .unavailable(.noConversationYet(.agy)) : .unavailable(.cannotTellSession(.agy))
+        #expect(try await rig.binder.check(record) == expected)
+    }
+
     /// `/clear` and `/fork` move the lock at once, and the conversation left behind
     /// keeps its folder and database open.
     @Test(arguments: [

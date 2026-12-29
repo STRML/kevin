@@ -2009,8 +2009,13 @@ actor ScriptedTmuxHost: TmuxHostConnection, ServerKindDetectionConnection {
                     : .unavailable
                 if request.preservesArgumentOrder, !argv.isEmpty {
                     fact.argumentVector = readable
-                        ? .value(argv.map {
-                            request.argumentsAmong.contains($0) ? $0 : $0.hasPrefix("-") ? "-" : ""
+                        ? .value(argv.map { argument in
+                            if request.argumentsAmong.contains(argument) { return argument }
+                            if argument.hasPrefix("--"), let equals = argument.firstIndex(of: "="),
+                               request.argumentsAmong.contains(String(argument[..<equals])) {
+                                return String(argument[...equals])
+                            }
+                            return argument.hasPrefix("-") ? "-" : ""
                         })
                         : .unavailable
                 }
