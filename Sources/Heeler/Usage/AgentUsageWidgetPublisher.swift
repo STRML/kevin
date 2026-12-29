@@ -25,6 +25,8 @@ final class AgentUsageWidgetPublisher {
     private let reloadTimelines: @MainActor () -> Void
     private let installedKinds: @MainActor () async -> Set<String>
     private lazy var published: UsageWidgetSnapshot? = store.read()
+    /// Called after each changed snapshot is written.
+    var onPublish: (@MainActor (UsageWidgetSnapshot) -> Void)?
 
     init(
         store: UsageWidgetSnapshotStore = UsageWidgetSnapshotStore(),
@@ -92,6 +94,7 @@ final class AgentUsageWidgetPublisher {
         published = next
         store.write(next)
         reloadTimelines()
+        onPublish?(next)
     }
 }
 

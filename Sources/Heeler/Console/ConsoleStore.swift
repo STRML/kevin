@@ -5187,11 +5187,14 @@ final class ConsoleStore {
         hostStatuses[id] == .connected || coreHost(id) != nil || tmuxHost(id) != nil || rexHost(id) != nil
     }
 
+    /// Whether a paired Watch shows Usage, which wants readings as a widget does.
+    @ObservationIgnored var hasWatchUsageConsumer: @MainActor () -> Bool = { false }
+
     /// Reads Usage again for each Host that can be read and whose widget figures
     /// went stale, so returning to the app updates the widgets without opening
     /// Usage. A stale Host is read through every one of its Servers, so the
     /// widgets follow whichever one answers. Nothing is read while no Usage
-    /// widget is installed.
+    /// widget is installed and no Watch shows Usage.
     private func refreshStaleWidgetUsage() {
         guard let usageWidgets, isActive, isUsageEnabled else { return }
         let recordIDs = AgentUsageHost.grouped(usageCatalog).flatMap { host -> [Host.ID] in
@@ -5208,7 +5211,9 @@ final class ConsoleStore {
                 defer {
                     if self?.widgetUsageRefreshes[id]?.id == refresh { self?.widgetUsageRefreshes[id] = nil }
                 }
-                guard await usageWidgets.widgetsInstalled(), !Task.isCancelled, let self,
+                let watchReads = self?.hasWatchUsageConsumer() == true
+                let isWanted = watchReads ? true : await usageWidgets.widgetsInstalled()
+                guard isWanted, !Task.isCancelled, let self,
                     canReadUsageForWidgets(id)
                 else { return }
                 await agentUsageStore(for: id).refresh()
@@ -7553,6 +7558,71 @@ extension ConsoleStore {
             let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
             return .stagedInComposer(agentID, reason: reason)
         }
+    }
+
+    /// A prompt dictated on the Watch. Unlike `deliverAgentPrompt` it never
+    /// answers a dialog that appeared meanwhile and never submits or stages
+    /// over a paste still waiting in the program's input box.
+    func deliverWatchPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> WatchPromptDeliveryOutcome {
+        let gone = WatchPromptDeliveryOutcome.failed(reason: String(localized: "That Agent is no longer listed."))
+        guard agents.contains(where: { $0.id == agentID }) else { return gone }
+        if projections[agentID.hostID]?.isStartingProgram(ofPane: agentID.paneID) == true {
+            await waitForAgent(agentID, timeout: .seconds(6))
+            guard projections[agentID.hostID]?.isStartingProgram(ofPane: agentID.paneID) != true else {
+                return .failed(reason: String(localized: "That Agent is still starting."))
+            }
+        }
+        guard let target = agents.first(where: { $0.id == agentID }) else { return gone }
+        guard Self.takesWatchPrompt(target.agent.status) else { return .blockedChanged }
+        let hostID = target.hostID
+        if let sender = projections[hostID]?.checkedComposerSend(
+            for: target.agent.paneID,
+            keepingTo: corePin(on: hostID),
+            live: { [weak self] in self?.projections[hostID] })
+        {
+            guard let outcome = await Self.sendWatchPrompt(prompt, over: sender) else {
+                return .withheldDraftPending
+            }
+            switch outcome {
+            case .submitted:
+                return .sent
+            case .outcomeUnknown:
+                return .sentUncertain
+            case .refused(let refusal):
+                return await stageWatchPrompt(prompt, to: agentID, reason: refusal.message)
+            case .failed(let detail):
+                return await stageWatchPrompt(prompt, to: agentID, reason: detail)
+            }
+        }
+        do {
+            _ = try await promptAgent(AgentPromptParams(target: target.agent.paneID, text: prompt), on: hostID)
+            return .sent
+        } catch {
+            let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
+            return await stageWatchPrompt(prompt, to: agentID, reason: reason)
+        }
+    }
+
+    static func takesWatchPrompt(_ status: AgentStatus) -> Bool {
+        status != .blocked && status != .unknown
+    }
+
+    /// Nil, with nothing sent, while `sender` holds a paste of its own.
+    static func sendWatchPrompt(_ prompt: String, over sender: any CheckedComposerSend) async -> CheckedSendOutcome? {
+        guard sender.withheldTicket == nil else { return nil }
+        let route: ComposerRoute = sender is CmuxComposerSend || sender is RexComposerSend ? .terminal : .chat
+        return await sender.send(prompt, route: route, attach: nil)
+    }
+
+    /// Stages a prompt that was not sent, unless the Agent has since raised a dialog.
+    private func stageWatchPrompt(
+        _ prompt: String, to agentID: ConsoleAgent.ID, reason: String
+    ) async -> WatchPromptDeliveryOutcome {
+        if let status = agents.first(where: { $0.id == agentID })?.agent.status, !Self.takesWatchPrompt(status) {
+            return .blockedChanged
+        }
+        await stageDraftIfNotAlreadyMatching(prompt, to: agentID)
+        return .stagedInComposer(reason: reason)
     }
 
     /// Bug Report wrapper over `deliverAgentPrompt`.

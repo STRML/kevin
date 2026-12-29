@@ -158,7 +158,15 @@ final class PushRegistrationDelegate: NSObject, UIApplicationDelegate {
     /// The stores every window shares. Built on first use rather than here,
     /// so the Debug screenshot mode never constructs the production ones.
     private(set) lazy var appModel = HeelerAppModel(
-        pushRegistration: registration, sceneDirectory: sceneDirectory)
+        pushRegistration: registration, sceneDirectory: sceneDirectory,
+        watchTransport: Self.watchTransport)
+
+    private static var watchTransport: any WatchConnectivityTransport {
+        #if DEBUG && targetEnvironment(simulator)
+            if DemoScreenshotMode.isEnabled { return InertWatchConnectivityTransport() }
+        #endif
+        return LiveWatchConnectivityTransport.shared
+    }
 
     override init() {
         let directory = AgentSceneDirectory()
@@ -177,7 +185,30 @@ final class PushRegistrationDelegate: NSObject, UIApplicationDelegate {
         let center = UNUserNotificationCenter.current()
         center.delegate = notificationCenterDelegate
         center.setNotificationCategories(AgentNotificationRenderer.allCategories)
+        activateWatchConnectivity(Self.watchTransport)
         return true
+    }
+
+    /// Here rather than with a window: a Watch command can launch the app in
+    /// the background, where no scene ever appears.
+    private func activateWatchConnectivity(_ transport: any WatchConnectivityTransport) {
+        transport.setHandlers(
+            onReachabilityChange: { [weak self] in
+                Task { @MainActor in self?.appModel.watchBridge.connectionStateDidChange() }
+            },
+            onCommandData: { [weak self] data, reply in
+                Task { @MainActor in
+                    guard let self else { return reply(WatchBridge.unansweredReply(to: data)) }
+                    // A window already on screen may not have reported its phase yet.
+                    if UIApplication.shared.applicationState == .active,
+                        !self.appModel.activity.isForegroundActive
+                    {
+                        self.appModel.activity.didBecomeActive()
+                    }
+                    self.appModel.watchBridge.handleIncomingCommandData(data, reply: reply)
+                }
+            })
+        transport.activate()
     }
 
     func application(

@@ -56,6 +56,8 @@ final class HeelerAppModel {
     /// the updates that bring them up (ADR 0048).
     let hostUpdates: HostUpdatesStore
     let activity: AppActivityCoordinator
+    /// The paired Watch's snapshots and commands.
+    let watchBridge: WatchBridge
     let backgroundKeepAlive: BackgroundConnectionKeepAliveController
 
     private var isStarted = false
@@ -87,7 +89,8 @@ final class HeelerAppModel {
         overlayNetworks: OverlayNetworkStore = OverlayNetworkStore(),
         activity: AppActivityCoordinator = AppActivityCoordinator(),
         liveActivityHosts: LiveActivityHostPublisher = LiveActivityHostPublisher(),
-        protectedDataNotificationCenter: NotificationCenter = .default
+        protectedDataNotificationCenter: NotificationCenter = .default,
+        watchTransport: any WatchConnectivityTransport = InertWatchConnectivityTransport()
     ) {
         self.pushRegistration = pushRegistration
         self.sceneDirectory = sceneDirectory
@@ -96,6 +99,8 @@ final class HeelerAppModel {
         self.overlayNetworks = overlayNetworks
         self.activity = activity
         self.liveActivityHosts = liveActivityHosts
+        watchBridge = WatchBridge(
+            transport: watchTransport, console: console, hostStore: hostStore, activity: activity)
         let backgroundKeepAlive = BackgroundConnectionKeepAliveController()
         self.backgroundKeepAlive = backgroundKeepAlive
         activity.backgroundKeepAlive = backgroundKeepAlive
@@ -285,6 +290,18 @@ final class HeelerAppModel {
                 self?.protectedDataDidBecomeAvailable()
             }
         )
+        watchBridge.protectedDataDidBecomeAvailable = { [weak self] in
+            self?.protectedDataDidBecomeAvailable()
+        }
+        watchBridge.startApp = { [weak self] in
+            guard let self else { return true }
+            let wasRunning = isStarted
+            start()
+            return wasRunning
+        }
+        watchBridge.watchStateDidChange = { [weak self] in
+            Task { await self?.scheduleUsageRefresh() }
+        }
     }
 
     private func protectedDataDidBecomeAvailable() {
@@ -547,14 +564,18 @@ final class HeelerAppModel {
             hosts: hostStore.integratedHosts, publisher: publisher, isUsageEnabled: { console.isUsageEnabled })
     }
 
-    /// Asks for a background Usage read while Usage is on and a widget is installed,
-    /// and withdraws the request once none is.
+    /// Asks for a background Usage read while Usage is on and a widget is installed
+    /// or a Watch shows it, and withdraws the request once neither does.
     @discardableResult
     private func scheduleUsageRefresh() async -> Bool {
         guard !hostStore.isCatalogUnavailable else { return false }
-        guard console.isUsageEnabled, let publisher = console.usageWidgets, !hostStore.integratedHosts.isEmpty,
-            await publisher.widgetsInstalled()
+        guard console.isUsageEnabled, let publisher = console.usageWidgets, !hostStore.integratedHosts.isEmpty
         else {
+            AgentUsageBackgroundRefresh.cancel()
+            return false
+        }
+        let isWanted = watchBridge.isWatchAppInstalled ? true : await publisher.widgetsInstalled()
+        guard isWanted else {
             AgentUsageBackgroundRefresh.cancel()
             return false
         }
@@ -643,6 +664,26 @@ final class HeelerAppModel {
             guard let self else { return }
             Task { await self.notificationPreferences.refresh() }
         }
+        observeWatchStores()
+    }
+
+    private func observeWatchStores() {
+        let console = self.console
+        let hostStore = self.hostStore
+        let watchBridge = self.watchBridge
+        observe({ console.agents }) { _ in watchBridge.storesDidChange() }
+        observe({ console.actionQueue.items }) { _ in watchBridge.storesDidChange() }
+        observe({ console.hostStatuses }) { _ in watchBridge.storesDidChange() }
+        observe({ console.hostsAwaitingSnapshot }) { _ in watchBridge.storesDidChange() }
+        observe({ console.pins.revision }) { _ in watchBridge.storesDidChange() }
+        observe({ console.unread.revision }) { _ in watchBridge.storesDidChange() }
+        observe({ hostStore.hosts }) { _ in watchBridge.storesDidChange() }
+        observers.append(
+            NotificationObserverToken(name: UserDefaults.didChangeNotification) {
+                watchBridge.defaultsDidChange()
+            })
+        // The observers only report changes, and there may be none to come.
+        watchBridge.storesDidChange()
     }
 
     private var lastSyncedAppBadgeCount: Int?
