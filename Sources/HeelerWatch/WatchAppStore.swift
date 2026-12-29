@@ -153,6 +153,7 @@ final class WatchAppStore {
     func applyIncomingSnapshot(_ incoming: WatchSnapshot, now: Date = .now) -> Bool {
         guard incoming.shouldReplace(snapshot) else { return false }
 
+        let previousConfirmedAt = snapshot?.confirmedAt
         let previousSignature = lastReloadedSignature ?? snapshot.map {
             WatchComplicationSignature.from($0, now: now)
         }
@@ -165,21 +166,25 @@ final class WatchAppStore {
         }
 
         let newSignature = WatchComplicationSignature.from(incoming, now: now)
+        let wasStale = previousConfirmedAt.map { now.timeIntervalSince($0) >= 30 * 60 } ?? true
         reloadWidgetsIfNeeded(
             previousSignature: previousSignature,
             newSignature: newSignature,
-            confirmedAt: incoming.confirmedAt)
+            confirmedAt: incoming.confirmedAt,
+            forceAll: wasStale)
         return true
     }
 
     private func reloadWidgetsIfNeeded(
         previousSignature: WatchComplicationSignature?,
         newSignature: WatchComplicationSignature,
-        confirmedAt: Date
+        confirmedAt: Date,
+        forceAll: Bool
     ) {
-        if let lastFull = lastFullTimelineReloadAt,
-            confirmedAt.timeIntervalSince(lastFull) >= Self.complicationRefreshInterval
-        {
+        let intervalElapsed = lastFullTimelineReloadAt.map {
+            confirmedAt.timeIntervalSince($0) >= Self.complicationRefreshInterval
+        } ?? false
+        if forceAll || intervalElapsed {
             for kind in Self.allWidgetKinds {
                 WidgetCenter.shared.reloadTimelines(ofKind: kind)
             }

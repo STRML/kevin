@@ -49,17 +49,18 @@ struct WatchActionDetailView: View {
             .navigationTitle(item?.kind.displayTitle ?? String(localized: "Triage"))
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                guard !hasAutoEnriched, let item, shouldAutoEnrich(item.promptState) else { return }
+                guard !hasAutoEnriched, let item, shouldAutoEnrich(item) else { return }
                 hasAutoEnriched = true
                 await store.refresh(enrichAgentID: item.id)
             }
         }
     }
 
-    private func shouldAutoEnrich(_ state: WatchPromptState) -> Bool {
-        switch state {
-        case .loading, .unavailable: true
-        case .choices, .needsTerminal: false
+    private func shouldAutoEnrich(_ item: WatchActionItem) -> Bool {
+        guard item.kind == .blocked else { return false }
+        switch item.promptState {
+        case .loading, .unavailable: return true
+        case .choices, .needsTerminal: return false
         }
     }
 
