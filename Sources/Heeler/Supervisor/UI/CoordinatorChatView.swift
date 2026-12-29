@@ -59,6 +59,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @State private var attachmentError: String?
     @State private var isShowingSettings = false
     @State private var isShowingHandOffSheet = false
+    @State private var bugReportRequest: BugReportRequest?
     @State private var hasAppliedInitialDriveMode = false
     @State private var pendingOpenAgent: (id: ConsoleAgent.ID, surface: AgentDetailSurface?)?
     @State private var timelineAdapter = CoordinatorTimelineAdapter()
@@ -238,6 +239,13 @@ struct CoordinatorChatView<TabMenu: View>: View {
                             Label("Coordinator Settings", systemImage: "gearshape")
                         }
 
+                        Button {
+                            reportBug()
+                        } label: {
+                            Label("Report Bug", systemImage: "ladybug")
+                        }
+                        .accessibilityIdentifier("coordinator.reportBug")
+
                         Divider()
 
                         Button(role: .destructive) {
@@ -312,6 +320,11 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     onOpenAgent(agentID, .chat)
                 })
         }
+        .modifier(
+            BugReportSheetPresenter(request: $bugReportRequest, console: console, hosts: controller.hosts) { id in
+                if !isEmbeddedInTab { dismiss() }
+                onOpenAgent(id, .chat)
+            })
         .fullScreenCover(
             isPresented: Binding(
                 get: { controller.isDriveModeRequested },
@@ -561,10 +574,18 @@ struct CoordinatorChatView<TabMenu: View>: View {
                 onPasteImage: { pasteClipboardImage() },
                 onShowFileImporter: { isShowingFileImporter = true },
                 onShowDriveMode: { controller.isDriveModeRequested = true },
+                onReportBug: { reportBug() },
                 onClearChat: { clearChat(store: store) },
                 onSubmit: { text in submitDraft(text, store: store) })
         }
         .background(ChatVisualStyle.canvas)
+    }
+
+    private func reportBug() {
+        Task { @MainActor in
+            bugReportRequest = await console.captureBugReportRequest(
+                activeAgent: nil, hosts: controller.hosts, session: nil)
+        }
     }
 
     private var emptyPromptView: some View {
@@ -1870,6 +1891,7 @@ private struct CoordinatorComposerBar: View {
     let onPasteImage: () -> Void
     let onShowFileImporter: () -> Void
     let onShowDriveMode: () -> Void
+    let onReportBug: () -> Void
     let onClearChat: () -> Void
     let onSubmit: (String) -> Void
 
@@ -1959,6 +1981,7 @@ private struct CoordinatorComposerBar: View {
                         }
                     }
                     Button("Drive Mode", systemImage: "car.fill", action: onShowDriveMode)
+                    Button("Report Bug", systemImage: "ladybug", action: onReportBug)
                     if hasConversationContent {
                         Divider()
                         Button("New Conversation", systemImage: "square.and.pencil", action: onClearChat)

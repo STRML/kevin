@@ -1595,6 +1595,52 @@ struct PiChatTests {
         #expect(transcript.diagnostics.unknownRecordTypes.isEmpty)
     }
 
+    @Test func reusedToolCallIDsAcrossTurnsAndDuplicateRecordIDsEmitUniqueRows() async {
+        var reducer = PiTranscriptReducer(program: .omp)
+        reducer.append(
+            Self.lines([
+                Self.header,
+                #"{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"run twice"}}"#,
+                #"{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_0000000000000001","name":"bash","arguments":{"command":"echo one"}}],"stopReason":"toolUse"}}"#,
+                #"{"type":"message","id":"r1","parentId":"a1","message":{"role":"toolResult","toolCallId":"call_0000000000000001","toolName":"bash","content":[{"type":"text","text":"one"}],"isError":false}}"#,
+                #"{"type":"message","id":"a2","parentId":"r1","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_0000000000000001","name":"bash","arguments":{"command":"echo two"}},{"type":"toolCall","id":"call_0000000000000001","name":"bash","arguments":{"command":"echo three"}}],"stopReason":"toolUse"}}"#,
+                #"{"type":"message","id":"r2","parentId":"a2","message":{"role":"toolResult","toolCallId":"call_0000000000000001","toolName":"bash","content":[{"type":"text","text":"three"}],"isError":false}}"#,
+            ]))
+        // Incremental append replacing an existing record ID must mark chain dirty instead of duplicating in cachedChain.
+        reducer.append([
+            ChatLine(
+                offset: 99_999,
+                length: 120,
+                data: Data(#"{"type":"message","id":"r2","parentId":"a2","message":{"role":"toolResult","toolCallId":"call_0000000000000001","toolName":"bash","content":[{"type":"text","text":"three-updated"}],"isError":false}}"#.utf8))
+        ])
+
+        let transcript = reducer.transcript(.init())
+        let ids = transcript.entries.map(\.id)
+        #expect(Set(ids).count == ids.count)
+        let toolEntries = transcript.entries.filter {
+            if case .tool = $0.content { return true }
+            return false
+        }
+        #expect(toolEntries.count == 3)
+        #expect(toolEntries[0].id == ChatEntryID("pi:tool:call_0000000000000001"))
+
+        let builder = ChatRowBuilder()
+        let rows = await builder.rows(for: ChatTimelineInput(entries: transcript.entries))
+        #expect(rows.count == transcript.entries.count)
+
+        // Self-parented duplicate record ID also produces unique rows without crashing.
+        reducer.append([
+            ChatLine(
+                offset: 100_500,
+                length: 120,
+                data: Data(#"{"type":"message","id":"r2","parentId":"r2","message":{"role":"toolResult","toolCallId":"call_0000000000000001","toolName":"bash","content":[{"type":"text","text":"cycle"}],"isError":false}}"#.utf8))
+        ])
+        let cyclic = reducer.transcript(.init())
+        #expect(Set(cyclic.entries.map(\.id)).count == cyclic.entries.count)
+        let cyclicRows = await builder.rows(for: ChatTimelineInput(entries: cyclic.entries))
+        #expect(cyclicRows.count == cyclic.entries.count)
+    }
+
     @Test func emptyPiEditorPassesButDraftAndPopupDoNot() {
         let rule = String(repeating: "─", count: 40)
         let footer = "~/project (main)\r\n$0.000 0.0%/200k (auto)"

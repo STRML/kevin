@@ -15,6 +15,8 @@ private final class UIFakeBridge: CoordinatorConsoleBridge {
     var portPreviewHostIDs: Set<Host.ID> = []
     var focusedAgents: [(ConsoleAgent.ID, AgentDetailSurface?)] = []
     var deliveredPrompts: [(prompt: String, agentID: ConsoleAgent.ID)] = []
+    var dismissedActionQueueIDs: Set<ConsoleAgent.ID> = []
+    var readAgentIDs: Set<ConsoleAgent.ID> = []
 
     func capabilities(for hostID: Host.ID) -> HostCapabilities {
         capabilitiesByHost[hostID] ?? HostCapabilities(serverKind: .herdrTUI)
@@ -33,7 +35,12 @@ private final class UIFakeBridge: CoordinatorConsoleBridge {
     func isActionQueueHostReady(for hostID: Host.ID) -> Bool { connectedHostIDs.contains(hostID) }
     func canAnswerInline(agent: ConsoleAgent) -> Bool { true }
     func performActionQueueChoice(agentID: ConsoleAgent.ID, choice: ActionQueueChoice) async -> Bool { true }
-    func isLocallyDismissedInActionQueue(_ agentID: ConsoleAgent.ID) -> Bool { false }
+    func isLocallyDismissedInActionQueue(_ agentID: ConsoleAgent.ID) -> Bool {
+        dismissedActionQueueIDs.contains(agentID)
+    }
+    func isAgentUnread(_ agentID: ConsoleAgent.ID) -> Bool {
+        !readAgentIDs.contains(agentID)
+    }
     func recentChatTail(for agentID: ConsoleAgent.ID, maxEntries: Int, maxBytes: Int) -> [CoordinatorTranscriptSnippet]? { nil }
     func readAgentScreen(for agent: ConsoleAgent) async throws -> ANSIScreen { ANSIScreen(rows: []) }
 
@@ -661,6 +668,57 @@ struct CoordinatorUITests {
         bridge.agents = [makeTestAgent(host: host, paneID: "p1", title: "Worker", status: .done, revision: 9)]
         controller.refreshProactiveAlerts()
         #expect(controller.proactiveCards.count == 4)
+    }
+
+    @Test func tabBadgeClearsOnVisitAndAttentionCountIgnoresReadErrorsAndDismissedBlocked() throws {
+        let suite = "coordinator-badge-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = CoordinatorSettings(defaults: defaults, secrets: InMemorySecretStore())
+        let bridge = UIFakeBridge()
+        let host = makeTestHost(name: "dunkin")
+        bridge.hosts = [host]
+        bridge.connectedHostIDs = [host.id]
+        let errorAgent = makeTestAgent(host: host, paneID: "err-1", title: "OMP", status: .error, revision: 1)
+        let blockedAgent = makeTestAgent(host: host, paneID: "blk-1", title: "Claude", status: .blocked, revision: 1)
+        bridge.agents = [errorAgent, blockedAgent]
+
+        let router = CoordinatorTransportRouter(settings: settings, bridge: bridge)
+        let controller = CoordinatorController(
+            settings: settings,
+            bridge: bridge,
+            audio: UIFakeAudio(),
+            transportRouter: router)
+        settings.isEnabled = true
+        controller.setAppForeground(true)
+
+        // Raw blocked + unread error show in attentionCount, NOT stuck on Kev's tab badge.
+        controller.refreshProactiveAlerts()
+        #expect(controller.attentionCount == 2)
+        #expect(controller.tabBadgeCount == 0)
+
+        // Marking the error agent read and dismissing the blocked agent clears attentionCount to 0.
+        bridge.readAgentIDs.insert(errorAgent.id)
+        controller.refreshAttentionCount()
+        #expect(controller.attentionCount == 1)
+
+        bridge.dismissedActionQueueIDs.insert(blockedAgent.id)
+        controller.refreshAttentionCount()
+        #expect(controller.attentionCount == 0)
+
+        // Proactive alert posted while Kev chat is not presented (e.g. Drive Mode) badges Kev,
+        // and visiting Kev chat clears it immediately.
+        controller.driveModeDidAppear()
+        let working = makeTestAgent(host: host, paneID: "w-1", title: "Worker", status: .working, revision: 1)
+        bridge.agents = [working]
+        controller.refreshProactiveAlerts()
+        bridge.agents = [makeTestAgent(host: host, paneID: "w-1", title: "Worker", status: .blocked, revision: 2)]
+        controller.refreshProactiveAlerts()
+        #expect(controller.proactiveCards.count == 1)
+        #expect(controller.tabBadgeCount == 1)
+
+        controller.isCoordinatorPresented = true
+        #expect(controller.tabBadgeCount == 0)
     }
 
     @Test func tunnelPivotHostValidationAndTeardownOnChange() async throws {

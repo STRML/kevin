@@ -105,8 +105,10 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                     if let name = record.value["title"]?.stringValue { cachedTitle = name }
                     if let cwd = record.value["cwd"]?.stringValue { cachedDirectory = cwd }
                 } else if let id = record.id {
-                    byID[id] = record
-                    if let active = record.value["activeLeafId"] {
+                    let replaced = byID.updateValue(record, forKey: id) != nil
+                    if replaced {
+                        chainDirty = true
+                    } else if let active = record.value["activeLeafId"] {
                         if active.stringValue != activeLeafID {
                             chainDirty = true
                         }
@@ -300,13 +302,44 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
         var askOptionLabels: [String: [String: [String: String]]] = [:]
         /// Calls that show no row, and whose results show none.
         var hiddenCalls: Set<String> = []
+        /// Entry IDs already emitted in `transcript.entries`, guarding against
+        /// providers that reuse sequential `toolCall.id` values across turns
+        /// or unescaped record-ID collisions.
+        var emittedEntryIDs = Set<ChatEntryID>(minimumCapacity: chain.count)
 
+        func uniqueEntryID(_ base: ChatEntryID, record: Record, blockIndex: Int? = nil) -> ChatEntryID {
+            if emittedEntryIDs.insert(base).inserted {
+                return base
+            }
+            let recordKey = record.id ?? String(record.offset)
+            let scoped = ChatEntryID("\(base.rawValue)@\(recordKey)")
+            if emittedEntryIDs.insert(scoped).inserted {
+                return scoped
+            }
+            if let blockIndex {
+                let indexed = ChatEntryID("\(base.rawValue)@\(recordKey):\(blockIndex)")
+                if emittedEntryIDs.insert(indexed).inserted {
+                    return indexed
+                }
+            }
+            var copy = 2
+            while true {
+                let candidate = ChatEntryID("\(base.rawValue)@\(recordKey)#\(copy)")
+                if emittedEntryIDs.insert(candidate).inserted {
+                    return candidate
+                }
+                copy += 1
+            }
+        }
         func entryID(_ record: Record, _ suffix: String = "") -> ChatEntryID {
             ChatEntryID("pi:\(record.id ?? String(record.offset))\(suffix)")
         }
-        func add(_ record: Record, _ content: ChatEntry.Content, _ suffix: String = "") {
+        @discardableResult
+        func add(_ record: Record, _ content: ChatEntry.Content, _ suffix: String = "") -> ChatEntryID {
+            let id = uniqueEntryID(entryID(record, suffix), record: record)
             transcript.entries.append(
-                ChatEntry(id: entryID(record, suffix), sourceOffset: record.offset, content: content))
+                ChatEntry(id: id, sourceOffset: record.offset, content: content))
+            return id
         }
         func finish(_ ending: ChatTurn.Ending, at record: Record) {
             if let index = transcript.turns.indices.last {
@@ -324,8 +357,7 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                 transcript.turns[last].ending = .interrupted
                 transcript.turns[last].endedAt = Self.date(record)
             }
-            add(record, content)
-            let id = entryID(record)
+            let id = add(record, content)
             transcript.turns.append(ChatTurn(firstEntryID: id, startedAt: Self.date(record)))
             if !record.isTruncated {
                 transcript.recordedPrompts.append(ChatRecordedPrompt(offset: record.offset, text: prompt, entryID: id))
@@ -514,9 +546,11 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                             {
                                 writes[callID] = (content, ChatOutputReference(offset: record.offset, length: record.length))
                             }
+                            let toolEntryID = uniqueEntryID(
+                                ChatEntryID("pi:tool:\(callID)"), record: record, blockIndex: index)
                             transcript.entries.append(
                                 ChatEntry(
-                                    id: ChatEntryID("pi:tool:\(callID)"), sourceOffset: record.offset,
+                                    id: toolEntryID, sourceOffset: record.offset,
                                     content: .tool(tool)))
                         default: break
                         }
@@ -642,9 +676,10 @@ struct PiTranscriptReducer: ChatTranscriptReducer {
                         transcript.entries[index].content = .tool(tool)
                     } else {
                         calls[callID] = transcript.entries.count
+                        let toolEntryID = uniqueEntryID(ChatEntryID("pi:tool:\(callID)"), record: record)
                         transcript.entries.append(
                             ChatEntry(
-                                id: ChatEntryID("pi:tool:\(callID)"), sourceOffset: record.offset, content: .tool(tool))
+                                id: toolEntryID, sourceOffset: record.offset, content: .tool(tool))
                         )
                     }
                 case "custom", "hookMessage":

@@ -495,6 +495,14 @@ final class CoordinatorStore {
             voiceState = .idle
             return
         }
+        // If confirmation presentation exits early (cancelled/interrupted speech)
+        // while the pending action is still live, arm its expiry timer so it can
+        // never remain stuck past its TTL.
+        defer {
+            if gate.pendingAction?.nonce == action.nonce, expiryTask == nil {
+                scheduleExpiry(for: action)
+            }
+        }
         guard !Task.isCancelled else { return }
         if currentTurnSpeaks {
             await drainSpeech()

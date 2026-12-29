@@ -145,6 +145,10 @@ final class ConsoleCoordinatorBridge: CoordinatorConsoleBridge {
         console.actionQueue.isLocallyDismissed(agentID)
     }
 
+    func isAgentUnread(_ agentID: ConsoleAgent.ID) -> Bool {
+        console.unread.isUnread(agentID)
+    }
+
     func recentChatTail(for agentID: ConsoleAgent.ID, maxEntries: Int, maxBytes: Int) -> [CoordinatorTranscriptSnippet]? {
         console.recentChatTail(for: agentID, maxEntries: maxEntries, maxBytes: maxBytes)
     }
@@ -726,6 +730,7 @@ final class CoordinatorController {
     let memoryStore: CoordinatorMemoryStore
 
     private(set) var proactiveCards: [ProactiveCard] = []
+    private(set) var unseenProactiveCardIDs: Set<ProactiveCard.ID> = []
     private(set) var attentionCount: Int = 0
     private(set) var availableModels: [StudioModelInfo] = []
     private(set) var isRefreshingModels = false
@@ -746,7 +751,22 @@ final class CoordinatorController {
     var isCoordinatorPresented = false {
         didSet {
             updateProactiveForegroundState()
+            if isCoordinatorPresented {
+                markProactiveCardsSeen()
+            }
         }
+    }
+
+    /// Badge count for the Kev tab itself: pending confirmation or proactive alerts
+    /// posted while Kev was not open. Cleared on visiting Kev or dismissing alerts.
+    var tabBadgeCount: Int {
+        guard settings.isEnabled else { return 0 }
+        if store.pendingAction != nil { return 1 }
+        return unseenProactiveCardIDs.count
+    }
+
+    var hosts: [Host] {
+        bridge.hosts
     }
 
     var isDriveModeActive = false {
@@ -833,7 +853,7 @@ final class CoordinatorController {
         self.settings = settings
         self.bridge = bridge
         self.consoleBridge = consoleBridge
-        self.attentionCount = Self.countAttentionAgents(bridge.agents)
+        self.attentionCount = Self.countAttentionAgents(bridge.agents, bridge: bridge)
         self.audioPipeline = gatedAudio
         self.rawAudioPipeline = audio
         self.transportRouter = transportRouter
@@ -906,17 +926,26 @@ final class CoordinatorController {
         }
     }
 
-    private static func countAttentionAgents(_ agents: [ConsoleAgent]) -> Int {
+    private static func countAttentionAgents(
+        _ agents: [ConsoleAgent],
+        bridge: any CoordinatorConsoleBridge
+    ) -> Int {
         agents.reduce(into: 0) { count, agent in
             let status = agent.agent.status
-            if status == .blocked || status == .error {
-                count += 1
+            if status == .blocked {
+                if !bridge.isLocallyDismissedInActionQueue(agent.id) {
+                    count += 1
+                }
+            } else if status == .error {
+                if bridge.isAgentUnread(agent.id), !bridge.isLocallyDismissedInActionQueue(agent.id) {
+                    count += 1
+                }
             }
         }
     }
 
     func refreshAttentionCount() {
-        let next = Self.countAttentionAgents(bridge.agents)
+        let next = Self.countAttentionAgents(bridge.agents, bridge: bridge)
         if attentionCount != next {
             attentionCount = next
         }
@@ -1101,10 +1130,18 @@ final class CoordinatorController {
 
     func dismissProactiveCard(_ id: ProactiveCard.ID) {
         proactiveCards.removeAll { $0.id == id }
+        unseenProactiveCardIDs.remove(id)
     }
 
     func clearProactiveCards() {
         proactiveCards.removeAll()
+        unseenProactiveCardIDs.removeAll()
+    }
+
+    func markProactiveCardsSeen() {
+        if !unseenProactiveCardIDs.isEmpty {
+            unseenProactiveCardIDs.removeAll()
+        }
     }
 
     // MARK: - Models & Connectivity
@@ -1284,10 +1321,15 @@ final class CoordinatorController {
         proactiveWatcher.setActiveUserTurn(userTurnBusy)
         let alerts = proactiveWatcher.refresh()
         for alert in alerts {
-            proactiveCards.insert(ProactiveCard(alert: alert), at: 0)
+            let card = ProactiveCard(alert: alert)
+            proactiveCards.insert(card, at: 0)
+            if !isCoordinatorPresented {
+                unseenProactiveCardIDs.insert(card.id)
+            }
         }
         if proactiveCards.count > 20 {
             proactiveCards.removeLast(proactiveCards.count - 20)
+            unseenProactiveCardIDs.formIntersection(Set(proactiveCards.map(\.id)))
         }
         let canSpeakNow = !userTurnBusy && (store.voiceState == .idle || store.voiceState == .listening)
         guard canSpeakNow else { return }

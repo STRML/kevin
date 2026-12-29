@@ -528,9 +528,7 @@ struct ConsoleView: View {
     }
 
     var coordinatorBadgeCount: Int {
-        guard let coordinator, coordinator.settings.isEnabled else { return 0 }
-        if coordinator.store.pendingAction != nil { return 1 }
-        return coordinator.attentionCount
+        coordinator?.tabBadgeCount ?? 0
     }
 
     /// Every tab the tab bar and the sidebar list, in order.

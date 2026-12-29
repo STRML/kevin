@@ -633,6 +633,7 @@ final class HeelerAppModel {
         }
         observe({ console.actionQueue.badgeCount }) { [weak self] _ in
             self?.syncAppIconBadge(force: false)
+            self?.coordinator.refreshAttentionCount()
         }
         observe({ activity.activationCount }) { [weak self] _ in
             self?.liveActivities.reconcile()

@@ -851,6 +851,7 @@ protocol CoordinatorConsoleBridge: AnyObject {
     func canAnswerInline(agent: ConsoleAgent) -> Bool
     func performActionQueueChoice(agentID: ConsoleAgent.ID, choice: ActionQueueChoice) async -> Bool
     func isLocallyDismissedInActionQueue(_ agentID: ConsoleAgent.ID) -> Bool
+    func isAgentUnread(_ agentID: ConsoleAgent.ID) -> Bool
 
     func recentChatTail(for agentID: ConsoleAgent.ID, maxEntries: Int, maxBytes: Int) -> [CoordinatorTranscriptSnippet]?
     func loadSessionTranscript(
@@ -892,6 +893,7 @@ protocol CoordinatorConsoleBridge: AnyObject {
 }
 
 extension CoordinatorConsoleBridge {
+    func isAgentUnread(_ _: ConsoleAgent.ID) -> Bool { true }
     func stagedDraft(for _: ConsoleAgent.ID) -> String? { nil }
     @discardableResult
     func clearStagedDraft(for _: ConsoleAgent.ID) -> Bool { false }

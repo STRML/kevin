@@ -140,7 +140,7 @@ actor ChatRowBuilder {
             for entry in input.entries {
                 let id = ChatRowID.entry(entry.id)
                 guard seenEntryIDs.insert(id).inserted else {
-                    assertionFailure("duplicate Chat row \(id)")
+                    AppLog.event(.warn, .app, "Skipped duplicate Chat row", fields: ["rowID": "\(id)"])
                     continue
                 }
                 let source = Source.entry(entry.content)
@@ -179,7 +179,7 @@ actor ChatRowBuilder {
             for echo in input.pending {
                 let id = ChatRowID.pending(echo.id)
                 guard seenPendingIDs.insert(id).inserted else {
-                    assertionFailure("duplicate Chat row \(id)")
+                    AppLog.event(.warn, .app, "Skipped duplicate pending Chat row", fields: ["rowID": "\(id)"])
                     continue
                 }
                 let source = Source.pending(echo)
