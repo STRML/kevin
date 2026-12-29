@@ -95,7 +95,8 @@ final class WatchBridge {
     private var lastContent: Content?
     private var lastPushedAt: Date?
     private var publishedShowsLastMessage: Bool?
-    /// What each Host last asked of the user while its inventory was live.
+    /// What each Host last asked of the user while its inventory was live. A Host
+    /// that is not live keeps it, so a lost connection clears no attention.
     private var attention: [Host.ID: Attention] = [:]
     private var lastComplicationAt: Date?
     private var responses: [UUID: CachedResponse] = [:]
@@ -238,8 +239,6 @@ final class WatchBridge {
     /// Complication transfers are budgeted per day, so only a change the face
     /// should not wait for spends one.
     private func transferToComplications(_ snapshot: WatchSnapshot) {
-        // A Host that is not live keeps what it last had, so losing its
-        // connection does not look like its attention cleared.
         var byHost: [Host.ID: Attention] = [:]
         for host in listedHosts {
             byHost[host.id] = isLive(host.id) ? liveAttention(on: host.id) : attention[host.id]

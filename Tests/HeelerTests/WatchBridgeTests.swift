@@ -10,8 +10,6 @@ import os
 struct WatchBridgeTests {
     private static let screen = "claude-02-c1-bash-blocked"
 
-    // MARK: Lifecycle
-
     @Test func aColdBackgroundLaunchConnectsAnswersAndSuspendsAgain() async throws {
         let rig = Rig(agents: [.fixture(paneID: "w1:p1", status: .working)])
         defer { rig.tearDown() }
@@ -88,8 +86,6 @@ struct WatchBridgeTests {
         activity.endHeadlessActivity(holder)
         #expect(granter.liveTokenCount == 0)
     }
-
-    // MARK: Refusals
 
     @Test func aLockedDeviceIsToldToUnlockWithoutWaking() async throws {
         let suite = "watch-locked-\(UUID().uuidString)"
@@ -186,6 +182,8 @@ struct WatchBridgeTests {
         #expect(response.outcome == .sentUncertain)
     }
 
+    /// The scripted Host drops the launch's own shell wrapper, so the one passed
+    /// as arguments stays in front, as a shell reading its startup files does.
     @Test func aPromptHeldForAStartingProgramIsRefusedOnceItRaisesADialog() async throws {
         let host = Host(
             address: "mac.example", username: "dev", serverKind: .tmux, tmuxPaths: ScriptedTmuxHost.paths())
@@ -208,8 +206,6 @@ struct WatchBridgeTests {
         defer { console.setHosts([]) }
         await console.resume()
         try await waitUntil("the session should be listed") { console.workspacesByHost[host.id]?.isEmpty == false }
-        // The scripted Host drops the launch's own shell wrapper, so this one
-        // stays in front, as a shell reading its startup files does.
         let started = try await console.startAgent(
             AgentLaunchRequest(
                 kind: "/bin/zsh", name: "claude", arguments: ["-ic", "exec \"$@\"", "/bin/zsh", "claude"],
@@ -234,8 +230,6 @@ struct WatchBridgeTests {
         #expect(answer == .blockedChanged)
         #expect(console.stagedDraft(for: id) == nil)
     }
-
-    // MARK: Choices
 
     @Test func aStaleFingerprintIsRefusedAndTheRefreshedOneAnswers() async throws {
         let rig = Rig(agents: [.fixture(paneID: "w1:p1", status: .blocked)])
@@ -266,8 +260,6 @@ struct WatchBridgeTests {
         #expect(answered.outcome == .ok)
         #expect(await !rig.transport.agentSendKeysParams.isEmpty)
     }
-
-    // MARK: Snapshots
 
     @Test func secretsAreRedactedAndHiddenMessagesStayHidden() {
         let secret = "sk-abcdefgh12345678"
@@ -379,8 +371,6 @@ struct WatchBridgeTests {
         #expect(rig.watch.complications.count == 2)
         await reconnect.open()
     }
-
-    // MARK: Transport
 
     @Test func aReplyHandlerIsAnsweredExactlyOnce() {
         let replies = OSAllocatedUnfairLock(initialState: [Data]())
