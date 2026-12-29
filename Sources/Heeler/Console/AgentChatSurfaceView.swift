@@ -56,6 +56,7 @@ struct AgentChatSurfaceView: View {
     @State private var surfaceHeight: CGFloat = 0
     @State private var collapseRequest = 0
     @State private var jumpToLatestRequest = 0
+    @State private var scrollToRowRequest = ChatScrollToRowRequest()
     /// Whether this Chat has offered the Workspace terminals drawer
     /// (`edgeHandleReserve`).
     @State private var hasOfferedWorkspaceDrawer = false
@@ -614,6 +615,7 @@ struct AgentChatSurfaceView: View {
                 syncState: syncState,
                 collapseRequest: collapseRequest,
                 jumpToLatestRequest: jumpToLatestRequest,
+                scrollToRowRequest: scrollToRowRequest,
                 topObstruction: topInset + headerObstruction + bannerHeight,
                 bottomEdge: bottomEdge,
                 trailingReserve: edgeHandleReserve,
@@ -651,6 +653,15 @@ struct AgentChatSurfaceView: View {
                     if abs(height - bannerHeight) > 0.5 { bannerHeight = height }
                 }
                 .padding(.top, headerObstruction)
+            ChatStickyUserMessageOverlay(
+                controls: floatingControls,
+                timeline: activeTimeline,
+                showsTimeline: presentation == .timeline && !hidesConversation && checkAgain == nil,
+                onTap: { rowID in
+                    scrollToRowRequest = ChatScrollToRowRequest(
+                        nonce: scrollToRowRequest.nonce &+ 1, rowID: rowID)
+                })
+                .padding(.top, headerObstruction + bannerHeight + 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { edge in
@@ -1098,7 +1109,8 @@ struct AgentChatSurfaceView: View {
                 return portPreview.open(link)
             },
             collapseAvailabilityChanged: { floatingControls.canCollapseTrajectory = $0 },
-            previousMessageAvailabilityChanged: { floatingControls.canJumpToPreviousMessage = $0 })
+            previousMessageAvailabilityChanged: { floatingControls.canJumpToPreviousMessage = $0 },
+            stickyUserMessageChanged: { floatingControls.stickyUserMessage = $0 })
     }
 
     /// What an expanded row whose output was never read says until it can
@@ -2633,6 +2645,7 @@ private final class ChatFloatingControlsState {
     var isFollowing = true
     var canJumpToPreviousMessage = false
     var canCollapseTrajectory = false
+    var stickyUserMessage: ChatStickyUserMessage?
 }
 
 /// Tracks the last `TimelineFeed` delivered to `ChatTimelineModel` without
@@ -2962,6 +2975,20 @@ private struct ChatFloatingTimelineControlsOverlay: View {
     }
 }
 
+/// Isolates sticky user prompt observation from `AgentChatSurfaceView.body` so
+/// scrolling never invalidates the chat surface or Composer chrome.
+private struct ChatStickyUserMessageOverlay: View {
+    let controls: ChatFloatingControlsState
+    let timeline: ChatTimelineModel
+    let showsTimeline: Bool
+    let onTap: (ChatRowID) -> Void
+
+    var body: some View {
+        let message = showsTimeline && timeline.state.isReady ? controls.stickyUserMessage : nil
+        ChatStickyUserMessageBar(message: message, onTap: onTap)
+    }
+}
+
 /// Isolates `ChatTimelineModel.state` observation to the timeline surface and
 /// its loading overlay so streaming text deltas do not re-evaluate
 /// `AgentChatSurfaceView.body` or its Composer / header chrome.
@@ -2970,6 +2997,7 @@ private struct ChatTimelineBodySlot: View {
     let syncState: ChatSurfaceSyncState
     let collapseRequest: Int
     let jumpToLatestRequest: Int
+    let scrollToRowRequest: ChatScrollToRowRequest
     let topObstruction: CGFloat
     let bottomEdge: ChatTimelineBottomEdge
     let trailingReserve: CGFloat
@@ -2993,6 +3021,7 @@ private struct ChatTimelineBodySlot: View {
                 followRequest: syncState.followRequest,
                 collapseRequest: collapseRequest,
                 jumpToLatestRequest: jumpToLatestRequest,
+                scrollToRowRequest: scrollToRowRequest,
                 topObstruction: topObstruction,
                 bottomEdge: bottomEdge,
                 trailingReserve: trailingReserve,

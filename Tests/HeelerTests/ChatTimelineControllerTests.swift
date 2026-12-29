@@ -565,5 +565,148 @@ struct ChatTimelineControllerPlanTests {
         #expect(controller.isFollowing)
         #expect(abs(timeline.contentOffset.y - timeline.maxOffsetY) <= 1.0)
     }
+
+    @Test func stickyUserMessageResolverTracksActiveTurnWithoutOverlappingBubbles() {
+        // Row 0: U1 [0..80] (topSpacing 16 -> bubble 16..80)
+        // Row 1: A1 [80..680]
+        // Row 2: U2 [680..760] (topSpacing 16 -> bubble 696..760)
+        // Row 3: A2 [760..1560]
+        // Row 4: U3 [1560..1800] (tall 240pt bubble, topSpacing 16 -> bubble 1576..1800)
+        // Row 5: A3 [1800..2600]
+        let geometry = ChatTimelineGeometry(heights: [80, 600, 80, 800, 240, 800], visibleHeight: 600)
+        let userIndices = [0, 2, 4]
+        let topSpacing: (Int) -> CGFloat = { _ in 16 }
+
+        // At top: U1 is visible -> nil.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 0, topSpacing: topSpacing) == nil)
+        // Partially scrolled through U1 (bubble ends at 80) -> still nil.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 50, topSpacing: topSpacing) == nil)
+        // Inside A1 well past U1 -> U1 sticks.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 200, topSpacing: topSpacing) == 0)
+        // Approaching U2 (U2 bubble starts at 696; within 52pt clearance at visibleTop = 660) -> yields to nil.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 660, topSpacing: topSpacing) == nil)
+        // Scrolling through U2 itself (696..760) -> stays nil.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 720, topSpacing: topSpacing) == nil)
+        // Past U2 into A2 -> U2 sticks.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 900, topSpacing: topSpacing) == 2)
+        // Mid-way through tall U3 (1576..1800) -> hidden while reading U3's remaining lines.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 1650, topSpacing: topSpacing) == nil)
+        // Past tall U3 into A3 -> U3 sticks.
+        #expect(
+            ChatStickyUserMessageResolver.activeUserRowIndex(
+                userRowIndices: userIndices, geometry: geometry, visibleTop: 1850, topSpacing: topSpacing) == 4)
+    }
+
+    @Test func stickyUserMessageFormattingHandlesCommandsWhitespaceAndAttachments() {
+        let multiLineRow = ChatRow(
+            id: .entry(ChatEntryID("u1")),
+            content: .user(ChatUserMessage(text: "\n  First line\n\nSecond   line  \n", imageCount: 2)),
+            revision: 1,
+            topSpacing: 12)
+        let stickyMulti = ChatStickyUserMessage(row: multiLineRow)
+        #expect(stickyMulti?.commandName == nil)
+        #expect(stickyMulti?.text == "First line Second line")
+        #expect(stickyMulti?.attachmentSummary == "2 images")
+
+        let commandRow = ChatRow(
+            id: .entry(ChatEntryID("u2")),
+            content: .user(ChatUserMessage(
+                text: "/compact keep summary",
+                command: ChatCommandInvocation(name: "compact", arguments: "keep summary"))),
+            revision: 1,
+            topSpacing: 12)
+        let stickyCommand = ChatStickyUserMessage(row: commandRow)
+        #expect(stickyCommand?.commandName == "/compact")
+        #expect(stickyCommand?.text == "keep summary")
+        #expect(stickyCommand?.attachmentSummary == nil)
+
+        let assistantRow = ChatRow(
+            id: .entry(ChatEntryID("a1")),
+            content: .assistant(source: "Hello", blocks: []),
+            revision: 1,
+            topSpacing: 8)
+        #expect(ChatStickyUserMessage(row: assistantRow) == nil)
+    }
+
+    @MainActor @Test func stickyUserMessageTracksScrollingAndClearsOnTapJumpAndConversationSwitch() async throws {
+        var reported: [ChatStickyUserMessage?] = []
+        let controller = ChatTimelineController(actions: ChatTimelineActions(
+            stickyUserMessageChanged: { reported.append($0) }))
+        let model = ChatTimelineModel()
+        controller.timelineModel = model
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        // Build two long turns so each assistant reply exceeds the 600pt viewport.
+        let longBody = String(repeating: "Detailed assistant response paragraph with plenty of lines. ", count: 60)
+        let entries: [ChatEntry] = [
+            ChatEntry(id: ChatEntryID("u1"), sourceOffset: 0, content: .user(ChatUserMessage(text: "First prompt from user"))),
+            ChatEntry(id: ChatEntryID("a1"), sourceOffset: 100, content: .assistant(ChatAssistantMessage(text: longBody))),
+            ChatEntry(id: ChatEntryID("u2"), sourceOffset: 200, content: .user(ChatUserMessage(text: "Second prompt from user"))),
+            ChatEntry(id: ChatEntryID("a2"), sourceOffset: 300, content: .assistant(ChatAssistantMessage(text: longBody))),
+        ]
+        model.updateIfNeeded(
+            conversation: 1,
+            input: ChatTimelineInput(entries: entries, entriesRevision: 1),
+            isReady: true)
+        await model.settled()
+        controller.apply(model.state)
+        window.layoutIfNeeded()
+        await Task.yield()
+
+        // At the bottom of Turn 2, U2 has scrolled off the top and sticks.
+        #expect(controller.stickyUserMessage?.id == .entry(ChatEntryID("u2")))
+        #expect(controller.stickyUserMessage?.text == "Second prompt from user")
+        #expect(reported.last == controller.stickyUserMessage)
+
+        // Scroll up into Turn 1's response: U1 sticks.
+        let timeline = controller.timeline
+        let u1Index = try #require((timeline.collectionViewLayout as? ChatTimelineLayout)?.index(of: .entry(ChatEntryID("u1"))))
+        let u1MaxY = controller.geometry.maxY(at: u1Index)
+        controller.scrollViewWillBeginDragging(timeline)
+        timeline.setContentOffset(CGPoint(x: 0, y: u1MaxY + 120 - timeline.adjustedContentInset.top), animated: false)
+        controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+        window.layoutIfNeeded()
+        await Task.yield()
+
+        #expect(controller.stickyUserMessage?.id == .entry(ChatEntryID("u1")))
+        #expect(controller.stickyUserMessage?.text == "First prompt from user")
+
+        // Tapping the sticky bar jumps back to U1 and clears the sticky header.
+        controller.scrollToRow(.entry(ChatEntryID("u1")))
+        controller.scrollViewDidEndScrollingAnimation(timeline)
+        window.layoutIfNeeded()
+        await Task.yield()
+
+        #expect(controller.stickyUserMessage == nil)
+
+        // Scroll back down so U2 sticks, then switch conversations and confirm sticky resets.
+        timeline.setContentOffset(CGPoint(x: 0, y: timeline.maxOffsetY), animated: false)
+        window.layoutIfNeeded()
+        #expect(controller.stickyUserMessage?.id == .entry(ChatEntryID("u2")))
+
+        controller.apply(ChatTimelineState(generation: 2, revision: 1, rows: [], isReady: false))
+        await Task.yield()
+        #expect(controller.stickyUserMessage == nil)
+    }
 }
 

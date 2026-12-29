@@ -11,6 +11,8 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     var collapseRequest: Int = 0
     /// Incremented by the floating Jump to Latest button.
     var jumpToLatestRequest: Int = 0
+    /// Updated when the user taps the sticky user message bar to jump back to it.
+    var scrollToRowRequest = ChatScrollToRowRequest()
     /// Height of the chrome floating over the list's top edge.
     var topObstruction: CGFloat = 0
     /// Where the chrome floating over the list's bottom edge begins. Through
@@ -37,7 +39,8 @@ struct ChatTimelineView: UIViewControllerRepresentable {
         Coordinator(
             followRequest: followRequest,
             collapseRequest: collapseRequest,
-            jumpToLatestRequest: jumpToLatestRequest)
+            jumpToLatestRequest: jumpToLatestRequest,
+            scrollToRowNonce: scrollToRowRequest.nonce)
     }
 
     func makeUIViewController(context: Context) -> ChatTimelineController {
@@ -74,6 +77,12 @@ struct ChatTimelineView: UIViewControllerRepresentable {
             coordinator.jumpToLatestRequest = jumpToLatestRequest
             controller.jumpToLatest()
         }
+        if coordinator.scrollToRowNonce != scrollToRowRequest.nonce {
+            coordinator.scrollToRowNonce = scrollToRowRequest.nonce
+            if let rowID = scrollToRowRequest.rowID {
+                controller.scrollToRow(rowID)
+            }
+        }
     }
 
     @MainActor
@@ -81,12 +90,306 @@ struct ChatTimelineView: UIViewControllerRepresentable {
         var followRequest: Int
         var collapseRequest: Int
         var jumpToLatestRequest: Int
+        var scrollToRowNonce: Int
 
-        init(followRequest: Int, collapseRequest: Int, jumpToLatestRequest: Int) {
+        init(followRequest: Int, collapseRequest: Int, jumpToLatestRequest: Int, scrollToRowNonce: Int) {
             self.followRequest = followRequest
             self.collapseRequest = collapseRequest
             self.jumpToLatestRequest = jumpToLatestRequest
+            self.scrollToRowNonce = scrollToRowNonce
         }
+    }
+}
+
+/// Request token passed into `ChatTimelineView` to scroll smoothly to one row.
+struct ChatScrollToRowRequest: Equatable, Sendable {
+    var nonce: Int = 0
+    var rowID: ChatRowID?
+}
+
+/// The user message currently pinned to the top of the Chat reading viewport
+/// after its bubble has scrolled past the top edge.
+struct ChatStickyUserMessage: Equatable, Sendable {
+    let id: ChatRowID
+    let commandName: String?
+    let text: String
+    let attachmentSummary: String?
+
+    init(id: ChatRowID, commandName: String? = nil, text: String, attachmentSummary: String? = nil) {
+        self.id = id
+        self.commandName = commandName
+        self.text = text
+        self.attachmentSummary = attachmentSummary
+    }
+
+    init?(row: ChatRow) {
+        switch row.content {
+        case .user(let message):
+            let commandName = message.command.map { "/\($0.name)" }
+            let rawText: String
+            if let marked = row.precomputedMarkedText {
+                rawText = String(marked.characters)
+            } else if let command = message.command {
+                rawText = command.arguments
+            } else {
+                rawText = message.text
+            }
+            let normalized = Self.normalizedPreviewText(rawText)
+            let summary = Self.attachmentSummary(
+                imageCount: message.imageCount,
+                attachmentLabels: message.attachmentLabels,
+                displayedText: normalized)
+            guard commandName != nil || !normalized.isEmpty || summary != nil else { return nil }
+            self.id = row.id
+            self.commandName = commandName
+            self.text = normalized
+            self.attachmentSummary = summary
+        case .pending(let echo):
+            let rawText = row.precomputedMarkedText.map { String($0.characters) } ?? echo.text
+            let normalized = Self.normalizedPreviewText(rawText)
+            let summary = Self.attachmentSummary(
+                imageCount: echo.stagedImagePaths.count,
+                attachmentLabels: [],
+                displayedText: normalized)
+            guard !normalized.isEmpty || summary != nil else { return nil }
+            self.id = row.id
+            self.commandName = nil
+            self.text = normalized
+            self.attachmentSummary = summary
+        case .notice(let notice):
+            guard let command = notice.userCommandText else { return nil }
+            let normalized = Self.normalizedPreviewText(command)
+            guard !normalized.isEmpty else { return nil }
+            self.id = row.id
+            self.commandName = nil
+            self.text = normalized
+            self.attachmentSummary = nil
+        default:
+            return nil
+        }
+    }
+
+    /// Collapses newlines and runs of whitespace into single spaces so multi-paragraph
+    /// prompts use the compact two-line sticky bar efficiently.
+    static func normalizedPreviewText(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var result = ""
+        result.reserveCapacity(min(trimmed.count, 320))
+        var inWhitespace = false
+        var scalarCount = 0
+        let maxPreviewScalars = 320
+        for scalar in trimmed.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !inWhitespace {
+                    result.append(" ")
+                    inWhitespace = true
+                    scalarCount += 1
+                }
+            } else {
+                result.unicodeScalars.append(scalar)
+                inWhitespace = false
+                scalarCount += 1
+            }
+            if scalarCount >= maxPreviewScalars {
+                break
+            }
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func attachmentSummary(
+        imageCount: Int,
+        attachmentLabels: [String],
+        displayedText: String
+    ) -> String? {
+        var parts: [String] = []
+        if imageCount > 0, !displayedText.contains("[Image #") {
+            parts.append(
+                imageCount == 1
+                    ? String(localized: "1 image")
+                    : String(localized: "\(imageCount) images"))
+        }
+        if let first = attachmentLabels.first {
+            if attachmentLabels.count == 1 {
+                parts.append(first)
+            } else {
+                parts.append(String(localized: "\(first) +\(attachmentLabels.count - 1)"))
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// Pure geometry resolver deciding which user message sticks to the top of the
+/// reading viewport for a given scroll position.
+enum ChatStickyUserMessageResolver {
+    /// Minimum vertical clearance below `visibleTop` before the next user bubble
+    /// starts, preventing the previous turn's sticky bar from overlapping the
+    /// incoming user message as it approaches the top edge.
+    static let defaultNextMessageClearance: CGFloat = 52
+    /// Sub-pixel tolerance when checking whether a user bubble has exited the top edge.
+    static let exitedTopTolerance: CGFloat = 2
+
+    /// Returns the row index in `geometry` of the user message that should stick
+    /// at the top of the viewport, or `nil` when no message should stick.
+    static func activeUserRowIndex(
+        userRowIndices: [Int],
+        geometry: ChatTimelineGeometry,
+        visibleTop: CGFloat,
+        topSpacing: (Int) -> CGFloat,
+        nextMessageClearance: CGFloat = defaultNextMessageClearance
+    ) -> Int? {
+        guard !userRowIndices.isEmpty else { return nil }
+
+        // Binary search for the last user row whose clamped bubble top lies above `visibleTop`.
+        // Clamping to `maxY(at:)` guarantees strict monotonicity even for zero-height edge cases.
+        var low = 0
+        var high = userRowIndices.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            let rowIndex = userRowIndices[mid]
+            let bubbleTop = min(geometry.minY(at: rowIndex) + max(0, topSpacing(rowIndex)), geometry.maxY(at: rowIndex))
+            if bubbleTop < visibleTop - 0.5 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+
+        let candidatePos = low - 1
+        guard candidatePos >= 0 else { return nil }
+        let candidateRow = userRowIndices[candidatePos]
+
+        // Hide while the candidate's own real bubble is still visible on screen so it is
+        // never duplicated or partially covered while reading a multi-line prompt.
+        guard geometry.maxY(at: candidateRow) <= visibleTop + exitedTopTolerance else {
+            return nil
+        }
+
+        // Yield cleanly when the next user bubble sits inside the sticky bar's top band.
+        let nextPos = candidatePos + 1
+        if nextPos < userRowIndices.count {
+            let nextRow = userRowIndices[nextPos]
+            let nextBubbleTop = min(geometry.minY(at: nextRow) + max(0, topSpacing(nextRow)), geometry.maxY(at: nextRow))
+            if nextBubbleTop < visibleTop + nextMessageClearance {
+                return nil
+            }
+        }
+
+        return candidateRow
+    }
+}
+
+/// Compact sticky header pinned at the top of Chat mode showing the active turn's
+/// user prompt once it scrolls past the top edge, matching agy's sticky prompt bar.
+struct ChatStickyUserMessageBar: View {
+    let message: ChatStickyUserMessage?
+    let onTap: (ChatRowID) -> Void
+
+    @Environment(\.chatFonts) private var chatFonts
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let cornerRadius: CGFloat = 14
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let message {
+                let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                Button {
+                    onTap(message.id)
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(ChatVisualStyle.emerald)
+                            .accessibilityHidden(true)
+                        promptText(for: message)
+                            .font(chatFonts.footnote)
+                            .foregroundStyle(.primary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                            .truncationMode(.tail)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(ChatVisualStyle.dimInk)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background {
+                        ZStack {
+                            shape.fill(.ultraThinMaterial)
+                            shape.fill(ChatVisualStyle.userBubbleFill.opacity(colorScheme == .dark ? 0.88 : 0.92))
+                        }
+                    }
+                    .overlay {
+                        shape
+                            .strokeBorder(ChatVisualStyle.userBubbleBorder, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                    .shadow(
+                        color: .black.opacity(colorScheme == .dark ? 0.34 : 0.08),
+                        radius: 8,
+                        y: 3)
+                    .contentShape(shape)
+                }
+                .buttonStyle(.plain)
+                .chatContentColumn()
+                .accessibilityLabel(accessibilityLabel(for: message))
+                .accessibilityHint("Scrolls back to this message.")
+                .accessibilityIdentifier("chat.sticky-user-message")
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: message)
+        .allowsHitTesting(message != nil)
+    }
+
+    private func promptText(for message: ChatStickyUserMessage) -> Text {
+        var combined: Text?
+        if let commandName = message.commandName {
+            let cmd = Text(verbatim: commandName)
+                .fontDesign(.monospaced)
+                .foregroundStyle(ChatVisualStyle.cyanInk)
+            if message.text.isEmpty {
+                combined = cmd
+            } else {
+                combined = cmd + Text(verbatim: " ") + Text(verbatim: message.text)
+            }
+        } else if !message.text.isEmpty {
+            combined = Text(verbatim: message.text)
+        }
+
+        if let attachmentSummary = message.attachmentSummary {
+            let attachment = Text(verbatim: attachmentSummary).foregroundStyle(.secondary)
+            if let existing = combined {
+                return existing + Text(verbatim: " · ").foregroundStyle(.secondary) + attachment
+            }
+            return attachment
+        }
+        return combined ?? Text(verbatim: "")
+    }
+
+    private func accessibilityLabel(for message: ChatStickyUserMessage) -> String {
+        var parts: [String] = []
+        if let commandName = message.commandName {
+            if message.text.isEmpty {
+                parts.append(commandName)
+            } else {
+                parts.append("\(commandName) \(message.text)")
+            }
+        } else if !message.text.isEmpty {
+            parts.append(message.text)
+        }
+        if let attachmentSummary = message.attachmentSummary {
+            parts.append(attachmentSummary)
+        }
+        let body = parts.joined(separator: ", ")
+        return String(localized: "You: \(body)")
     }
 }
 

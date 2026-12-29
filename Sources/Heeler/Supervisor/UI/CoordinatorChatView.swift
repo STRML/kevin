@@ -65,6 +65,8 @@ struct CoordinatorChatView<TabMenu: View>: View {
     @State private var timelineAdapter = CoordinatorTimelineAdapter()
     @State private var followRequest = 0
     @State private var jumpToLatestRequest = 0
+    @State private var scrollToRowRequest = ChatScrollToRowRequest()
+    @State private var stickyUserMessage: ChatStickyUserMessage?
     @State private var isFollowingTimeline = true
     @State private var availableHeight: CGFloat = 0
     @State private var scopedAgentID: ConsoleAgent.ID?
@@ -489,6 +491,7 @@ struct CoordinatorChatView<TabMenu: View>: View {
                     state: timelineAdapter.state,
                     followRequest: followRequest,
                     jumpToLatestRequest: jumpToLatestRequest,
+                    scrollToRowRequest: scrollToRowRequest,
                     topObstruction: 8,
                     textSize: dynamicTypeSize,
                     textPercent: ChatTextSettings.percent(stored: storedChatSize),
@@ -499,10 +502,22 @@ struct CoordinatorChatView<TabMenu: View>: View {
                             if isFollowingTimeline != following {
                                 isFollowingTimeline = following
                             }
+                        },
+                        stickyUserMessageChanged: { sticky in
+                            if stickyUserMessage != sticky {
+                                stickyUserMessage = sticky
+                            }
                         }
                     )
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .top) {
+                    ChatStickyUserMessageBar(message: stickyUserMessage) { rowID in
+                        scrollToRowRequest = ChatScrollToRowRequest(
+                            nonce: scrollToRowRequest.nonce &+ 1, rowID: rowID)
+                    }
+                    .padding(.top, 4)
+                }
 
                 ChatJumpToLatestButton(isVisible: !isFollowingTimeline) {
                     jumpToLatestRequest += 1

@@ -42,6 +42,8 @@ struct ChatTimelineActions {
     var collapseAvailabilityChanged: @MainActor (Bool) -> Void = { _ in }
     /// An earlier user message lies above the reading viewport.
     var previousMessageAvailabilityChanged: @MainActor (Bool) -> Void = { _ in }
+    /// The user message currently pinned at the top of the reading viewport, or nil.
+    var stickyUserMessageChanged: @MainActor (ChatStickyUserMessage?) -> Void = { _ in }
 }
 
 /// Hands a row's interactions back to the controller that owns the list.
@@ -346,6 +348,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private var shownIDs: [ChatRowID] = []
     private var shownRows: [ChatRow] = []
     private var shownIndexByID: [ChatRowID: Int] = [:]
+    /// Strictly increasing indices into `shownRows` where `row.isUserMessage` is true,
+    /// enabling O(log U) sticky prompt lookups on every scroll frame.
+    private var userMessageIndices: [Int] = []
     /// Bumped only when `shownIDs` changes structurally so `ChatTimelineLayout`
     /// can skip O(N) ID array comparisons on streaming reconfigures.
     private var structureGeneration = 0
@@ -373,6 +378,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private var reportedFollowing = true
     private var reportedCanCollapse = false
     private var reportedCanJumpPrevious = false
+    private var reportedStickyRowID: ChatRowID?
+    private var reportedStickyUserMessageRevision: Int?
+    private var reportedStickyUserMessage: ChatStickyUserMessage?
     /// User-message row an animated single-step jump is heading to; nil once
     /// the jump settles or anything else moves the list.
     private var activeMessageJumpTarget: ChatRowID?
@@ -473,6 +481,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     var projectionCacheCount: Int { projectionCache.count }
     var timeline: ChatCollectionView { collectionView }
     var geometry: ChatTimelineGeometry { layout.geometry }
+    /// The user message currently stuck to the top of the viewport, for tests.
+    var stickyUserMessage: ChatStickyUserMessage? { reportedStickyUserMessage }
     var canCollapseTrajectory: Bool { collapseTarget != nil }
     private var canLoadOlderHistory: Bool {
         guard actions.canLoadOlder() else { return false }
@@ -1057,6 +1067,15 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             pendingTopJumpLoad = nil
             topJumpHoldSawFailure = false
             activeMessageJumpTarget = nil
+            reportedStickyRowID = nil
+            reportedStickyUserMessageRevision = nil
+            if reportedStickyUserMessage != nil {
+                reportedStickyUserMessage = nil
+                Task { @MainActor [weak self] in
+                    guard let self, self.reportedStickyUserMessage == nil else { return }
+                    self.actions.stickyUserMessageChanged(nil)
+                }
+            }
             backgroundSnapshot = nil
             clearPendingForegroundRestore()
             latch.reset()
@@ -1459,8 +1478,32 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         shownIDs = result.shownIDs
         shownRows = result.shownRows
         shownIndexByID = result.shownIndexByID
+        rebuildUserMessageIndices()
         structureGeneration += 1
         PerfTrace.span("chat.apply.reload") { collectionView.reloadData() }
+    }
+
+    private func rebuildUserMessageIndices() {
+        userMessageIndices.removeAll(keepingCapacity: true)
+        for index in shownRows.indices where shownRows[index].isUserMessage {
+            userMessageIndices.append(index)
+        }
+    }
+
+    private func updateUserMessageIndicesAfterBatch(
+        previousCount: Int,
+        deletes: [Int],
+        inserts: [Int]
+    ) {
+        if deletes.isEmpty, let firstInsert = inserts.first, firstInsert == previousCount,
+            inserts.count == shownRows.count - previousCount
+        {
+            for index in previousCount..<shownRows.count where shownRows[index].isUserMessage {
+                userMessageIndices.append(index)
+            }
+            return
+        }
+        rebuildUserMessageIndices()
     }
 
     private func commitIncrementalUpdate(
@@ -1506,6 +1549,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
                     self.shownIDs = result.shownIDs
                     self.shownRows = result.shownRows
                     self.shownIndexByID = result.shownIndexByID
+                    self.updateUserMessageIndicesAfterBatch(
+                        previousCount: previousShownIDs.count,
+                        deletes: deletes,
+                        inserts: inserts)
                     self.structureGeneration += 1
                     if !deletes.isEmpty {
                         collectionView.deleteItems(at: deletes.map { IndexPath(item: $0, section: 0) })
@@ -1995,6 +2042,14 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             return
         }
         animateToMessageJump(target)
+    }
+
+    /// Scrolls smoothly to a specific row, such as when tapping the sticky
+    /// user message header pinned at the top of the viewport.
+    func scrollToRow(_ id: ChatRowID) {
+        collectionView.layoutIfNeeded()
+        guard let destination = destinationOffset(for: id) else { return }
+        animateToMessageJump(MessageJumpTarget(id: id, contentOffsetY: destination))
     }
 
     private func animateToMessageJump(_ target: MessageJumpTarget) {
@@ -2686,12 +2741,53 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
 
     private func notePreviousMessageAvailability() {
         reserveJumpControlRoom()
+        noteStickyUserMessage()
         let available = canJumpToPreviousUserMessage
         guard available != reportedCanJumpPrevious else { return }
         reportedCanJumpPrevious = available
         Task { @MainActor [weak self] in
             guard let self, reportedCanJumpPrevious == available else { return }
             actions.previousMessageAvailabilityChanged(available)
+        }
+    }
+
+    private func currentStickyUserRowIndex() -> Int? {
+        guard applied?.isReady == true,
+              !userMessageIndices.isEmpty,
+              collectionView.bounds.height > 0,
+              collectionView.contentSize.height > 0
+        else { return nil }
+        let clampedOffsetY = min(max(collectionView.contentOffset.y, collectionView.minOffsetY), collectionView.maxOffsetY)
+        let visibleTop = clampedOffsetY + collectionView.adjustedContentInset.top
+        let traits = collectionView.traitCollection
+        let density = traits[ChatDensityTrait.self]
+        let percent = traits[ChatPercentTrait.self]
+        return ChatStickyUserMessageResolver.activeUserRowIndex(
+            userRowIndices: userMessageIndices,
+            geometry: layout.geometry,
+            visibleTop: visibleTop,
+            topSpacing: { index in
+                guard shownRows.indices.contains(index) else { return 0 }
+                return shownRows[index].topSpacing(in: density, percent: percent)
+            })
+    }
+
+    private func noteStickyUserMessage() {
+        guard !isAppInactive, !isUpdatingRows else { return }
+        let rowIndex = currentStickyUserRowIndex()
+        let nextID = rowIndex.flatMap { shownIDs.indices.contains($0) ? shownIDs[$0] : nil }
+        let nextRevision = rowIndex.flatMap { shownRows.indices.contains($0) ? shownRows[$0].revision : nil }
+        if nextID == reportedStickyRowID, nextRevision == reportedStickyUserMessageRevision {
+            return
+        }
+        reportedStickyRowID = nextID
+        reportedStickyUserMessageRevision = nextRevision
+        let next = rowIndex.flatMap { shownRows.indices.contains($0) ? ChatStickyUserMessage(row: shownRows[$0]) : nil }
+        guard next != reportedStickyUserMessage else { return }
+        reportedStickyUserMessage = next
+        Task { @MainActor [weak self] in
+            guard let self, self.reportedStickyUserMessage == next else { return }
+            self.actions.stickyUserMessageChanged(next)
         }
     }
 
