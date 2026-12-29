@@ -49,17 +49,17 @@ final class WatchBridge {
         }
     }
 
-    /// What the last evaluated snapshot asked of the user.
+    /// What one or more Hosts ask of the user.
     private struct Attention {
         var total = 0
         var blocked = 0
         var error = 0
         var done = 0
 
-        func atLeast(_ other: Attention) -> Attention {
+        static func + (lhs: Attention, rhs: Attention) -> Attention {
             Attention(
-                total: max(total, other.total), blocked: max(blocked, other.blocked),
-                error: max(error, other.error), done: max(done, other.done))
+                total: lhs.total + rhs.total, blocked: lhs.blocked + rhs.blocked,
+                error: lhs.error + rhs.error, done: lhs.done + rhs.done)
         }
 
         func isUrgent(after previous: Attention) -> Bool {
@@ -95,7 +95,8 @@ final class WatchBridge {
     private var lastContent: Content?
     private var lastPushedAt: Date?
     private var publishedShowsLastMessage: Bool?
-    private var attention = Attention()
+    /// What each Host last asked of the user while its inventory was live.
+    private var attention: [Host.ID: Attention] = [:]
     private var lastComplicationAt: Date?
     private var responses: [UUID: CachedResponse] = [:]
     private var runningRequests: [UUID: Task<WatchCommandResponse, Never>] = [:]
@@ -186,10 +187,12 @@ final class WatchBridge {
     private var hasLiveState: Bool {
         guard !hostStore.isCatalogUnavailable else { return false }
         let hosts = listedHosts
-        return hosts.isEmpty
-            || hosts.contains {
-                console.hostStatuses[$0.id] == .connected && !console.hostsAwaitingSnapshot.contains($0.id)
-            }
+        return hosts.isEmpty || hosts.contains { isLive($0.id) }
+    }
+
+    /// Only then does the Console list what the Host has.
+    private func isLive(_ hostID: Host.ID) -> Bool {
+        console.hostStatuses[hostID] == .connected && !console.hostsAwaitingSnapshot.contains(hostID)
     }
 
     private var listedHosts: [Host] {
@@ -235,28 +238,39 @@ final class WatchBridge {
     /// Complication transfers are budgeted per day, so only a change the face
     /// should not wait for spends one.
     private func transferToComplications(_ snapshot: WatchSnapshot) {
-        var current = Attention(
-            total: snapshot.attentionCount, blocked: snapshot.counts.blocked,
-            error: snapshot.counts.error, done: snapshot.counts.done)
-        // A Host still dialing reads as empty, which must not look like attention cleared.
-        if listedHosts.contains(where: { console.hostStatuses[$0.id] == .connecting }) {
-            current = current.atLeast(attention)
+        // A Host that is not live keeps what it last had, so losing its
+        // connection does not look like its attention cleared.
+        var byHost: [Host.ID: Attention] = [:]
+        for host in listedHosts {
+            byHost[host.id] = isLive(host.id) ? liveAttention(on: host.id) : attention[host.id]
         }
-        guard current.isUrgent(after: attention) else {
-            attention = current
+        let current = byHost.values.reduce(Attention(), +)
+        let previous = attention.values.reduce(Attention(), +)
+        guard current.isUrgent(after: previous) else {
+            attention = byHost
             return
         }
         guard transport.remainingComplicationUserInfoTransfers > 0 else { return }
         let date = now()
         if let lastComplicationAt, date.timeIntervalSince(lastComplicationAt) < timing.complicationInterval,
-            current.blocked <= attention.blocked
+            current.blocked <= previous.blocked
         {
             return
         }
         guard let data = try? WatchSnapshotCodec.encode(snapshot.forComplicationTransfer()) else { return }
         transport.transferComplicationData(data)
-        attention = current
+        attention = byHost
         lastComplicationAt = date
+    }
+
+    private func liveAttention(on hostID: Host.ID) -> Attention {
+        let statuses = console.agents.filter { $0.hostID == hostID }
+            .map { WatchSnapshotBuilder.status($0.agent.status) }
+        return Attention(
+            total: console.actionQueue.items.count { $0.agent.hostID == hostID },
+            blocked: statuses.count { $0 == .blocked },
+            error: statuses.count { $0 == .error },
+            done: statuses.count { $0 == .done })
     }
 
     // MARK: Commands

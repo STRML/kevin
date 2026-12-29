@@ -186,6 +186,55 @@ struct WatchBridgeTests {
         #expect(response.outcome == .sentUncertain)
     }
 
+    @Test func aPromptHeldForAStartingProgramIsRefusedOnceItRaisesADialog() async throws {
+        let host = Host(
+            address: "mac.example", username: "dev", serverKind: .tmux, tmuxPaths: ScriptedTmuxHost.paths())
+        let tmux = ScriptedTmuxHost()
+        await tmux.setPanes([.make(sessionName: "main")])
+        let console = ConsoleStore(
+            makeSession: { _, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: { throw TransportError.sshUnreachable(detail: "not a Herdr TUI Host") },
+                    keepalive: nil)
+            },
+            makeTmuxSession: { host in
+                TmuxHostSession(
+                    storedPaths: host.storedTmuxPaths,
+                    connect: { await tmux.transport(socketName: host.tmuxSocketName, storedPaths: $0) },
+                    keepalive: KeepalivePolicy(interval: .milliseconds(10)))
+            })
+        console.setHosts([host])
+        defer { console.setHosts([]) }
+        await console.resume()
+        try await waitUntil("the session should be listed") { console.workspacesByHost[host.id]?.isEmpty == false }
+        // The scripted Host drops the launch's own shell wrapper, so this one
+        // stays in front, as a shell reading its startup files does.
+        let started = try await console.startAgent(
+            AgentLaunchRequest(
+                kind: "/bin/zsh", name: "claude", arguments: ["-ic", "exec \"$@\"", "/bin/zsh", "claude"],
+                workspaceID: "$0", cwd: "/work"),
+            on: host.id)
+        let paneID = started.paneID
+        let id = ConsoleAgent.ID(hostID: host.id, paneID: paneID)
+        try await waitUntil("the starting Agent should be listed") { console.agents.contains { $0.id == id } }
+
+        var answer: WatchPromptDeliveryOutcome?
+        let delivery = Task { answer = await console.deliverWatchPrompt("go on", to: id) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(answer == nil)
+        await tmux.changePanes { panes in
+            guard let index = panes.firstIndex(where: { $0.paneID == paneID }) else { return }
+            panes[index].status = "state=blocked:app=claude-code"
+            panes[index].command = "claude"
+            panes[index].foregroundArguments = ["claude"]
+        }
+        await delivery.value
+
+        #expect(answer == .blockedChanged)
+        #expect(console.stagedDraft(for: id) == nil)
+    }
+
     // MARK: Choices
 
     @Test func aStaleFingerprintIsRefusedAndTheRefreshedOneAnswers() async throws {
@@ -276,6 +325,61 @@ struct WatchBridgeTests {
         #expect(Set(sequences).count == sequences.count)
     }
 
+    @Test func aUsageReadingUpdatesTheContextWithoutAComplicationTransfer() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "watch-usage-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let widgets = AgentUsageWidgetPublisher(
+            store: UsageWidgetSnapshotStore(containerURL: folder), reloadTimelines: {}, installedKinds: { [] })
+        let rig = Rig(agents: [.fixture(paneID: "w1:p1", status: .idle)], usageWidgets: widgets)
+        defer { rig.tearDown() }
+        rig.watch.pair()
+        try await rig.startInForeground()
+        rig.bridge.publishNow()
+        let usage = UsageWidgetSnapshot(hosts: [
+            UsageWidgetSnapshot.Host(id: UUID(), name: "usage-only", programs: [], limits: [])
+        ])
+
+        widgets.onPublish?(usage)
+        rig.bridge.publishNow()
+
+        let context = try #require(rig.watch.contexts.last)
+        #expect(try WatchSnapshotCodec.decodeSnapshot(context).usage == usage)
+        #expect(rig.watch.complications.isEmpty)
+    }
+
+    @Test func aHostThatLosesItsConnectionDoesNotClearItsAttention() async throws {
+        let rig = Rig(
+            agents: [.fixture(paneID: "w1:p1", status: .blocked)],
+            secondAgents: [.fixture(paneID: "w2:p1", status: .idle)])
+        defer { rig.tearDown() }
+        rig.watch.pair()
+        try await rig.startInForeground()
+        let second = try #require(rig.second)
+        try await waitUntil("the second Host should connect") {
+            rig.console.isHostReadyForInput(second.host.id) && rig.console.agents.count == 2
+        }
+        rig.bridge.publishNow()
+        #expect(rig.watch.complications.count == 1)
+
+        let reconnect = ScriptedTransportCallGate()
+        await rig.transport.gateNextSubscription(using: reconnect)
+        await rig.transport.failEventStream(.channelFailed(detail: "link down"))
+        try await waitUntil("the first Host should list nothing") {
+            !rig.console.agents.contains { $0.hostID == rig.host.id }
+        }
+        rig.bridge.publishNow()
+        #expect(rig.watch.complications.count == 1)
+
+        await second.transport.emit(.agentStatusChanged(paneID: "w2:p1", status: .blocked))
+        try await waitUntil("the second Host should report its dialog") {
+            rig.console.agents.contains { $0.hostID == second.host.id && $0.agent.status == .blocked }
+        }
+        rig.bridge.publishNow()
+        #expect(rig.watch.complications.count == 2)
+        await reconnect.open()
+    }
+
     // MARK: Transport
 
     @Test func aReplyHandlerIsAnsweredExactlyOnce() {
@@ -318,20 +422,31 @@ private struct Rig {
     let console: ConsoleStore
     let app: HeelerAppModel
 
+    let second: (host: Host, transport: ScriptedTransport)?
+
     var bridge: WatchBridge { app.watchBridge }
 
-    init(agents: [AgentInfo], gracePeriod: Duration = .seconds(20), hostStore: HostStore? = nil) {
+    init(
+        agents: [AgentInfo], gracePeriod: Duration = .seconds(20), hostStore: HostStore? = nil,
+        secondAgents: [AgentInfo]? = nil, usageWidgets: AgentUsageWidgetPublisher? = nil
+    ) {
         let transport = ScriptedTransport(snapshot: .fixture(agents: agents))
         self.transport = transport
+        let second = secondAgents.map {
+            (host: Host.fixture(), transport: ScriptedTransport(snapshot: .fixture(agents: $0)))
+        }
+        self.second = second
         let suite = "watch-bridge-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         console = ConsoleStore(
             snapshotRetryDelay: .milliseconds(10),
             pins: PinnedAgentsStore(defaults: defaults),
-            unread: UnreadAgentsStore(defaults: defaults)
-        ) { _, subscriptions in
-            EventsSession(
-                subscriptions: subscriptions, connect: { transport },
+            unread: UnreadAgentsStore(defaults: defaults),
+            usageWidgets: usageWidgets
+        ) { host, subscriptions in
+            let dialed = host.id == second?.host.id ? second?.transport ?? transport : transport
+            return EventsSession(
+                subscriptions: subscriptions, connect: { dialed },
                 reconnectPolicy: ReconnectPolicy(
                     initialDelay: .milliseconds(10), multiplier: 2, maxDelay: .milliseconds(50)),
                 keepalive: nil)
@@ -340,7 +455,7 @@ private struct Rig {
         app = HeelerAppModel(
             pushRegistration: PushRegistrationStore(client: SilentPushClient(), environment: .sandbox),
             sceneDirectory: AgentSceneDirectory(),
-            hostStore: hostStore ?? HostStore(volatileHosts: [host]),
+            hostStore: hostStore ?? HostStore(volatileHosts: [host] + (second.map { [$0.host] } ?? [])),
             console: console, activity: activity, watchTransport: watch)
     }
 
