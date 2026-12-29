@@ -10,6 +10,7 @@ enum PerfHotCounters {
         var rebuilds = 0
         var rebuildsSkipped = 0
         var cardBodies = 0
+        var rowBuilders = 0
         var cmuxInv = 0
     }
 
@@ -18,6 +19,7 @@ enum PerfHotCounters {
     static func recordRebuild() { lock.withLock { $0.rebuilds &+= 1 } }
     static func recordRebuildSkipped() { lock.withLock { $0.rebuildsSkipped &+= 1 } }
     static func recordCardBody() { lock.withLock { $0.cardBodies &+= 1 } }
+    static func recordRowBuilder() { lock.withLock { $0.rowBuilders &+= 1 } }
     static func recordCmuxInventory() { lock.withLock { $0.cmuxInv &+= 1 } }
 
     static func take() -> Snapshot {
@@ -159,6 +161,7 @@ final class ThermalPerfMonitor {
             "rebuilds": "\(counters.rebuilds)",
             "rebSkip": "\(counters.rebuildsSkipped)",
             "cardBodies": "\(counters.cardBodies)",
+            "rowBuilders": "\(counters.rowBuilders)",
             "cmuxInv": "\(counters.cmuxInv)",
             "winSec": String(format: "%.0f", counterWindowSec),
             "loadAddr": loadAddr,

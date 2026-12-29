@@ -26,6 +26,10 @@ struct ConsoleRowSelectionBackground: ViewModifier {
     let isSelected: Bool
     @Environment(\.isSidebarColumn) private var isSidebarColumn
 
+    nonisolated init(isSelected: Bool) {
+        self.isSelected = isSelected
+    }
+
     func body(content: Content) -> some View {
         if isSidebarColumn {
             let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)

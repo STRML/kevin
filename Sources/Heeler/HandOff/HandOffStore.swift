@@ -224,9 +224,15 @@ final class HandOffStore {
 extension ConsoleStore {
     /// Hand Off is for a live Agent whose conversation Chat reads, on a Host
     /// that takes uploads: the record reaches the other Agent as a staged file.
-    func offersHandOff(for agent: ConsoleAgent) -> Bool {
-        !isSavedChat(agent.id) && capabilities(for: agent.hostID).uploads && chatProgram(for: agent) != nil
-            && !awaitsAntigravityCheck(agent.id)
+    func offersHandOff(
+        for agent: ConsoleAgent,
+        isSaved: Bool? = nil,
+        capabilities: HostCapabilities? = nil
+    ) -> Bool {
+        let saved = isSaved ?? isSavedChat(agent.id)
+        guard !saved else { return false }
+        let caps = capabilities ?? self.capabilities(for: agent.hostID)
+        return caps.uploads && chatProgram(for: agent) != nil && !awaitsAntigravityCheck(agent.id)
     }
 
     /// Where a Hand Off from `agent` can go: the other live Agents its Server

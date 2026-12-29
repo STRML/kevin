@@ -328,6 +328,7 @@ final class ConsoleStore {
     /// Reads made only because a widget's figures went stale, per Host.
     @ObservationIgnored private var widgetUsageRefreshes: [Host.ID: (id: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var catalog: [Host] = []
+    @ObservationIgnored private var catalogByID: [Host.ID: Host] = [:]
     @ObservationIgnored private let terminalBudget: TerminalRetentionBudget
     let terminalConnections: TerminalConnectionPool
     let agentTerminals: AgentTerminalCache
@@ -916,6 +917,7 @@ final class ConsoleStore {
         let catalogChanged = catalog != hosts
         catalog = hosts
         if catalogChanged {
+            catalogByID = Dictionary(hosts.map { ($0.id, $0) }) { first, _ in first }
             hostListStateRevision &+= 1
         }
         updateSwarmTab()
@@ -4895,7 +4897,7 @@ final class ConsoleStore {
     /// A core, tmux or Rex Host follows no plugin, and starts from
     /// `rowLayoutWithoutPlugin`.
     func rowLayout(for hostID: Host.ID) -> AgentRowLayout {
-        let kind = catalog.first { $0.id == hostID }?.serverKind
+        let kind = catalogByID[hostID]?.serverKind
         return rowLayouts.resolvedLayout(
             for: hostID, pluginSnapshot: effectiveSidebarSnapshot(for: hostID),
             followsPlugin: kind == nil || kind == .herdrTUI, withoutPlugin: .withoutPlugin(on: kind))
@@ -4904,7 +4906,7 @@ final class ConsoleStore {
     /// Where the rows of a Host that follows no plugin start until it saves
     /// its own, which Agent List Fields starts editing from too.
     func rowLayoutWithoutPlugin(for hostID: Host.ID) -> AgentRowLayout {
-        .withoutPlugin(on: catalog.first { $0.id == hostID }?.serverKind)
+        .withoutPlugin(on: catalogByID[hostID]?.serverKind)
     }
 
     /// The fields this Host's Live Activity carries. Label fields are only for
@@ -6285,7 +6287,7 @@ final class ConsoleStore {
         if let program = ChatProgram(rawValue: agent.agent.kind), !capabilities.offersChat(for: program) {
             return nil
         }
-        let host = catalog.first(where: { $0.id == agent.hostID })
+        let host = catalogByID[agent.hostID]
         let kind = host?.serverKind
         let platform =
             kind == .rex && host?.rexSocket?.isWindowsPipe == true

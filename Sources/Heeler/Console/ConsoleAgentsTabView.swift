@@ -138,14 +138,20 @@ extension ConsoleView {
                     switch mode {
                     case .flat:
                         ForEach(snapshot.flatKeys, id: \.agent.id) { @Sendable key in
-                            // Keep List row traits directly on the ForEach row
-                            // (and never wrap in .equatable()): EquatableView /
-                            // KeyedContent hides insets, separators, and swipe actions.
+                            // Keep List row traits outside .equatable() so List
+                            // honors insets, separators, background, and swipeActions,
+                            // while .equatable() skips agentRow + contextMenu + card
+                            // rebuilds for all unchanged rows.
                             KeyedContent(key: key) {
                                 agentRow(key)
                             }
-                            .listRowSeparator(.hidden)
-                            .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
+                            .equatable()
+                            .modifier(
+                                AgentRowListTraits(
+                                    key: key,
+                                    onTogglePin: { togglePinAfterSwipe(currentAgent(key.agent)) },
+                                    onToggleUnread: { toggleUnread(key.agent.id, wasUnread: key.isUnread) },
+                                    onClose: { closeAgentRow(key.agent, isSaved: key.saved != nil) }))
                         }
                     case .grouped:
                         ForEach(snapshot.groupedSections) { @Sendable entry in
@@ -156,8 +162,13 @@ extension ConsoleView {
                                             KeyedContent(key: key) {
                                                 agentRow(key)
                                             }
-                                            .listRowSeparator(.hidden)
-                                            .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
+                                            .equatable()
+                                            .modifier(
+                                                AgentRowListTraits(
+                                                    key: key,
+                                                    onTogglePin: { togglePinAfterSwipe(key.agent) },
+                                                    onToggleUnread: { toggleUnread(key.agent.id, wasUnread: key.isUnread) },
+                                                    onClose: { closeAgentRow(key.agent, isSaved: key.saved != nil) }))
                                         }
                                     }
                                 } header: {
@@ -289,7 +300,8 @@ extension ConsoleView {
             let savedEntry = saved[agent.id]
             let presentation = AgentCardPresentation(
                 agent: agent, layout: layout, hiding: [], leadsWithMark: true)
-            let display = makeAgentRowDisplay(agent, presentation: presentation)
+            let display = makeAgentRowDisplay(
+                agent, presentation: presentation, isSaved: savedEntry != nil, capabilities: capabilities)
             return ConsoleAgentRowKey(
                 pass: pass,
                 agent: agent,
@@ -314,7 +326,10 @@ extension ConsoleView {
     }
 
     func makeAgentRowDisplay(
-        _ agent: ConsoleAgent, presentation: AgentCardPresentation
+        _ agent: ConsoleAgent,
+        presentation: AgentCardPresentation,
+        isSaved: Bool? = nil,
+        capabilities: HostCapabilities? = nil
     ) -> ConsoleAgentRowDisplay {
         ConsoleAgentRowDisplay(
             id: agent.id,
@@ -329,7 +344,7 @@ extension ConsoleView {
             cwd: agent.agent.cwd,
             checkout: agent.repositoryCheckout,
             presentation: presentation,
-            offersHandOff: console.offersHandOff(for: agent),
+            offersHandOff: console.offersHandOff(for: agent, isSaved: isSaved, capabilities: capabilities),
             closeActionTitle: closeScope(for: agent).actionTitle)
     }
 
@@ -448,7 +463,8 @@ extension ConsoleView {
                     for: agent, checkoutPath: section.checkout?.checkoutPath, showsHost: showsHost)
                 let presentation = AgentCardPresentation(
                     agent: agent, layout: layout, hiding: hiddenTokens, leadsWithMark: true)
-                let display = makeAgentRowDisplay(agent, presentation: presentation)
+                let display = makeAgentRowDisplay(
+                    agent, presentation: presentation, isSaved: savedEntry != nil, capabilities: capabilities)
                 let headingTitle = standsAlone
                     ? (card.isRepository ? checkoutTitle(section) : ConsoleCheckoutTitle(title: section.title))
                     : nil
@@ -499,6 +515,7 @@ extension ConsoleView {
     @ViewBuilder
     func workspaceCardRow(_ key: ConsoleWorkspaceRowKey) -> some View {
         let _ = PerfTrace.count("ConsoleView.workspaceRow")
+        let _ = PerfHotCounters.recordRowBuilder()
         let placed = key.placed
         let card = key.card
         let reveal = ConsoleFoldReveal(
@@ -540,6 +557,11 @@ extension ConsoleView {
         case .agent(let agent, let section, let standsAlone):
             let layout = key.layout ?? .consoleDefault
             let offers = key.offers ?? ConsoleAgentRowOffers(opensInNewWindow: false, closes: false)
+            let offersHandOff: Bool = if case .agent(let display, _, _, _, _, _, _, _, _, _, _, _, _, _) = key.slice {
+                display.offersHandOff
+            } else {
+                false
+            }
             agentLink(
                 agent,
                 isSaved: key.saved != nil,
@@ -548,6 +570,7 @@ extension ConsoleView {
                 isShownInWindow: key.isShownInWindow,
                 renamesTitle: key.renamesTitle,
                 offers: offers,
+                offersHandOff: offersHandOff,
                 newAgentOrigin: key.newAgentOrigin,
                 swimlaneBadge: key.swimlaneBadge,
                 background: ConsoleWorkspaceCardRow(
@@ -696,6 +719,7 @@ extension ConsoleView {
 
     func agentRow(_ key: ConsoleAgentRowKey) -> some View {
         let _ = PerfTrace.count("ConsoleView.agentRow")
+        let _ = PerfHotCounters.recordRowBuilder()
         return agentLink(
             key.agent,
             isSaved: key.saved != nil,
@@ -704,23 +728,22 @@ extension ConsoleView {
             isShownInWindow: key.isShownInWindow,
             renamesTitle: key.renamesTitle,
             offers: key.offers,
+            offersHandOff: key.display.offersHandOff,
             swimlaneBadge: key.swimlaneBadge,
-            background: ConsoleRowSelectionBackground(isSelected: key.isSelected)
+            includesSwipeActions: false,
+            background: IdentityViewModifier()
         ) {
-            KeyedContent(key: key) {
-                AgentCardView(
-                    agent: key.agent,
-                    layout: key.layout,
-                    isPinned: key.isPinned,
-                    changes: console.rowChanges.store(for: key.agent),
-                    qualifier: key.qualifier,
-                    saved: key.saved,
-                    precomputedPresentation: key.display.presentation,
-                    messageMember: key.messageMember,
-                    isUnread: key.isUnread,
-                    swimlaneBadge: key.swimlaneBadge)
-            }
-            .equatable()
+            AgentCardView(
+                agent: key.agent,
+                layout: key.layout,
+                isPinned: key.isPinned,
+                changes: console.rowChanges.store(for: key.agent),
+                qualifier: key.qualifier,
+                saved: key.saved,
+                precomputedPresentation: key.display.presentation,
+                messageMember: key.messageMember,
+                isUnread: key.isUnread,
+                swimlaneBadge: key.swimlaneBadge)
         } preview: {
             AgentCardView(
                 agent: key.agent,
@@ -732,6 +755,15 @@ extension ConsoleView {
                 messageMember: key.messageMember,
                 isUnread: key.isUnread,
                 swimlaneBadge: key.swimlaneBadge)
+        }
+    }
+
+    func closeAgentRow(_ agent: ConsoleAgent, isSaved: Bool) {
+        let latest = currentAgent(agent)
+        if isSaved {
+            pendingSavedChatRemoval = latest
+        } else {
+            pendingTabClose = latest
         }
     }
 
@@ -748,8 +780,10 @@ extension ConsoleView {
     func agentLink<RowContent: View, Background: ViewModifier, Preview: View>(
         _ agent: ConsoleAgent, isSaved: Bool, isPinned: Bool, isUnread: Bool,
         isShownInWindow: Bool, renamesTitle: Bool, offers: ConsoleAgentRowOffers,
+        offersHandOff: Bool,
         newAgentOrigin: StartAgentStore.LaunchOrigin? = nil,
         swimlaneBadge: AgentSwimlaneBadgeSummary? = nil,
+        includesSwipeActions: Bool = true,
         background: Background,
         @ViewBuilder label: () -> RowContent, @ViewBuilder preview: @escaping () -> Preview
     ) -> some View {
@@ -828,7 +862,7 @@ extension ConsoleView {
                         startAgentRequest = StartAgentRequest(origin: freshOrigin ?? newAgentOrigin)
                     }
                 }
-                if console.offersHandOff(for: agent) {
+                if offersHandOff {
                     Button(HandOffCopy.action, systemImage: HandOffCopy.symbol) {
                         handOffRequest = HandOffRequest(source: currentAgent(agent))
                     }
@@ -871,40 +905,16 @@ extension ConsoleView {
                 route: AgentRoute(agentID: agent.id),
                 title: agent.agent.displayName,
                 isEnabled: offers.opensInNewWindow))
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                togglePinAfterSwipe(currentAgent(agent))
-            } label: {
-                Label(
-                    isPinned ? "Unpin" : "Pin",
-                    systemImage: isPinned ? "pin.slash.fill" : "pin.fill")
-            }
-            .tint(.orange)
-            Button {
-                toggleUnread(agent.id, wasUnread: isUnread)
-            } label: {
-                Label(
-                    isUnread ? "Mark Read" : "Mark Unread",
-                    systemImage: isUnread ? "envelope.open.fill" : "envelope.badge.fill")
-            }
-            .tint(.blue)
-            .accessibilityIdentifier("agents.row.swipe.toggle-unread")
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if isSaved || offers.closes {
-                Button {
-                    let latest = currentAgent(agent)
-                    if isSaved {
-                        pendingSavedChatRemoval = latest
-                    } else {
-                        pendingTabClose = latest
-                    }
-                } label: {
-                    Label(isSaved ? SavedChatRemovalCopy.confirm : String(localized: "Close"), systemImage: "trash")
-                }
-                .tint(.red)
-            }
-        }
+        .modifier(
+            AgentRowSwipeActions(
+                isEnabled: includesSwipeActions,
+                isSaved: isSaved,
+                isPinned: isPinned,
+                isUnread: isUnread,
+                offersClose: offers.closes,
+                onTogglePin: { togglePinAfterSwipe(currentAgent(agent)) },
+                onToggleUnread: { toggleUnread(agent.id, wasUnread: isUnread) },
+                onClose: { closeAgentRow(agent, isSaved: isSaved) }))
     }
 
     func togglePinAfterSwipe(_ agent: ConsoleAgent) {
@@ -1117,5 +1127,95 @@ extension ConsoleView {
     static func newTerminalHostID(offered: [Host], filteredTo filtered: [HostMachine]) -> Host.ID? {
         guard filtered.count == 1, let host = filtered.first else { return nil }
         return offered.first { host.contains($0.id) }?.id
+    }
+}
+
+private struct IdentityViewModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+    }
+}
+
+/// Applies List-level row traits outside `KeyedContent(...).equatable()` so
+/// `List` receives insets, separators, sidebar selection background, and swipe
+/// actions while `EquatableView` skips rebuilding unchanged row bodies.
+private struct AgentRowListTraits: ViewModifier {
+    let key: ConsoleAgentRowKey
+    let onTogglePin: @MainActor () -> Void
+    let onToggleUnread: @MainActor () -> Void
+    let onClose: @MainActor () -> Void
+
+    nonisolated init(
+        key: ConsoleAgentRowKey,
+        onTogglePin: @escaping @MainActor () -> Void,
+        onToggleUnread: @escaping @MainActor () -> Void,
+        onClose: @escaping @MainActor () -> Void
+    ) {
+        self.key = key
+        self.onTogglePin = onTogglePin
+        self.onToggleUnread = onToggleUnread
+        self.onClose = onClose
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(ConsoleRowSelectionBackground(isSelected: key.isSelected))
+            .modifier(
+                AgentRowSwipeActions(
+                    isEnabled: true,
+                    isSaved: key.saved != nil,
+                    isPinned: key.isPinned,
+                    isUnread: key.isUnread,
+                    offersClose: key.offers.closes,
+                    onTogglePin: onTogglePin,
+                    onToggleUnread: onToggleUnread,
+                    onClose: onClose))
+            .listRowSeparator(.hidden)
+            .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
+    }
+}
+
+private struct AgentRowSwipeActions: ViewModifier {
+    let isEnabled: Bool
+    let isSaved: Bool
+    let isPinned: Bool
+    let isUnread: Bool
+    let offersClose: Bool
+    let onTogglePin: @MainActor () -> Void
+    let onToggleUnread: @MainActor () -> Void
+    let onClose: @MainActor () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button(action: onTogglePin) {
+                        Label(
+                            isPinned ? "Unpin" : "Pin",
+                            systemImage: isPinned ? "pin.slash.fill" : "pin.fill")
+                    }
+                    .tint(.orange)
+                    Button(action: onToggleUnread) {
+                        Label(
+                            isUnread ? "Mark Read" : "Mark Unread",
+                            systemImage: isUnread ? "envelope.open.fill" : "envelope.badge.fill")
+                    }
+                    .tint(.blue)
+                    .accessibilityIdentifier("agents.row.swipe.toggle-unread")
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    if isSaved || offersClose {
+                        Button(action: onClose) {
+                            Label(
+                                isSaved ? SavedChatRemovalCopy.confirm : String(localized: "Close"),
+                                systemImage: "trash")
+                        }
+                        .tint(.red)
+                    }
+                }
+        } else {
+            content
+        }
     }
 }

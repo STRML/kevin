@@ -2059,7 +2059,7 @@ final class AgentPromptPreviewCaptureTests: XCTestCase {
 }
 
 @MainActor
-@Suite("AgentCardView compact three-line layout")
+@Suite("AgentCardView compact three-line layout", .serialized)
 struct AgentCardViewCompactLayoutTests {
     private func collectLabels(in window: UIWindow) -> [String] {
         var found: [String] = []
@@ -2511,6 +2511,107 @@ struct AgentCardViewCompactLayoutTests {
         #expect(!rGrouped.1, "grouped should hide separators")
         #expect(rWorkspace.0 > 30, "workspace cellHeight=\(rWorkspace.0)")
         #expect(!rWorkspace.1, "workspace should hide separators")
+    }
+
+    @Test func singleAgentChangeRebuildsOnlyChangedRowInConsoleView() async throws {
+        let defaults = DemoScreenshotFixture.makeDefaults()
+        let composition = DemoScreenshotComposition.make()
+        composition.console.setHosts(composition.hosts.hosts)
+        defer { composition.console.setHosts([]) }
+        await composition.console.resume()
+        for _ in 0..<100 where composition.console.agents.count < 5 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(composition.console.agents.count >= 5)
+
+        let presentation = ConsoleListPresentationStore(defaults: defaults)
+        presentation.select(.flat)
+        let terminal = TerminalSettings(
+            themes: composition.terminalThemes,
+            zoom: composition.terminalZoom,
+            fonts: composition.terminalFonts,
+            snippets: composition.snippets)
+        let view = ConsoleView(
+            hosts: composition.hosts,
+            console: composition.console,
+            terminal: terminal,
+            inputMode: composition.inputMode,
+            detailSurface: composition.detailSurface,
+            appearance: composition.appearance,
+            pushRegistration: composition.pushRegistration,
+            notificationPreferences: composition.notificationPreferences,
+            notificationRouter: composition.notificationRouter,
+            bannerStore: composition.bannerStore,
+            liveActivities: composition.liveActivities,
+            activity: composition.activity,
+            listPresentation: presentation)
+            .defaultAppStorage(defaults)
+            .transaction { $0.disablesAnimations = true }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            PerfTrace.testCountObserver = nil
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+
+        var counts: [String: Int] = [:]
+        PerfTrace.testCountObserver = { name, amount in
+            counts[String(describing: name), default: 0] += amount
+        }
+
+        // Wait until the Agents list has mounted its initial rows and settled
+        // (including initial onGeometryChange / rowChanges layout passes), then reset.
+        for _ in 0..<100 where counts["ConsoleView.agentRow", default: 0] < 5 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(counts["ConsoleView.agentRow", default: 0] >= 5)
+        var quietTicks = 0
+        var lastTotal = counts["ConsoleView.agentRow", default: 0] + counts["AgentCardView.body", default: 0]
+        for _ in 0..<50 where quietTicks < 8 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+            let total = counts["ConsoleView.agentRow", default: 0] + counts["AgentCardView.body", default: 0]
+            if total == lastTotal {
+                quietTicks += 1
+            } else {
+                lastTotal = total
+                quietTicks = 0
+            }
+        }
+        counts.removeAll()
+
+        // Flip unread state on exactly 1 of N agents so the mutation is never a no-op.
+        let target = try #require(composition.console.agents.last)
+        if composition.console.unread.isUnread(target.id) {
+            composition.console.unread.markRead(target.id)
+        } else {
+            composition.console.unread.markUnread(target.id)
+        }
+        for _ in 0..<100 where counts["AgentCardView.body", default: 0] == 0 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        for _ in 0..<5 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let contentCount = counts["ConsoleView.content", default: 0]
+        let agentRowCount = counts["ConsoleView.agentRow", default: 0]
+        let ctxMenuCount = counts["ConsoleRowContextMenu.body", default: 0]
+        let cardBodyCount = counts["AgentCardView.body", default: 0]
+        #expect(contentCount >= 1, "counts=\(counts)")
+        #expect(agentRowCount == 1, "agentRow=\(agentRowCount) counts=\(counts)")
+        #expect(ctxMenuCount == 1, "ctxMenu=\(ctxMenuCount) counts=\(counts)")
+        #expect(cardBodyCount == 1, "cardBody=\(cardBodyCount) counts=\(counts)")
     }
 
     @Test(.timeLimit(.minutes(1))) func revalidateProbesConnectedCmuxLinkAndImmediatelyRedialsDeadSockets() async throws {
