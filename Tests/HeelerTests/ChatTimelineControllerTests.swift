@@ -708,5 +708,127 @@ struct ChatTimelineControllerPlanTests {
         await Task.yield()
         #expect(controller.stickyUserMessage == nil)
     }
+
+    @Test func stickyHeaderPlacementNestlesBesideCameraOnDuoAndFallsBackCleanly() {
+        let duoCoverBounds = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let coverBar = CGRect(x: 16, y: 12, width: 294, height: 44)
+
+        // Duo cover portrait with UIKit camera-side frame -> nestles inside that exact frame.
+        let nestled = ChatStickyHeaderPlacement.resolve(
+            windowBounds: duoCoverBounds,
+            statusBarInset: 82,
+            topInset: 82,
+            headerObstruction: 0,
+            bannerHeight: 0,
+            cameraSideFrame: coverBar,
+            isDuoInnerPortrait: false,
+            isDuoOuterDisplay: true)
+        #expect(nestled == .nestledBesideCamera(frame: coverBar))
+        #expect(nestled.nestledVisualBottom == 56)
+
+        // Narrow cover bar (e.g. crowded by a Live Activity) -> falls back to standard below topInset
+        // even on Duo outer display rather than overlapping the narrowed system bar.
+        let narrowBar = CGRect(x: 16, y: 12, width: 120, height: 44)
+        let narrowFallback = ChatStickyHeaderPlacement.resolve(
+            windowBounds: duoCoverBounds,
+            statusBarInset: 82,
+            topInset: 82,
+            headerObstruction: 0,
+            bannerHeight: 0,
+            cameraSideFrame: narrowBar,
+            isDuoInnerPortrait: false,
+            isDuoOuterDisplay: true)
+        #expect(narrowFallback == .standard(topPadding: 86))
+
+        // Duo unfolded inner portrait without a UIKit bar frame -> uses trailing-corner camera clearance.
+        let innerBounds = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let innerFallback = ChatStickyHeaderPlacement.resolve(
+            windowBounds: innerBounds,
+            statusBarInset: 82,
+            topInset: 82,
+            headerObstruction: 0,
+            bannerHeight: 0,
+            cameraSideFrame: nil,
+            isDuoInnerPortrait: true,
+            isDuoOuterDisplay: false)
+        guard case .nestledBesideCamera(let innerFrame) = innerFallback else {
+            Issue.record("expected nestled placement on Duo inner portrait, got \(innerFallback)")
+            return
+        }
+        #expect(innerFrame.minX == ChatTimelineMetrics.horizontalPadding)
+        #expect(innerFrame.maxX == innerBounds.width - AgentStatusBarScrimStyle.duoCornerWidth - 8)
+        #expect(innerFrame.maxY <= 82)
+
+        // Regular Dynamic Island iPhone -> stays full-width standard below status bar + banners.
+        let regularPhone = ChatStickyHeaderPlacement.resolve(
+            windowBounds: CGRect(x: 0, y: 0, width: 393, height: 852),
+            statusBarInset: 59,
+            topInset: 59,
+            headerObstruction: 0,
+            bannerHeight: 40,
+            cameraSideFrame: nil,
+            isDuoInnerPortrait: false,
+            isDuoOuterDisplay: false)
+        #expect(regularPhone == .standard(topPadding: 103))
+
+        // Accessibility Dynamic Type falls back to full-width standard for readability.
+        let accessible = ChatStickyHeaderPlacement.resolve(
+            windowBounds: duoCoverBounds,
+            statusBarInset: 82,
+            topInset: 82,
+            headerObstruction: 0,
+            bannerHeight: 0,
+            cameraSideFrame: coverBar,
+            isDuoInnerPortrait: false,
+            isDuoOuterDisplay: true,
+            isAccessibilityTextSize: true)
+        #expect(accessible == .standard(topPadding: 86))
+    }
+
+    @MainActor @Test func stickyTopReferenceYDelaysStickingUntilBubbleClearsNestledBand() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let model = ChatTimelineModel()
+        controller.timelineModel = model
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let longBody = String(repeating: "Detailed assistant reply content for nestled test. ", count: 60)
+        let entries: [ChatEntry] = [
+            ChatEntry(id: ChatEntryID("u1"), sourceOffset: 0, content: .user(ChatUserMessage(text: "Nestled prompt"))),
+            ChatEntry(id: ChatEntryID("a1"), sourceOffset: 100, content: .assistant(ChatAssistantMessage(text: longBody))),
+        ]
+        model.updateIfNeeded(
+            conversation: 1,
+            input: ChatTimelineInput(entries: entries, entriesRevision: 1),
+            isReady: true)
+        await model.settled()
+        controller.setTopObstruction(82)
+        controller.setStickyTopReferenceY(56)
+        controller.apply(model.state)
+        window.layoutIfNeeded()
+
+        let timeline = controller.timeline
+        let u1Index = try #require((timeline.collectionViewLayout as? ChatTimelineLayout)?.index(of: .entry(ChatEntryID("u1"))))
+        let u1MaxY = controller.geometry.maxY(at: u1Index)
+
+        // Put u1's bottom at screenY = 74 (above topObstruction=82, but STILL visible below nestledVisualBottom=56).
+        controller.scrollViewWillBeginDragging(timeline)
+        timeline.setContentOffset(CGPoint(x: 0, y: u1MaxY - 74), animated: false)
+        controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+        window.layoutIfNeeded()
+        #expect(controller.stickyUserMessage == nil, "bubble is still visible below the nestled camera pill")
+
+        // Scroll 24pt further so u1's bottom slides behind the nestled pill (screenY = 50 <= 56).
+        controller.scrollViewWillBeginDragging(timeline)
+        timeline.setContentOffset(CGPoint(x: 0, y: u1MaxY - 50), animated: false)
+        controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+        window.layoutIfNeeded()
+        #expect(controller.stickyUserMessage?.id == .entry(ChatEntryID("u1")))
+    }
 }
 

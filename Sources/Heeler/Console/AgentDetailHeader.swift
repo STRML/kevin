@@ -2115,6 +2115,9 @@ extension EnvironmentValues {
     @Entry var usesVerticalToolbar = false
     @Entry var fitsAgentDetailToWindow = false
     @Entry var portraitCoverHeaderFrame: CGRect? = nil
+    /// Unobstructed top-edge bar region beside the camera and corner status cluster
+    /// on iPhone Duo portrait panels (outer cover or unfolded inner display).
+    @Entry var duoTopCameraSideFrame: CGRect? = nil
     /// Whether the Agent detail is on the unfolded Duo inner display in portrait,
     /// where only the top-right corner holds the status cluster (no Dynamic Island
     /// across the top).
@@ -2345,6 +2348,7 @@ private struct AgentDetailToolbar: ViewModifier {
     @State private var innerPortrait = false
     @State private var innerLandscape = false
     @State private var portraitHeaderFrame: CGRect?
+    @State private var cameraSideFrame: CGRect?
     @State private var band: NavigationBarBand?
 
     func body(content: Content) -> some View {
@@ -2358,6 +2362,7 @@ private struct AgentDetailToolbar: ViewModifier {
             .environment(\.isDuoInnerPortrait, innerPortrait)
             .environment(\.isDuoInnerLandscape, innerLandscape)
             .environment(\.portraitCoverHeaderFrame, portraitHeaderFrame)
+            .environment(\.duoTopCameraSideFrame, cameraSideFrame)
             .environment(\.detailBarRow, portraitHeaderFrame == nil ? nativeBand : nil)
             .environment(\.detailTopChromeInset, portraitHeaderFrame.map { AgentDetailHeader.contentClearance(top: $0.minY) } ?? nativeInset)
             .toolbarVerticalBehavior(.disabled)
@@ -2387,6 +2392,17 @@ private struct AgentDetailToolbar: ViewModifier {
         if innerLandscape != isInnerLand { innerLandscape = isInnerLand }
         let frame = outer && window.bounds.height > window.bounds.width ? Self.statusBandRow(in: window) : nil
         if portraitHeaderFrame != frame { portraitHeaderFrame = frame }
+        let sideFrame: CGRect?
+        if let frame {
+            sideFrame = frame
+        } else if isInnerPort, let candidate = Self.statusBandRow(in: window),
+                  candidate.width <= window.bounds.width - 100
+        {
+            sideFrame = candidate
+        } else {
+            sideFrame = nil
+        }
+        if cameraSideFrame != sideFrame { cameraSideFrame = sideFrame }
     }
 
     /// UIKit's bar region leaves room for the live status items on the cover display.

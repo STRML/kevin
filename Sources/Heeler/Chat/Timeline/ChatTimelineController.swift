@@ -381,6 +381,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
     private var reportedStickyRowID: ChatRowID?
     private var reportedStickyUserMessageRevision: Int?
     private var reportedStickyUserMessage: ChatStickyUserMessage?
+    /// Visual bottom y (in collection-view coordinates) when the sticky header
+    /// is nestled beside the camera above `topObstruction`; nil uses `adjustedContentInset.top`.
+    private var stickyTopReferenceY: CGFloat?
     /// User-message row an animated single-step jump is heading to; nil once
     /// the jump settles or anything else moves the list.
     private var activeMessageJumpTarget: ChatRowID?
@@ -1625,6 +1628,15 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
         }
     }
 
+    /// Sets the visual bottom y (in collection-view coordinates) of a sticky user
+    /// prompt nestled beside the camera above `topObstruction`, or nil for standard placement.
+    func setStickyTopReferenceY(_ y: CGFloat?) {
+        loadViewIfNeeded()
+        guard stickyTopReferenceY != y else { return }
+        stickyTopReferenceY = y
+        noteStickyUserMessage()
+    }
+
     /// Keeps the list below window y `edge` clear of rows at rest, for
     /// chrome that floats over the list's bottom edge; rows still scroll
     /// beneath it. Measured against the list's own frame, which can stop
@@ -2758,7 +2770,11 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
               collectionView.contentSize.height > 0
         else { return nil }
         let clampedOffsetY = min(max(collectionView.contentOffset.y, collectionView.minOffsetY), collectionView.maxOffsetY)
-        let visibleTop = clampedOffsetY + collectionView.adjustedContentInset.top
+        let referenceInset = stickyTopReferenceY ?? collectionView.adjustedContentInset.top
+        let visibleTop = clampedOffsetY + referenceInset
+        let clearance = stickyTopReferenceY == nil
+            ? ChatStickyUserMessageResolver.defaultNextMessageClearance
+            : ChatStickyUserMessageResolver.nestledNextMessageClearance
         let traits = collectionView.traitCollection
         let density = traits[ChatDensityTrait.self]
         let percent = traits[ChatPercentTrait.self]
@@ -2769,7 +2785,8 @@ final class ChatTimelineController: UIViewController, UICollectionViewDataSource
             topSpacing: { index in
                 guard shownRows.indices.contains(index) else { return 0 }
                 return shownRows[index].topSpacing(in: density, percent: percent)
-            })
+            },
+            nextMessageClearance: clearance)
     }
 
     private func noteStickyUserMessage() {

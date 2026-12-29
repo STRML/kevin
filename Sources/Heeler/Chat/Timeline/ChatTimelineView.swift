@@ -15,6 +15,9 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     var scrollToRowRequest = ChatScrollToRowRequest()
     /// Height of the chrome floating over the list's top edge.
     var topObstruction: CGFloat = 0
+    /// Visual bottom y (in collection-view coordinates) of a sticky user prompt
+    /// nestled beside the camera above `topObstruction`; nil uses `adjustedContentInset.top`.
+    var stickyTopReferenceY: CGFloat? = nil
     /// Where the chrome floating over the list's bottom edge begins. Through
     /// a relay, since it changes on every frame of the keyboard's motion.
     var bottomEdge = ChatTimelineBottomEdge()
@@ -48,6 +51,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
         controller.timelineModel = timelineModel
         controller.setTypography(size: textSize, font: font, percent: textPercent, density: density, reading: reading)
         controller.setTopObstruction(topObstruction)
+        controller.setStickyTopReferenceY(stickyTopReferenceY)
         bottomEdge.controller = controller
         controller.setTrailingReserve(trailingReserve)
         controller.view.accessibilityElementsHidden = hidesFromAccessibility
@@ -60,6 +64,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
         controller.timelineModel = timelineModel
         controller.setTypography(size: textSize, font: font, percent: textPercent, density: density, reading: reading)
         controller.setTopObstruction(topObstruction)
+        controller.setStickyTopReferenceY(stickyTopReferenceY)
         bottomEdge.controller = controller
         controller.setTrailingReserve(trailingReserve)
         controller.view.accessibilityElementsHidden = hidesFromAccessibility
@@ -228,6 +233,9 @@ enum ChatStickyUserMessageResolver {
     /// starts, preventing the previous turn's sticky bar from overlapping the
     /// incoming user message as it approaches the top edge.
     static let defaultNextMessageClearance: CGFloat = 52
+    /// Smaller cushion used when the sticky bar is nestled beside the camera above
+    /// the main reading column, so `visibleTop` already aligns with the bar's bottom edge.
+    static let nestledNextMessageClearance: CGFloat = 12
     /// Sub-pixel tolerance when checking whether a user bubble has exited the top edge.
     static let exitedTopTolerance: CGFloat = 2
 
@@ -281,10 +289,89 @@ enum ChatStickyUserMessageResolver {
     }
 }
 
+/// Where `ChatStickyUserMessageBar` sits at the top of a Chat surface.
+enum ChatStickyHeaderPlacement: Equatable, Sendable {
+    /// Full reading-column pill directly beneath the status bar / banners.
+    case standard(topPadding: CGFloat)
+    /// Compact pill nestled inside the unobstructed band beside the camera and
+    /// corner status cluster (e.g. iPhone Duo portrait panels). `frame` is in
+    /// window coordinates.
+    case nestledBesideCamera(frame: CGRect)
+
+    /// Minimum horizontal room required before nestling beside the camera;
+    /// narrower slots (such as when a Live Activity crowds the bar) fall back to `.standard`.
+    static let minimumNestledWidth: CGFloat = 180
+    /// Fallback slot height when UIKit does not report a `LayoutRegion.bar` rect.
+    static let fallbackNestledHeight: CGFloat = 44
+
+    /// Visual bottom y (in window coordinates) of the nestled pill, or nil for `.standard`.
+    var nestledVisualBottom: CGFloat? {
+        switch self {
+        case .standard: nil
+        case .nestledBesideCamera(let frame): frame.maxY
+        }
+    }
+
+    static func resolve(
+        windowBounds: CGRect,
+        statusBarInset: CGFloat,
+        topInset: CGFloat,
+        headerObstruction: CGFloat,
+        bannerHeight: CGFloat,
+        cameraSideFrame: CGRect?,
+        isDuoInnerPortrait: Bool,
+        isDuoOuterDisplay: Bool,
+        isAccessibilityTextSize: Bool = false
+    ) -> Self {
+        let standardTop = topInset + headerObstruction + bannerHeight + 4
+        guard !isAccessibilityTextSize else {
+            return .standard(topPadding: standardTop)
+        }
+
+        if let frame = cameraSideFrame {
+            if frame.width >= minimumNestledWidth,
+               frame.height >= 32,
+               bannerHeight == 0 || frame.maxY <= topInset + headerObstruction
+            {
+                return .nestledBesideCamera(frame: frame)
+            }
+            // UIKit measured the live camera-side bar (including any Live Activity);
+            // if it is too narrow to fit the prompt, fall back below topInset rather
+            // than overlapping the system bar.
+            return .standard(topPadding: standardTop)
+        }
+
+        let isDuoPortrait =
+            (isDuoInnerPortrait || (isDuoOuterDisplay && windowBounds.height > windowBounds.width))
+            && windowBounds.width > 0
+            && statusBarInset >= 36
+        if isDuoPortrait {
+            let leading = ChatTimelineMetrics.horizontalPadding
+            let trailing = AgentStatusBarScrimStyle.duoCornerWidth + 8
+            let availableWidth = windowBounds.width - leading - trailing
+            let height = min(fallbackNestledHeight, max(36, statusBarInset - 8))
+            let minY = max(6, min(18, (statusBarInset - height) / 2))
+            let fallbackFrame = CGRect(
+                x: windowBounds.minX + leading,
+                y: windowBounds.minY + minY,
+                width: availableWidth,
+                height: height)
+            if availableWidth >= minimumNestledWidth,
+               bannerHeight == 0 || fallbackFrame.maxY <= topInset + headerObstruction
+            {
+                return .nestledBesideCamera(frame: fallbackFrame)
+            }
+        }
+
+        return .standard(topPadding: standardTop)
+    }
+}
+
 /// Compact sticky header pinned at the top of Chat mode showing the active turn's
 /// user prompt once it scrolls past the top edge, matching agy's sticky prompt bar.
 struct ChatStickyUserMessageBar: View {
     let message: ChatStickyUserMessage?
+    var placement: ChatStickyHeaderPlacement = .standard(topPadding: 0)
     let onTap: (ChatRowID) -> Void
 
     @Environment(\.chatFonts) private var chatFonts
@@ -292,61 +379,85 @@ struct ChatStickyUserMessageBar: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let cornerRadius: CGFloat = 14
-
     var body: some View {
-        ZStack(alignment: .top) {
-            if let message {
-                let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                Button {
-                    onTap(message.id)
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(ChatVisualStyle.emerald)
-                            .accessibilityHidden(true)
-                        promptText(for: message)
-                            .font(chatFonts.footnote)
-                            .foregroundStyle(.primary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
-                            .truncationMode(.tail)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(ChatVisualStyle.dimInk)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background {
-                        ZStack {
-                            shape.fill(.ultraThinMaterial)
-                            shape.fill(ChatVisualStyle.userBubbleFill.opacity(colorScheme == .dark ? 0.88 : 0.92))
-                        }
-                    }
-                    .overlay {
-                        shape
-                            .strokeBorder(ChatVisualStyle.userBubbleBorder, lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
-                    .shadow(
-                        color: .black.opacity(colorScheme == .dark ? 0.34 : 0.08),
-                        radius: 8,
-                        y: 3)
-                    .contentShape(shape)
+        switch placement {
+        case .standard(let topPadding):
+            ZStack(alignment: .top) {
+                if let message {
+                    pillButton(for: message, isCompact: false)
+                        .chatContentColumn()
+                        .padding(.top, topPadding)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
-                .buttonStyle(.plain)
-                .chatContentColumn()
-                .accessibilityLabel(accessibilityLabel(for: message))
-                .accessibilityHint("Scrolls back to this message.")
-                .accessibilityIdentifier("chat.sticky-user-message")
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: message)
+            .allowsHitTesting(message != nil)
+
+        case .nestledBesideCamera(let frame):
+            GeometryReader { proxy in
+                let origin = proxy.frame(in: .global).origin
+                ZStack(alignment: .leading) {
+                    if let message {
+                        pillButton(for: message, isCompact: true)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                    }
+                }
+                .frame(width: frame.width, height: frame.height, alignment: .leading)
+                .offset(x: frame.minX - origin.x, y: frame.minY - origin.y)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: message)
+            }
+            .frame(height: max(frame.maxY, 1))
+            .allowsHitTesting(message != nil)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: message)
-        .allowsHitTesting(message != nil)
+    }
+
+    private func pillButton(for message: ChatStickyUserMessage, isCompact: Bool) -> some View {
+        let cornerRadius: CGFloat = isCompact ? 18 : 14
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let lineLimit = isCompact ? (dynamicTypeSize.isAccessibilitySize ? 1 : 2) : (dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+        return Button {
+            onTap(message.id)
+        } label: {
+            HStack(alignment: .center, spacing: isCompact ? 6 : 8) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: isCompact ? 10 : 11, weight: .bold))
+                    .foregroundStyle(ChatVisualStyle.emerald)
+                    .accessibilityHidden(true)
+                promptText(for: message)
+                    .font(chatFonts.footnote)
+                    .foregroundStyle(.primary)
+                    .lineLimit(lineLimit)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: isCompact ? nil : .infinity, alignment: .leading)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: isCompact ? 10 : 11, weight: .semibold))
+                    .foregroundStyle(ChatVisualStyle.dimInk)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, isCompact ? 11 : 12)
+            .padding(.vertical, isCompact ? 6 : 8)
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(ChatVisualStyle.userBubbleFill.opacity(colorScheme == .dark ? 0.88 : 0.92))
+                }
+            }
+            .overlay {
+                shape
+                    .strokeBorder(ChatVisualStyle.userBubbleBorder, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: .black.opacity(colorScheme == .dark ? 0.34 : 0.08),
+                radius: 8,
+                y: 3)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel(for: message))
+        .accessibilityHint("Scrolls back to this message.")
+        .accessibilityIdentifier("chat.sticky-user-message")
     }
 
     private func promptText(for message: ChatStickyUserMessage) -> Text {

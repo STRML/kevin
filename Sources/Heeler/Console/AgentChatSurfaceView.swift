@@ -130,6 +130,7 @@ struct AgentChatSurfaceView: View {
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
+    @Environment(\.duoTopCameraSideFrame) private var duoTopCameraSideFrame
     @Environment(\.isDuoInnerPortrait) private var isDuoInnerPortrait
     @State private var nextPillMaxX: CGFloat? = nil
     @State private var typingPromptPause = TypingPromptPause()
@@ -568,6 +569,17 @@ struct AgentChatSurfaceView: View {
                     isDuoInnerPortrait: isDuoInnerPortrait,
                     isDuoOuterDisplay: fitsAgentDetailToWindow))
         }
+        .overlay(alignment: .top) {
+            ChatStickyUserMessageOverlay(
+                controls: floatingControls,
+                timeline: activeTimeline,
+                showsTimeline: presentation == .timeline && !hidesConversation && checkAgain == nil,
+                placement: stickyHeaderPlacement,
+                onTap: { rowID in
+                    scrollToRowRequest = ChatScrollToRowRequest(
+                        nonce: scrollToRowRequest.nonce &+ 1, rowID: rowID)
+                })
+        }
         .agentDetailHiddenNavigationChrome(
             keyboardInset: keyboardInset,
             mountedWindow: mountedWindow,
@@ -617,6 +629,7 @@ struct AgentChatSurfaceView: View {
                 jumpToLatestRequest: jumpToLatestRequest,
                 scrollToRowRequest: scrollToRowRequest,
                 topObstruction: topInset + headerObstruction + bannerHeight,
+                stickyTopReferenceY: stickyHeaderPlacement.nestledVisualBottom,
                 bottomEdge: bottomEdge,
                 trailingReserve: edgeHandleReserve,
                 textSize: dynamicTypeSize,
@@ -653,15 +666,6 @@ struct AgentChatSurfaceView: View {
                     if abs(height - bannerHeight) > 0.5 { bannerHeight = height }
                 }
                 .padding(.top, headerObstruction)
-            ChatStickyUserMessageOverlay(
-                controls: floatingControls,
-                timeline: activeTimeline,
-                showsTimeline: presentation == .timeline && !hidesConversation && checkAgain == nil,
-                onTap: { rowID in
-                    scrollToRowRequest = ChatScrollToRowRequest(
-                        nonce: scrollToRowRequest.nonce &+ 1, rowID: rowID)
-                })
-                .padding(.top, headerObstruction + bannerHeight + 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { edge in
@@ -2486,6 +2490,20 @@ struct AgentChatSurfaceView: View {
         max(statusBarInset, windowControlsHeight)
     }
 
+    private var stickyHeaderPlacement: ChatStickyHeaderPlacement {
+        let bounds = (sceneWindow?.window ?? mountedWindow.window)?.bounds ?? .zero
+        return ChatStickyHeaderPlacement.resolve(
+            windowBounds: bounds,
+            statusBarInset: statusBarInset,
+            topInset: topInset,
+            headerObstruction: headerObstruction,
+            bannerHeight: bannerHeight,
+            cameraSideFrame: duoTopCameraSideFrame ?? portraitCoverHeaderFrame,
+            isDuoInnerPortrait: isDuoInnerPortrait,
+            isDuoOuterDisplay: fitsAgentDetailToWindow,
+            isAccessibilityTextSize: dynamicTypeSize.isAccessibilitySize)
+    }
+
     private var bottomBarModel: AgentBottomControlBarModel {
         let onBackAction: (() -> Void)? = showsBackButton ? { dismiss() } : nil
         let onRevealAction: (() -> Void)? = showsBackButton ? nil : revealDetailSidebar.map { reveal in
@@ -2981,11 +2999,12 @@ private struct ChatStickyUserMessageOverlay: View {
     let controls: ChatFloatingControlsState
     let timeline: ChatTimelineModel
     let showsTimeline: Bool
+    let placement: ChatStickyHeaderPlacement
     let onTap: (ChatRowID) -> Void
 
     var body: some View {
         let message = showsTimeline && timeline.state.isReady ? controls.stickyUserMessage : nil
-        ChatStickyUserMessageBar(message: message, onTap: onTap)
+        ChatStickyUserMessageBar(message: message, placement: placement, onTap: onTap)
     }
 }
 
@@ -2999,6 +3018,7 @@ private struct ChatTimelineBodySlot: View {
     let jumpToLatestRequest: Int
     let scrollToRowRequest: ChatScrollToRowRequest
     let topObstruction: CGFloat
+    let stickyTopReferenceY: CGFloat?
     let bottomEdge: ChatTimelineBottomEdge
     let trailingReserve: CGFloat
     let textSize: DynamicTypeSize
@@ -3023,6 +3043,7 @@ private struct ChatTimelineBodySlot: View {
                 jumpToLatestRequest: jumpToLatestRequest,
                 scrollToRowRequest: scrollToRowRequest,
                 topObstruction: topObstruction,
+                stickyTopReferenceY: stickyTopReferenceY,
                 bottomEdge: bottomEdge,
                 trailingReserve: trailingReserve,
                 textSize: textSize,
