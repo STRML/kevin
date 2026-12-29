@@ -33,7 +33,13 @@ RESOURCES = Path("Sources/Heeler/Resources")
 LOCALIZABLE = RESOURCES / "Localizable.xcstrings"
 INFO_PLIST = RESOURCES / "InfoPlist.xcstrings"
 # The targets whose resources include Localizable.xcstrings (project.yml).
-CATALOG_TARGETS = ("Heeler", "HeelerWidgets", "HeelerNotificationService")
+CATALOG_TARGETS = (
+    "Heeler",
+    "HeelerWidgets",
+    "HeelerNotificationService",
+    "HeelerWatch",
+    "HeelerWatchWidgets",
+)
 
 # Info.plist purpose strings, which iOS shows in its permission prompts.
 PERMISSION_PROMPT = re.compile(r"NS\w+UsageDescription")

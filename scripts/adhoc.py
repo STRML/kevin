@@ -91,7 +91,9 @@ def inspect_ipa(ipa: Path, udid: str = "") -> Package:
         for target in signing.TARGETS:
             raw = archive.read(f"Payload/{target.bundle_path}/embedded.mobileprovision")
             supported, expires = check_profile(target, signing.decode_profile(raw))
-            devices = supported if devices is None else devices & supported
+            # watchOS profiles list Apple Watch UDIDs, disjoint from iPhone UDIDs.
+            if target.platform == "iOS":
+                devices = supported if devices is None else devices & supported
             expirations.append(expires)
         if not devices:
             raise AdHocError("The app and extensions have no registered device in common")
