@@ -54,12 +54,12 @@ private struct WatchUsageView: View {
                 .font(.caption)
                 .widgetAccentable()
                 fitted(total, size: 22)
-                if total.cost != nil {
-                    Text(UsageWidgetText.tokens(total.tokens, locale: locale))
-                        .font(.caption2)
-                        .foregroundStyle(WatchAgentStatus.idle.mochaInk)
-                        .privacySensitive()
-                }
+                Text(total.cost == nil
+                    ? String(localized: "Tokens")
+                    : UsageWidgetText.tokens(total.tokens, locale: locale))
+                    .font(.caption2)
+                    .foregroundStyle(WatchAgentStatus.idle.mochaInk)
+                    .privacySensitive()
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)

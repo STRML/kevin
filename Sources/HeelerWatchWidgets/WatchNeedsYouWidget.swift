@@ -64,7 +64,7 @@ private struct WatchNeedsYouView: View {
             if status == .idle {
                 Image(systemName: status.symbolName)
             } else {
-                Text(snapshot.attentionCount, format: .number)
+                Text(status == .blocked ? snapshot.counts.blocked : snapshot.attentionCount, format: .number)
             }
         }
         .font(.title2.weight(.semibold))
