@@ -572,7 +572,7 @@ private struct SidebarColumnFrameReader: UIViewRepresentable {
 struct ListRowVerticalInsets: ViewModifier {
     let length: CGFloat
 
-    init(_ length: CGFloat) {
+    nonisolated init(_ length: CGFloat) {
         self.length = length
     }
 

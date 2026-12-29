@@ -258,7 +258,10 @@ struct AgentCardView: View {
         ForEach(Array(lines.enumerated()), id: \.offset) { @Sendable index, line in
             let isTitle = index == titleLine
             MainActorContent {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // Centered, not baseline-aligned: a status or swimlane capsule
+                // has padding and an orb UIViewRepresentable, so baseline
+                // alignment drops it below the leading text and inflates height.
+                HStack(alignment: .center, spacing: 8) {
                     if !line.leading.isEmpty {
                         let highlightsRepo = !isTitle && saved == nil && Self.containsRepoToken(line.leading)
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -300,7 +303,7 @@ struct AgentCardView: View {
     /// truncate first. `isOwnLine` where nothing leads the line, whose Host
     /// gives way to the totals.
     private func trailingView(_ entries: [AgentCardTrailing], isOwnLine: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
+        HStack(alignment: .center, spacing: 0) {
             trailingEntryViews(entries, isOwnLine: isOwnLine)
         }
         .layoutPriority(1)
@@ -320,7 +323,7 @@ struct AgentCardView: View {
             case .statusBadge: 1
             }
             MainActorContent {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                HStack(alignment: .center, spacing: 0) {
                     if followsText {
                         Text(verbatim: RenderedToken.separator.text)
                             .font(.caption)

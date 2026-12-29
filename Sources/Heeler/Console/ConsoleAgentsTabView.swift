@@ -138,10 +138,14 @@ extension ConsoleView {
                     switch mode {
                     case .flat:
                         ForEach(snapshot.flatKeys, id: \.agent.id) { @Sendable key in
+                            // Keep List row traits directly on the ForEach row
+                            // (and never wrap in .equatable()): EquatableView /
+                            // KeyedContent hides insets, separators, and swipe actions.
                             KeyedContent(key: key) {
                                 agentRow(key)
                             }
-                            .equatable()
+                            .listRowSeparator(.hidden)
+                            .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
                         }
                     case .grouped:
                         ForEach(snapshot.groupedSections) { @Sendable entry in
@@ -152,7 +156,8 @@ extension ConsoleView {
                                             KeyedContent(key: key) {
                                                 agentRow(key)
                                             }
-                                            .equatable()
+                                            .listRowSeparator(.hidden)
+                                            .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
                                         }
                                     }
                                 } header: {
@@ -178,7 +183,6 @@ extension ConsoleView {
                                         KeyedContent(key: key) {
                                             workspaceCardRow(key)
                                         }
-                                        .equatable()
                                     }
                                 }
                             }
@@ -729,8 +733,6 @@ extension ConsoleView {
                 isUnread: key.isUnread,
                 swimlaneBadge: key.swimlaneBadge)
         }
-        .listRowSeparator(.hidden)
-        .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
     }
 
     func openSwimlaneSheet(for agent: ConsoleAgent) {

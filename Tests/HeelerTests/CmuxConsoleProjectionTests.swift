@@ -2361,6 +2361,158 @@ struct AgentCardViewCompactLayoutTests {
         #expect(labels.contains(where: { $0.contains("Patched handler.") }), "Missing summary: \(joined)")
     }
 
+    @Test func workingStatusBadgeOnDetailRowDoesNotInflateCardHeight() async throws {
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        let wire = try JSONSerialization.data(
+            withJSONObject: ["k": "said", "text": "T3 Phase 2: v-deslop PASS, v-chaos PASS", "at": nowMs] as [String: Any])
+        let message = try JSONDecoder().decode(CmuxAgentSummary.self, from: wire).listPreview(for: "agy")
+        let member = AgentListMessageMember(
+            cell: AgentListMessageCell(message), status: .working, name: "invoicing")
+        let agent = ConsoleAgent(
+            hostID: UUID(),
+            hostName: "Dunkin",
+            agent: Agent(
+                terminalID: "term_badge",
+                kind: "agy",
+                title: "invoicing",
+                status: .working,
+                workspaceID: "w1",
+                tabID: "t1",
+                paneID: "p1",
+                cwd: "/work/raw-parts",
+                revision: 1,
+                terminalTitleStripped: "invoicing"),
+            workspaceLabel: "Rush",
+            repositoryCheckout: RepositoryCheckout(
+                repoKey: "/work/raw-parts/.git",
+                repoName: "raw-parts",
+                repoRoot: "/work/raw-parts",
+                checkoutPath: "/work/raw-parts",
+                isLinkedWorktree: false))
+
+        let layoutWithBadge = AgentRowLayout(
+            rows: [[.init(.terminalTitleStripped)], [.init(.workspace), .init(.repo)]],
+            trailing: [[.init(.host)], [.init(.statusBadge)], []])
+        let layoutWithoutBadge = AgentRowLayout(
+            rows: [[.init(.terminalTitleStripped)], [.init(.workspace), .init(.repo)]],
+            trailing: [[.init(.host)], [], []])
+        let swimlane = AgentSwimlaneBadgeSummary(isSwarm: false, runningCount: 3, totalCount: 3)
+
+        let width: CGFloat = 434
+        let baselineCard = AgentCardView(
+            agent: agent,
+            layout: layoutWithoutBadge,
+            lead: .row,
+            messageMember: member)
+            .frame(width: width, alignment: .leading)
+        let badgeCard = AgentCardView(
+            agent: agent,
+            layout: layoutWithBadge,
+            lead: .row,
+            messageMember: member,
+            swimlaneBadge: swimlane)
+            .frame(width: width, alignment: .leading)
+
+        let baselineHeight = UIHostingController(rootView: baselineCard.ignoresSafeArea())
+            .sizeThatFits(in: CGSize(width: width, height: 300)).height
+        let badgeHeight = UIHostingController(rootView: badgeCard.ignoresSafeArea())
+            .sizeThatFits(in: CGSize(width: width, height: 300)).height
+
+        // Center-aligned detail row keeps the status/swimlane capsules aligned
+        // with the repo line instead of dropping below its baseline (+10pt).
+        #expect(badgeHeight <= baselineHeight + 4, "badgeHeight=\(badgeHeight) baselineHeight=\(baselineHeight)")
+        #expect(badgeHeight <= 74, "badgeHeight=\(badgeHeight)")
+    }
+
+    @Test func consoleViewAgentRowsKeepTightVerticalInsetsAndHideSeparators() async throws {
+        func measureList<V: View>(@ViewBuilder _ makeList: () -> V) async throws -> (CGFloat, Bool) {
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previousKey = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+            let controller = UIHostingController(rootView: makeList())
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previousKey?.makeKey()
+            }
+            func firstCollectionCell(in view: UIView) -> UICollectionViewCell? {
+                if let cell = view as? UICollectionViewCell, cell.bounds.height > 10 { return cell }
+                for sub in view.subviews {
+                    if let found = firstCollectionCell(in: sub) { return found }
+                }
+                return nil
+            }
+            func hasVisibleSeparator(in view: UIView) -> Bool {
+                let typeName = String(describing: type(of: view))
+                if typeName.contains("Separator"), !view.isHidden, view.alpha > 0.01, view.bounds.width > 50 {
+                    return true
+                }
+                return view.subviews.contains(where: hasVisibleSeparator)
+            }
+            var cellHeight: CGFloat = 0
+            for _ in 0..<100 {
+                window.layoutIfNeeded()
+                if let cell = firstCollectionCell(in: window) {
+                    cellHeight = cell.bounds.height
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return (cellHeight, hasVisibleSeparator(in: window))
+        }
+
+        func measureConsole(mode: ConsoleListPresentationMode) async throws -> (CGFloat, Bool) {
+            let defaults = DemoScreenshotFixture.makeDefaults()
+            let composition = DemoScreenshotComposition.make()
+            composition.console.setHosts(composition.hosts.hosts)
+            defer { composition.console.setHosts([]) }
+            await composition.console.resume()
+            for _ in 0..<100 where composition.console.agents.isEmpty {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(!composition.console.agents.isEmpty)
+            let presentation = ConsoleListPresentationStore(defaults: defaults)
+            presentation.select(mode)
+            let terminal = TerminalSettings(
+                themes: composition.terminalThemes,
+                zoom: composition.terminalZoom,
+                fonts: composition.terminalFonts,
+                snippets: composition.snippets)
+            let view = ConsoleView(
+                hosts: composition.hosts,
+                console: composition.console,
+                terminal: terminal,
+                inputMode: composition.inputMode,
+                detailSurface: composition.detailSurface,
+                appearance: composition.appearance,
+                pushRegistration: composition.pushRegistration,
+                notificationPreferences: composition.notificationPreferences,
+                notificationRouter: composition.notificationRouter,
+                bannerStore: composition.bannerStore,
+                liveActivities: composition.liveActivities,
+                activity: composition.activity,
+                listPresentation: presentation)
+                .defaultAppStorage(defaults)
+                .transaction { $0.disablesAnimations = true }
+            return try await measureList { view }
+        }
+
+        let rFlat = try await measureConsole(mode: .flat)
+        let rGrouped = try await measureConsole(mode: .grouped)
+        let rWorkspace = try await measureConsole(mode: .byWorkspace)
+        // Before the fix, EquatableView/KeyedContent swallowed ListRowVerticalInsets
+        // and .listRowSeparator(.hidden), inflating 2-line rows to ~76pt with visible rules.
+        #expect(rFlat.0 > 30 && rFlat.0 <= 62, "flat cellHeight=\(rFlat.0)")
+        #expect(!rFlat.1, "flat should hide separators")
+        #expect(rGrouped.0 > 30 && rGrouped.0 <= 62, "grouped cellHeight=\(rGrouped.0)")
+        #expect(!rGrouped.1, "grouped should hide separators")
+        #expect(rWorkspace.0 > 30, "workspace cellHeight=\(rWorkspace.0)")
+        #expect(!rWorkspace.1, "workspace should hide separators")
+    }
+
     @Test(.timeLimit(.minutes(1))) func revalidateProbesConnectedCmuxLinkAndImmediatelyRedialsDeadSockets() async throws {
         let first = RecordingCmuxTransport()
         let second = RecordingCmuxTransport()
