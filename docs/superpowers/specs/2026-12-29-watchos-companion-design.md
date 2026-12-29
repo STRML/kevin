@@ -1,6 +1,6 @@
 # Kevin watchOS Companion App & Face Complications Design
 
-**Status:** Revision 2 (addressing Phase 0 panel findings)
+**Status:** Revision 3 (addressing Round 2 panel findings)
 **Branch:** `feat/watchos-companion`
 **Deployment Targets:** iOS 18.0+, watchOS 11.0+
 **Concurrency:** Swift 6 (`SWIFT_STRICT_CONCURRENCY: complete`), no force unwraps or `try!` outside tests.
@@ -87,7 +87,7 @@ Ship a native watchOS companion app (`HeelerWatch`) and Watch face complications
 - **Schemes (`project.yml`)**:
   - Add `HeelerWatch` scheme building `HeelerWatch: all` (which includes `HeelerWatchWidgets`).
 - **String Catalog safety (`Localizable.xcstrings`)**:
-  - Set `SWIFT_EMIT_LOC_STRINGS: "NO"` on `HeelerWatch` and `HeelerWatchWidgets` (or keep `scripts/check-localizations.py` authoritative) so simulator/archive builds of the two watch targets never mutate `Localizable.xcstrings` in place and dirty the git tree; update `CATALOG_TARGETS` in `scripts/check-localizations.py` to include `"HeelerWatch"` and `"HeelerWatchWidgets"` so localization sync explicitly tracks Watch keys.
+  - Keep `SWIFT_EMIT_LOC_STRINGS: "YES"` on `HeelerWatch` and `HeelerWatchWidgets` (matching `HeelerWidgets`): command-line `xcodebuild` never mutates `Localizable.xcstrings` in place, and emitting `.stringsdata` ensures `scripts/check-localizations.py --sync` (with `"HeelerWatch"` and `"HeelerWatchWidgets"` added to `CATALOG_TARGETS`) tracks Watch keys without marking them stale. Gate 6 asserts `git status` remains clean on `Localizable.xcstrings` after building.
 
 ### Shared Compile Seams (Zero UIKit Breaks on watchOS)
 1. **`Sources/HeelerNotificationCore/AppIdentity.swift`**:
@@ -100,10 +100,11 @@ Ship a native watchOS companion app (`HeelerWatch`) and Watch face complications
 3. **`Sources/HeelerUsageCore/AgentUsageStyle.swift`**:
    - Guard `UIColor(dynamicProvider:)`, `UITraitCollection.userInterfaceStyle`, and `UIColor.systemGray` (`:48-60, :97-101`) with `#if os(watchOS)` returning always-dark RGB `Color(red:green:blue:)` and `Color.gray` fallback.
 4. **`Sources/HeelerUsageCore/UsageWidgetText.swift`** (extracted from `Sources/HeelerWidgets/Usage/UsageWidgetViews.swift`):
-   - Move pure-Foundation `UsageWidgetText`, `UsageWidgetScope`, and `UsageLimitsPick` into `Sources/HeelerUsageCore/UsageWidgetText.swift` so both `HeelerWidgets` and `HeelerWatch` / `HeelerWatchWidgets` share exact formatting and selection rules without pulling in `Charts` or iOS `UIKit` view types.
+   - Move pure-Foundation `UsageWidgetText` and `UsageLimitsPick` into `Sources/HeelerUsageCore/UsageWidgetText.swift` (`UsageWidgetScope` already lives in `Sources/HeelerUsageCore/UsageWidgetSnapshot.swift`), so both `HeelerWidgets` and `HeelerWatch` / `HeelerWatchWidgets` share exact formatting and selection rules without pulling in `Charts` or iOS `UIKit` view types.
    - Add `UsageLimitsPick.highestPressureAcrossHosts(snapshot:now:)` excluding entries where `limits.leftOut != nil`, excluding windows where `window.isExpired(at: now)` (so expired 100% windows never shadow active windows), and picking the highest `usedPercent` active window.
-5. **`Sources/HeelerWatchCore/AgentStatusRGB.swift` + `Sources/Heeler/Console/AgentStatusPalette.swift`**:
-   - `AgentStatusRGB` owns the Catppuccin Mocha and Latte 24-bit RGB hex constants (`green`, `yellow`, `red`, `muted`, `greenInk`, `yellowInk`, `redInk`, `mutedInk`) plus SwiftUI `Color` helpers for always-dark Mocha (`WatchAgentStatus.mochaInk`, `WatchAgentStatus.mochaTint`).
+5. **`Sources/HeelerWatchCore/AgentStatusRGB.swift` + `Sources/HeelerWatchCore/WatchStatusColor.swift` + `Sources/Heeler/Console/AgentStatusPalette.swift`**:
+   - `AgentStatusRGB.swift` owns ONLY the pure 24-bit RGB hex constants (`green`, `yellow`, `red`, `muted`, `greenInk`, `yellowInk`, `redInk`, `mutedInk`) with zero references to `WatchAgentStatus`, so `HeelerWidgets` can compile `AgentStatusRGB.swift` standalone alongside `AgentStatusPalette.swift`.
+   - `WatchStatusColor.swift` (compiled into `Heeler`, `HeelerWatch`, and `HeelerWatchWidgets`, not `HeelerWidgets`) adds SwiftUI `Color` helpers (`WatchAgentStatus.mochaInk`, `WatchAgentStatus.mochaTint`) reading from `AgentStatusRGB`.
    - `AgentStatusPalette` reads its hex constants from `AgentStatusRGB`.
 
 ## 3. Wire Protocol, Payload Bounds & Safety (`Sources/HeelerWatchCore/`)
@@ -126,7 +127,8 @@ Ship a native watchOS companion app (`HeelerWatch`) and Watch face complications
 - `WatchChoiceRole: String, Codable, Hashable, Sendable`: `approve`, `trust`, `submit`, `answer`, `decline`, `cancel`, `exitProgram`, `other` (note: persistent/mode-switch roles are filtered out before reaching Watch).
 - `WatchDialogFingerprint: Codable, Equatable, Sendable`:
   - `{ value: String, requestLines: String?, ruleLines: String? }`
-  - Implements the exact 3-field `matches(_ other: WatchDialogFingerprint) -> Bool` semantics of `DialogFingerprint.matches(_:)` (`value` must match; optional `requestLines` and `ruleLines` must match when both sides are non-nil, preventing both OpenCode 2.0.32 command-swap collisions and focus-toggle false rejects).
+  - Wire validation requires `value` and any non-nil `requestLines` / `ruleLines` to be exact 64-character lowercase hex strings.
+  - `WatchBridge` `.performChoice` enforces **exact 3-field `==` equality** (`WatchDialogFingerprint(liveFingerprint) == command.fingerprint`, matching `BlockedCardStore.swift:1267, 1414`), never wildcarding `nil` `requestLines`/`ruleLines` across an OpenCode command + focus swap.
 - `WatchActionChoice: Identifiable, Codable, Equatable, Sendable`:
   - `{ id: String, label: String, compactLabel: String, role: WatchChoiceRole, isPrimary: Bool, isDestructive: Bool }`
 - `WatchPromptState: Codable, Equatable, Sendable`:
@@ -138,12 +140,14 @@ Ship a native watchOS companion app (`HeelerWatch`) and Watch face complications
   - `{ id: WatchAgentID, sessionToken: String?, kind: WatchActionKind, displayTitle: String, hostName: String, workspaceSubtitle: String?, harnessLabel: String, waitingSince: Date, summaryText: String, promptState: WatchPromptState, canSendPrompt: Bool, isProcessing: Bool }`
 - `WatchAgentSummary: Identifiable, Codable, Equatable, Sendable`:
   - `{ id: WatchAgentID, sessionToken: String?, status: WatchAgentStatus, displayTitle: String, hostName: String, workspaceSubtitle: String?, harnessLabel: String, isPinned: Bool, isUnread: Bool, lastMessagePreview: String?, canStop: Bool, canSendPrompt: Bool }`
+  - `sessionToken` encoding: when `agent.agent.agentSession` (`AgentSessionInfo`) is non-nil, `"\(session.id)|\(session.provider ?? "")"`; otherwise `nil`. Mutating command checks use exact `Optional<String>` equality (`command.sessionToken == liveSessionToken`), so `nil` never wildcards a non-nil live session.
 - `WatchHostHealth: Codable, Equatable, Sendable`:
   - `{ totalHosts: Int, connectedHosts: Int, connectingHosts: Int, failedHosts: Int }`
 - `WatchSnapshot: Codable, Equatable, Sendable`:
   - `version: Int`
   - `senderBootID: UUID` (generated once per iOS process launch)
-  - `sequence: UInt64` (strictly monotonic per iOS process launch)
+  - `sequence: UInt64` (strictly monotonic per iOS process launch; bumped on EVERY emitted snapshot, including `confirmedAt`-only refresh snapshots, while dedupe controls whether to push)
+  - `isComplicationProjection: Bool` (`false` for full snapshots sent over `applicationContext` / `sendMessageData` / `WatchCommandResponse`; `true` for stripped copies from `forComplicationTransfer()`)
   - `generatedAt: Date` (when snapshot content was built)
   - `confirmedAt: Date` (when iOS last confirmed live state, updated on refresh even when content is unchanged so quiet connected sessions do not falsely appear stale)
   - `hostHealth: WatchHostHealth`
@@ -165,17 +169,18 @@ Every snapshot (pushed OR embedded inside `WatchCommandResponse`) passes through
   6. **Terminal fallback**: emit counts-only snapshot (`hostHealth`, `attentionCount`, `counts`, `actionItems: []`, `agents: []`, `usage: nil`), which is guaranteed `< 512` bytes.
 
 ### Complication-Safe Projection & Signature (`WatchComplicationSignature`)
-- `WatchSnapshot.forComplicationTransfer()` returns a stripped copy with `detailExcerpt = nil` (degrading `.choices` to `.unavailable` since complications never render approval buttons) and `lastMessagePreview = nil` so sensitive terminal excerpts never traverse the complication `userInfo` queue.
+- `WatchSnapshot.forComplicationTransfer()` sets `isComplicationProjection = true`, degrades `.choices` to `.unavailable` (since complications never render approval buttons), and clears `lastMessagePreview` so sensitive terminal excerpts never traverse the complication `userInfo` queue.
 - `WatchComplicationSignature: Equatable, Sendable` hashes only complication-visible fields per widget kind:
   - `needsYou`: `(attentionCount, counts.blocked, counts.error, counts.done, topTwoActionTitles)`
   - `agents`: `(counts, hostHealth.connectedHosts)`
-  - `usage`: `(usage?.allHostsTodaySummary)`
+  - `usage`: `(usage.flatMap { UsageWidgetScope(snapshot: $0, hostID: nil)?.total(.today) })`
   - `usageLimits`: `(highestPressureActiveWindowID, usedPercent, resetsAt)`
 - Both `WatchBridge` (for `transferCurrentComplicationUserInfo`) and `WatchAppStore` (for per-kind `WidgetCenter.shared.reloadTimelines(ofKind:)`) gate on `WatchComplicationSignature` so routine non-complication updates never storm WidgetKit.
 
-### Monotonic Ordering (`WatchSnapshot.isNewer(than:)`)
-- If `incoming.senderBootID == current.senderBootID`: accept strictly when `incoming.sequence > current.sequence`.
-- If `incoming.senderBootID != current.senderBootID` (iPhone app restarted): accept when `incoming.confirmedAt >= current.confirmedAt` (and `incoming.generatedAt >= current.generatedAt` or `confirmedAt > current.confirmedAt`).
+### Monotonic Ordering (`WatchSnapshot.shouldReplace(_:)`)
+- Never let a stripped complication projection (`incoming.isComplicationProjection == true`) overwrite a full snapshot (`current.isComplicationProjection == false`) at the same or older sequence; conversely, a full snapshot (`incoming.isComplicationProjection == false`) ALWAYS replaces a complication projection at equal sequence (`incoming.senderBootID == current.senderBootID && incoming.sequence == current.sequence`) so a fast-arriving complication transfer can never poison the Watch app with `.unavailable` prompts.
+- Otherwise, if `incoming.senderBootID == current.senderBootID`: accept strictly when `incoming.sequence > current.sequence`.
+- If `incoming.senderBootID != current.senderBootID` (iPhone app restarted): accept when `incoming.confirmedAt > current.confirmedAt` or (`incoming.confirmedAt == current.confirmedAt && incoming.generatedAt >= current.generatedAt` and not downgrading a full snapshot to a projection).
 - Drops stale out-of-order deliveries across `applicationContext`, `userInfo`, `sendMessageData`, and `WatchCommandResponse`.
 
 ### Command / Response Envelope
@@ -213,46 +218,50 @@ Every snapshot (pushed OR embedded inside `WatchCommandResponse`) passes through
 - **Observed stores**:
   - `console.agents`, `console.actionQueue.items`, `console.hostStatuses`, `console.pins.revision`, `console.unread` revision, `hostStore.hosts`, `AgentUsageWidgetPublisher.onPublish` (new optional callback on `AgentUsageWidgetPublisher`), and `AgentListMessagePreference` (`console.show-last-message`).
 - **Watch-only Usage background refresh**:
-  - Update `HeelerAppModel.scheduleUsageRefresh()` so background `AgentUsageBackgroundRefresh` stays scheduled whenever either an iOS Usage widget is installed OR `watchBridge.isWatchAppInstalled` is true.
+  - Update `HeelerAppModel.scheduleUsageRefresh()` and `ConsoleStore.swift:5211` (accepting a `hasWatchUsageConsumer` check alongside `widgetsInstalled()`) so background `AgentUsageBackgroundRefresh` stays scheduled whenever either an iOS Usage widget is installed OR `watchBridge.isWatchAppInstalled` is true.
 - **Snapshot publishing**:
   - Pure builder `WatchSnapshotBuilder.build(...)`:
-    - Runs `CoordinatorSecretRedactor.redact(_:)` on `summaryText`, `summary`, `detailExcerpt`, `lastMessagePreview`, and error `message`.
-    - Honors `console.show-last-message`: omits `lastMessagePreview` and `.done` fallback message previews when disabled.
-    - Filters blocked prompt choices through `CoordinatorSafetyGate.allowedBlockedPromptChoices` (`!choice.isPersistentOrModeSwitch && (choice.projectAllowRules?.isEmpty ?? true)`).
-    - Populates `sessionToken` from each agent's `agentSession` / `terminalID` (matching `CoordinatorHandleRegistry.liveAgent`).
-  - Coalesces updates with a 350 ms debounce task and increments monotonic `sequence` whenever semantic content changes (or updates `confirmedAt` on explicit `.refresh`).
+    - Runs `CoordinatorSecretRedactor.redact(_:)` (`Sources/Heeler/Supervisor/Engine/CoordinatorWorldSnapshot.swift:680`) on `summaryText`, `summary`, `detailExcerpt`, `lastMessagePreview`, and error `message`.
+    - Honors `console.show-last-message` (`AgentCardView.swift:884`): omits `lastMessagePreview` and `.done` fallback message previews when disabled.
+    - Filters blocked prompt choices through `CoordinatorSafetyGate.allowedBlockedPromptChoices` (`Sources/Heeler/Supervisor/Engine/CoordinatorSafetyGate.swift:283`, excluding `isPersistentOrModeSwitch` and `projectAllowRules`).
+    - Populates `sessionToken` from `agent.agent.agentSession` (`"\(session.id)|\(session.provider ?? "")"`, or `nil` when `agentSession == nil`).
+  - Coalesces updates with a 350 ms debounce task. Dedupe decides whether to push on background state changes; every emitted snapshot (including explicit `.refresh` snapshots with updated `confirmedAt` and unchanged content) strictly increments `sequence` so `shouldReplace(_:)` always advances `confirmedAt` on Watch.
   - Sends via `updateApplicationContextData` whenever paired & Watch app installed.
   - Sends via `sendLiveSnapshotData` when `isReachable == true`.
-  - **Complication budget discipline (`transferComplicationData`)**: Only triggers when `remainingComplicationUserInfoTransfers > 0` AND a high-priority attention transition occurred (`attentionCount` crossed `0 <-> >0`, `counts.blocked + counts.error` increased, or `counts.done` increased while `blocked == 0`), never on noisy `working`-only flips or routine `usage` ticks. Throttled to at most once per 60 seconds unless `counts.blocked` strictly increased. Sends `snapshot.forComplicationTransfer()` (stripped of `detailExcerpt` and `lastMessagePreview`).
+  - **Complication budget discipline (`transferComplicationData`)**: Only triggers when `remainingComplicationUserInfoTransfers > 0` AND a high-priority attention transition occurred (`attentionCount` crossed `0 <-> >0`, `counts.blocked + counts.error` increased, or `counts.done` increased while `blocked == 0`), never on noisy `working`-only flips or routine `usage` ticks. Throttled to at most once per 60 seconds unless `counts.blocked` strictly increased. Sends `snapshot.forComplicationTransfer()` (stripped of `detailExcerpt` and `lastMessagePreview`, marked `isComplicationProjection = true`).
 - **Command handling, validation, idempotency, & headless wake lifecycle**:
-  - Decode & validate `WatchCommandRequest` (`<= 65_536` B, `version == 1`, `paneID <= 256` B, `choiceID <= 64` ASCII B, `sendPrompt.text <= 4_096` UTF-8 B with zero C0/C1 control chars except `\n` and `\t`).
-  - **Idempotency cache**: Maintain an in-memory bounded cache (`maxEntries = 32`, `ttl = 300s`) mapping `requestID -> WatchCommandResponse`. If a repeated `requestID` arrives, immediately replay the cached response without re-executing! (Note: while a `requestID` is currently in flight, reject/coalesce duplicate arrivals rather than double-executing.)
-  - **Background task & headless teardown**: Acquire a `BackgroundExecutionGranting` task for the duration of the command. After running `protectedDataDidBecomeAvailable()`, if `hostStore.isCatalogUnavailable`, immediately return `.deviceLocked` ("Unlock iPhone"). Otherwise ensure `if !appModel.isStarted { appModel.start() }`. On completion + snapshot flush, if `UIApplication.shared.applicationState == .background`, invoke `activity.didEnterBackground()` so sockets suspend cleanly instead of leaking.
-  - **Host existence guard (anti-wake-amplification)**: For any command targeting `hostID`, check `hostStore.hosts.contains(where: { $0.id == hostID })` BEFORE calling `console.reactivate()` or polling. Unknown `hostID` immediately returns `.failed("Host not found.")`.
-  - **Bounded wake**: If `!console.isHostReadyForInput(hostID)` (or for `.refresh(nil)`, no host connected yet), call `console.reactivate()` and poll every 100 ms up to **6 seconds**. If still not ready on a targeted command, return `.hostUnreachable`.
+  - Decode & validate `WatchCommandRequest` (`<= 65_536` B, `version == 1`, `paneID <= 256` B, `choiceID <= 64` ASCII B, `fingerprint.value` and any non-nil `requestLines`/`ruleLines` exact 64 lowercase hex chars, `sendPrompt.text <= 4_096` UTF-8 B with zero C0/C1 control chars except `\n` and `\t`).
+  - **Idempotency cache & in-flight coalescing**: Maintain an in-memory bounded cache (`maxEntries = 32`, `ttl = 300s`) mapping `requestID -> WatchCommandResponse`, plus an in-flight table `requestID -> Task<WatchCommandResponse, Never>`. Repeated `requestID`s either await the same in-flight task (coalescing) or immediately replay the cached response without re-executing.
+  - **Headless activity lifecycle (`AppActivityCoordinator`)**: Add reference-counted `beginHeadlessActivity() -> UUID` / `endHeadlessActivity(_ token: UUID)` methods to `Sources/Heeler/Support/AppActivityCoordinator.swift`. When `beginHeadlessActivity()` runs while `phase == .suspended` (or while a background grace timer is pending), it cancels any grace task, transitions cleanly to `.active` (waking `ConsoleActivityDriver` -> `console.resume()`), and holds a `BackgroundExecutionGranting` assertion. When the last headless holder calls `endHeadlessActivity` and `UIApplication.shared.applicationState == .background` (no foreground scene), it transitions cleanly back to `.suspended` so SSH/overlay sockets tear down instead of leaking. `WatchBridgeTests` explicitly tests starting from `.suspended` and asserts suspend runs after the command completes.
+  - **Locked device & start check**: After calling `protectedDataDidBecomeAvailable()`, if `hostStore.isCatalogUnavailable`, immediately return `.deviceLocked` ("Unlock iPhone") without polling. Otherwise ensure `if !appModel.isStarted { appModel.start() }` before checking host readiness.
+  - **Host existence guard (anti-wake-amplification)**: For any command targeting `hostID`, check `hostStore.hosts.contains(where: { $0.id == hostID })` BEFORE calling `beginHeadlessActivity()` / `console.reactivate()` or polling. Unknown `hostID` immediately returns `.failed("Host not found.")`.
+  - **Bounded wake**: Acquire a headless activity token and poll `console.isHostReadyForInput(hostID)` every 100 ms up to **6 seconds** (or for `.refresh(nil)`, wait until at least one host connects or 6s elapses). If still not ready on a targeted command, return `.hostUnreachable`.
   - **Command execution**:
     - `.performChoice(agentID, sessionToken, choiceID, fingerprint)`:
-      1. Verify live `agent` exists in `console.agents`, `agent.agent.status == .blocked`, and `sessionToken` matches live session token (mismatch -> `.promptChanged` + fresh snapshot).
-      2. If `actionQueue.item(for: agentID)` is unenriched, run `await console.actionQueue.enrich(agentID: agentID, force: true)` (3s bounded screen read).
-      3. Synchronously on `@MainActor` (zero suspension between compare, lookup, and dispatch): verify `item.prompt` carries a `DialogFingerprint` matching `fingerprint`, filter `item.inlineChoices` through `CoordinatorSafetyGate.allowedBlockedPromptChoices`, find exact `choiceID` match, and call `await console.actionQueue.performChoice(choice, for: agentID)`.
-      4. If `performChoice` returns `false`: if live `agent.agent.status != .blocked`, or `actionQueue.item(for: agentID)`'s updated fingerprint no longer matches `fingerprint`, or `item.execution == .failed(BlockedCardStore.changedMessage)`, return `.promptChanged` + fresh snapshot; otherwise return `.failed` with redacted execution error + fresh snapshot.
+      1. Verify live `agent` exists in `console.agents`, `agent.agent.status == .blocked`, and exact `sessionToken == liveSessionToken` (mismatch -> `.promptChanged` + fresh snapshot).
+      2. Always run `await console.actionQueue.enrich(agentID: agentID, force: true)` so `prompts[agentID]` reflects the live screen immediately before comparison (bounded by `ActionQueueStore.effectiveScreenReadTimeout`, 3s LAN / 6s >100 ms hosts).
+      3. Synchronously on `@MainActor` (zero suspension between compare, lookup, and dispatch): verify `item.prompt` carries a `DialogFingerprint` with **exact 3-field equality** (`WatchDialogFingerprint(liveFingerprint) == fingerprint`), filter `item.inlineChoices` through `CoordinatorSafetyGate.allowedBlockedPromptChoices`, find exact `choiceID` match, and call `await console.actionQueue.performChoice(choice, for: agentID)`.
+      4. If `performChoice` returns `false`: if live `agent.agent.status != .blocked`, or `actionQueue.item(for: agentID)`'s updated fingerprint no longer equals `fingerprint`, or `item.execution == .failed(BlockedCardStore.changedMessage)`, return `.promptChanged` + fresh snapshot; otherwise return `.failed` with redacted execution error + fresh snapshot.
     - `.sendPrompt(agentID, sessionToken, text)`:
-      1. Verify live `agent` exists in `console.agents`, `sessionToken` matches, and `agent.agent.status != .blocked && agent.agent.status != .unknown` (otherwise fail closed with `.promptChanged` + fresh snapshot; never stage or send).
-      2. Add a `submitWithheld: Bool = true` parameter to `ConsoleStore.deliverAgentPrompt(_:to:allowTerminalRoute:submitWithheld:)` (default `true` so existing iOS/Coordinator callers are unchanged). `WatchBridge` calls `console.deliverAgentPrompt(text, to: agentID, allowTerminalRoute: true, submitWithheld: false)` so a Watch prompt NEVER submits an unrelated iPhone `withheldTicket`, and never calls `waitForAgent` on a missing pane.
-      3. Map `.sent` -> `.ok`, `.sentUncertain` -> `.sentUncertain`, `.stagedInComposer(_, reason)` -> `.stagedInComposer(message: redact(reason))`.
+      1. Verify live `agent` exists in `console.agents`, exact `sessionToken == liveSessionToken`, and `agent.agent.status != .blocked && agent.agent.status != .unknown` (otherwise fail closed with `.promptChanged` + fresh snapshot; never stage or send).
+      2. Add `submitWithheld: Bool = true` and `refuseBlocked: Bool = false` parameters to `ConsoleStore.deliverAgentPrompt(_:to:allowTerminalRoute:submitWithheld:refuseBlocked:)` (defaults preserve all existing callers). Inside `deliverAgentPrompt`:
+         - Immediately after `await waitForAgent(...)` (`ConsoleStore.swift:7510`), when `refuseBlocked == true`, re-check `target.agent.status != .blocked && target.agent.status != .unknown` and fail closed without staging or sending if the agent transitioned to `.blocked` during startup wait.
+         - When `submitWithheld == false` AND `sender.withheldTicket != nil`, **refuse immediately** (do NOT fall through to `.terminal` paste on top of withheld text!) without staging over the existing draft.
+         `WatchBridge` calls `deliverAgentPrompt(text, to: agentID, allowTerminalRoute: true, submitWithheld: false, refuseBlocked: true)` (only after confirming `agent` is already live in `console.agents`).
+      3. Map `.sent` -> `.ok`, `.sentUncertain` -> `.sentUncertain`, blocked-transition refusal -> `.promptChanged`, `.stagedInComposer(_, reason)` -> `.stagedInComposer(message: redact(reason))`.
     - `.stopAgent(agentID, sessionToken)`:
-      1. Verify live `agent` exists in `console.agents` and `sessionToken` matches (mismatch -> `.promptChanged` + fresh snapshot).
+      1. Verify live `agent` exists in `console.agents` and exact `sessionToken == liveSessionToken` (mismatch -> `.promptChanged` + fresh snapshot).
       2. Call `await console.stopAgent(agentID)`: map `.stopped` -> `.ok`, `.keysSent` -> `.sentUncertain`, `.blockedRequiresPromptAnswer` -> `.promptChanged`, all other cases -> `.failed` with clear copy.
     - `.dismissActionItem(agentID)`:
       1. Verify `actionQueue.item(for: agentID)` exists (or agent exists); call `console.dismissActionQueueItem(agentID)` and return `.ok` + fresh snapshot.
     - `.refresh(enrichAgentID)`:
-      1. Wake hosts if needed (6s cap), optionally `await console.actionQueue.enrich(agentID: id, force: true)` (3s cap) if `id` is a live blocked agent, update `confirmedAt = now`, and return `.ok` + fresh snapshot.
-  - **Worst-case per-command time budget**:
-    - `.refresh`: <= 6s wake + 3s enrich = 9s.
-    - `.performChoice`: <= 6s wake + 3s enrich + 3s live re-read + 1.5s step confirm = 13.5s.
-    - `.sendPrompt`: <= 6s wake + single checked send (~3s) = 9s.
+      1. Wake hosts if needed (6s cap), optionally `await console.actionQueue.enrich(agentID: id, force: true)` if `id` is a live blocked agent, update `confirmedAt = now`, bump `sequence`, and return `.ok` + fresh snapshot.
+  - **Worst-case per-command time budget (including >100 ms cellular/overlay hosts where `effectiveScreenReadTimeout` is 6s)**:
+    - `.refresh`: <= 6s wake + 6s enrich = 12s.
+    - `.performChoice`: <= 6s wake + 6s forced enrich + 6s `performChoice` live re-read + 1.5s step confirm = 19.5s.
+    - `.sendPrompt`: <= 6s wake + checked send (~3s) = 9s.
     - `.stopAgent`: <= 6s wake + 3s interrupt window = 9s.
-    - Watch-side RPC timeout: **18 seconds** (clears spinner, shows `"Outcome unknown - syncing..."` on transport error after send rather than `"Failed"`, and retains the same `requestID` if the user explicitly retries).
+    - Watch-side RPC timeout: **25 seconds** (comfortably above the 19.5s slow-host ceiling; clears spinner, shows `"Outcome unknown - syncing..."` on transport error after send rather than `"Failed"`, and retains the same `requestID` if the user retries).
 
 ## 5. Watch App (`Sources/HeelerWatch/`)
 
@@ -260,14 +269,14 @@ Every snapshot (pushed OR embedded inside `WatchCommandResponse`) passes through
 - `HeelerWatchApp.init()` eagerly initializes `WatchAppStore` and activates `WatchSessionClient` (`WCSession.default`).
 - `HeelerWatchApp.body` attaches `.backgroundTask(.watchConnectivity)` on the `WindowGroup`, awaiting `WatchSessionClient.drainPendingContent(timeout: .seconds(8))` after persisting received snapshots to `WatchSnapshotStore` and reloading affected WidgetKit timelines.
 - `WatchSnapshotStore` writes `watch-snapshot.json` into `AppIdentity.watchAppGroup` (`group.com.samuelreed.kevin.watch.shared`) using `[.atomic, .completeFileProtectionUntilFirstUserAuthentication]` and `isExcludedFromBackup = true`.
-- `WatchAppStore` enforces `incoming.isNewer(than: current)` across all four receive paths (`applicationContext`, `userInfo`, live `sendMessageData`, and `WatchCommandResponse`) and reloads only the WidgetKit kinds whose `WatchComplicationSignature` changed.
+- `WatchAppStore` enforces `incoming.shouldReplace(current)` across all four receive paths (`applicationContext`, `userInfo`, live `sendMessageData`, and `WatchCommandResponse`) and reloads only the WidgetKit kinds whose `WatchComplicationSignature` changed.
 
 ### Navigation & Views
 Horizontal `TabView` with three top-level `NavigationStack` pages (landing on **Needs You** when `attentionCount > 0`, else **Agents**):
 1. **Needs You (`WatchActionQueueView` -> `WatchActionDetailView`)**:
    - Connection/staleness pill when `!isPhoneReachable` or `now - confirmedAt > 5 min` (using `confirmedAt`, not `generatedAt`).
    - Empty state: green checkmark, `"All clear"`, active working count, and Refresh button.
-   - Blocked item detail: auto-refreshes/enriches on appear if `.loading`; shows prompt title, host/workspace, detail excerpt (with explicit `"Truncated - open on iPhone for full command"` notice when `detailTruncated == true`), and only safe `WatchActionChoice` buttons (never a freeform prompt field on blocked items).
+   - Blocked item detail: auto-refreshes/enriches on appear if `.loading` OR `.unavailable` (covering items delivered via complication projection before full context arrives); shows prompt title, host/workspace, detail excerpt (with explicit `"Truncated - open on iPhone for full command"` notice when `detailTruncated == true`), and only safe `WatchActionChoice` buttons (never a freeform prompt field on blocked items).
    - Done item detail: shows summary/preview, **Dismiss** button, and **Reply** (`TextField` / Watch dictation -> `.sendPrompt`).
    - On `.sentUncertain` or post-send transport error: disables the button for that `agentID` until a newer snapshot arrives, displaying `"Outcome unknown - check on iPhone"`.
 2. **Agents (`WatchAgentsView` -> `WatchAgentDetailView`)**:
@@ -279,7 +288,7 @@ Horizontal `TabView` with three top-level `NavigationStack` pages (landing on **
 ## 6. Watch Face Complications (`Sources/HeelerWatchWidgets/`) & Smart Stack Live Activity
 
 ### Watch Complications (`HeelerWatchWidgetsBundle`)
-All four complications read `WatchSnapshotStore` (`AppIdentity.watchAppGroup`), apply `.privacySensitive()` to all identifying text, titles, host names, spend figures, and percentages, NEVER render `detailExcerpt` or `lastMessagePreview`, and schedule a **30-minute staleness timeline entry** so complications degrade to a muted stale state instead of showing `"All clear"` indefinitely when budget or connectivity lapses:
+All four complications read `WatchSnapshotStore` (`AppIdentity.watchAppGroup`), apply `.privacySensitive()` to all identifying text, titles, host names, spend figures, and percentages, NEVER render `detailExcerpt` or `lastMessagePreview`, and schedule a **30-minute staleness timeline entry** so complications degrade to a muted stale state instead of showing `"All clear"` indefinitely when budget or connectivity lapses. Accepted companion behavior: while the iPhone app is suspended and no high-priority attention transition pushes a complication transfer, watch face complications intentionally show the muted stale state after 30 minutes rather than claiming live data.
 1. **`WatchNeedsYouWidget`** (`AppIdentity.qualified("watch.needs-you")`): Circular, Corner, Inline, Rectangular.
 2. **`WatchAgentsWidget`** (`AppIdentity.qualified("watch.agents")`): Circular, Corner, Inline, Rectangular.
 3. **`WatchUsageWidget`** (`AppIdentity.qualified("watch.usage")`): Circular, Corner, Inline, Rectangular (today's cost/tokens via `UsageWidgetScope` + `UsageWidgetText`).
@@ -295,7 +304,10 @@ All four complications read `WatchSnapshotStore` (`AppIdentity.watchAppGroup`), 
 - `scripts/verify-appstore-ipa.sh`: walk top-level `Payload/*.app`, `Watch/*.app`, and all nested `PlugIns/*.appex` for `CoreLocation` linkage, `NSLocation*` keys, and `location` background mode.
 - `scripts/check-asc-version-train.py`: verify `CFBundleShortVersionString` and `CFBundleVersion` lockstep across `Payload/*.app`, `PlugIns/*.appex`, `Watch/*.app`, and `Watch/*.app/PlugIns/*.appex`.
 - `scripts/check-localizations.py`: add `"HeelerWatch"` and `"HeelerWatchWidgets"` to `CATALOG_TARGETS`.
-- `scripts/release-signing.py` & `docs/guides/kevin-release.md`: add per-target App Group mapping (`group.com.samuelreed.kevin.watch.shared` for `HeelerWatch` and `HeelerWatchWidgets`) and document the two new bundle IDs and watch App Group.
+- `scripts/release-signing.py`, `scripts/adhoc.py`, `.github/workflows/release.yml`, `scripts/kevin-studio/mac-sign-archive.sh`, & `docs/guides/kevin-release.md`:
+  - Add per-target `app_group` (`group.com.samuelreed.kevin.watch.shared` for `HeelerWatch` and `HeelerWatchWidgets`) and `platform` (`"iOS"` vs `"watchOS"`) fields on `Target` in `scripts/release-signing.py`, keeping Watch profiles optional only when env vars are unset or passing `PROFILE_WATCH_APP_BASE64` / `PROFILE_WATCH_WIDGETS_BASE64` in `.github/workflows/release.yml`, and scoping `scripts/adhoc.py`'s `ProvisionedDevices` UDID intersection to `platform == "iOS"` (watchOS profiles carry Apple Watch UDIDs, disjoint from iPhone UDIDs).
+  - Extend `scripts/kevin-studio/mac-sign-archive.sh` to sign nested `Watch/*.app/PlugIns/*.appex` and `Watch/*.app` (mapping `KevinWatch` -> `Sources/HeelerWatch/HeelerWatch.entitlements` and `KevinWatchWidgets` -> `Sources/HeelerWatchWidgets/HeelerWatchWidgets.entitlements`).
+  - Document the two new bundle IDs (`com.samuelreed.kevin.watchkitapp`, `com.samuelreed.kevin.watchkitapp.widgets`), their profile env vars, and watch App Group in `docs/guides/kevin-release.md`.
 - `PRIVACY.md`: disclose paired Apple Watch `WatchConnectivity` state transfer (redacted previews, respecting `Show last message`) and watch-side App Group caching (`completeFileProtectionUntilFirstUserAuthentication`, excluded from backup).
 
 ## 8. 3-Stage File-Disjoint Parallel Track Decomposition
@@ -306,10 +318,10 @@ To eliminate merge conflicts on `project.yml`, `Heeler.xcodeproj`, `AppIdentity.
   - Owns: `project.yml`, `Heeler.xcodeproj`, `Sources/HeelerNotificationCore/AppIdentity.swift`, `Sources/HeelerUsageCore/*`, `Sources/HeelerWidgets/Usage/UsageWidgetViews.swift` (extracting `UsageWidgetText`/`UsageLimitsPick` only), `Sources/HeelerWatchCore/*`, `Sources/Heeler/Console/AgentStatusPalette.swift`, `Tests/HeelerTests/AppIdentityTests.swift`, `Tests/HeelerTests/WatchSnapshotTests.swift`, plus minimal compiling `@main` stubs in `Sources/HeelerWatch/` and `Sources/HeelerWatchWidgets/` and their entitlements/Info.plists.
   - Gate: `xcodegen generate`, both `Heeler` (iOS Simulator) and `HeelerWatch` (watchOS Simulator) build green, `WatchSnapshotTests` + `AppIdentityTests` pass.
 - **Stage 2 - 4 File-Disjoint Parallel Tracks (no `project.yml` / `.xcodeproj` / `.xcstrings` edits):**
-  - **Track A (iPhone Watch Relay):** `Sources/Heeler/Watch/*`, `Sources/Heeler/Notifications/PushRegistrationStore.swift`, `Sources/Heeler/HeelerAppModel.swift`, `Sources/Heeler/Console/ConsoleStore.swift` (`submitWithheld: Bool = true` param only), `Sources/Heeler/Usage/AgentUsageWidgetPublisher.swift`, `Tests/HeelerTests/WatchBridgeTests.swift`.
+  - **Track A (iPhone Watch Relay):** `Sources/Heeler/Watch/*`, `Sources/Heeler/Notifications/PushRegistrationStore.swift`, `Sources/Heeler/HeelerAppModel.swift`, `Sources/Heeler/Support/AppActivityCoordinator.swift`, `Sources/Heeler/Console/ConsoleStore.swift` (`deliverAgentPrompt` `submitWithheld`/`refuseBlocked` + `hasWatchUsageConsumer` at `:5211`), `Sources/Heeler/Usage/AgentUsageWidgetPublisher.swift`, `Tests/HeelerTests/WatchBridgeTests.swift`.
   - **Track B (watchOS Companion App):** `Sources/HeelerWatch/*`.
   - **Track C (watchOS Complications):** `Sources/HeelerWatchWidgets/*`.
-  - **Track D (Smart Stack `.small` + Release/Purity Tooling):** `Sources/HeelerWidgets/AgentLiveActivityWidget.swift`, `Tests/HeelerTests/AgentLiveActivitySmallFamilyTests.swift`, `scripts/verify-appstore-ipa.sh`, `scripts/check-asc-version-train.py`, `scripts/check-localizations.py`, `scripts/release-signing.py`, `docs/guides/kevin-release.md`, `PRIVACY.md`.
+  - **Track D (Smart Stack `.small` + Release/Purity Tooling):** `Sources/HeelerWidgets/AgentLiveActivityWidget.swift`, `Tests/HeelerTests/AgentLiveActivitySmallFamilyTests.swift`, `scripts/verify-appstore-ipa.sh`, `scripts/check-asc-version-train.py`, `scripts/check-localizations.py`, `scripts/release-signing.py`, `scripts/adhoc.py`, `.github/workflows/release.yml`, `scripts/kevin-studio/mac-sign-archive.sh`, `docs/guides/kevin-release.md`, `PRIVACY.md`.
 - **Stage 3 - Integration & Verification (coordinator / 1 worker):**
   - Merge Tracks A-D, run `xcodegen generate` to register all Stage 2 Swift files in `Heeler.xcodeproj`, verify clean `git status` after build (proving `Localizable.xcstrings` is not dirtied), and run all verification gates.
 
@@ -319,5 +331,5 @@ To eliminate merge conflicts on `project.yml`, `Heeler.xcodeproj`, `AppIdentity.
 3. `python3 scripts/check-public-hygiene.py --staged` (and unstaged) passes with `HITS: 0` (zero em-dashes, zero local home paths).
 4. `xcodebuild -project Heeler.xcodeproj -scheme Heeler -configuration Debug -destination 'generic/platform=iOS Simulator' build` succeeds and produces embedded `Watch/KevinWatch.app/PlugIns/KevinWatchWidgets.appex` inside the built product.
 5. `xcodebuild -project Heeler.xcodeproj -scheme HeelerWatch -configuration Debug -destination 'generic/platform=watchOS Simulator' build` succeeds.
-6. Release/AppStore generic build & bundle validation: build `Heeler` (`Release` or `AppStore`, `generic/platform=iOS`, `CODE_SIGNING_ALLOWED=NO` in CI/local non-signed verification or `make archive` when signed), run `scripts/verify-appstore-ipa.sh` against the built `.app`, and verify `Watch/KevinWatch.app/Info.plist` (`WKApplication == true`, `WKCompanionAppBundleIdentifier == com.samuelreed.kevin`, `CFBundleShortVersionString`/`CFBundleVersion` match `Kevin.app`) and `Watch/KevinWatch.app/PlugIns/KevinWatchWidgets.appex/Info.plist` version lockstep + `PrivacyInfo.xcprivacy` presence + clean `git status` on `Localizable.xcstrings`.
-7. Unit tests on iOS Simulator (`make test-app` / focused suites): `AppIdentityTests`, `WatchSnapshotTests` (including 15 max-length CJK items payload bound + terminal counts-only fallback + `WatchDialogFingerprint.matches` + monotonic sequencing), `WatchBridgeTests` (cold launch, locked device, idempotent `requestID` replay, `.promptChanged`, blocked `.sendPrompt` rejection, no `withheldTicket` hijack, `AgentStopOutcome.keysSent`, complication budget gating, secret redaction), `AgentLiveActivitySmallFamilyTests`, plus `make test-tools`.
+6. AppStore generic build & bundle validation: build `Heeler` using the **`AppStore`** configuration (`generic/platform=iOS`, `CODE_SIGNING_ALLOWED=NO` for unsigned local/CI verification, or `make archive-appstore` when signed; never `Release`, which intentionally keeps `location` keepalive), run `scripts/verify-appstore-ipa.sh` against the built `Kevin.app`, and assert `Watch/KevinWatch.app/Info.plist` (`WKApplication == true`, `WKCompanionAppBundleIdentifier == com.samuelreed.kevin`, `CFBundleIconName` present, `CFBundleShortVersionString`/`CFBundleVersion` match `Kevin.app`), `Watch/KevinWatch.app/Assets.car` exists, `Watch/KevinWatch.app/PlugIns/KevinWatchWidgets.appex/Info.plist` version lockstep, `PrivacyInfo.xcprivacy` in both Watch bundles, and clean `git status` on `Localizable.xcstrings`.
+7. Unit tests on iOS Simulator (`make test-app` / focused suites): `AppIdentityTests`, `WatchSnapshotTests` (including 15 max-length CJK items payload bound + terminal counts-only fallback + exact `WatchDialogFingerprint` equality + `isComplicationProjection` monotonic sequencing), `WatchBridgeTests` (cold launch, locked device, headless `.suspended` wake + teardown assertion, idempotent `requestID` coalescing/replay, `.promptChanged` on exact fingerprint mismatch, blocked `.sendPrompt` rejection pre- and post-`waitForAgent`, `withheldTicket != nil` refusal, `AgentStopOutcome.keysSent`, complication budget gating, secret redaction), `AgentLiveActivitySmallFamilyTests`, plus `make test-tools`.
