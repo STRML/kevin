@@ -47,17 +47,31 @@ enum AgentUsageStyle {
     static func color(for program: String) -> Color {
         switch program {
         case "claude":
-            Color(light: UIColor(red: 0.851, green: 0.467, blue: 0.341, alpha: 1),
-                dark: UIColor(red: 0.878, green: 0.541, blue: 0.427, alpha: 1))
+            flavoured(light: (0.851, 0.467, 0.341), dark: (0.878, 0.541, 0.427))
         case "codex":
-            Color(light: UIColor(red: 0.110, green: 0.110, blue: 0.118, alpha: 1),
-                dark: UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1))
+            flavoured(light: (0.110, 0.110, 0.118), dark: (0.949, 0.949, 0.969))
         case "agy":
-            Color(light: UIColor(red: 0.192, green: 0.525, blue: 1.000, alpha: 1),
-                dark: UIColor(red: 0.302, green: 0.592, blue: 1.000, alpha: 1))
+            flavoured(light: (0.192, 0.525, 1.000), dark: (0.302, 0.592, 1.000))
         default:
+            #if os(watchOS)
+            Color.gray
+            #else
             Color(uiColor: .systemGray)
+            #endif
         }
+    }
+
+    private typealias RGB = (red: Double, green: Double, blue: Double)
+
+    /// watchOS has no dynamic colors and its screen is always dark.
+    private static func flavoured(light: RGB, dark: RGB) -> Color {
+        #if os(watchOS)
+        Color(red: dark.red, green: dark.green, blue: dark.blue)
+        #else
+        Color(
+            light: UIColor(red: light.red, green: light.green, blue: light.blue, alpha: 1),
+            dark: UIColor(red: dark.red, green: dark.green, blue: dark.blue, alpha: 1))
+        #endif
     }
 
     static func cost(_ value: Double?, locale: Locale) -> String {
@@ -94,8 +108,10 @@ enum AgentUsageStyle {
     }
 }
 
+#if !os(watchOS)
 extension Color {
     init(light: UIColor, dark: UIColor) {
         self.init(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
     }
 }
+#endif

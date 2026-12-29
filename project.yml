@@ -7,6 +7,7 @@ options:
   bundleIdPrefix: com.samuelreed
   deploymentTarget:
     iOS: "18.0"
+    watchOS: "11.0"
   createIntermediateGroups: true
   minimumXcodeGenVersion: "2.42.0"
 
@@ -79,6 +80,7 @@ targets:
       - Sources/HeelerActivityCore
       # Usage formats and the widgets' snapshot (shared with HeelerWidgets).
       - Sources/HeelerUsageCore
+      - Sources/HeelerWatchCore
       # Widget views double-included so Xcode can host their #Preview gallery
       # in the app target (plain previews are unsupported inside app-extension
       # targets), and app tests can render the Usage widgets; the @main
@@ -240,6 +242,9 @@ targets:
       - package: HeelerVoice
       - target: HeelerNotificationService
       - target: HeelerWidgets
+      - target: HeelerWatch
+        embed: true
+        codeSign: true
     postBuildScripts:
       # FluidAudio's TTS trait bundles LuxTTS G2P data (~1.0 MB), which is
       # unused because Kevin only calls KokoroAneManager. Runs in postBuild
@@ -365,6 +370,8 @@ targets:
       - Sources/Heeler/Transport/JSONValue.swift
       # Shared with the app Console; single hex owner for status colors (#247).
       - Sources/Heeler/Console/AgentStatusPalette.swift
+      # The palette's hex values.
+      - Sources/HeelerWatchCore/AgentStatusRGB.swift
     entitlements:
       path: Sources/HeelerWidgets/HeelerWidgets.entitlements
       properties:
@@ -391,6 +398,89 @@ targets:
         CURRENT_PROJECT_VERSION: "43"
         # Match the containing app's iPhone and iPad device family.
         TARGETED_DEVICE_FAMILY: "1,2"
+
+  # The companion app. It reaches Hosts only through the paired iPhone, so it
+  # links no SSH, overlay, terminal or voice code.
+  HeelerWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - Sources/HeelerWatch
+      - Sources/HeelerWatchCore
+      - Sources/HeelerUsageCore
+      - Sources/HeelerNotificationCore/AppIdentity.swift
+      - Sources/Heeler/Transport/Generated/HerdrAPITypes.swift
+      - Sources/Heeler/Transport/JSONValue.swift
+      - Sources/Heeler/Resources/Localizable.xcstrings
+      - Sources/Heeler/AppIcon.icon
+      - Sources/Heeler/PrivacyInfo.xcprivacy
+    entitlements:
+      path: Sources/HeelerWatch/HeelerWatch.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.samuelreed.kevin.watch.shared
+    info:
+      path: Sources/HeelerWatch/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.samuelreed.kevin
+        WKRunsIndependentlyOfCompanionApp: false
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_NAME: KevinWatch
+        PRODUCT_MODULE_NAME: HeelerWatch
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.watchkitapp
+        INFOPLIST_KEY_CFBundleDisplayName: Kevin
+        MARKETING_VERSION: "1.0.4"
+        CURRENT_PROJECT_VERSION: "43"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_EMIT_LOC_STRINGS: "YES"
+        # Installed inside Kevin.app; an archive must not also install it alone.
+        SKIP_INSTALL: YES
+    dependencies:
+      - target: HeelerWatchWidgets
+        embed: true
+        codeSign: true
+
+  # Watch face complications. They read the snapshot the Watch app stores.
+  HeelerWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - Sources/HeelerWatchWidgets
+      - Sources/HeelerWatchCore
+      - Sources/HeelerUsageCore
+      - Sources/HeelerNotificationCore/AppIdentity.swift
+      - Sources/Heeler/Transport/Generated/HerdrAPITypes.swift
+      - Sources/Heeler/Transport/JSONValue.swift
+      - Sources/Heeler/Resources/Localizable.xcstrings
+      - Sources/Heeler/PrivacyInfo.xcprivacy
+    entitlements:
+      path: Sources/HeelerWatchWidgets/HeelerWatchWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.samuelreed.kevin.watch.shared
+    info:
+      path: Sources/HeelerWatchWidgets/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: Kevin
+        ITSAppUsesNonExemptEncryption: false
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: KevinWatchWidgets
+        PRODUCT_MODULE_NAME: HeelerWatchWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.watchkitapp.widgets
+        MARKETING_VERSION: "1.0.4"
+        CURRENT_PROJECT_VERSION: "43"
+        SWIFT_EMIT_LOC_STRINGS: "YES"
 
   HeelerTests:
     type: bundle.unit-test
@@ -524,6 +614,12 @@ targets:
       - package: GhosttyTerminal
 
 schemes:
+  HeelerWatch:
+    build:
+      targets:
+        HeelerWatch: all
+    run:
+      config: Debug
   HeelerLayoutUITests:
     build:
       targets:

@@ -363,7 +363,7 @@ struct UsageWidgetSnapshotStore: Sendable {
     /// Injectable for tests; the production value is the shared app-group
     /// container.
     var containerURL: URL? = FileManager.default.containerURL(
-        forSecurityApplicationGroupIdentifier: NotificationKeyStore.sharedAccessGroup)
+        forSecurityApplicationGroupIdentifier: AppIdentity.appGroup)
 
     private var fileURL: URL? {
         containerURL?.appendingPathComponent("usage-widgets.json")
@@ -414,7 +414,7 @@ enum UsageWidgetLink {
     }
 
     static func target(from url: URL) -> Target? {
-        guard url.scheme == AgentActivityLink.scheme, url.host() == host else { return nil }
+        guard url.scheme == AppIdentity.urlScheme, url.host() == host else { return nil }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let hostID = items.first { $0.name == "host" }?.value.flatMap(UUID.init(uuidString:))
         switch url.path() {
@@ -426,7 +426,7 @@ enum UsageWidgetLink {
 
     private static func url(path: String, hostID: UUID?) -> URL? {
         var components = URLComponents()
-        components.scheme = AgentActivityLink.scheme
+        components.scheme = AppIdentity.urlScheme
         components.host = host
         components.path = path
         if let hostID { components.queryItems = [URLQueryItem(name: "host", value: hostID.uuidString)] }

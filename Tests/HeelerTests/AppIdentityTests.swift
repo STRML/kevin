@@ -17,6 +17,15 @@ struct AppIdentityTests {
         #expect(NotificationKeyStore.sharedAccessGroup == AppIdentity.appGroup)
     }
 
+    @Test func watchNamesDeriveFromTheBundleID() {
+        #expect(AppIdentity.watchBundleID == "com.samuelreed.kevin.watchkitapp")
+        #expect(AppIdentity.watchAppGroup == "group.com.samuelreed.kevin.watch.shared")
+        #expect(WatchWidgetKinds.needsYou == "com.samuelreed.kevin.watch.needs-you")
+        #expect(WatchWidgetKinds.agents == "com.samuelreed.kevin.watch.agents")
+        #expect(WatchWidgetKinds.usage == "com.samuelreed.kevin.watch.usage")
+        #expect(WatchWidgetKinds.usageLimits == "com.samuelreed.kevin.watch.usage-limits")
+    }
+
     @Test func infoPlistRegistersTheNamesTheCodeUses() throws {
         let info = try #require(Bundle.main.infoDictionary)
         let urlTypes = try #require(info["CFBundleURLTypes"] as? [[String: Any]])
@@ -64,6 +73,8 @@ struct AppIdentityTests {
             AgentRoute.activityType, AgentUsageBackgroundRefresh.identifier,
             HostHelperLaunchAgent.label, NotificationKeyStore.service,
             UsageWidgetSnapshotStore.usageKind, UsageWidgetSnapshotStore.limitsKind,
+            AppIdentity.watchBundleID, AppIdentity.watchAppGroup, WatchWidgetKinds.needsYou,
+            WatchWidgetKinds.agents, WatchWidgetKinds.usage, WatchWidgetKinds.usageLimits,
         ]
         for name in names {
             for prefix in Self.stockPrefixes {
