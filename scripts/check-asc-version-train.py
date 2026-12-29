@@ -118,19 +118,31 @@ def read_short_version_from_ipa(ipa_path: Path) -> str:
         app_version = str(app_info.get("CFBundleShortVersionString", "")).strip()
         if not app_version:
             raise ValueError(f"CFBundleShortVersionString missing in {app_plists[0]}")
+        app_build = str(app_info.get("CFBundleVersion", "")).strip()
 
-        ext_plists = [
+        embedded_patterns = (
+            r"Payload/[^/]+\.app/PlugIns/[^/]+\.appex/Info\.plist",
+            r"Payload/[^/]+\.app/Watch/[^/]+\.app/Info\.plist",
+            r"Payload/[^/]+\.app/Watch/[^/]+\.app/PlugIns/[^/]+\.appex/Info\.plist",
+        )
+        embedded_plists = sorted(
             n
             for n in names
-            if re.fullmatch(r"Payload/[^/]+\.app/PlugIns/[^/]+\.appex/Info\.plist", n)
-        ]
-        for ext_plist in sorted(ext_plists):
+            if any(re.fullmatch(pattern, n) for pattern in embedded_patterns)
+        )
+        for ext_plist in embedded_plists:
             ext_info = plistlib.loads(archive.read(ext_plist))
             ext_version = str(ext_info.get("CFBundleShortVersionString", "")).strip()
             if ext_version and ext_version != app_version:
                 raise ValueError(
                     f"version mismatch in {ipa_path}: app is {app_version}, "
                     f"{ext_plist} is {ext_version}"
+                )
+            ext_build = str(ext_info.get("CFBundleVersion", "")).strip()
+            if app_build and ext_build != app_build:
+                raise ValueError(
+                    f"build mismatch in {ipa_path}: app is {app_build}, "
+                    f"{ext_plist} is {ext_build or '<missing>'}"
                 )
         return app_version
 

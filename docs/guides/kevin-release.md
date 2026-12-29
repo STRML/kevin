@@ -21,7 +21,10 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 | Team | `<TEAM_ID>` |
 | App bundle ID | `com.samuelreed.kevin` |
 | Extension bundle IDs | `com.samuelreed.kevin.NotificationService`, `com.samuelreed.kevin.Widgets` |
+| Watch bundle IDs | `com.samuelreed.kevin.watchkitapp`, `com.samuelreed.kevin.watchkitapp.widgets` |
 | App group | `group.com.samuelreed.kevin.shared` |
+| Watch app group | `group.com.samuelreed.kevin.watch.shared` |
+| CI profile secrets (manual signing) | `PROFILE_APP_BASE64`, `PROFILE_NOTIFICATION_SERVICE_BASE64`, `PROFILE_WIDGETS_BASE64`, `PROFILE_WATCH_APP_BASE64`, `PROFILE_WATCH_WIDGETS_BASE64` |
 | Home-screen name | Kevin |
 | Record name | Kevin Console (app ID `<APP_ID>`). Plain "Kevin" was not used; the home-screen name stays Kevin. |
 | Exported file | `build/export/Kevin.ipa` |
@@ -48,24 +51,32 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
    asc auth status --validate
    ```
 
-3. Register the three bundle IDs.
+3. Register the five bundle IDs (three iOS, two watchOS).
 
    ```sh
    asc bundle-ids create --identifier com.samuelreed.kevin --name "Kevin" --platform IOS
    asc bundle-ids create --identifier com.samuelreed.kevin.NotificationService --name "Kevin Notification Service" --platform IOS
    asc bundle-ids create --identifier com.samuelreed.kevin.Widgets --name "Kevin Widgets" --platform IOS
+   asc bundle-ids create --identifier com.samuelreed.kevin.watchkitapp --name "Kevin Watch" --platform UNIVERSAL
+   asc bundle-ids create --identifier com.samuelreed.kevin.watchkitapp.widgets --name "Kevin Watch Widgets" --platform UNIVERSAL
    ```
 
-4. Enable push on the app and app groups on all three. Use the ID each `create` printed for `BUNDLE_ID`.
+   Note: in the Apple Developer portal, register the two Watch bundle IDs with watchOS App ID support if `asc` requires adjusting their platform capabilities.
+
+4. Enable push on the iOS app and app groups on all five. Use the ID each `create` printed for `BUNDLE_ID`.
 
    ```sh
    asc bundle-ids capabilities add --bundle APP_BUNDLE_ID --capability PUSH_NOTIFICATIONS --if-exists skip
    asc bundle-ids capabilities add --bundle APP_BUNDLE_ID --capability APP_GROUPS --if-exists skip
    asc bundle-ids capabilities add --bundle NOTIFICATION_SERVICE_BUNDLE_ID --capability APP_GROUPS --if-exists skip
    asc bundle-ids capabilities add --bundle WIDGETS_BUNDLE_ID --capability APP_GROUPS --if-exists skip
+   asc bundle-ids capabilities add --bundle WATCH_APP_BUNDLE_ID --capability APP_GROUPS --if-exists skip
+   asc bundle-ids capabilities add --bundle WATCH_WIDGETS_BUNDLE_ID --capability APP_GROUPS --if-exists skip
    ```
 
-   `asc` has no command for the app group identifier itself. The first `make archive` with `-allowProvisioningUpdates` registers `group.com.samuelreed.kevin.shared`. If Xcode reports it missing, create it under Identifiers, App Groups in the developer portal and assign it to the three bundle IDs there.
+   `asc` has no command for the app group identifiers themselves. The first `make archive` with `-allowProvisioningUpdates` registers `group.com.samuelreed.kevin.shared` and `group.com.samuelreed.kevin.watch.shared`. If Xcode reports either missing, create it under Identifiers, App Groups in the developer portal and assign `group.com.samuelreed.kevin.shared` to the three iOS bundle IDs and `group.com.samuelreed.kevin.watch.shared` to the two Watch bundle IDs.
+
+   For manual-signed CI releases (`.github/workflows/release.yml` and `scripts/release-signing.py`), store base64-encoded App Store provisioning profiles for the two Watch targets as `PROFILE_WATCH_APP_BASE64` and `PROFILE_WATCH_WIDGETS_BASE64` alongside the three iOS profile secrets. For Ad Hoc builds (`scripts/adhoc.py`), Watch profiles carry Apple Watch UDIDs and are validated separately from the iPhone/iPad `ProvisionedDevices` intersection.
 
 5. Create the app record. The API cannot do this, so use the web session command or App Store Connect. The SKU is free text.
 

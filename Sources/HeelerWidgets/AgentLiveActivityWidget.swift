@@ -22,6 +22,7 @@ struct AgentLiveActivityWidget: Widget {
                 hostID: context.attributes.hostID,
                 hostSnapshot: LiveActivityHostSnapshotStore().read())
         }
+        .supplementalActivityFamilies([.small])
     }
 }
 
@@ -99,20 +100,236 @@ enum AgentActivitySemanticStyle {
 // MARK: - Lock screen
 
 private struct AgentActivityLockScreenContainer: View {
+    @Environment(\.activityFamily) private var activityFamily
     let presentation: AgentActivityPresentation
     let hostID: String
     let isStale: Bool
 
     var body: some View {
-        AgentActivityLockScreenView(
+        switch activityFamily {
+        case .small:
+            AgentActivitySmallView(
+                presentation: presentation,
+                hostID: hostID,
+                isStale: isStale
+            )
+            .foregroundStyle(AgentActivitySemanticStyle.primary(on: .island))
+            .activityBackgroundTint(AgentActivitySmallChrome.backgroundTint)
+            .activitySystemActionForegroundColor(
+                AgentActivitySemanticStyle.primary(on: .island))
+        default:
+            AgentActivityLockScreenView(
+                presentation: presentation,
+                hostID: hostID,
+                isStale: isStale
+            )
+            .foregroundStyle(AgentActivitySemanticStyle.primary(on: .lockScreen))
+            .activityBackgroundTint(AgentActivityLockScreenChrome.backgroundTint)
+            .activitySystemActionForegroundColor(
+                Color(uiColor: AgentActivityLockScreenChrome.actionColor))
+        }
+    }
+}
+
+enum AgentActivitySmallChrome {
+    /// Catppuccin Mocha base (#1e1e2e) so always-dark `.island` colors keep
+    /// contrast on watchOS Smart Stack and CarPlay `.small` platters.
+    static let backgroundTint = Color(red: 30 / 255, green: 30 / 255, blue: 46 / 255)
+}
+
+/// Pure, Sendable presentation model for the `.small` supplemental activity
+/// family (watchOS Smart Stack / compact CarPlay cards, ~160x65 pt).
+struct AgentActivitySmallPresentation: Equatable, Sendable {
+    struct Row: Equatable, Sendable, Identifiable {
+        let id: String
+        let status: String
+        let label: String
+    }
+
+    static let maxRows = 2
+
+    let hostName: String?
+    let hostLabel: String?
+    let hasMultipleHosts: Bool
+    let counts: AgentActivityAttributes.ContentState.Counts
+    let countsSummary: String
+    let rows: [Row]
+    let overflowCount: Int
+    let isStale: Bool
+
+    init(
+        presentation: AgentActivityPresentation,
+        hostID: String,
+        isStale: Bool,
+        hostSnapshot: LiveActivityHostSnapshot? = nil
+    ) {
+        self.counts = presentation.counts
+        self.isStale = isStale
+        self.hasMultipleHosts = (hostSnapshot?.hosts.count ?? 0) >= 2
+        if hasMultipleHosts, let label = hostSnapshot?.label(forHostID: hostID), !label.isEmpty {
+            self.hostLabel = label
+        } else {
+            self.hostLabel = nil
+        }
+        self.hostName = presentation.lockScreenHostName(hostID: hostID, snapshot: hostSnapshot)
+        self.countsSummary = AgentActivityCopy.lockScreenCounts(presentation.counts)
+
+        if isStale || presentation.counts.total == 0 {
+            self.rows = []
+            self.overflowCount = 0
+        } else {
+            let prioritized = Self.prioritizedAgents(presentation.agents)
+            let visible = Array(prioritized.prefix(min(Self.maxRows, presentation.counts.total)))
+            self.rows = visible.map { agent in
+                Row(
+                    id: agent.paneID,
+                    status: agent.status,
+                    label: Self.rowLabel(for: agent)
+                )
+            }
+            self.overflowCount = self.rows.isEmpty
+                ? 0 : max(0, presentation.counts.total - self.rows.count)
+        }
+    }
+
+    var showsCountsFallback: Bool {
+        rows.isEmpty
+    }
+
+    var accessibilityLabel: String {
+        var parts: [String] = []
+        if let hostName, !hostName.isEmpty { parts.append(hostName) }
+        if !countsSummary.isEmpty { parts.append(countsSummary) }
+        if isStale { parts.append(String(localized: "May be out of date")) }
+        return parts.joined(separator: String(
+            localized: ", ",
+            comment: "Separates the phrases of a list, as in “Ran 2 commands, Edited 2 files”."))
+    }
+
+    static func prioritizedAgents(
+        _ agents: [AgentActivityDetails.AgentDetail]
+    ) -> [AgentActivityDetails.AgentDetail] {
+        agents.enumerated()
+            .sorted { lhs, rhs in
+                let left = priority(for: lhs.element.status)
+                let right = priority(for: rhs.element.status)
+                if left != right { return left < right }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    static func rowLabel(for agent: AgentActivityDetails.AgentDetail) -> String {
+        if let firstRow = agent.rows?.first {
+            let joined = firstRow.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty { return joined }
+        }
+        let kind = AgentNotificationIdentity.kindLabel(agent.kind)
+        if let workspace = agent.displayWorkspace, !workspace.isEmpty {
+            return "\(workspace) · \(kind)"
+        }
+        return kind
+    }
+
+    private static func priority(for status: String) -> Int {
+        switch status {
+        case "blocked": 0
+        case "done": 1
+        case "working": 2
+        default: 3
+        }
+    }
+}
+
+/// Compact 2-to-3 line Live Activity layout for `.small` (watchOS Smart Stack
+/// and CarPlay). Uses always-dark `.island` Mocha colors, skips 28 pt row
+/// `Link` wrappers, and marks host/agent text `.privacySensitive()`.
+struct AgentActivitySmallView: View {
+    let model: AgentActivitySmallPresentation
+    let hostID: String
+
+    init(
+        presentation: AgentActivityPresentation,
+        hostID: String,
+        isStale: Bool,
+        hostSnapshot: LiveActivityHostSnapshot? = LiveActivityHostSnapshotStore().read()
+    ) {
+        self.model = AgentActivitySmallPresentation(
             presentation: presentation,
             hostID: hostID,
-            isStale: isStale
+            isStale: isStale,
+            hostSnapshot: hostSnapshot
         )
-        .foregroundStyle(AgentActivitySemanticStyle.primary(on: .lockScreen))
-        .activityBackgroundTint(AgentActivityLockScreenChrome.backgroundTint)
-        .activitySystemActionForegroundColor(
-            Color(uiColor: AgentActivityLockScreenChrome.actionColor))
+        self.hostID = hostID
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            header
+            if model.showsCountsFallback {
+                if !model.countsSummary.isEmpty {
+                    Text(model.countsSummary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AgentActivitySemanticStyle.secondary(on: .island))
+                        .lineLimit(1)
+                }
+                if model.isStale {
+                    Text("May be out of date")
+                        .font(.caption2)
+                        .foregroundStyle(AgentActivitySemanticStyle.secondary(on: .island))
+                        .lineLimit(1)
+                }
+            } else {
+                ForEach(model.rows) { @Sendable row in
+                    HStack(spacing: 5) {
+                        AgentActivityStatusGlyph(
+                            status: row.status, size: 11, surface: .island
+                        )
+                        Text(row.label)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(AgentActivitySemanticStyle.primary(on: .island))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .privacySensitive()
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .islandTypeSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.accessibilityLabel)
+        .widgetURL(AgentActivityLink.consoleURL(hostID: hostID))
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            if model.hasMultipleHosts, let label = model.hostLabel {
+                AgentActivityHostTile(label: label, height: 14)
+            }
+            if let hostName = model.hostName {
+                Text(hostName)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AgentActivitySemanticStyle.secondary(on: .island))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .privacySensitive()
+            } else {
+                Text("Kevin")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AgentActivitySemanticStyle.secondary(on: .island))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 2)
+            if model.overflowCount > 0 {
+                Text("+\(model.overflowCount)")
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(AgentActivitySemanticStyle.secondary(on: .island))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
     }
 }
 
