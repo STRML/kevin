@@ -38,13 +38,13 @@ extension AgentStatus {
 /// flavours it ships pair straight into dynamic colours — Mocha on dark,
 /// Latte on light.
 enum AgentStatusPalette {
-    static let green = flavoured(mocha: 0xA6E3A1, latte: 0x40A02B)
-    static let yellow = flavoured(mocha: 0xF9E2AF, latte: 0xDF8E1D)
-    static let red = flavoured(mocha: 0xF38BA8, latte: 0xD20F39)
+    static let green = flavoured(AgentStatusRGB.green)
+    static let yellow = flavoured(AgentStatusRGB.yellow)
+    static let red = flavoured(AgentStatusRGB.red)
     /// herdr's muted-text role. Its Mocha `overlay0` is too dim to carry a
     /// label on a phone, so each flavour takes the legible end of the role:
     /// Mocha `overlay1`, Latte `subtext0`.
-    static let muted = flavoured(mocha: 0x7F849C, latte: 0x6C6F85)
+    static let muted = flavoured(AgentStatusRGB.muted)
 
     /// Foreground counterparts. Mocha's pastels already clear 4.5:1 on the
     /// dark washes, so the dark flavour reuses them. Latte's bright hues do
@@ -53,14 +53,14 @@ enum AgentStatusPalette {
     /// and drop L until the badge text clears 4.5:1 on its wash. Muted has
     /// darker Catppuccin roles to reach for: Mocha `subtext0`,
     /// Latte `subtext1`.
-    static let greenInk = flavoured(mocha: 0xA6E3A1, latte: 0x0D7900)
-    static let yellowInk = flavoured(mocha: 0xF9E2AF, latte: 0x9F5300)
-    static let redInk = flavoured(mocha: 0xF38BA8, latte: 0xC70030)
-    static let mutedInk = flavoured(mocha: 0xA6ADC8, latte: 0x5C5F77)
+    static let greenInk = flavoured(AgentStatusRGB.greenInk)
+    static let yellowInk = flavoured(AgentStatusRGB.yellowInk)
+    static let redInk = flavoured(AgentStatusRGB.redInk)
+    static let mutedInk = flavoured(AgentStatusRGB.mutedInk)
 
-    private static func flavoured(mocha: UInt32, latte: UInt32) -> UIColor {
+    private static func flavoured(_ rgb: (mocha: UInt32, latte: UInt32)) -> UIColor {
         UIColor { traits in
-            UIColor(rgb: traits.userInterfaceStyle == .dark ? mocha : latte)
+            UIColor(rgb: traits.userInterfaceStyle == .dark ? rgb.mocha : rgb.latte)
         }
     }
 }

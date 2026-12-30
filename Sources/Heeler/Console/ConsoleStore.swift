@@ -5187,11 +5187,14 @@ final class ConsoleStore {
         hostStatuses[id] == .connected || coreHost(id) != nil || tmuxHost(id) != nil || rexHost(id) != nil
     }
 
+    /// Whether a paired Watch shows Usage, which wants readings as a widget does.
+    @ObservationIgnored var hasWatchUsageConsumer: @MainActor () -> Bool = { false }
+
     /// Reads Usage again for each Host that can be read and whose widget figures
     /// went stale, so returning to the app updates the widgets without opening
     /// Usage. A stale Host is read through every one of its Servers, so the
     /// widgets follow whichever one answers. Nothing is read while no Usage
-    /// widget is installed.
+    /// widget is installed and no Watch shows Usage.
     private func refreshStaleWidgetUsage() {
         guard let usageWidgets, isActive, isUsageEnabled else { return }
         let recordIDs = AgentUsageHost.grouped(usageCatalog).flatMap { host -> [Host.ID] in
@@ -5208,7 +5211,9 @@ final class ConsoleStore {
                 defer {
                     if self?.widgetUsageRefreshes[id]?.id == refresh { self?.widgetUsageRefreshes[id] = nil }
                 }
-                guard await usageWidgets.widgetsInstalled(), !Task.isCancelled, let self,
+                let watchReads = self?.hasWatchUsageConsumer() == true
+                let isWanted = watchReads ? true : await usageWidgets.widgetsInstalled()
+                guard isWanted, !Task.isCancelled, let self,
                     canReadUsageForWidgets(id)
                 else { return }
                 await agentUsageStore(for: id).refresh()
@@ -7553,6 +7558,192 @@ extension ConsoleStore {
             let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
             return .stagedInComposer(agentID, reason: reason)
         }
+    }
+
+    /// A prompt dictated on the Watch. Validates through `ChatSendRules`,
+    /// never answers a dialog that appeared meanwhile, never submits or stages
+    /// over a paste still waiting in the program's input box, and verifies
+    /// session identity across any startup wait.
+    func deliverWatchPrompt(
+        _ prompt: String, to agentID: ConsoleAgent.ID, sessionToken: String?
+    ) async -> WatchPromptDeliveryOutcome {
+        let gone = WatchPromptDeliveryOutcome.failed(reason: String(localized: "That Agent is no longer listed."))
+        guard let initial = agents.first(where: { $0.id == agentID }) else { return gone }
+        guard WatchSnapshotBuilder.sessionToken(initial.agent.agentSession) == sessionToken else {
+            return .blockedChanged
+        }
+        if projections[agentID.hostID]?.isStartingProgram(ofPane: agentID.paneID) == true {
+            await waitForAgent(agentID, timeout: .seconds(6))
+            guard projections[agentID.hostID]?.isStartingProgram(ofPane: agentID.paneID) != true else {
+                return .failed(reason: String(localized: "That Agent is still starting."))
+            }
+        }
+        guard let target = agents.first(where: { $0.id == agentID }) else { return gone }
+        guard WatchSnapshotBuilder.sessionToken(target.agent.agentSession) == sessionToken,
+            Self.takesWatchPrompt(target.agent.status)
+        else { return .blockedChanged }
+        let outgoing: String
+        switch Self.prepareWatchPromptText(prompt, agentKind: target.agent.kind) {
+        case .success(let text):
+            outgoing = text
+        case .failure(let refusal):
+            return .failed(reason: refusal.message)
+        }
+        let hostID = target.hostID
+        if let sender = projections[hostID]?.checkedComposerSend(
+            for: target.agent.paneID,
+            keepingTo: corePin(on: hostID),
+            live: { [weak self] in self?.projections[hostID] })
+        {
+            if let cmux = sender as? CmuxComposerSend {
+                do {
+                    try await cmux.primeForHeadlessChat()
+                } catch {
+                    let reason = (error as? TransportError)?.presentation.message ?? error.localizedDescription
+                    return await stageWatchPrompt(
+                        prompt, to: agentID, sessionToken: sessionToken, reason: reason)
+                }
+                guard let refreshed = agents.first(where: { $0.id == agentID }) else { return gone }
+                guard WatchSnapshotBuilder.sessionToken(refreshed.agent.agentSession) == sessionToken,
+                    Self.takesWatchPrompt(refreshed.agent.status)
+                else { return .blockedChanged }
+            }
+            var verifying: ComposerWriteVerification?
+            if sender is RexComposerSend, target.agent.kind == ChatProgram.agy.rawValue,
+                let projection = projections[hostID]
+            {
+                verifying = await watchRexAntigravityVerification(
+                    paneID: target.agent.paneID, agentID: agentID,
+                    sessionToken: sessionToken, projection: projection)
+                guard let refreshed = agents.first(where: { $0.id == agentID }) else { return gone }
+                guard WatchSnapshotBuilder.sessionToken(refreshed.agent.agentSession) == sessionToken,
+                    Self.takesWatchPrompt(refreshed.agent.status)
+                else { return .blockedChanged }
+            }
+            guard let outcome = await Self.sendWatchPrompt(outgoing, over: sender, verifying: verifying) else {
+                return .withheldDraftPending
+            }
+            switch outcome {
+            case .submitted:
+                return .sent
+            case .outcomeUnknown:
+                return .sentUncertain
+            case .refused(let refusal):
+                // `.notSubmitted` already pasted into the terminal and left a withheld ticket;
+                // do not duplicate-stage it into the iPhone Composer.
+                if case .notSubmitted = refusal {
+                    return .failed(reason: refusal.message)
+                }
+                return await stageWatchPrompt(
+                    prompt, to: agentID, sessionToken: sessionToken, reason: refusal.message)
+            case .failed(let detail):
+                return await stageWatchPrompt(
+                    prompt, to: agentID, sessionToken: sessionToken, reason: detail)
+            }
+        }
+        do {
+            _ = try await promptAgent(AgentPromptParams(target: target.agent.paneID, text: outgoing), on: hostID)
+            return .sent
+        } catch {
+            let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
+            return await stageWatchPrompt(prompt, to: agentID, sessionToken: sessionToken, reason: reason)
+        }
+    }
+
+    struct WatchPromptRejection: Error, Equatable, Sendable {
+        let message: String
+    }
+
+    /// Validates and normalizes Watch-dictated text through `ChatSendRules`
+    /// (blocking shell `!`, Oh My Pi `$ `, unapproved `/commands`, exit words,
+    /// invisible-scalar smuggling, and unsafe scalars).
+    static func prepareWatchPromptText(
+        _ prompt: String, agentKind: String
+    ) -> Result<String, WatchPromptRejection> {
+        if let program = ChatProgram(rawValue: agentKind) {
+            let rules = ChatSendRules(program: program, commands: [])
+            if let refusal = rules.validate(prompt) {
+                return .failure(WatchPromptRejection(message: refusal.message))
+            }
+            let normalized = rules.outgoingText(prompt)
+            guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .failure(WatchPromptRejection(message: String(localized: "The prompt is empty.")))
+            }
+            return .success(normalized)
+        }
+        let clean = TerminalTextSafety.normalizingNewlines(ChatSendRules.removingInvisibles(prompt))
+        let trimmed = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(WatchPromptRejection(message: String(localized: "The prompt is empty.")))
+        }
+        guard TerminalTextSafety.containsOnlySafeScalars(clean) else {
+            return .failure(
+                WatchPromptRejection(message: String(localized: "The message contains terminal control characters.")))
+        }
+        if trimmed.hasPrefix("!") || trimmed.hasPrefix("$ ") || trimmed.hasPrefix("$$ ")
+            || ChatSendRules.isLeadingSlashCommand(trimmed)
+        {
+            return .failure(
+                WatchPromptRejection(message: String(localized: "Open the terminal on iPhone to run commands.")))
+        }
+        return .success(clean)
+    }
+
+    static func takesWatchPrompt(_ status: AgentStatus) -> Bool {
+        status != .blocked && status != .unknown
+    }
+
+    /// Nil, with nothing sent, while `sender` holds a paste of its own.
+    /// Always uses `.chat` so headless input-box safety holds stay active.
+    static func sendWatchPrompt(
+        _ prompt: String,
+        over sender: any CheckedComposerSend,
+        verifying: ComposerWriteVerification? = nil
+    ) async -> CheckedSendOutcome? {
+        guard sender.withheldTicket == nil else { return nil }
+        return await sender.send(prompt, route: .chat, attach: nil, verifying: verifying)
+    }
+
+    /// Builds a live conversation-session verification check for a Rex Antigravity
+    /// Agent when Rex can bind the active transcript; returns nil when Rex cannot
+    /// verify the conversation so `RexComposerSend` keeps it read-only.
+    private func watchRexAntigravityVerification(
+        paneID: String,
+        agentID: ConsoleAgent.ID,
+        sessionToken: String?,
+        projection: any ConsoleHostProjection
+    ) async -> ComposerWriteVerification? {
+        guard let initial = try? await projection.checkChatSession(paneID: paneID, program: .agy),
+            case .bound(let initialID, _, _) = initial
+        else { return nil }
+        let expected = ConversationReference(program: .agy, sessionID: initialID)
+        return ComposerWriteVerification(
+            session: { [weak self, weak projection] _ in
+                guard let self, let projection,
+                    let live = self.agents.first(where: { $0.id == agentID }),
+                    WatchSnapshotBuilder.sessionToken(live.agent.agentSession) == sessionToken,
+                    Self.takesWatchPrompt(live.agent.status),
+                    let fresh = try? await projection.checkChatSession(paneID: paneID, program: .agy),
+                    case .bound(let freshID, _, _) = fresh
+                else { return false }
+                return ConversationReference(program: .agy, sessionID: freshID).namesSameSession(as: expected)
+            },
+            droid: nil)
+    }
+
+    /// Stages a prompt that was not sent, failing closed if the Agent exited,
+    /// rotated sessions, or raised a dialog meanwhile.
+    private func stageWatchPrompt(
+        _ prompt: String, to agentID: ConsoleAgent.ID, sessionToken: String?, reason: String
+    ) async -> WatchPromptDeliveryOutcome {
+        guard let current = agents.first(where: { $0.id == agentID }) else {
+            return .failed(reason: String(localized: "That Agent is no longer listed."))
+        }
+        guard WatchSnapshotBuilder.sessionToken(current.agent.agentSession) == sessionToken,
+            Self.takesWatchPrompt(current.agent.status)
+        else { return .blockedChanged }
+        await stageDraftIfNotAlreadyMatching(prompt, to: agentID)
+        return .stagedInComposer(reason: reason)
     }
 
     /// Bug Report wrapper over `deliverAgentPrompt`.

@@ -540,8 +540,12 @@ final class ActionQueueStore {
     /// Executes a verified inline choice for a blocked item.
     /// Always re-reads and re-parses the live screen immediately before sending any keys,
     /// refuses if the prompt changed, and never sends blind keystrokes.
+    /// With `requireExactFingerprint` the live read must show every digest the
+    /// prompt had and no other, rather than only agree where both show one.
     @discardableResult
-    func performChoice(_ choice: ActionQueueChoice, for agentID: ConsoleAgent.ID) async -> Bool {
+    func performChoice(
+        _ choice: ActionQueueChoice, for agentID: ConsoleAgent.ID, requireExactFingerprint: Bool = false
+    ) async -> Bool {
         guard !inFlightExecutions.contains(agentID), executions[agentID]?.isProcessing != true else { return false }
         defer { rebuildItems() }
         guard let agent = attentionAgents.first(where: { $0.id == agentID }),
@@ -597,7 +601,9 @@ final class ActionQueueStore {
 
         let freshResult = BlockedDialogParser.parse(freshScreen, program: program)
         guard let freshFingerprint = freshResult.fingerprint,
-            freshFingerprint.matches(expectedFingerprint)
+            requireExactFingerprint
+                ? freshFingerprint == expectedFingerprint
+                : freshFingerprint.matches(expectedFingerprint)
         else {
             prompts[agentID] = ActionQueuePromptExtractor.snapshot(
                 from: freshResult,

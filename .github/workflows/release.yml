@@ -111,6 +111,8 @@ jobs:
           PROFILE_APP_BASE64: ${{ secrets.PROFILE_APP_BASE64 }}
           PROFILE_NOTIFICATION_SERVICE_BASE64: ${{ secrets.PROFILE_NOTIFICATION_SERVICE_BASE64 }}
           PROFILE_WIDGETS_BASE64: ${{ secrets.PROFILE_WIDGETS_BASE64 }}
+          PROFILE_WATCH_APP_BASE64: ${{ secrets.PROFILE_WATCH_APP_BASE64 }}
+          PROFILE_WATCH_WIDGETS_BASE64: ${{ secrets.PROFILE_WATCH_WIDGETS_BASE64 }}
         run: python3 scripts/release-signing.py install --dir "$RUNNER_TEMP/signing"
 
       - name: Archive

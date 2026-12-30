@@ -16,7 +16,13 @@ entitlements() {
   exe=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$bundle/Info.plist")
   bid=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$bundle/Info.plist")
   src="$TREE/Sources/$exe/$exe.entitlements"
-  [ -f "$src" ] || [ "$exe" != "Kevin" ] || src="$TREE/Sources/Heeler/Heeler.entitlements"
+  if [ ! -f "$src" ]; then
+    case "$exe" in
+      Kevin) src="$TREE/Sources/Heeler/Heeler.entitlements" ;;
+      KevinWatch) src="$TREE/Sources/HeelerWatch/HeelerWatch.entitlements" ;;
+      KevinWatchWidgets) src="$TREE/Sources/HeelerWatchWidgets/HeelerWatchWidgets.entitlements" ;;
+    esac
+  fi
   [ -f "$src" ] || { echo "MISSING entitlements for $exe: $src" >&2; exit 1; }
   cp "$src" "$E/$exe.plist"
   put "$E/$exe.plist" application-identifier string "$TEAM.$bid"
@@ -30,6 +36,16 @@ for x in "$APP"/PlugIns/*.appex; do
   [ -e "$x" ] || continue
   ent=$(entitlements "$x"); sign_frameworks "$x"
   codesign -f -s "$ID" --timestamp=none --entitlements "$ent" "$x"
+done
+for w in "$APP"/Watch/*.app; do
+  [ -e "$w" ] || continue
+  sign_frameworks "$w"
+  for wx in "$w"/PlugIns/*.appex; do
+    [ -e "$wx" ] || continue
+    ent=$(entitlements "$wx"); sign_frameworks "$wx"
+    codesign -f -s "$ID" --timestamp=none --entitlements "$ent" "$wx"
+  done
+  codesign -f -s "$ID" --timestamp=none --entitlements "$(entitlements "$w")" "$w"
 done
 codesign -f -s "$ID" --timestamp=none --entitlements "$(entitlements "$APP")" "$APP"
 codesign --verify --deep --strict "$APP" && echo SIGN_OK

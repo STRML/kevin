@@ -189,6 +189,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         return sample.screen
     }
 
+    /// Reads the live pane once so a headless `.chat` send (such as from Watch)
+    /// binds `inputHolder` to the live holder while keeping all `.chat` holder
+    /// and input-box safety holds active during `send`.
+    func primeForHeadlessChat() async throws {
+        let sample = try await withAttach { try await $0.read() }
+        holderChangedAtRead = false
+        screenHolder = sample.holder
+    }
+
     func paste(_ text: String) async throws { try await type(.paste(text)) }
 
     /// Pastes `text`, a staged image's path, into the program's input box and

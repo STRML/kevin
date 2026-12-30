@@ -7,6 +7,9 @@ enum AppIdentity {
     static let bundleID = "com.samuelreed.kevin"
     static let appGroup = "group.\(bundleID).shared"
     static let urlScheme = "kevin"
+    static let watchBundleID = "\(bundleID).watchkitapp"
+    /// Shared by the Watch app and its complications, on the Watch only.
+    static let watchAppGroup = "group.\(bundleID).watch.shared"
 
     /// Whether the app registers a Herdr plugin and counts it for Live
     /// Activities. Off: the plugin's published branch is another project's, so
@@ -40,4 +43,12 @@ enum AppIdentity {
         components?.fragment = fragment
         return components?.url
     }
+}
+
+/// The Watch complications' WidgetKit kinds.
+enum WatchWidgetKinds {
+    static let needsYou = AppIdentity.qualified("watch.needs-you")
+    static let agents = AppIdentity.qualified("watch.agents")
+    static let usage = AppIdentity.qualified("watch.usage")
+    static let usageLimits = AppIdentity.qualified("watch.usage-limits")
 }

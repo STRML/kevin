@@ -102,6 +102,26 @@ choose, as described below.
 - **Voice Input.** The service you choose, On Device's language, and their
   settings are stored locally. Its API key is stored in the Keychain on this device only. A
   Custom URL's key is tied to that URL, so changing the URL deletes it.
+- **Paired Apple Watch companion.** When you install Kevin on a paired Apple
+  Watch, the iPhone app transfers compact, redacted snapshots over Apple's
+  `WatchConnectivity` link so the Watch app and watch face complications can
+  show your agents, pending actions, and usage/rate-limit summaries. Those
+  transfers include host names, host health counts, agent titles, status and
+  action summaries (with common credentials redacted), safe non-persistent
+  approval choices, and usage totals. When the app's "Show last message"
+  setting is turned off, last-message previews are omitted from Watch
+  snapshots. SSH Device Keys, Host passwords, Notification Keys, Overlay
+  Network secrets, and Voice Input API keys never leave the iPhone and are
+  never transferred to the Watch. On the Watch, the latest snapshot is cached
+  in the watch-only App Group container (`group.com.samuelreed.kevin.watch.shared`),
+  protected until first unlock (`completeFileProtectionUntilFirstUserAuthentication`)
+  and excluded from backups. Watch face complications and the Smart Stack
+  compact Live Activity receive no terminal excerpts or last-message previews
+  and apply `.privacySensitive()` so host names, agent titles, spend figures,
+  and usage percentages are redacted when the wrist is down or the device is
+  locked. Commands you trigger from the Watch relay back to the paired iPhone
+  app over `WatchConnectivity` and never go to Kevin's developer or the Push
+  Relay.
 
 ## Overlay Networks
 
@@ -317,6 +337,9 @@ Agent Notifications and Live Activities are optional.
   Key record.
 - Removing a Host from Kevin deletes its local Host record, any saved Host
   password, its cached Chat conversations, and the files cached from it.
+- Uninstalling the Kevin Watch app deletes its cached snapshot from the Watch
+  App Group container. Removing a Host on iPhone removes it from subsequent
+  Watch snapshots.
 - Settings shows the size of the Chat cache, and Clear Chat Cache deletes it
   along with the files cached from your Hosts. It shows the size of those
   files too, and Clear Downloaded Files deletes only them.
