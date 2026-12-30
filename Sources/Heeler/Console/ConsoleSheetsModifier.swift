@@ -256,7 +256,11 @@ extension ConsoleView {
                             catalog: hosts,
                             sheetPresentation: presentation,
                             isRetryInFlight: isRetryingConnection(ofHostContaining: request.id),
-                            onStop: { Task { await stopConnecting(hostContaining: request.id) } }
+                            onStop: { Task { await stopConnecting(hostContaining: request.id) } },
+                            onAcknowledge: console.isHostErrorAcknowledged(request.id) ? nil : {
+                                console.acknowledgeHostError(for: request.id)
+                                connectionDetailRequest = nil
+                            }
                         ) {
                             connectionDetailRequest?.lastFailure = detail.failure
                             Task { await retryConnection(ofHostContaining: request.id) }
@@ -347,6 +351,13 @@ extension ConsoleView {
             onOpenHost: { id in
                 isShowingHostIssues = false
                 presentHosts(id)
+            },
+            onAcknowledge: { id in
+                console.acknowledgeHostError(for: id)
+            },
+            onAcknowledgeAll: {
+                console.acknowledgeHostErrors(
+                    for: sheetIssues.filter(\.condition.isAcknowledgeable).map(\.hostID))
             }
         ) { id in
             if let detail = hostIssuesSheetDetail(for: id),
@@ -358,7 +369,10 @@ extension ConsoleView {
                     catalog: hosts,
                     sheetPresentation: sheetPresentation,
                     isRetryInFlight: isRetryingConnection(ofHostContaining: id),
-                    onStop: { Task { await stopConnecting(hostContaining: id) } }
+                    onStop: { Task { await stopConnecting(hostContaining: id) } },
+                    onAcknowledge: console.isHostErrorAcknowledged(id) ? nil : {
+                        console.acknowledgeHostError(for: id)
+                    }
                 ) {
                     hostIssuesLastFailures[id] = detail.failure
                     Task { await retryConnection(ofHostContaining: id) }

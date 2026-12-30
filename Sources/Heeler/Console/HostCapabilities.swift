@@ -170,6 +170,7 @@ extension HostCapabilities {
                       worktrees: false, uploads: true, composerSend: true, chat: true, tabNames: false,
                       closeTab: true, syncLayoutFromPlugin: false, takeOver: false, retainsHiddenTerminals: true,
                       chatPrograms: [.claude, .codex, .omp, .agy], namesCreatedWorkspaces: true, copiesPaneID: true)
+            renamesConversationTitles = true
             return
         }
         guard serverKind != .rex else {

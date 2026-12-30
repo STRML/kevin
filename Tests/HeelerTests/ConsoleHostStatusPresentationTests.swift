@@ -458,3 +458,217 @@ struct ConsoleHostIssueCornerPresentationTests {
         #expect(pausedCorner.action == .toggleExpanded)
     }
 }
+
+@Suite("Host connection error acknowledgment", .serialized)
+@MainActor
+struct HostConnectionErrorAcknowledgmentTests {
+    private static func isolatedDefaults() -> UserDefaults {
+        let suite = "HostConnectionErrorAcknowledgmentTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }
+
+    @Test func conditionAcknowledgeableMatchesErrorsAndPausesOnly() {
+        #expect(ConsoleHostStatusPresentation.Condition.cannotConnect.isAcknowledgeable)
+        #expect(ConsoleHostStatusPresentation.Condition.reconnecting.isAcknowledgeable)
+        #expect(ConsoleHostStatusPresentation.Condition.syncIssue.isAcknowledgeable)
+        #expect(ConsoleHostStatusPresentation.Condition.paused.isAcknowledgeable)
+        #expect(!ConsoleHostStatusPresentation.Condition.connecting.isAcknowledgeable)
+        #expect(!ConsoleHostStatusPresentation.Condition.loadingAgents.isAcknowledgeable)
+        #expect(!ConsoleHostStatusPresentation.Condition.loadingTerminals.isAcknowledgeable)
+    }
+
+    @Test func storePersistsAcknowledgmentsAcrossLaunchesAndClearsCleanly() {
+        let defaults = Self.isolatedDefaults()
+        let hostA = UUID()
+        let hostB = UUID()
+
+        let store = HostConnectionErrorAcknowledgmentStore(defaults: defaults)
+        #expect(store.acknowledgedIDs.isEmpty)
+        #expect(store.acknowledge([hostA, hostB]))
+        #expect(!store.acknowledge([hostA]))
+
+        let relaunched = HostConnectionErrorAcknowledgmentStore(defaults: defaults)
+        #expect(relaunched.acknowledgedIDs == [hostA, hostB])
+
+        #expect(relaunched.clear([hostA]))
+        let afterClear = HostConnectionErrorAcknowledgmentStore(defaults: defaults)
+        #expect(afterClear.acknowledgedIDs == [hostB])
+
+        #expect(afterClear.clear([hostB]))
+        #expect(defaults.stringArray(forKey: HostConnectionErrorAcknowledgmentStore.defaultsKey) == nil)
+    }
+
+    @Test func acknowledgedHostStaysHiddenAcrossFailuresUntilNextCleanConnectionAndDisconnect() async throws {
+        let defaults = Self.isolatedDefaults()
+        let host = Host.fixture(name: "studio1", address: "studio1.local")
+        let projection = StubConsoleHostProjection(host: host)
+        let store = ConsoleStore(
+            makeProjection: { _ in projection },
+            switcherDefaults: defaults)
+        defer { store.setHosts([]) }
+
+        projection.status = .failed(.authenticationFailed)
+        projection.standingFailure = .authenticationFailed
+        store.setHosts([host])
+
+        #expect(store.visibleMachineIssues(for: [host]).count == 1)
+        #expect(store.machineIssues(for: [host]).count == 1)
+        #expect(TerminalListProjection(hosts: [host], console: store).issues().count == 1)
+
+        // Acknowledge hides the error from corner badge / issues sheet / terminals projection,
+        // while keeping raw diagnostics in machineIssues.
+        store.acknowledgeHostError(for: host.id)
+        #expect(store.isHostErrorAcknowledged(host.id))
+        #expect(store.visibleMachineIssues(for: [host]).isEmpty)
+        #expect(TerminalListProjection(hosts: [host], console: store).issues().isEmpty)
+        #expect(store.machineIssues(for: [host]).count == 1)
+
+        // Staying disconnected through reconnecting, connecting, suspended, or a different failure stays quiet.
+        for nextStatus: EventsSessionStatus in [
+            .reconnecting(attempt: 1, delay: .seconds(2), failure: .timedOut),
+            .connecting,
+            .suspended,
+            .failed(.timedOut),
+        ] {
+            projection.status = nextStatus
+            store.setHosts([host])
+            #expect(store.isHostErrorAcknowledged(host.id))
+            #expect(store.visibleMachineIssues(for: [host]).isEmpty)
+        }
+
+        // A clean connection clears the acknowledgment automatically.
+        projection.status = .connected
+        projection.standingFailure = nil
+        store.setHosts([host])
+        #expect(!store.isHostErrorAcknowledged(host.id))
+        #expect(store.visibleMachineIssues(for: [host]).isEmpty)
+
+        // The next disconnection surfaces the error again immediately.
+        projection.status = .reconnecting(attempt: 1, delay: .seconds(1), failure: .timedOut)
+        store.setHosts([host])
+        #expect(!store.isHostErrorAcknowledged(host.id))
+        #expect(store.visibleMachineIssues(for: [host]).count == 1)
+        #expect(TerminalListProjection(hosts: [host], console: store).issues().count == 1)
+    }
+
+    @Test func manualRetryAndMultiServerCleanConnectionClearAcknowledgment() async throws {
+        let defaults = Self.isolatedDefaults()
+        let first = Host(name: "studio", address: "studio.local", username: "dev", serverKind: .cmux)
+        let second = Host(name: "studio", address: "studio.local", username: "dev", serverKind: .herdrCore)
+        var stubs: [Host.ID: StubConsoleHostProjection] = [:]
+        let store = ConsoleStore(
+            makeProjection: { host in
+                let stub = StubConsoleHostProjection(host: host)
+                stubs[host.id] = stub
+                return stub
+            },
+            switcherDefaults: defaults)
+        defer { store.setHosts([]) }
+        store.setHosts([first, second])
+        let firstStub = try #require(stubs[first.id])
+        let secondStub = try #require(stubs[second.id])
+
+        firstStub.status = .failed(.timedOut)
+        secondStub.status = .failed(.timedOut)
+        store.setHosts([first, second])
+        #expect(store.visibleMachineIssues(for: [first, second]).count == 1)
+
+        // Acknowledging either server covers the whole Host group (ADR 0058).
+        store.acknowledgeHostError(for: first.id)
+        #expect(store.isHostErrorAcknowledged(first.id))
+        #expect(store.isHostErrorAcknowledged(second.id))
+        #expect(store.visibleMachineIssues(for: [first, second]).isEmpty)
+
+        // Manual retry clears acknowledgment so the user sees its outcome.
+        await store.retryHost(first.id)
+        #expect(!store.isHostErrorAcknowledged(first.id))
+        #expect(!store.isHostErrorAcknowledged(second.id))
+        #expect(store.visibleMachineIssues(for: [first, second]).count == 1)
+
+        // Re-acknowledge, then let the second server connect cleanly -> clears whole Host group.
+        store.acknowledgeHostError(for: second.id)
+        #expect(store.visibleMachineIssues(for: [first, second]).isEmpty)
+        secondStub.status = .connected
+        store.setHosts([first, second])
+        #expect(!store.isHostErrorAcknowledged(first.id))
+        #expect(!store.isHostErrorAcknowledged(second.id))
+    }
+}
+
+@MainActor
+private final class StubConsoleHostProjection: ConsoleHostProjection {
+    let host: Host
+    var status: EventsSessionStatus?
+    var standingFailure: TransportError?
+    var latency: Duration?
+    var routeID: UUID?
+    var syncError: String?
+    var leakedEnvironmentNames: Set<String> = []
+    var transportGeneration: UInt64 = 1
+    var isAwaitingSnapshot = false
+    var workspaces: [ConsoleWorkspace] = []
+    var removedWorktreesByAgent: [ConsoleAgent.ID: WorktreeRemovalReceipt] = [:]
+    var terminalsByPane: [String: ConsoleTerminal] = [:]
+    var agentsByPane: [String: ConsoleAgent] = [:]
+    var lastKnownAgentsByPane: [String: ConsoleAgent] = [:]
+    var sidebarRevision: UInt64 = 0
+    var terminalLabelKeys: [String] = []
+    let keepsDetailsToInventory = false
+    let leftInventoryMessage = TerminalStatusPresentation.coreGoneMessage
+    let leftInventoryError = TransportError.herdrCoreTerminalGone
+
+    init(host: Host) { self.host = host }
+    func start(isActive _: Bool) {}
+    func suspend() async {}
+    func resume() async {}
+    func revalidate() async {}
+    func retry() async {}
+    func cancelConnecting() async { status = .suspended }
+    func end() {}
+    func refreshTerminalInventory() async {}
+    func refreshSidebarMetadata() async {}
+    func setShownAgents(_: Set<String>) {}
+    func focusAgent(_: String) async throws {}
+    func promptAgent(_: AgentPromptParams) async throws -> Agent { throw TransportError.cancelled }
+    func agentInfo(paneID _: String) async throws -> Agent { throw TransportError.cancelled }
+    func processInfo(paneID _: String) async throws -> PaneProcessInfo { throw TransportError.cancelled }
+    func availableAgentKinds() async throws -> [SupportedAgentKind] { throw TransportError.cancelled }
+    func startAgent(_: AgentLaunchRequest) async throws -> Agent { throw TransportError.cancelled }
+    func startAgentInNewWorkspace(_: AgentLaunchRequest, workspace _: NewWorkspaceSpec) async throws -> Agent { throw TransportError.cancelled }
+    func startAgentInNewWorktree(_: AgentLaunchRequest, worktree _: WorktreeSpec) async throws -> Agent { throw TransportError.cancelled }
+    func listWorktrees(forWorkspaceID _: String) async throws -> WorktreeListResponse { throw TransportError.cancelled }
+    func removeWorktree(_: WorktreeRemovalRequest) async throws -> WorktreeRemovalReceipt { throw TransportError.cancelled }
+    func worktreeRemovalRisk(_: WorktreeRemovalRequest) async throws -> WorktreeRemovalRisk? { throw TransportError.cancelled }
+    func createShellTerminal(_: ShellTerminalCreationRequest) async throws -> ShellTerminalIdentity { throw TransportError.cancelled }
+    func createShellWorkspace(_: NewWorkspaceSpec, tabLabel _: String?) async throws -> ShellTerminalIdentity { throw TransportError.cancelled }
+    func closePane(_: String) async throws {}
+    func closeTab(_: String) async throws {}
+    func renameAgent(_: String, name _: String?) async throws {}
+    func renameWorkspace(_: String, label _: String) async throws {}
+    func paneExists(_: String) async throws -> Bool { throw TransportError.cancelled }
+    func readAgentScreen(_: String) async throws -> ANSIScreen { ANSIScreen(rows: []) }
+    func sendAgentKeys(_: [String], to _: String) async throws {}
+    func pasteIntoAgent(_: String, paneID _: String) async throws {}
+    func terminalRunner() -> TerminalSessionRunner { { _, _ in } }
+    func imageStager(beside _: String, keepingTo _: TerminalCorePin) -> ImageStager { { _, _ in throw TransportError.cancelled } }
+    func fileStager(beside _: String, keepingTo _: TerminalCorePin) -> FileStager { { _, _ in throw TransportError.cancelled } }
+    func sessionFileReader() -> SessionFileReader { { _ in throw TransportError.cancelled } }
+    func modelContextWindowResolver() -> ModelContextWindowResolver { { _ in throw TransportError.cancelled } }
+    func chatHostFiles() -> ChatHostFiles {
+        ChatHostFiles(
+            status: { _ in throw TransportError.cancelled },
+            list: { _ in throw TransportError.cancelled },
+            read: { _ in throw TransportError.cancelled },
+            home: { throw TransportError.cancelled })
+    }
+    func remoteHomeDirectory() async throws -> String { throw TransportError.cancelled }
+    func listRemoteDirectories(at _: String) async throws -> RemoteDirectoryListing { throw TransportError.cancelled }
+    func withHostServices<Value: Sendable>(_: @escaping @Sendable (any HostServices) async throws -> Value) async throws -> Value {
+        throw TransportError.cancelled
+    }
+    func withNotificationTransport<Value: Sendable>(_: @escaping @Sendable (any Transport) async throws -> Value) async throws -> Value {
+        throw TransportError.cancelled
+    }
+}

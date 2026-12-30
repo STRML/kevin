@@ -132,6 +132,11 @@ final class ConsoleStore {
     /// lists' status tile and its sheet show them: the connection is the
     /// Host's, whichever of its Servers the records are (ADR 0058).
     private(set) var machineIssues: [ConsoleHostStatusPresentation] = []
+    /// Per-Host conditions excluding Hosts whose current connection error the
+    /// user has acknowledged until the next clean connection.
+    private(set) var visibleMachineIssues: [ConsoleHostStatusPresentation] = []
+    /// Server record IDs whose Host connection error is currently acknowledged.
+    private(set) var acknowledgedHostErrorIDs: Set<Host.ID> = []
     /// Live rows plus saved Chat entry points while a Host is unproven. The
     /// separate `agents` property remains the only realtime inventory.
     private(set) var chatDisplayAgents: [ConsoleAgent] = []
@@ -291,6 +296,7 @@ final class ConsoleStore {
     let actionQueue: ActionQueueStore
     let rowLayouts: AgentRowLayoutStore
     @ObservationIgnored let dismissedLaunchNotices: ChatLaunchNoticeDismissalStore
+    @ObservationIgnored let acknowledgedHostErrors: HostConnectionErrorAcknowledgmentStore
     let sidebarSnapshots = HerdrSidebarSnapshotStore()
     let pluginStatuses = HeelerPluginStatusStore()
     /// Made on demand while a view reads them, so not observed: each store
@@ -521,6 +527,7 @@ final class ConsoleStore {
         unread: UnreadAgentsStore = UnreadAgentsStore(),
         rowLayouts: AgentRowLayoutStore = AgentRowLayoutStore(),
         dismissedLaunchNotices: ChatLaunchNoticeDismissalStore = ChatLaunchNoticeDismissalStore(),
+        acknowledgedHostErrors: HostConnectionErrorAcknowledgmentStore? = nil,
         chatCache: any ChatTranscriptCache = VolatileChatTranscriptCache(),
         hostFileCache: HostFileCache = HostFileCache(
             root: FileManager.default.temporaryDirectory.appending(
@@ -613,6 +620,10 @@ final class ConsoleStore {
         self.actionQueue = ActionQueueStore(unread: unread, now: { chatNow() })
         self.rowLayouts = rowLayouts
         self.dismissedLaunchNotices = dismissedLaunchNotices
+        let resolvedAcknowledgments =
+            acknowledgedHostErrors ?? HostConnectionErrorAcknowledgmentStore(defaults: switcherDefaults)
+        self.acknowledgedHostErrors = resolvedAcknowledgments
+        self.acknowledgedHostErrorIDs = resolvedAcknowledgments.acknowledgedIDs
         self.makeSession = makeSession
         self.connectCore = connectCore
         self.connectTmux = connectTmux
@@ -1008,6 +1019,9 @@ final class ConsoleStore {
             resumeAllForegroundChatLoadWaiters(on: id)
             networkPausedHostIDs.remove(id)
             dismissedLaunchNotices.removeHost(id)
+            if acknowledgedHostErrors.clear([id]) {
+                acknowledgedHostErrorIDs = acknowledgedHostErrors.acknowledgedIDs
+            }
             sidebarSnapshots.invalidate(id)
             pluginStatuses.invalidate(id)
             agyTitles.invalidateHost(id)
@@ -1041,6 +1055,7 @@ final class ConsoleStore {
     /// Removes on-device caches owned by a Host explicitly removed by the user.
     func forgetRemovedHost(_ hostID: Host.ID) async {
         dismissedLaunchNotices.removeHost(hostID)
+        clearAcknowledgedHostError(for: hostID)
         composerDrafts.removeDrafts(forHost: hostID)
         for (id, session) in composerSessions where id.hostID == hostID {
             session.composer.retireDraft()
@@ -1283,6 +1298,7 @@ final class ConsoleStore {
     func reconnect(
         _ machine: HostMachine, leases: HostRouteLeases = .shared, sftpRefusals: HostSFTPRefusals = .shared
     ) async {
+        clearAcknowledgedHostErrors(for: machine.servers.map(\.id))
         sftpRefusals.refusal(for: machine.id).forget()
         await leases.release(machine.id)
         for server in machine.servers {
@@ -1307,7 +1323,51 @@ final class ConsoleStore {
     /// Restarts one Host without disturbing other Hosts that may be connected,
     /// reconnecting, or waiting for their own repair.
     func retryHost(_ id: Host.ID) async {
+        clearAcknowledgedHostError(for: id)
         await projections[id]?.retry()
+    }
+
+    /// Hides the current connection error for the Host containing `hostID`
+    /// until the Host connects cleanly (or is manually retried or edited).
+    func acknowledgeHostError(for hostID: Host.ID) {
+        acknowledgeHostErrors(for: [hostID])
+    }
+
+    /// Hides the current connection errors for every Host containing any id in
+    /// `hostIDs` until each Host connects cleanly (or is manually retried or edited).
+    func acknowledgeHostErrors(for hostIDs: some Sequence<Host.ID>) {
+        var expanded: [Host.ID] = []
+        for id in hostIDs {
+            expanded.append(contentsOf: hostGroupServerIDs(containing: id))
+        }
+        guard acknowledgedHostErrors.acknowledge(expanded) else { return }
+        acknowledgedHostErrorIDs = acknowledgedHostErrors.acknowledgedIDs
+        if rebuildHostIssues() {
+            hostListStateRevision &+= 1
+        }
+    }
+
+    /// Restores error visibility for the Host containing `hostID`.
+    func clearAcknowledgedHostError(for hostID: Host.ID) {
+        clearAcknowledgedHostErrors(for: hostGroupServerIDs(containing: hostID))
+    }
+
+    private func clearAcknowledgedHostErrors(for hostIDs: some Sequence<Host.ID>) {
+        guard acknowledgedHostErrors.clear(hostIDs) else { return }
+        acknowledgedHostErrorIDs = acknowledgedHostErrors.acknowledgedIDs
+        if rebuildHostIssues() {
+            hostListStateRevision &+= 1
+        }
+    }
+
+    func isHostErrorAcknowledged(_ hostID: Host.ID) -> Bool {
+        hostGroupServerIDs(containing: hostID).contains { acknowledgedHostErrorIDs.contains($0) }
+    }
+
+    private func hostGroupServerIDs(containing hostID: Host.ID) -> [Host.ID] {
+        ConsoleHostSectionGroup.grouping(catalog)
+            .first { $0.servers.contains { $0.id == hostID } }?
+            .servers.map(\.id) ?? [hostID]
     }
 
     /// Coalesces Chat-initiated reconnect taps per Host so repeat taps or taps
@@ -3836,7 +3896,7 @@ final class ConsoleStore {
                 await origin.refreshSidebarMetadata()
                 self?.flushScheduledRebuild()
             },
-            initialTitle: (program == .agy || origin is TmuxConsoleProjection) ? { [weak self] in
+            initialTitle: (program == .agy || origin is TmuxConsoleProjection || origin is CmuxConsoleProjection) ? { [weak self] in
                 guard let self, let current = try? connection() else { return nil }
                 guard let fresh = try? await current.titleRenameAgentInfo(paneID: paneID) else {
                     return nil
@@ -5373,6 +5433,22 @@ final class ConsoleStore {
     @discardableResult
     private func rebuildHostIssues() -> Bool {
         var changed = false
+        if !acknowledgedHostErrorIDs.isEmpty {
+            var connectedIDs: [Host.ID] = []
+            for group in ConsoleHostSectionGroup.grouping(catalog) {
+                let hasConnectedServer = group.servers.contains { hostStatuses[$0.id] == .connected }
+                let hasConnectedSyncError = group.servers.contains {
+                    hostStatuses[$0.id] == .connected && hostSyncErrors[$0.id] != nil
+                }
+                if hasConnectedServer && !hasConnectedSyncError {
+                    connectedIDs.append(contentsOf: group.servers.map(\.id))
+                }
+            }
+            if !connectedIDs.isEmpty, acknowledgedHostErrors.clear(connectedIDs) {
+                acknowledgedHostErrorIDs = acknowledgedHostErrors.acknowledgedIDs
+                changed = true
+            }
+        }
         let next = PerfTrace.span("console.host-issues") {
             catalog.compactMap { host in
                 ConsoleHostStatusPresentation(
@@ -5387,9 +5463,14 @@ final class ConsoleStore {
             hostIssues = next
             changed = true
         }
-        let nextMachines = perHostIssues(for: catalog)
+        let nextMachines = perHostIssues(for: catalog, includingAcknowledged: true)
         if machineIssues != nextMachines {
             machineIssues = nextMachines
+            changed = true
+        }
+        let nextVisibleMachines = perHostIssues(for: catalog, includingAcknowledged: false)
+        if visibleMachineIssues != nextVisibleMachines {
+            visibleMachineIssues = nextVisibleMachines
             changed = true
         }
         return changed
@@ -5409,14 +5490,25 @@ final class ConsoleStore {
     /// One condition for each Host among `hosts`, reusing `machineIssues`
     /// when `hosts` matches the synced `catalog`.
     func machineIssues(for hosts: [Host]) -> [ConsoleHostStatusPresentation] {
-        (Self.sameHostBuffer(hosts, catalog) || hosts == catalog) ? machineIssues : perHostIssues(for: hosts)
+        (Self.sameHostBuffer(hosts, catalog) || hosts == catalog)
+            ? machineIssues : perHostIssues(for: hosts, includingAcknowledged: true)
     }
 
-    private func perHostIssues(for hosts: [Host]) -> [ConsoleHostStatusPresentation] {
+    /// One unacknowledged condition for each Host among `hosts`, for the
+    /// floating status badge and Host issues sheet.
+    func visibleMachineIssues(for hosts: [Host]) -> [ConsoleHostStatusPresentation] {
+        (Self.sameHostBuffer(hosts, catalog) || hosts == catalog)
+            ? visibleMachineIssues : perHostIssues(for: hosts, includingAcknowledged: false)
+    }
+
+    private func perHostIssues(
+        for hosts: [Host], includingAcknowledged: Bool
+    ) -> [ConsoleHostStatusPresentation] {
         PerfTrace.span("console.machine-issues") {
             ConsoleHostStatusPresentation.perHost(
                 hosts, statuses: hostStatuses, standingFailures: hostStandingFailures,
-                awaitingSnapshot: hostsAwaitingSnapshot, syncErrors: hostSyncErrors)
+                awaitingSnapshot: hostsAwaitingSnapshot, syncErrors: hostSyncErrors,
+                excludingAcknowledged: includingAcknowledged ? [] : acknowledgedHostErrorIDs)
         }
     }
 

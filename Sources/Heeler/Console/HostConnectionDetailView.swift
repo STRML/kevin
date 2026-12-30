@@ -120,6 +120,9 @@ struct HostConnectionDetailView: View {
     let isRetryInFlight: Bool
     /// Stops the Host's attempt; nil where stopping is not offered.
     var onStop: (() -> Void)? = nil
+    /// Acknowledges this connection error until the next clean connection;
+    /// nil when already acknowledged or not offered.
+    var onAcknowledge: (() -> Void)? = nil
     let onRetry: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -129,7 +132,8 @@ struct HostConnectionDetailView: View {
             HostConnectionDetailContent(
                 presentation: presentation, host: host, catalog: catalog,
                 sheetPresentation: sheetPresentation,
-                isRetryInFlight: isRetryInFlight, onStop: onStop, onRetry: onRetry
+                isRetryInFlight: isRetryInFlight, onStop: onStop,
+                onAcknowledge: onAcknowledge, onRetry: onRetry
             )
             .toolbar {
                 // A form sheet has no grabber to pull down.
@@ -153,6 +157,7 @@ struct HostConnectionDetailContent: View {
     let sheetPresentation: ConsoleSheetPresentation
     let isRetryInFlight: Bool
     var onStop: (() -> Void)? = nil
+    var onAcknowledge: (() -> Void)? = nil
     let onRetry: () -> Void
 
     @State private var isEditing = false
@@ -216,6 +221,13 @@ struct HostConnectionDetailContent: View {
                         .controlSize(.large)
                         .accessibilityHint(
                             String(localized: "Stops trying to connect without waiting for a timeout. The Host stays paused until you retry."))
+                }
+                if let onAcknowledge {
+                    Button("Acknowledge", action: onAcknowledge)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("host.connection.acknowledge")
+                        .accessibilityHint(
+                            String(localized: "Hides this connection error until the Host connects and disconnects again."))
                 }
             }
                 .padding(.horizontal, 20)

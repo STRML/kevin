@@ -246,7 +246,11 @@ extension ConsoleView {
             ConsoleHostIssueCornerBadge(
                 issues: issues,
                 onOpenHost: { openHostIssue($0) },
-                onShowAll: { isShowingHostIssues = true }
+                onShowAll: { isShowingHostIssues = true },
+                onAcknowledge: {
+                    console.acknowledgeHostErrors(
+                        for: issues.filter(\.condition.isAcknowledgeable).map(\.hostID))
+                }
             )
             .padding(.trailing, 13)
             .padding(.bottom, 9)
@@ -264,6 +268,10 @@ extension ConsoleView {
                 issues: issues,
                 onOpenHost: { openHostIssue($0) },
                 onShowAll: { isShowingHostIssues = true },
+                onAcknowledge: {
+                    console.acknowledgeHostErrors(
+                        for: issues.filter(\.condition.isAcknowledgeable).map(\.hostID))
+                },
                 accessibilityID: "terminals.hostIssues.badge"
             )
             .padding(.trailing, 13)
@@ -294,10 +302,11 @@ extension ConsoleView {
             let offers = ConsoleAgentRowOffers(
                 capabilities: capabilities,
                 supportsMultipleWindows: supportsMultipleWindows)
-            let renamesTitle =
-                capabilities.renamesConversationTitles
-                && ChatProgram(rawValue: agent.agent.kind).map(AgentTitleNaming.supportsRename) == true
             let savedEntry = saved[agent.id]
+            let renamesTitle =
+                savedEntry == nil
+                && capabilities.renamesConversationTitles
+                && ChatProgram(rawValue: agent.agent.kind).map(AgentTitleNaming.supportsRename) == true
             let presentation = AgentCardPresentation(
                 agent: agent, layout: layout, hiding: [], leadsWithMark: true)
             let display = makeAgentRowDisplay(
@@ -456,7 +465,8 @@ extension ConsoleView {
                 let origin = savedEntry == nil && capabilities.startsAgents
                     ? StartAgentStore.LaunchOrigin(beside: agent, in: console) : nil
                 let renamesTitle =
-                    capabilities.renamesConversationTitles
+                    savedEntry == nil
+                    && capabilities.renamesConversationTitles
                     && ChatProgram(rawValue: agent.agent.kind).map(AgentTitleNaming.supportsRename) == true
                 let showsHost = standsAlone && !card.isRepository
                 let hiddenTokens = ConsoleWorkspaceCard.hiddenTokens(
@@ -849,6 +859,7 @@ extension ConsoleView {
                     Button("Rename", systemImage: "pencil") {
                         titleRename = console.titleRenameStore(for: currentAgent(agent))
                     }
+                    .accessibilityIdentifier("agents.row.context.rename")
                 }
                 if offers.opensInNewWindow, !isShownInWindow {
                     Button("Open in New Window", systemImage: "plus.rectangle.on.rectangle") {
@@ -1096,7 +1107,7 @@ extension ConsoleView {
         hosts: HostStore, console: ConsoleStore, hostFilter: Set<Host.ID>
     ) -> [ConsoleHostStatusPresentation] {
         let listed = hosts.consoleHosts
-        return console.machineIssues(
+        return console.visibleMachineIssues(
             for: hostFilter.isEmpty ? listed : listed.filter { hostFilter.contains($0.id) })
     }
 

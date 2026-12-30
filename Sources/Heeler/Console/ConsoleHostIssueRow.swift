@@ -118,39 +118,34 @@ struct ConsoleHostIssuesSheet<Detail: View & SendableMetatype>: View {
     /// the sheet, not the screen.
     let sheetPresentation: ConsoleSheetPresentation
     let onOpenHost: (Host.ID) -> Void
+    var onAcknowledge: ((Host.ID) -> Void)? = nil
+    var onAcknowledgeAll: (() -> Void)? = nil
     @ViewBuilder let detail: (Host.ID) -> Detail
 
     @State private var path: [Host.ID] = []
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let acknowledgeableCount = issues.filter(\.condition.isAcknowledgeable).count
         NavigationStack(path: $path) {
             List(issues) { @Sendable issue in
                 MainActorContent {
-                    if explained.contains(issue.hostID) {
-                        NavigationLink(value: issue.hostID) { row(issue) }
-                    } else if issue.navigates {
-                        Button { onOpenHost(issue.serverID) } label: {
-                            HStack {
-                                row(issue)
-                                // Drawn as the list draws the pushing rows' own,
-                                // so every row in the sheet discloses alike, and
-                                // theirs sits this far in from the row's edge.
-                                Image(systemName: "chevron.forward")
-                                    .font(.body.weight(.semibold))
-                                    .imageScale(.small)
-                                    .foregroundStyle(disclosureInk)
-                                    .padding(.trailing, 1.5)
-                                    .accessibilityHidden(true)
+                    issueRow(issue)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            if issue.condition.isAcknowledgeable, let onAcknowledge {
+                                Button("Acknowledge", systemImage: "checkmark") {
+                                    onAcknowledge(issue.hostID)
+                                }
+                                .tint(.secondary)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .accessibilityHint("Opens this Host in the Hosts tab.")
-                    } else {
-                        row(issue)
-                    }
+                        .contextMenu {
+                            if issue.condition.isAcknowledgeable, let onAcknowledge {
+                                Button("Acknowledge", systemImage: "checkmark") {
+                                    onAcknowledge(issue.hostID)
+                                }
+                            }
+                        }
                 }
             }
             // Rows start under the title, not a section header's gap below.
@@ -165,6 +160,17 @@ struct ConsoleHostIssuesSheet<Detail: View & SendableMetatype>: View {
                         Button("Done") { dismiss() }
                     }
                 }
+                if acknowledgeableCount > 0, let onAcknowledgeAll {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(
+                            acknowledgeableCount > 1
+                                ? String(localized: "Acknowledge All")
+                                : String(localized: "Acknowledge"),
+                            action: onAcknowledgeAll
+                        )
+                        .accessibilityIdentifier("host.issues.acknowledge-all")
+                    }
+                }
             }
             .navigationDestination(for: Host.ID.self) { detail($0) }
         }
@@ -172,6 +178,34 @@ struct ConsoleHostIssuesSheet<Detail: View & SendableMetatype>: View {
         // A Host that connects again has nothing left to explain.
         .onChange(of: explained) { _, explained in
             path.removeAll { !explained.contains($0) }
+        }
+    }
+
+    @ViewBuilder
+    private func issueRow(_ issue: ConsoleHostStatusPresentation) -> some View {
+        if explained.contains(issue.hostID) {
+            NavigationLink(value: issue.hostID) { row(issue) }
+        } else if issue.navigates {
+            Button { onOpenHost(issue.serverID) } label: {
+                HStack {
+                    row(issue)
+                    // Drawn as the list draws the pushing rows' own,
+                    // so every row in the sheet discloses alike, and
+                    // theirs sits this far in from the row's edge.
+                    Image(systemName: "chevron.forward")
+                        .font(.body.weight(.semibold))
+                        .imageScale(.small)
+                        .foregroundStyle(disclosureInk)
+                        .padding(.trailing, 1.5)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityHint("Opens this Host in the Hosts tab.")
+        } else {
+            row(issue)
         }
     }
 
@@ -289,6 +323,7 @@ struct ConsoleHostIssueCornerBadge: View {
     let issues: [ConsoleHostStatusPresentation]
     let onOpenHost: (Host.ID) -> Void
     let onShowAll: () -> Void
+    var onAcknowledge: (() -> Void)? = nil
     var accessibilityID: String
     var autoCollapseDelay: Duration = .seconds(3)
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -306,6 +341,7 @@ struct ConsoleHostIssueCornerBadge: View {
         issues: [ConsoleHostStatusPresentation],
         onOpenHost: @escaping (Host.ID) -> Void,
         onShowAll: @escaping () -> Void,
+        onAcknowledge: (() -> Void)? = nil,
         accessibilityID: String = "agents.hostIssues.badge",
         autoCollapseDelay: Duration = .seconds(3),
         sleep: @escaping @Sendable (Duration) async throws -> Void = {
@@ -315,6 +351,7 @@ struct ConsoleHostIssueCornerBadge: View {
         self.issues = issues
         self.onOpenHost = onOpenHost
         self.onShowAll = onShowAll
+        self.onAcknowledge = onAcknowledge
         self.accessibilityID = accessibilityID
         self.autoCollapseDelay = autoCollapseDelay
         self.sleep = sleep
@@ -411,6 +448,18 @@ struct ConsoleHostIssueCornerBadge: View {
         }
         .buttonStyle(ConsoleHostIssueCornerButtonStyle())
         .hoverEffect(.highlight)
+        .contextMenu {
+            let acknowledgeableCount = issues.filter(\.condition.isAcknowledgeable).count
+            if acknowledgeableCount > 0, let onAcknowledge {
+                Button(
+                    acknowledgeableCount > 1
+                        ? String(localized: "Acknowledge All")
+                        : String(localized: "Acknowledge"),
+                    systemImage: "checkmark",
+                    action: onAcknowledge
+                )
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(current.accessibilityLabel)
         .accessibilityHint(current.accessibilityHint ?? "")

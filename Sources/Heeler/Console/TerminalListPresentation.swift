@@ -331,6 +331,7 @@ struct TerminalListProjection {
     let hostStandingFailures: [Host.ID: TransportError]
     let hostsAwaitingSnapshot: Set<Host.ID>
     let hostSyncErrors: [Host.ID: String]
+    var acknowledgedHostErrorIDs: Set<Host.ID> = []
     var collapsedWorkspaces: Set<TerminalWorkspaceGroup.ID> = []
     var collapsedHosts: Set<Host.ID> = []
 
@@ -389,9 +390,14 @@ struct TerminalListProjection {
     /// Host problems, one for each Host (ADR 0058), in the order of the
     /// cards, for the status tile that floats over both presentations.
     func issues(filteredHostIDs: Set<Host.ID> = []) -> [ConsoleHostStatusPresentation] {
-        visibleGroups(filteredHostIDs).compactMap {
-            ConsoleHostStatusPresentation.ranked(
-                $0, statuses: hostStatuses, standingFailures: hostStandingFailures,
+        visibleGroups(filteredHostIDs).compactMap { group in
+            if !acknowledgedHostErrorIDs.isEmpty,
+                group.servers.contains(where: { acknowledgedHostErrorIDs.contains($0.id) })
+            {
+                return nil
+            }
+            return ConsoleHostStatusPresentation.ranked(
+                group, statuses: hostStatuses, standingFailures: hostStandingFailures,
                 awaitingSnapshot: hostsAwaitingSnapshot, syncErrors: hostSyncErrors,
                 inventoryNoun: "Terminals"
             ).first
@@ -486,6 +492,7 @@ extension TerminalListProjection {
             hostStandingFailures: console.hostStandingFailures,
             hostsAwaitingSnapshot: console.hostsAwaitingSnapshot,
             hostSyncErrors: console.hostSyncErrors,
+            acknowledgedHostErrorIDs: console.acknowledgedHostErrorIDs,
             collapsedWorkspaces: collapsedWorkspaces,
             collapsedHosts: collapsedHosts)
     }

@@ -2694,4 +2694,45 @@ struct AgentCardViewCompactLayoutTests {
         #expect(project.sessionEventRevision(of: paneA) == initialRevA)
         #expect(project.sessionEventRevision(of: paneB) > initialRevB)
     }
+
+    @Test(.timeLimit(.minutes(1))) func cmuxSupportsNativeConversationTitleRenameAndInvalidatesTokenOnProcessChange() async throws {
+        let transport = RecordingCmuxTransport()
+        let host = Host(name: "MacBook", address: "MacBook", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { transport }, onChange: {})
+        defer { project.end() }
+
+        #expect(HostCapabilities(serverKind: .cmux).renamesConversationTitles)
+
+        let wsID = "11111111-1111-1111-1111-111111111111"
+        let paneID = "22222222-2222-2222-2222-222222222222"
+        project.start(isActive: true)
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(#"{"t":"connected","gen":1,"socket":"test.sock"}"#.utf8))))
+        let initial = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(wsID)","title":"dev","terminals":[{"id":"\#(paneID)","title":"Original title","is_ready":true,"agent_source":"claude","agent_state":"idle","foreground_pid":101,"foreground_executable":"claude","tty":"/dev/ttys001","cwd":"/work"}]}]}"#
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(initial.utf8))))
+        while project.status != .connected { try await Task.sleep(for: .milliseconds(5)) }
+
+        let token1 = try #require(project.titleRenameSessionToken(paneID: paneID))
+        let agentInfo = try await project.titleRenameAgentInfo(paneID: paneID)
+        #expect(agentInfo.paneID == paneID)
+        #expect(agentInfo.kind == "claude")
+        #expect(agentInfo.title == "Original title")
+
+        // ConsoleStore offers Rename and creates a seeded AgentTitleRenameStore on cmux.
+        let store = ConsoleStore(makeProjection: { _ in project })
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        let consoleAgent = try #require(project.agentsByPane[paneID])
+        #expect(store.offersTitleRename(for: consoleAgent))
+        let renameStore = try #require(store.titleRenameStore(for: consoleAgent))
+        #expect(renameStore.input == "Original title")
+
+        // Changing foreground PID produces a new session token so queued renames never target a restarted process.
+        let restarted = #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(wsID)","title":"dev","terminals":[{"id":"\#(paneID)","title":"Original title","is_ready":true,"agent_source":"claude","agent_state":"idle","foreground_pid":202,"foreground_executable":"claude","tty":"/dev/ttys001","cwd":"/work"}]}]}"#
+        transport.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(restarted.utf8))))
+        while project.titleRenameSessionToken(paneID: paneID) == token1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let token2 = try #require(project.titleRenameSessionToken(paneID: paneID))
+        #expect(token2 != token1)
+    }
 }

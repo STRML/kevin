@@ -45,6 +45,15 @@ struct ConsoleHostStatusPresentation: Equatable, Identifiable {
             case .loadingTerminals: String(localized: "\(count) loading terminals")
             }
         }
+
+        /// Whether the user can acknowledge this condition to hide it until
+        /// the Host connects and disconnects again.
+        var isAcknowledgeable: Bool {
+            switch self {
+            case .cannotConnect, .reconnecting, .syncIssue, .paused: true
+            case .connecting, .loadingAgents, .loadingTerminals: false
+            }
+        }
     }
 
     /// The catalog record the condition is keyed by: the Server's own, or
@@ -195,11 +204,17 @@ extension ConsoleHostStatusPresentation {
         standingFailures: [Host.ID: TransportError],
         awaitingSnapshot: Set<Host.ID>,
         syncErrors: [Host.ID: String],
+        excludingAcknowledged acknowledgedHostIDs: Set<Host.ID> = [],
         inventoryNoun: String = "Agents"
     ) -> [ConsoleHostStatusPresentation] {
-        ConsoleHostSectionGroup.grouping(hosts).compactMap {
-            ranked(
-                $0, statuses: statuses, standingFailures: standingFailures,
+        ConsoleHostSectionGroup.grouping(hosts).compactMap { group in
+            if !acknowledgedHostIDs.isEmpty,
+                group.servers.contains(where: { acknowledgedHostIDs.contains($0.id) })
+            {
+                return nil
+            }
+            return ranked(
+                group, statuses: statuses, standingFailures: standingFailures,
                 awaitingSnapshot: awaitingSnapshot, syncErrors: syncErrors,
                 inventoryNoun: inventoryNoun
             ).first
@@ -463,5 +478,50 @@ struct ConsoleHostIssueCornerPresentation: Equatable, Sendable {
             return "!"
         }
         return nil
+    }
+}
+
+/// Persists Hosts whose connection error the user has acknowledged, so the
+/// floating status badge and issues sheet stay silent across reconnect cycles
+/// and app relaunches until the Host connects cleanly (or the user retries or
+/// edits the Host).
+@MainActor
+final class HostConnectionErrorAcknowledgmentStore {
+    static let defaultsKey = "heeler.console.acknowledgedHostErrors.v1"
+
+    private let defaults: UserDefaults
+    private(set) var acknowledgedIDs: Set<Host.ID>
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        acknowledgedIDs = Set(
+            (defaults.stringArray(forKey: Self.defaultsKey) ?? [])
+                .compactMap(UUID.init(uuidString:)))
+    }
+
+    @discardableResult
+    func acknowledge(_ hostIDs: some Sequence<Host.ID>) -> Bool {
+        let before = acknowledgedIDs
+        acknowledgedIDs.formUnion(hostIDs)
+        guard acknowledgedIDs != before else { return false }
+        persist()
+        return true
+    }
+
+    @discardableResult
+    func clear(_ hostIDs: some Sequence<Host.ID>) -> Bool {
+        let before = acknowledgedIDs
+        acknowledgedIDs.subtract(hostIDs)
+        guard acknowledgedIDs != before else { return false }
+        persist()
+        return true
+    }
+
+    private func persist() {
+        if acknowledgedIDs.isEmpty {
+            defaults.removeObject(forKey: Self.defaultsKey)
+        } else {
+            defaults.set(acknowledgedIDs.map(\.uuidString).sorted(), forKey: Self.defaultsKey)
+        }
     }
 }

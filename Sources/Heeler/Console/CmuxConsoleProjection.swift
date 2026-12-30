@@ -1383,6 +1383,39 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         _ = try? await transport.send(.refresh, generation: generation)
     }
     func refreshSidebarMetadata() async {}
+
+    func titleRenameSessionToken(paneID: String) -> String? {
+        guard let core = inventoryCore, let agent = agentsByPane[paneID]?.agent else { return nil }
+        let sig = paneSessionSignatures[paneID]
+        let pidPart = sig?.foregroundPID.map(String.init) ?? ""
+        let startPart = sig?.foregroundStart ?? ""
+        let sourcePart = sig?.agentSource ?? ""
+        return "cmux:\(core):\(paneID):\(agent.kind):\(pidPart):\(startPart):\(sourcePart)"
+    }
+
+    func titleRenameAgentInfo(paneID: String) async throws -> Agent {
+        guard status == .connected, inventoryCore != nil else {
+            throw CmuxFailure.notConnected
+        }
+        guard let live = agentsByPane[paneID]?.agent else {
+            throw AgentTitleRenameError(
+                message: String(localized: "The Agent is no longer running in this Terminal."),
+                confirmedFailure: true)
+        }
+        return live
+    }
+
+    func titleRenamePrompt(_ text: String, paneID: String) async throws {
+        let corePin = TerminalCorePin(joined: inventoryCore)
+        guard let sender = checkedComposerSend(for: paneID, keepingTo: corePin, live: { [weak self] in self }) else {
+            throw CmuxFailure.notConnected
+        }
+        let outcome = await sender.send(text, route: .chat, attach: nil)
+        if let error = AgentTitleRenameError.fromCheckedSend(outcome) {
+            throw error
+        }
+        await refreshTerminalInventory()
+    }
     func setShownAgents(_ paneIDs: Set<String>) {}
     func focusAgent(_ paneID: String) async throws {}
     func paneExists(_ paneID: String) async throws -> Bool {
