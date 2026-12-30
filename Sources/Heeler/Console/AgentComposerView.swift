@@ -870,28 +870,20 @@ struct AgentComposerView<InputReplacement: View>: View {
         actions.takePhoto != nil || actions.addImage != nil || actions.addFile != nil
     }
 
+    @State private var addMenuActions = ComposerAddMenuActionBox()
+
     private var addMenu: some View {
-        Menu {
-            AgentActionMenuContent(
-                actions: actions,
-                sections: AgentActionMenuPolicy.composerAddSections)
-            if let links = linkPresentation {
-                Button("Attach Links", systemImage: "link", action: actions.showAttachLinks)
-                    .accessibilityValue(links.accessibilityValue)
-            }
-            AgentActionMenuContent(actions: actions, sections: AgentActionMenuPolicy.composerMoreSections)
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(secondaryActionTint)
-                .frame(width: 32, height: 32)
-                .background(secondaryActionTint.opacity(0.14), in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(.circle)
-                .accessibilityLabel("Add")
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Opens attachments and Agent actions")
+        addMenuActions.current = actions
+        let fingerprint = ComposerAddMenuFingerprint(
+            actions: actions,
+            linkAccessibilityValue: linkPresentation?.accessibilityValue,
+            usesChatEmeraldAccent: sendPolicy.route == .chat)
+        return ComposerAddMenu(
+            fingerprint: fingerprint,
+            actionBox: addMenuActions,
+            tint: secondaryActionTint
+        )
+        .equatable()
         .agentCloseConfirmation(actions.closeConfirmation)
     }
 
@@ -2643,6 +2635,111 @@ struct AgentToolsKeyboard: View {
         .onChange(of: selectedTab) { _, tab in
             guard tab == .skills, let skills = context.skills else { return }
             Task { await skills.store.loadIfNeeded() }
+        }
+    }
+}
+
+@MainActor
+private final class ComposerAddMenuActionBox {
+    var current: AgentComposerActions?
+}
+
+/// Value fingerprint of every item rendered inside the Composer `+` menu.
+/// Isolates `ComposerAddMenu` via `.equatable()` so unrelated Agent/status/timer
+/// churn never rebuilds the open `UIMenu` and resets its scroll position.
+struct ComposerAddMenuFingerprint: Equatable {
+    struct ItemState: Equatable, Hashable {
+        let item: AgentActionMenuItem
+        let title: String
+        let isEnabled: Bool
+    }
+
+    let addSections: [[ItemState]]
+    let linkAccessibilityValue: String?
+    let moreSections: [[ItemState]]
+    let usesChatEmeraldAccent: Bool
+
+    @MainActor
+    init(
+        actions: AgentComposerActions,
+        linkAccessibilityValue: String?,
+        usesChatEmeraldAccent: Bool
+    ) {
+        addSections = Self.buildSections(AgentActionMenuPolicy.composerAddSections, actions: actions)
+        self.linkAccessibilityValue = linkAccessibilityValue
+        moreSections = Self.buildSections(AgentActionMenuPolicy.composerMoreSections, actions: actions)
+        self.usesChatEmeraldAccent = usesChatEmeraldAccent
+    }
+
+    @MainActor
+    private static func buildSections(
+        _ sections: [AgentActionMenuSection], actions: AgentComposerActions
+    ) -> [[ItemState]] {
+        sections.compactMap { section in
+            let visible = section.items.compactMap { item -> ItemState? in
+                guard AgentActionMenuPolicy.isVisible(item, actions: actions) else { return nil }
+                return ItemState(
+                    item: item,
+                    title: AgentActionMenuPolicy.title(of: item, actions: actions),
+                    isEnabled: AgentActionMenuPolicy.isEnabled(item, actions: actions))
+            }
+            return visible.isEmpty ? nil : visible
+        }
+    }
+}
+
+private struct ComposerAddMenu: View, Equatable {
+    let fingerprint: ComposerAddMenuFingerprint
+    let actionBox: ComposerAddMenuActionBox
+    let tint: Color
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.fingerprint == rhs.fingerprint
+    }
+
+    var body: some View {
+        Menu {
+            sectionViews(fingerprint.addSections)
+            if let linkValue = fingerprint.linkAccessibilityValue {
+                Button("Attach Links", systemImage: "link") {
+                    actionBox.current?.showAttachLinks()
+                }
+                .accessibilityValue(linkValue)
+            }
+            sectionViews(fingerprint.moreSections)
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 32)
+                .background(tint.opacity(0.14), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+                .accessibilityLabel("Add")
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens attachments and Agent actions")
+    }
+
+    @ViewBuilder
+    private func sectionViews(_ sections: [[ComposerAddMenuFingerprint.ItemState]]) -> some View {
+        ForEach(Array(sections.enumerated()), id: \.offset) { @Sendable _, items in
+            MainActorContent {
+                Section {
+                    ForEach(items, id: \.item) { @Sendable state in
+                        MainActorContent {
+                            Button(role: state.item.role) {
+                                guard let actions = actionBox.current else { return }
+                                AgentActionMenuPolicy.dispatch(state.item, actions: actions)
+                            } label: {
+                                Label(state.title, glyph: state.item.glyph, role: state.item.role)
+                            }
+                            .disabled(!state.isEnabled)
+                        }
+                    }
+                }
+            }
         }
     }
 }

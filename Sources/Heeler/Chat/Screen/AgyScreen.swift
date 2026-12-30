@@ -258,6 +258,9 @@ struct AgyScreen: Sendable {
     let runningTaskStripRows: [RunningTaskStripRow]
     /// The running task count in the footer (`· N task(s)`), when visible.
     let footerRunningTaskCount: Int?
+    /// Number of media attachments shown in agy's chip directly above the
+    /// composer box (`▸ 📎 N media attached`), or `0` when none are shown.
+    let attachedMediaCount: Int
 
     /// Footer hints of an idle box Enter sends from. Ctrl+C or Ctrl+D on an
     /// idle box arms an exit with no timeout, and a paste disarms it before
@@ -386,6 +389,30 @@ struct AgyScreen: Sendable {
         self.showsRunningTasks = showsRunningTasks
         self.runningTaskStripRows = exited ? [] : runningTaskStripRows
         self.footerRunningTaskCount = exited ? nil : footerRunningTaskCount
+        attachedMediaCount = exited
+            ? 0
+            : composer.map { Self.attachedMediaCount(in: rows, above: $0.topRule, from: live, ruleWidth: ruleWidth) } ?? 0
+    }
+
+    private static func attachedMediaCount(
+        in rows: [ScreenRow], above topRule: Int, from start: Int, ruleWidth: Int
+    ) -> Int {
+        guard topRule > start else { return 0 }
+        let lowerBound = max(start, topRule - 8)
+        var index = topRule - 1
+        while index >= lowerBound {
+            let row = rows[index]
+            if row.isBlank { break }
+            if ruleInk(row, width: ruleWidth) != nil { break }
+            let text = row.trimmedText
+            if let match = text.firstMatch(of: /^[▸▾]\s*(?:📎\s*)?(\d+)\s+media attached\b/),
+                let count = Int(match.1)
+            {
+                return count
+            }
+            index -= 1
+        }
+        return 0
     }
 
     // MARK: Box

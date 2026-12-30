@@ -1295,4 +1295,111 @@ struct CmuxChatTypingTests {
         #expect(openAttempts == 3)
         #expect(pane.writes == ["hello reconnect", "enter"])
     }
+
+    // MARK: Antigravity CLI image-only sends (bug report 20261230-194107-0f83c3)
+
+    private static func agyBoxWithMediaChip(attachedCount: Int) -> String {
+        let rule = String(repeating: "─", count: 78)
+        var lines: [String] = []
+        if attachedCount > 0 {
+            let detail = attachedCount == 1 ? " (file, 243 KB, image/jpeg)" : ""
+            lines.append("  ▸ 📎 \(attachedCount) media attached\(detail)  (ctrl+o to expand)")
+        }
+        lines += [rule, "> ", rule, "  ? for shortcuts"]
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    @Test func agyImageOnlySendSubmitsOnceAttachedMediaChipAppearsWithoutDuplicateEnter() async throws {
+        let empty = Self.agyBoxWithMediaChip(attachedCount: 0)
+        let oneAttached = Self.agyBoxWithMediaChip(attachedCount: 1)
+        let pane = Pane()
+        pane.program = .agy
+        pane.paint = empty
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+
+        var readsAfterPaste = 0
+        pane.readDelay = {
+            guard pane.writes.contains("/var/empty/staged/photo.jpg "), !pane.writes.contains("enter") else { return }
+            readsAfterPaste += 1
+            if readsAfterPaste >= 2 { pane.paint = oneAttached }
+        }
+        pane.afterWrite = {
+            if pane.writes.last == "enter" {
+                pane.paint = empty
+            }
+        }
+
+        let outcome = await typing.send("/var/empty/staged/photo.jpg ", route: .chat, attach: nil)
+        #expect(outcome == .submitted)
+        #expect(pane.writes == ["/var/empty/staged/photo.jpg ", "enter"])
+    }
+
+    @Test func agyImageOnlyRetryWaitsForMediaCountToIncrease() async throws {
+        let oneAttached = Self.agyBoxWithMediaChip(attachedCount: 1)
+        let twoAttached = Self.agyBoxWithMediaChip(attachedCount: 2)
+        let empty = Self.agyBoxWithMediaChip(attachedCount: 0)
+        let pane = Pane()
+        pane.program = .agy
+        pane.paint = oneAttached
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+
+        // Existing 1 media attached alone must not satisfy a new paste.
+        let refused = await typing.send("/var/empty/staged/second.jpg ", route: .chat, attach: nil)
+        guard case .refused(.notSubmitted) = refused else {
+            Issue.record("Expected refusal when media count stayed at 1, got \(refused)")
+            return
+        }
+        #expect(pane.writes == ["/var/empty/staged/second.jpg "])
+
+        // Once the chip increments to 2 media attached, Enter is sent.
+        pane.writes.removeAll()
+        pane.echo = { _ in twoAttached }
+        pane.afterWrite = {
+            if pane.writes.last == "enter" { pane.paint = empty }
+        }
+        let submitted = await typing.send("/var/empty/staged/second.jpg ", route: .chat, attach: nil)
+        #expect(submitted == .submitted)
+        #expect(pane.writes == ["/var/empty/staged/second.jpg ", "enter"])
+    }
+
+    @Test func composerAddMenuFingerprintIgnoresClosureChurnAndTracksVisibleState() {
+        func makeActions(canBegin: Bool) -> AgentComposerActions {
+            AgentComposerActions(
+                canBegin: canBegin,
+                attachLinkCount: 0,
+                takePhoto: {},
+                addImage: {},
+                pasteImage: {},
+                addFile: {},
+                showAttachLinks: {},
+                openTerminal: nil,
+                isOpeningTerminal: false,
+                showChanges: nil,
+                startAgent: nil,
+                manageSnippets: {},
+                showSkills: nil,
+                showWorktreeDetails: nil,
+                renameAgent: nil,
+                renameWorkspace: nil,
+                closeAgent: {},
+                backToConsole: {})
+        }
+
+        let baseA = makeActions(canBegin: true)
+        let baseB = makeActions(canBegin: true)
+        let disabled = makeActions(canBegin: false)
+
+        let fpA = ComposerAddMenuFingerprint(actions: baseA, linkAccessibilityValue: nil, usesChatEmeraldAccent: true)
+        let fpB = ComposerAddMenuFingerprint(actions: baseB, linkAccessibilityValue: nil, usesChatEmeraldAccent: true)
+        let fpDisabled = ComposerAddMenuFingerprint(actions: disabled, linkAccessibilityValue: nil, usesChatEmeraldAccent: true)
+        let fpWithLinks = ComposerAddMenuFingerprint(actions: baseA, linkAccessibilityValue: "2 links", usesChatEmeraldAccent: true)
+
+        #expect(fpA == fpB)
+        #expect(fpA != fpDisabled)
+        #expect(fpA != fpWithLinks)
+    }
 }

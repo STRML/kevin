@@ -377,17 +377,21 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 }
                 guard current?() ?? true else { return withholding(before, expected: nil, accepted: nil) }
                 let awaitsAgyDraft = want == nil && Self.expectsAgyPastedDraft(text: text, route: route, before: before)
-                let beforeAgyRunning = awaitsAgyDraft && AgyScreen(before.screen).showsRunningTurn
+                let beforeAgy = awaitsAgyDraft ? AgyScreen(before.screen) : nil
+                let beforeAgyRunning = beforeAgy?.showsRunningTurn ?? false
+                let beforeAgyMediaCount = beforeAgy?.attachedMediaCount ?? 0
                 let read: CmuxChatSnapshot?
                 if awaitsAgyDraft {
-                    read = await readSettlingAgyDraft(lease, before: before, beforeRunning: beforeAgyRunning, since: evidenceStarted)
+                    read = await readSettlingAgyDraft(
+                        lease, before: before, beforeRunning: beforeAgyRunning,
+                        beforeMediaCount: beforeAgyMediaCount, since: evidenceStarted)
                 } else {
                     read = await readSettling(lease, want, since: evidenceStarted)
                 }
                 if awaitsAgyDraft, let after = read,
                    after.holder == before.holder, after.showsLiveRows, !after.blocked,
                    !beforeAgyRunning, AgyScreen(after.screen).showsRunningTurn,
-                   !Self.agyDraftLanded(in: after)
+                   !Self.agyDraftLanded(in: after, beforeMediaCount: beforeAgyMediaCount)
                 {
                     // Antigravity CLI already began the turn on paste; do not send a duplicate Enter.
                     state.withheld = nil
@@ -397,9 +401,9 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                       await agentHolds(before.foreground, after.foreground, text: text, verifying: verifying, current: current),
                       after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       Self.boxMatches(want, after),
-                      !awaitsAgyDraft || Self.agyDraftLanded(in: after),
+                      !awaitsAgyDraft || Self.agyDraftLanded(in: after, beforeMediaCount: beforeAgyMediaCount),
                       clock.now() - evidenceStarted < Self.enterWindow else {
-                    if awaitsAgyDraft, let read, !Self.agyDraftLanded(in: read) {
+                    if awaitsAgyDraft, let read, !Self.agyDraftLanded(in: read, beforeMediaCount: beforeAgyMediaCount) {
                         logSendFailure("agyPasteNotSeen", route: route, snapshot: read)
                         return .refused(.notSubmitted(Self.agyPasteNotSeen))
                     }
@@ -420,21 +424,34 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                         since: after, needsPasteMode: true,
                         screen: screenGuard)
                     try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
-                    if awaitsAgyDraft, let draftAfterPaste = AgyScreen(after.screen).composer?.draft {
-                        try? await clock.sleep(.milliseconds(150))
-                        if !Task.isCancelled,
-                           let verify = try? await lease.read(),
-                           verify.holder == before.holder,
-                           verify.foreground == after.foreground,
-                           verify.localWrites == before.localWrites,
-                           verify.showsLiveRows, !verify.blocked, verify.bracketedPaste,
-                           !AgyScreen(verify.screen).showsRunningTurn,
-                           AgyScreen(verify.screen).composer?.draft == draftAfterPaste
-                        {
-                            let retryGuard = Self.unmoved(
-                                since: verify, needsPasteMode: true,
-                                screen: Self.sameAgyDraft(as: verify))
-                            try? await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, retryGuard))
+                    if awaitsAgyDraft {
+                        let afterAgy = AgyScreen(after.screen)
+                        if let draftAfterPaste = afterAgy.composer?.draft {
+                            let mediaAfterPaste = afterAgy.attachedMediaCount
+                            let hasPendingInput =
+                                !draftAfterPaste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || mediaAfterPaste > beforeAgyMediaCount
+                            if hasPendingInput {
+                                try? await clock.sleep(.milliseconds(150))
+                                if !Task.isCancelled,
+                                   let verify = try? await lease.read(),
+                                   verify.holder == before.holder,
+                                   verify.foreground == after.foreground,
+                                   verify.localWrites == before.localWrites,
+                                   verify.showsLiveRows, !verify.blocked, verify.bracketedPaste
+                                {
+                                    let verifyAgy = AgyScreen(verify.screen)
+                                    if !verifyAgy.showsRunningTurn,
+                                       verifyAgy.composer?.draft == draftAfterPaste,
+                                       verifyAgy.attachedMediaCount == mediaAfterPaste
+                                    {
+                                        let retryGuard = Self.unmoved(
+                                            since: verify, needsPasteMode: true,
+                                            screen: Self.sameAgyDraft(as: verify))
+                                        try? await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, retryGuard))
+                                    }
+                                }
+                            }
                         }
                     }
                     state.withheld = nil
@@ -561,16 +578,23 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         return composer.mode != .bash && composer.draft.isEmpty
     }
 
-    private static func agyDraftLanded(in snapshot: CmuxChatSnapshot) -> Bool {
-        guard let composer = AgyScreen(snapshot.screen).composer else { return false }
+    private static func agyDraftLanded(in snapshot: CmuxChatSnapshot, beforeMediaCount: Int) -> Bool {
+        let agy = AgyScreen(snapshot.screen)
+        guard let composer = agy.composer else { return false }
         return !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || agy.attachedMediaCount > beforeMediaCount
     }
 
     private static func sameAgyDraft(as sample: CmuxChatSnapshot) -> ScreenTest {
         let dialogHolds = sameDialog(as: sample)
-        let draft = AgyScreen(sample.screen).composer?.draft
+        let sampleAgy = AgyScreen(sample.screen)
+        let draft = sampleAgy.composer?.draft
+        let mediaCount = sampleAgy.attachedMediaCount
         return { screen in
-            dialogHolds(screen) && AgyScreen(screen).composer?.draft == draft
+            let current = AgyScreen(screen)
+            return dialogHolds(screen)
+                && current.composer?.draft == draft
+                && current.attachedMediaCount == mediaCount
         }
     }
 
@@ -578,6 +602,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         _ lease: CmuxChatAttach,
         before: CmuxChatSnapshot,
         beforeRunning: Bool,
+        beforeMediaCount: Int,
         since started: ContinuousClock.Instant
     ) async -> CmuxChatSnapshot? {
         var read = try? await lease.read()
@@ -586,7 +611,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
               current.showsLiveRows,
               !current.blocked,
               current.bracketedPaste,
-              !Self.agyDraftLanded(in: current),
+              !Self.agyDraftLanded(in: current, beforeMediaCount: beforeMediaCount),
               !(!beforeRunning && AgyScreen(current.screen).showsRunningTurn),
               clock.now() - started < Self.agyPasteSettleWindow
         {

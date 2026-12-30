@@ -117,6 +117,7 @@ struct AgentDirectInputMoreMenu: View {
         } label: {
             Image(systemName: "ellipsis")
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("More")
         .accessibilityHint("Opens Agent actions")
         .agentCloseConfirmation(actions.closeConfirmation)
