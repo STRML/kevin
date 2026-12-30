@@ -7595,7 +7595,32 @@ extension ConsoleStore {
             keepingTo: corePin(on: hostID),
             live: { [weak self] in self?.projections[hostID] })
         {
-            guard let outcome = await Self.sendWatchPrompt(outgoing, over: sender) else {
+            if let cmux = sender as? CmuxComposerSend {
+                do {
+                    try await cmux.primeForHeadlessChat()
+                } catch {
+                    let reason = (error as? TransportError)?.presentation.message ?? error.localizedDescription
+                    return await stageWatchPrompt(
+                        prompt, to: agentID, sessionToken: sessionToken, reason: reason)
+                }
+                guard let refreshed = agents.first(where: { $0.id == agentID }) else { return gone }
+                guard WatchSnapshotBuilder.sessionToken(refreshed.agent.agentSession) == sessionToken,
+                    Self.takesWatchPrompt(refreshed.agent.status)
+                else { return .blockedChanged }
+            }
+            var verifying: ComposerWriteVerification?
+            if sender is RexComposerSend, target.agent.kind == ChatProgram.agy.rawValue,
+                let projection = projections[hostID]
+            {
+                verifying = await watchRexAntigravityVerification(
+                    paneID: target.agent.paneID, agentID: agentID,
+                    sessionToken: sessionToken, projection: projection)
+                guard let refreshed = agents.first(where: { $0.id == agentID }) else { return gone }
+                guard WatchSnapshotBuilder.sessionToken(refreshed.agent.agentSession) == sessionToken,
+                    Self.takesWatchPrompt(refreshed.agent.status)
+                else { return .blockedChanged }
+            }
+            guard let outcome = await Self.sendWatchPrompt(outgoing, over: sender, verifying: verifying) else {
                 return .withheldDraftPending
             }
             switch outcome {
@@ -7670,9 +7695,40 @@ extension ConsoleStore {
 
     /// Nil, with nothing sent, while `sender` holds a paste of its own.
     /// Always uses `.chat` so headless input-box safety holds stay active.
-    static func sendWatchPrompt(_ prompt: String, over sender: any CheckedComposerSend) async -> CheckedSendOutcome? {
+    static func sendWatchPrompt(
+        _ prompt: String,
+        over sender: any CheckedComposerSend,
+        verifying: ComposerWriteVerification? = nil
+    ) async -> CheckedSendOutcome? {
         guard sender.withheldTicket == nil else { return nil }
-        return await sender.send(prompt, route: .chat, attach: nil)
+        return await sender.send(prompt, route: .chat, attach: nil, verifying: verifying)
+    }
+
+    /// Builds a live conversation-session verification check for a Rex Antigravity
+    /// Agent when Rex can bind the active transcript; returns nil when Rex cannot
+    /// verify the conversation so `RexComposerSend` keeps it read-only.
+    private func watchRexAntigravityVerification(
+        paneID: String,
+        agentID: ConsoleAgent.ID,
+        sessionToken: String?,
+        projection: any ConsoleHostProjection
+    ) async -> ComposerWriteVerification? {
+        guard let initial = try? await projection.checkChatSession(paneID: paneID, program: .agy),
+            case .bound(let initialID, _, _) = initial
+        else { return nil }
+        let expected = ConversationReference(program: .agy, sessionID: initialID)
+        return ComposerWriteVerification(
+            session: { [weak self, weak projection] _ in
+                guard let self, let projection,
+                    let live = self.agents.first(where: { $0.id == agentID }),
+                    WatchSnapshotBuilder.sessionToken(live.agent.agentSession) == sessionToken,
+                    Self.takesWatchPrompt(live.agent.status),
+                    let fresh = try? await projection.checkChatSession(paneID: paneID, program: .agy),
+                    case .bound(let freshID, _, _) = fresh
+                else { return false }
+                return ConversationReference(program: .agy, sessionID: freshID).namesSameSession(as: expected)
+            },
+            droid: nil)
     }
 
     /// Stages a prompt that was not sent, failing closed if the Agent exited,

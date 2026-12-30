@@ -498,6 +498,11 @@ final class CmuxComposerSend: CheckedComposerSend {
         return await typing.send(text, route: route, verifying: verifying, current: isCurrent)
     }
 
+    func primeForHeadlessChat() async throws {
+        guard isCurrent() else { throw CmuxFailure.notConnected }
+        try await typing.primeForHeadlessChat()
+    }
+
     var withheldTicket: UUID? { typing.withheldTicket }
 
     func submitWithheld(ticket: UUID, verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {

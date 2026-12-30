@@ -113,6 +113,14 @@ enum WatchSnapshotBuilder {
             .map(\.element)
     }
 
+    static func actionKind(_ kind: ActionQueueKind) -> WatchActionKind {
+        switch kind {
+        case .blocked: .blocked
+        case .error: .error
+        case .done: .done
+        }
+    }
+
     private static func actionItem(_ item: ActionQueueItem, showsLastMessage: Bool) -> WatchActionItem {
         // The queue's fallback summary is the Agent's last message.
         let shown = showsLastMessage
@@ -122,16 +130,10 @@ enum WatchSnapshotBuilder {
                 lastActivityAt: item.lastActivityAt, displayTitle: item.displayTitle,
                 harnessLabel: item.harnessLabel, workspaceSubtitle: item.workspaceSubtitle,
                 fallbackSummary: nil, prompt: item.prompt, execution: item.execution)
-        let kind: WatchActionKind =
-            switch item.kind {
-            case .blocked: .blocked
-            case .error: .error
-            case .done: .done
-            }
         return WatchActionItem(
             id: WatchAgentID(hostID: item.agent.hostID, paneID: item.agent.agent.paneID),
             sessionToken: sessionToken(item.agent.agent.agentSession),
-            kind: kind,
+            kind: actionKind(item.kind),
             displayTitle: redact(item.displayTitle),
             hostName: item.agent.hostName,
             workspaceSubtitle: item.workspaceSubtitle.map(redact),

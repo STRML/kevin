@@ -232,6 +232,8 @@ final class AppActivityCoordinator {
     /// back-to-back headless command never runs against connections mid-teardown.
     func waitForPendingSuspendToFinish(timeout: Duration = .seconds(3)) async {
         guard isSuspending else { return }
+        let assertion = granter.begin {}
+        defer { if let assertion { granter.end(assertion) } }
         let waiterID = UUID()
         await withCheckedContinuation { continuation in
             guard isSuspending else {

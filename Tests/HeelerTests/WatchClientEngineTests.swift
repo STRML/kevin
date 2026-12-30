@@ -76,7 +76,45 @@ struct WatchClientEngineTests {
         #expect(errored == .transportUncertain(requestID: erroredID))
     }
 
-    @Test func retryTrackerUnlocksAfterPostCommandSnapshotWhileReusingRequestID() {
+    private static func makeSnapshot(
+        confirmedAt: Date,
+        status: WatchAgentStatus = .idle,
+        sessionToken: String? = "tok",
+        actionItems: [WatchActionItem] = []
+    ) -> WatchSnapshot {
+        WatchSnapshot(
+            senderBootID: UUID(),
+            sequence: 1,
+            generatedAt: confirmedAt,
+            confirmedAt: confirmedAt,
+            hostHealth: WatchHostHealth(totalHosts: 1, connectedHosts: 1, connectingHosts: 0, failedHosts: 0),
+            attentionCount: actionItems.count,
+            counts: WatchSnapshot.Counts(
+                blocked: status == .blocked ? 1 : 0,
+                error: status == .error ? 1 : 0,
+                working: status == .working ? 1 : 0,
+                done: status == .done ? 1 : 0,
+                idle: status == .idle ? 1 : 0),
+            actionItems: actionItems,
+            agents: [
+                WatchAgentSummary(
+                    id: Self.agentID,
+                    sessionToken: sessionToken,
+                    status: status,
+                    displayTitle: "Agent",
+                    hostName: "studio",
+                    workspaceSubtitle: "kevin",
+                    harnessLabel: "Claude Code",
+                    isPinned: false,
+                    isUnread: false,
+                    lastMessagePreview: nil,
+                    canStop: status == .working,
+                    canSendPrompt: status != .blocked)
+            ],
+            usage: nil)
+    }
+
+    @Test func retryTrackerUnlocksAfterPostCommandSnapshotWhileReusingRequestIDUntilSettled() {
         var tracker = WatchCommandRetryTracker(retryLifetime: 300)
         let t0 = Date(timeIntervalSince1970: 1_760_000_000)
         let command = WatchCommand.sendPrompt(agentID: Self.agentID, sessionToken: "tok", text: "continue")
@@ -86,11 +124,15 @@ struct WatchClientEngineTests {
         #expect(tracker.isUncertain(Self.agentID))
 
         // A snapshot confirmed BEFORE the uncertain command must NOT clear the lock.
-        tracker.didReceiveFullSnapshot(confirmedAt: t0.addingTimeInterval(-1), now: t0.addingTimeInterval(1))
+        tracker.didReceiveFullSnapshot(
+            Self.makeSnapshot(confirmedAt: t0.addingTimeInterval(-1), status: .idle),
+            now: t0.addingTimeInterval(1))
         #expect(tracker.isUncertain(Self.agentID))
 
-        // A snapshot confirmed AT OR AFTER the command unlocks the UI while preserving the requestID.
-        tracker.didReceiveFullSnapshot(confirmedAt: t0.addingTimeInterval(2), now: t0.addingTimeInterval(3))
+        // A post-command snapshot still showing `.idle` unlocks the UI while preserving requestID.
+        tracker.didReceiveFullSnapshot(
+            Self.makeSnapshot(confirmedAt: t0.addingTimeInterval(2), status: .idle),
+            now: t0.addingTimeInterval(3))
         #expect(!tracker.isUncertain(Self.agentID))
 
         let retryID = tracker.requestID(for: command, agentID: Self.agentID, now: t0.addingTimeInterval(10))
@@ -101,19 +143,62 @@ struct WatchClientEngineTests {
         let otherID = tracker.requestID(for: other, agentID: Self.agentID, now: t0.addingTimeInterval(10))
         #expect(otherID != firstID)
 
-        // After TTL expires, even the same command gets a fresh requestID.
-        let expiredID = tracker.requestID(for: command, agentID: Self.agentID, now: t0.addingTimeInterval(305))
-        #expect(expiredID != firstID)
+        // Once a snapshot proves the agent started working, the retry ID is pruned so a future identical prompt runs fresh.
+        tracker.didReceiveFullSnapshot(
+            Self.makeSnapshot(confirmedAt: t0.addingTimeInterval(15), status: .working),
+            now: t0.addingTimeInterval(15))
+        let afterWorkID = tracker.requestID(for: command, agentID: Self.agentID, now: t0.addingTimeInterval(20))
+        #expect(afterWorkID != firstID)
     }
 
-    @Test func retryTrackerClearsPendingIDOnFinalOkOutcome() {
+    @Test func retryTrackerDoesNotReuseRequestIDForStopOrAfterDefinitiveOutcomes() {
+        var tracker = WatchCommandRetryTracker(retryLifetime: 300)
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+        // 1. stopAgent never caches a retry ID across unlock (avoids replaying cached .ok on a later turn).
+        let stop = WatchCommand.stopAgent(agentID: Self.agentID, sessionToken: "tok")
+        let stop1 = tracker.requestID(for: stop, agentID: Self.agentID, now: t0)
+        tracker.recordTransportUncertain(agentID: Self.agentID, requestID: stop1, command: stop, at: t0)
+        tracker.didReceiveFullSnapshot(
+            Self.makeSnapshot(confirmedAt: t0.addingTimeInterval(2), status: .working),
+            now: t0.addingTimeInterval(2))
+        #expect(!tracker.isUncertain(Self.agentID))
+        #expect(tracker.requestID(for: stop, agentID: Self.agentID, now: t0.addingTimeInterval(3)) != stop1)
+
+        // 2. .sentUncertain locks the agent but clears pendingRetries so retries after unlock do not replay cached .sentUncertain.
+        let prompt = WatchCommand.sendPrompt(agentID: Self.agentID, sessionToken: "tok", text: "ship it")
+        let prompt1 = tracker.requestID(for: prompt, agentID: Self.agentID, now: t0.addingTimeInterval(10))
+        tracker.recordTransportUncertain(agentID: Self.agentID, requestID: prompt1, command: prompt, at: t0.addingTimeInterval(10))
+        tracker.recordOutcome(
+            agentID: Self.agentID, requestID: prompt1, command: prompt,
+            outcome: .sentUncertain, at: t0.addingTimeInterval(12))
+        #expect(tracker.isUncertain(Self.agentID))
+        tracker.didReceiveFullSnapshot(
+            Self.makeSnapshot(confirmedAt: t0.addingTimeInterval(15), status: .idle),
+            now: t0.addingTimeInterval(15))
+        #expect(!tracker.isUncertain(Self.agentID))
+        #expect(tracker.requestID(for: prompt, agentID: Self.agentID, now: t0.addingTimeInterval(16)) != prompt1)
+
+        // 3. .failed clears pendingRetries so subsequent retries do not replay a cached .failed for 5 minutes.
+        let prompt2 = tracker.requestID(for: prompt, agentID: Self.agentID, now: t0.addingTimeInterval(20))
+        tracker.recordTransportUncertain(agentID: Self.agentID, requestID: prompt2, command: prompt, at: t0.addingTimeInterval(20))
+        tracker.recordOutcome(
+            agentID: Self.agentID, requestID: prompt2, command: prompt,
+            outcome: .failed, at: t0.addingTimeInterval(22))
+        #expect(!tracker.isUncertain(Self.agentID))
+        #expect(tracker.requestID(for: prompt, agentID: Self.agentID, now: t0.addingTimeInterval(23)) != prompt2)
+    }
+
+    @Test func retryTrackerClearsPendingIDOnFinalOkOutcomeAndDismissSettlement() {
         var tracker = WatchCommandRetryTracker(retryLifetime: 300)
         let t0 = Date(timeIntervalSince1970: 1_760_000_000)
         let command = WatchCommand.sendPrompt(agentID: Self.agentID, sessionToken: "tok", text: "ship it")
 
         let firstID = tracker.requestID(for: command, agentID: Self.agentID, now: t0)
         tracker.recordTransportUncertain(agentID: Self.agentID, requestID: firstID, command: command, at: t0)
-        tracker.didReceiveFullSnapshot(confirmedAt: t0.addingTimeInterval(1), now: t0.addingTimeInterval(1))
+        tracker.didReceiveFullSnapshot(
+            Self.makeSnapshot(confirmedAt: t0.addingTimeInterval(1), status: .idle),
+            now: t0.addingTimeInterval(1))
         #expect(tracker.requestID(for: command, agentID: Self.agentID, now: t0.addingTimeInterval(2)) == firstID)
 
         tracker.recordOutcome(
@@ -121,5 +206,14 @@ struct WatchClientEngineTests {
             outcome: .ok, at: t0.addingTimeInterval(3))
         #expect(!tracker.isUncertain(Self.agentID))
         #expect(tracker.requestID(for: command, agentID: Self.agentID, now: t0.addingTimeInterval(4)) != firstID)
+
+        // Dismiss retry ID clears once the action item disappears from a post-command snapshot.
+        let dismiss = WatchCommand.dismissActionItem(agentID: Self.agentID, sessionToken: "tok", kind: .done)
+        let dismissID = tracker.requestID(for: dismiss, agentID: Self.agentID, now: t0.addingTimeInterval(10))
+        tracker.recordTransportUncertain(agentID: Self.agentID, requestID: dismissID, command: dismiss, at: t0.addingTimeInterval(10))
+        tracker.didReceiveFullSnapshot(
+            Self.makeSnapshot(confirmedAt: t0.addingTimeInterval(12), status: .idle, actionItems: []),
+            now: t0.addingTimeInterval(12))
+        #expect(tracker.requestID(for: dismiss, agentID: Self.agentID, now: t0.addingTimeInterval(13)) != dismissID)
     }
 }

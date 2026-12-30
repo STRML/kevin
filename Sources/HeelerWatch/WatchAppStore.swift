@@ -176,7 +176,7 @@ final class WatchAppStore {
         snapshotStore.write(incoming)
 
         if !incoming.isComplicationProjection {
-            retryTracker.didReceiveFullSnapshot(confirmedAt: incoming.confirmedAt, now: now)
+            retryTracker.didReceiveFullSnapshot(incoming, now: now)
         }
 
         let newSignature = WatchComplicationSignature.from(incoming, now: now)

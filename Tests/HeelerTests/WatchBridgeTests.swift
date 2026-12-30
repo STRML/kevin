@@ -288,8 +288,36 @@ struct WatchBridgeTests {
         try await waitUntil("trailing retry should transfer clear-to-zero complication") {
             rig.watch.complications.count == 2
         }
-        let latest = try WatchSnapshotCodec.decodeSnapshot(try #require(rig.watch.complications.last))
-        #expect(latest.attentionCount == 0)
+        let latestComplication = try WatchSnapshotCodec.decodeSnapshot(try #require(rig.watch.complications.last))
+        let latestFull = try WatchSnapshotCodec.decodeSnapshot(try #require(rig.watch.contexts.last))
+        #expect(latestComplication.attentionCount == 0)
+        #expect(latestComplication.isComplicationProjection)
+        #expect(!latestFull.isComplicationProjection)
+        #expect(latestFull.sequence == latestComplication.sequence)
+        #expect(!latestComplication.shouldReplace(latestFull))
+    }
+
+    @Test func headlessCommandClearingAttentionTransfersComplicationImmediately() async throws {
+        let rig = Rig(
+            agents: [.fixture(paneID: "w1:p1", status: .error)],
+            watchTiming: WatchBridge.Timing(
+                debounce: .milliseconds(10), wakeTimeout: .seconds(2), pollInterval: .milliseconds(10),
+                unchangedResendInterval: 60, complicationInterval: 60, responseLifetime: 300))
+        defer { rig.tearDown() }
+        rig.watch.pair()
+        try await rig.startInForeground()
+        rig.bridge.publishNow()
+        #expect(rig.watch.complications.count == 1)
+
+        let response = await rig.send(
+            .dismissActionItem(agentID: rig.agentID("w1:p1"), sessionToken: nil, kind: .error))
+        #expect(response.outcome == .ok)
+        #expect(rig.watch.complications.count == 2)
+        let latestComplication = try WatchSnapshotCodec.decodeSnapshot(try #require(rig.watch.complications.last))
+        let latestFull = try WatchSnapshotCodec.decodeSnapshot(try #require(rig.watch.contexts.last))
+        #expect(latestComplication.attentionCount == 0)
+        #expect(latestFull.sequence == latestComplication.sequence)
+        #expect(!latestComplication.shouldReplace(latestFull))
     }
 
     @Test func headlessCommandDuringGracePeriodPreservesGraceOnRelease() {

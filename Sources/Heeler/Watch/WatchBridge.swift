@@ -155,13 +155,13 @@ final class WatchBridge {
         if showsLastMessage != publishedShowsLastMessage { storesDidChange() }
     }
 
-    func publishNow() {
+    func publishNow(force: Bool = false, bypassComplicationThrottleOnClear: Bool = false) {
         pendingUpdate?.cancel()
         pendingUpdate = nil
         guard isWatchAppInstalled, let snapshot = makeSnapshot() else { return }
         let content = Content(snapshot)
         let date = now()
-        if content == lastContent, let lastPushedAt,
+        if !force, content == lastContent, let lastPushedAt,
             date.timeIntervalSince(lastPushedAt) < timing.unchangedResendInterval
         {
             return
@@ -176,7 +176,7 @@ final class WatchBridge {
         {
             transport.sendLiveSnapshotData(push)
         }
-        transferToComplications(snapshot)
+        transferToComplications(snapshot, bypassThrottleOnClear: bypassComplicationThrottleOnClear)
     }
 
     private var showsLastMessage: Bool {
@@ -239,7 +239,7 @@ final class WatchBridge {
 
     /// Complication transfers are budgeted per day, so only a change the face
     /// should not wait for spends one.
-    private func transferToComplications(_ snapshot: WatchSnapshot) {
+    private func transferToComplications(_ snapshot: WatchSnapshot, bypassThrottleOnClear: Bool = false) {
         var byHost: [Host.ID: Attention] = [:]
         for host in listedHosts {
             byHost[host.id] = isLive(host.id) ? liveAttention(on: host.id) : attention[host.id]
@@ -254,7 +254,8 @@ final class WatchBridge {
         }
         guard transport.remainingComplicationUserInfoTransfers > 0 else { return }
         let date = now()
-        if let lastComplicationAt {
+        let immediateClear = bypassThrottleOnClear && current.total == 0 && previous.total > 0
+        if let lastComplicationAt, !immediateClear {
             let elapsed = date.timeIntervalSince(lastComplicationAt)
             if elapsed < timing.complicationInterval, current.blocked <= previous.blocked {
                 let remaining = max(0.05, timing.complicationInterval - elapsed)
@@ -267,10 +268,8 @@ final class WatchBridge {
                         }
                         guard let self else { return }
                         self.complicationRetryTask = nil
-                        guard self.isWatchAppInstalled, self.hasLiveState,
-                            let latest = self.makeSnapshot()
-                        else { return }
-                        self.transferToComplications(latest)
+                        guard self.isWatchAppInstalled, self.hasLiveState else { return }
+                        self.publishNow(force: true)
                     }
                 }
                 return
@@ -371,7 +370,7 @@ final class WatchBridge {
             return refusal(.hostUnreachable, String(localized: "The Host did not connect. Try again."))
         }
         let (outcome, message) = await perform(request.command)
-        publishNow()
+        publishNow(bypassComplicationThrottleOnClear: true)
         return WatchCommandResponse(
             requestID: request.requestID, outcome: outcome,
             message: message.map(CoordinatorSecretRedactor.redact), snapshot: makeSnapshot())
@@ -448,15 +447,9 @@ final class WatchBridge {
         case .dismissActionItem(let agentID, let sessionToken, let expectedKind):
             let id = agentID.consoleID
             guard let item = console.actionQueue.item(for: id),
-                let agent = liveAgent(id, sessionToken: sessionToken)
+                liveAgent(id, sessionToken: sessionToken) != nil,
+                WatchSnapshotBuilder.actionKind(item.kind) == expectedKind
             else { return agentChanged }
-            let liveKind: WatchActionKind =
-                switch item.kind {
-                case .blocked: .blocked
-                case .error: .error
-                case .done: .done
-                }
-            guard liveKind == expectedKind, agent.id == id else { return agentChanged }
             console.dismissActionQueueItem(id)
             return (.ok, nil)
         }

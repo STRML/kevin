@@ -5,6 +5,8 @@ struct WatchActionDetailView: View {
     let agentID: WatchAgentID
 
     @State private var replyText = ""
+    @State private var autoEnrichAttempts = 0
+    @State private var autoEnrichAgentID: WatchAgentID?
 
     private struct EnrichKey: Equatable {
         let agentID: WatchAgentID
@@ -58,8 +60,20 @@ struct WatchActionDetailView: View {
             .navigationTitle(item?.kind.displayTitle ?? String(localized: "Triage"))
             .navigationBarTitleDisplayMode(.inline)
             .task(id: enrichKey) {
-                guard store.isPhoneReachable, let item, shouldAutoEnrich(item) else { return }
+                if autoEnrichAgentID != agentID {
+                    autoEnrichAgentID = agentID
+                    autoEnrichAttempts = 0
+                }
+                guard store.isPhoneReachable, let item, shouldAutoEnrich(item),
+                    autoEnrichAttempts < 2
+                else { return }
+                autoEnrichAttempts += 1
                 await store.refresh(enrichAgentID: item.id)
+            }
+            .onChange(of: store.isPhoneReachable) { wasReachable, isReachable in
+                if !wasReachable && isReachable {
+                    autoEnrichAttempts = 0
+                }
             }
         }
     }

@@ -108,7 +108,11 @@ struct WatchCommandRetryTracker: Sendable {
         agentID: WatchAgentID, requestID: UUID, command: WatchCommand, at now: Date
     ) {
         uncertainSince[agentID] = now
-        pendingRetries[agentID] = PendingRetry(requestID: requestID, command: command, recordedAt: now)
+        if Self.reusesRequestIDAfterTransportUncertainty(command) {
+            pendingRetries[agentID] = PendingRetry(requestID: requestID, command: command, recordedAt: now)
+        } else {
+            pendingRetries.removeValue(forKey: agentID)
+        }
     }
 
     mutating func recordOutcome(
@@ -117,12 +121,13 @@ struct WatchCommandRetryTracker: Sendable {
         switch outcome {
         case .sentUncertain:
             uncertainSince[agentID] = now
-            pendingRetries[agentID] = PendingRetry(requestID: requestID, command: command, recordedAt: now)
-        case .ok, .stagedInComposer, .promptChanged:
+            // iPhone cached this `.sentUncertain` response under `requestID`; drop the
+            // retry ID so a later action after snapshot unlock gets a fresh requestID.
+            pendingRetries.removeValue(forKey: agentID)
+        case .ok, .stagedInComposer, .promptChanged, .failed:
             uncertainSince.removeValue(forKey: agentID)
             pendingRetries.removeValue(forKey: agentID)
-        case .deviceLocked, .hostUnreachable, .failed:
-            // Preserve any existing pending retry ID only if it matches; otherwise clear.
+        case .deviceLocked, .hostUnreachable:
             if pendingRetries[agentID]?.command != command {
                 pendingRetries.removeValue(forKey: agentID)
             }
@@ -130,13 +135,48 @@ struct WatchCommandRetryTracker: Sendable {
     }
 
     /// Unlocks uncertain Agents only when a full snapshot confirmed at or after
-    /// the uncertain command arrives, while keeping unexpired `pendingRetries`
-    /// so an explicit user retry reuses the same `requestID`.
-    mutating func didReceiveFullSnapshot(confirmedAt: Date, now: Date) {
-        for (agentID, recordedAt) in uncertainSince where confirmedAt >= recordedAt {
+    /// the uncertain command arrives, and drops pending retry IDs whose target
+    /// state in the snapshot proves the previous attempt already settled.
+    mutating func didReceiveFullSnapshot(_ snapshot: WatchSnapshot, now: Date) {
+        for (agentID, recordedAt) in uncertainSince where snapshot.confirmedAt >= recordedAt {
             uncertainSince.removeValue(forKey: agentID)
         }
+        for (agentID, entry) in pendingRetries where snapshot.confirmedAt >= entry.recordedAt {
+            if Self.hasSettled(entry.command, in: snapshot) {
+                pendingRetries.removeValue(forKey: agentID)
+            }
+        }
         pruneExpiredRetries(now: now)
+    }
+
+    private static func reusesRequestIDAfterTransportUncertainty(_ command: WatchCommand) -> Bool {
+        switch command {
+        case .performChoice, .sendPrompt, .dismissActionItem:
+            return true
+        case .stopAgent, .refresh:
+            return false
+        }
+    }
+
+    private static func hasSettled(_ command: WatchCommand, in snapshot: WatchSnapshot) -> Bool {
+        switch command {
+        case .performChoice(let agentID, _, _, let fingerprint):
+            guard let item = snapshot.actionItems.first(where: { $0.id == agentID }),
+                case .choices(_, _, _, _, _, let liveFingerprint) = item.promptState
+            else { return true }
+            return liveFingerprint != fingerprint
+        case .dismissActionItem(let agentID, let sessionToken, let kind):
+            return !snapshot.actionItems.contains {
+                $0.id == agentID && $0.sessionToken == sessionToken && $0.kind == kind
+            }
+        case .sendPrompt(let agentID, let sessionToken, _):
+            guard let agent = snapshot.agents.first(where: { $0.id == agentID }),
+                agent.sessionToken == sessionToken
+            else { return true }
+            return agent.status == .working || agent.status == .blocked
+        case .stopAgent, .refresh:
+            return true
+        }
     }
 
     private mutating func pruneExpiredRetries(now: Date) {

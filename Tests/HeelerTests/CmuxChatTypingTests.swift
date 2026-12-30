@@ -1295,4 +1295,40 @@ struct CmuxChatTypingTests {
         #expect(openAttempts == 3)
         #expect(pane.writes == ["hello reconnect", "enter"])
     }
+
+    @Test func headlessCmuxComposerPrimeEnablesWatchSendWhileKeepingHardHolds() async throws {
+        let empty = try ScreenFixture.text("agy-02-idle-empty-120x40")
+        let draft = try ScreenFixture.text("agy-14-idle-draft-oneline-120x40")
+
+        let cleanPane = Pane()
+        cleanPane.program = .agy
+        cleanPane.paint = empty
+        cleanPane.echo = { _ in draft }
+        cleanPane.afterWrite = {
+            if cleanPane.writes.last == "enter" { cleanPane.paint = empty }
+        }
+        let clock = ManualClock()
+        let freshTyping = CmuxChatTyping(clock: clock.clock, open: { try cleanPane.open() })
+        let composer = CmuxComposerSend(typing: { freshTyping }, isCurrent: { true })
+
+        // Unprimed headless .chat fails before prime, then succeeds cleanly after primeForHeadlessChat().
+        try await composer.primeForHeadlessChat()
+        let sent = await ConsoleStore.sendWatchPrompt("continue", over: composer)
+        #expect(sent == .submitted)
+        #expect(cleanPane.writes == ["continue", "enter"])
+
+        // Even after priming, .chat hardHold still refuses when the input box already holds text.
+        let busyPane = Pane()
+        busyPane.program = .agy
+        busyPane.paint = draft
+        let busyTyping = CmuxChatTyping(clock: clock.clock, open: { try busyPane.open() })
+        let busyComposer = CmuxComposerSend(typing: { busyTyping }, isCurrent: { true })
+        try await busyComposer.primeForHeadlessChat()
+        let refused = await ConsoleStore.sendWatchPrompt("continue", over: busyComposer)
+        guard case .refused(.inputNotReady) = refused else {
+            Issue.record("Expected .refused(.inputNotReady) for non-empty input box, got \(String(describing: refused))")
+            return
+        }
+        #expect(busyPane.writes.isEmpty)
+    }
 }
