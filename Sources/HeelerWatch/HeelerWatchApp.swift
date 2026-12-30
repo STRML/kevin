@@ -32,10 +32,8 @@ struct HeelerWatchApp: App {
                 .tag(WatchRootTab.usage)
             }
             .tabViewStyle(.page)
-            .onChange(of: scenePhase) { _, newPhase in
-                if newPhase == .active, store.isPhoneReachable {
-                    Task { await store.refresh(enrichAgentID: nil) }
-                }
+            .onChange(of: scenePhase, initial: true) { _, newPhase in
+                store.setSceneActive(newPhase == .active)
             }
         }
         .backgroundTask(.watchConnectivity) {

@@ -197,8 +197,12 @@ struct AgentActivitySmallPresentation: Equatable, Sendable {
     }
 
     var accessibilityLabel: String {
+        accessibilityLabel(isPrivacyRedacted: false)
+    }
+
+    func accessibilityLabel(isPrivacyRedacted: Bool) -> String {
         var parts: [String] = []
-        if let hostName, !hostName.isEmpty { parts.append(hostName) }
+        if !isPrivacyRedacted, let hostName, !hostName.isEmpty { parts.append(hostName) }
         if !countsSummary.isEmpty { parts.append(countsSummary) }
         if isStale { parts.append(String(localized: "May be out of date")) }
         return parts.joined(separator: String(
@@ -247,6 +251,7 @@ struct AgentActivitySmallPresentation: Equatable, Sendable {
 struct AgentActivitySmallView: View {
     let model: AgentActivitySmallPresentation
     let hostID: String
+    @Environment(\.redactionReasons) private var redactionReasons
 
     init(
         presentation: AgentActivityPresentation,
@@ -300,7 +305,7 @@ struct AgentActivitySmallView: View {
         .padding(.vertical, 8)
         .islandTypeSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.accessibilityLabel)
+        .accessibilityLabel(model.accessibilityLabel(isPrivacyRedacted: redactionReasons.contains(.privacy)))
         .widgetURL(AgentActivityLink.consoleURL(hostID: hostID))
     }
 
@@ -308,6 +313,7 @@ struct AgentActivitySmallView: View {
         HStack(spacing: 4) {
             if model.hasMultipleHosts, let label = model.hostLabel {
                 AgentActivityHostTile(label: label, height: 14)
+                    .privacySensitive()
             }
             if let hostName = model.hostName {
                 Text(hostName)

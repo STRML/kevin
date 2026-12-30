@@ -99,6 +99,7 @@ final class WatchBridge {
     /// that is not live keeps it, so a lost connection clears no attention.
     private var attention: [Host.ID: Attention] = [:]
     private var lastComplicationAt: Date?
+    private var complicationRetryTask: Task<Void, Never>?
     private var responses: [UUID: CachedResponse] = [:]
     private var runningRequests: [UUID: Task<WatchCommandResponse, Never>] = [:]
 
@@ -247,15 +248,36 @@ final class WatchBridge {
         let previous = attention.values.reduce(Attention(), +)
         guard current.isUrgent(after: previous) else {
             attention = byHost
+            complicationRetryTask?.cancel()
+            complicationRetryTask = nil
             return
         }
         guard transport.remainingComplicationUserInfoTransfers > 0 else { return }
         let date = now()
-        if let lastComplicationAt, date.timeIntervalSince(lastComplicationAt) < timing.complicationInterval,
-            current.blocked <= previous.blocked
-        {
-            return
+        if let lastComplicationAt {
+            let elapsed = date.timeIntervalSince(lastComplicationAt)
+            if elapsed < timing.complicationInterval, current.blocked <= previous.blocked {
+                let remaining = max(0.05, timing.complicationInterval - elapsed)
+                if complicationRetryTask == nil {
+                    complicationRetryTask = Task { [weak self] in
+                        do {
+                            try await Task.sleep(for: .seconds(remaining))
+                        } catch {
+                            return
+                        }
+                        guard let self else { return }
+                        self.complicationRetryTask = nil
+                        guard self.isWatchAppInstalled, self.hasLiveState,
+                            let latest = self.makeSnapshot()
+                        else { return }
+                        self.transferToComplications(latest)
+                    }
+                }
+                return
+            }
         }
+        complicationRetryTask?.cancel()
+        complicationRetryTask = nil
         guard let data = try? WatchSnapshotCodec.encode(snapshot.forComplicationTransfer()) else { return }
         transport.transferComplicationData(data)
         attention = byHost
@@ -340,6 +362,7 @@ final class WatchBridge {
         if let target, !hostStore.hosts.contains(where: { $0.id == target.hostID }) {
             return refusal(.failed, String(localized: "Host not found."))
         }
+        await activity.waitForPendingSuspendToFinish()
         let wasActive = activity.phase == .active
         let holder = activity.beginHeadlessActivity()
         defer { activity.endHeadlessActivity(holder) }
@@ -399,7 +422,7 @@ final class WatchBridge {
             guard let agent = liveAgent(agentID.consoleID, sessionToken: sessionToken),
                 ConsoleStore.takesWatchPrompt(agent.agent.status)
             else { return agentChanged }
-            switch await console.deliverWatchPrompt(text, to: agent.id) {
+            switch await console.deliverWatchPrompt(text, to: agent.id, sessionToken: sessionToken) {
             case .sent: return (.ok, nil)
             case .sentUncertain: return (.sentUncertain, nil)
             case .blockedChanged: return agentChanged
@@ -422,10 +445,18 @@ final class WatchBridge {
             case .failed(let detail): return (.failed, detail)
             }
 
-        case .dismissActionItem(let agentID):
+        case .dismissActionItem(let agentID, let sessionToken, let expectedKind):
             let id = agentID.consoleID
-            guard console.actionQueue.item(for: id) != nil || console.agents.contains(where: { $0.id == id })
-            else { return (.failed, String(localized: "That Agent is no longer listed.")) }
+            guard let item = console.actionQueue.item(for: id),
+                let agent = liveAgent(id, sessionToken: sessionToken)
+            else { return agentChanged }
+            let liveKind: WatchActionKind =
+                switch item.kind {
+                case .blocked: .blocked
+                case .error: .error
+                case .done: .done
+                }
+            guard liveKind == expectedKind, agent.id == id else { return agentChanged }
             console.dismissActionQueueItem(id)
             return (.ok, nil)
         }

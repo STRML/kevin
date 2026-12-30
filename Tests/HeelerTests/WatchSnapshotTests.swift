@@ -102,7 +102,7 @@ struct WatchSnapshotTests {
             .refresh(enrichAgentID: nil), .refresh(enrichAgentID: id),
             .performChoice(agentID: id, sessionToken: nil, choiceID: "1", fingerprint: Self.fingerprint),
             .sendPrompt(agentID: id, sessionToken: "t", text: "go"), .stopAgent(agentID: id, sessionToken: "t"),
-            .dismissActionItem(agentID: id),
+            .dismissActionItem(agentID: id, sessionToken: "tok", kind: .done),
         ]
         for command in commands {
             let request = WatchCommandRequest(requestID: UUID(), command: command)
@@ -175,7 +175,9 @@ struct WatchSnapshotTests {
         }
 
         #expect(error(.refresh(enrichAgentID: nil)) == nil)
-        #expect(error(.dismissActionItem(agentID: .init(hostID: Self.hostID, paneID: ""))) != nil)
+        #expect(
+            error(.dismissActionItem(agentID: .init(hostID: Self.hostID, paneID: ""), sessionToken: nil, kind: .done))
+                != nil)
         #expect(
             error(.stopAgent(agentID: .init(hostID: Self.hostID, paneID: String(repeating: "p", count: 257)), sessionToken: nil))
                 != nil)
@@ -302,9 +304,34 @@ struct WatchSnapshotTests {
         let copy = sent.forComplicationTransfer()
 
         #expect(copy.isComplicationProjection)
-        #expect(copy.actionItems.first?.promptState == .unavailable(reason: "Open Kevin on Watch to view prompt."))
+        #expect(copy.actionItems.first?.promptState == .unavailable(reason: ""))
+        #expect(copy.actionItems.first?.summaryText == "")
         #expect(copy.agents.first?.lastMessagePreview == nil)
         #expect(copy.sequence == sent.sequence)
+    }
+
+    @Test func oversizedSessionTokensAreCanonicallyHashedWithoutDroppingAgents() throws {
+        let hugeToken = String(repeating: "x", count: 4_000)
+        var items: [WatchActionItem] = []
+        var agents: [WatchAgentSummary] = []
+        for index in 0..<25 {
+            var item = Self.item("p\(index)")
+            item.sessionToken = "\(hugeToken)-\(index)"
+            items.append(item)
+            var agent = Self.agent("p\(index)")
+            agent.sessionToken = "\(hugeToken)-\(index)"
+            agents.append(agent)
+        }
+
+        let fitted = WatchSnapshotCodec.fitWithinBudget(Self.snapshot(items: items, agents: agents))
+        let encoded = try WatchSnapshotCodec.encode(fitted)
+
+        #expect(encoded.count <= WatchSnapshotCodec.maxSnapshotBytes)
+        #expect(!fitted.agents.isEmpty)
+        #expect(!fitted.actionItems.isEmpty)
+        let firstToken = try #require(fitted.agents.first?.sessionToken)
+        #expect(firstToken.utf8.count == 64)
+        #expect(firstToken == WatchSnapshotCodec.canonicalSessionToken("\(hugeToken)-0"))
     }
 
     @Test func withinOneLaunchTheSequenceAndTheFullCopyWin() {

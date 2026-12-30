@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The only encoder and decoder of the wire types. Encoding trims a snapshot
@@ -29,6 +30,7 @@ enum WatchSnapshotCodec {
         static let choiceCompactLabel = 48
         static let lastMessagePreview = 160
         static let reason = 160
+        static let sessionToken = 128
     }
 
     private static let maxChoices = 6
@@ -157,6 +159,16 @@ enum WatchSnapshotCodec {
         (try? JSONEncoder().encode(snapshot).count) ?? Int.max
     }
 
+    /// Bounds a session token to at most 128 UTF-8 bytes by hashing longer
+    /// tokens to a deterministic 64-char SHA-256 hex digest so exact equality
+    /// holds without blowing the snapshot budget.
+    static func canonicalSessionToken(_ token: String?) -> String? {
+        guard let token else { return nil }
+        guard token.utf8.count > FieldBytes.sessionToken else { return token }
+        let digest = SHA256.hash(data: Data(token.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     private static func capped(_ snapshot: WatchSnapshot) -> WatchSnapshot {
         // A pane id this long could not be answered, so its entry goes.
         func addressable(_ id: WatchAgentID) -> Bool {
@@ -165,6 +177,7 @@ enum WatchSnapshotCodec {
         var copy = snapshot
         copy.actionItems = snapshot.actionItems.filter { addressable($0.id) }.map { item in
             var item = item
+            item.sessionToken = canonicalSessionToken(item.sessionToken)
             item.displayTitle = truncated(item.displayTitle, maxBytes: FieldBytes.displayTitle)
             item.hostName = truncated(item.hostName, maxBytes: FieldBytes.hostName)
             item.workspaceSubtitle = item.workspaceSubtitle.map {
@@ -177,6 +190,7 @@ enum WatchSnapshotCodec {
         }
         copy.agents = snapshot.agents.filter { addressable($0.id) }.map { agent in
             var agent = agent
+            agent.sessionToken = canonicalSessionToken(agent.sessionToken)
             agent.displayTitle = truncated(agent.displayTitle, maxBytes: FieldBytes.displayTitle)
             agent.hostName = truncated(agent.hostName, maxBytes: FieldBytes.hostName)
             agent.workspaceSubtitle = agent.workspaceSubtitle.map {

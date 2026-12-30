@@ -776,6 +776,7 @@
 		7436EBBA057E54BFCE70DA0F /* ChatSwarmTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C428E134CD3CB4BC6DA7797 /* ChatSwarmTimeline.swift */; };
 		745597578F4E92FCC065823A /* GitBranchNameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 233075006FC2C8907BBFF40F /* GitBranchNameTests.swift */; };
 		745A30266F85F25CE919BBC2 /* HostOnboardingCoreStartTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE0D4897C97D900DE5E413FF /* HostOnboardingCoreStartTests.swift */; };
+		74684DC1D2EC4706D5444049 /* WatchClientHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 831FE680943B7F604E2CA059 /* WatchClientHelpers.swift */; };
 		74C8AF6D9F245A02BBACFC9A /* AgentStatusRGB.swift in Sources */ = {isa = PBXBuildFile; fileRef = A830E678F014F0CCF12FCC18 /* AgentStatusRGB.swift */; };
 		75104D450E452DE5028B946C /* UsageWidgetText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D84237D2147E0FAE20D653E /* UsageWidgetText.swift */; };
 		7555D2F687F17FB912B68076 /* OpenCodeTranscriptReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B939955A4C35E06974573291 /* OpenCodeTranscriptReducer.swift */; };
@@ -1029,6 +1030,7 @@
 		9ACE8EC66E5BED8C9BF13644 /* RexControlWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 542093DE9363FAF4AB36B24A /* RexControlWire.swift */; };
 		9AF4A0AB70CF1551192A9653 /* ClaudeStopWithdrawalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FB7FC4F7F368A1E54AF066D /* ClaudeStopWithdrawalTests.swift */; };
 		9AF7E3EFA40799ECDB9A5019 /* HerdrCoreHostMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51CC62BC4417CEECA8234BE0 /* HerdrCoreHostMemory.swift */; };
+		9B091A6A98814CEF575638EC /* WatchClientEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C91FF69F5B6FCE54622F7F49 /* WatchClientEngineTests.swift */; };
 		9B0D55D4DE1A7DDFF7507533 /* PiChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A29D9737D4307123E499898 /* PiChatTests.swift */; };
 		9B56E463167A39A908241749 /* WebSocketHandshake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 305F2D656F34DF018809AD61 /* WebSocketHandshake.swift */; };
 		9BC7D4E2ADA26E007E714D0D /* ChatOpenTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2974026C02D293680F9119D0 /* ChatOpenTrace.swift */; };
@@ -1065,6 +1067,7 @@
 		A06B9A3967332AA58B5360D8 /* HostServerSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6646F403621D3FCFB1D9CC5 /* HostServerSwitch.swift */; };
 		A0C46C80A5F21BBA5734553E /* HostFilesBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538EF1BF9A911DD58B830911 /* HostFilesBrowser.swift */; };
 		A13073CC032FFA22858E849E /* ActionQueueTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C734316D9ED8D3A933CB710 /* ActionQueueTabView.swift */; };
+		A132ABA4AF53B42B40AB9A50 /* WatchClientHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 831FE680943B7F604E2CA059 /* WatchClientHelpers.swift */; };
 		A18C9003C43D27A58C8F47B9 /* HerdrCoreComposerStop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8605CA8535D417168E314D87 /* HerdrCoreComposerStop.swift */; };
 		A194C27FBF0EF6641215D33A /* PreflightReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 151586845D0A1EE54968B536 /* PreflightReportTests.swift */; };
 		A1AE17CBFFD5FD877FD717EA /* SwarmTerminalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03B2F3C5802B0FBC0DB2EDC3 /* SwarmTerminalStore.swift */; };
@@ -1383,6 +1386,7 @@
 		D20D448687DFF3125D9B17DF /* ClaudeTranscriptProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9153299D65A76990413D95F1 /* ClaudeTranscriptProjection.swift */; };
 		D2320F72A7FBA1802CB2169F /* WatchSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C08EA55BC03A5C9B2A9685C0 /* WatchSnapshotTests.swift */; };
 		D2405D8443F085D4E3CD1810 /* NotificationKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC6D0361E0EB15681156D5C7 /* NotificationKeyStore.swift */; };
+		D2594AE51B8EFD98D51F2DE9 /* WatchClientHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 831FE680943B7F604E2CA059 /* WatchClientHelpers.swift */; };
 		D28D949476CAF3E858D2E885 /* TmuxArgumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39AC94552D3E098C61E7A4A /* TmuxArgumentTests.swift */; };
 		D2A88ABAF9B288C577236B7A /* HerdrCoreComposerSend.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78C87715683760CC51A10FF4 /* HerdrCoreComposerSend.swift */; };
 		D2FBE2A4C9483631847545F2 /* CmuxConsoleProjection+Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE46B384161089918230B902 /* CmuxConsoleProjection+Chat.swift */; };
@@ -2668,6 +2672,7 @@
 		82758F9BDAA54EE7A79E8780 /* ChatFixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ChatFixtures; path = Tests/HeelerTests/ChatFixtures; sourceTree = SOURCE_ROOT; };
 		82919F243E3F801B38589708 /* HostProcessReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostProcessReader.swift; sourceTree = "<group>"; };
 		8312DDAA1D7F4763CA3DDA6D /* ANSIScreenDecoderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ANSIScreenDecoderTests.swift; sourceTree = "<group>"; };
+		831FE680943B7F604E2CA059 /* WatchClientHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchClientHelpers.swift; sourceTree = "<group>"; };
 		832813ECDB581AAA3A78C335 /* HostFilePreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostFilePreviewView.swift; sourceTree = "<group>"; };
 		83445AAEA6753854D5B6B221 /* NewHostWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewHostWizardView.swift; sourceTree = "<group>"; };
 		8351C76E39718F8E22210B8F /* AgentSessionUsageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSessionUsageStore.swift; sourceTree = "<group>"; };
@@ -3133,6 +3138,7 @@
 		C903790D65AB3E33E514CD60 /* ConversationReference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationReference.swift; sourceTree = "<group>"; };
 		C90B11BF4D2B2C45635B5EFE /* TerminalThemeSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalThemeSettings.swift; sourceTree = "<group>"; };
 		C91F0473741A92D7EFA40CBA /* NotificationKeyMirror.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationKeyMirror.swift; sourceTree = "<group>"; };
+		C91FF69F5B6FCE54622F7F49 /* WatchClientEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchClientEngineTests.swift; sourceTree = "<group>"; };
 		C95D54E57FAA5D28C8899229 /* ChangesGitExecGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangesGitExecGateTests.swift; sourceTree = "<group>"; };
 		C97BC65904F5A9519409FBED /* HostHelperLaunchAgentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostHelperLaunchAgentTests.swift; sourceTree = "<group>"; };
 		C9D4CCEAF1FC716A80E4454B /* PiFileChanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiFileChanges.swift; sourceTree = "<group>"; };
@@ -3505,6 +3511,7 @@
 			isa = PBXGroup;
 			children = (
 				A830E678F014F0CCF12FCC18 /* AgentStatusRGB.swift */,
+				831FE680943B7F604E2CA059 /* WatchClientHelpers.swift */,
 				4543BD541227F92C19B99AF7 /* WatchComplicationSignature.swift */,
 				A8D12E1B0095D052DFBEB696 /* WatchSnapshotCodec.swift */,
 				1F3C3E3DA7881CABC083CB68 /* WatchSnapshotStore.swift */,
@@ -4162,6 +4169,7 @@
 				8E4FD084B43C6ADF51CF5FA9 /* VolcengineSpeechTests.swift */,
 				87C2343D5ED9436077682CD1 /* WakeCommandTests.swift */,
 				9CA6E7724FC590A2C91AD1A5 /* WatchBridgeTests.swift */,
+				C91FF69F5B6FCE54622F7F49 /* WatchClientEngineTests.swift */,
 				C08EA55BC03A5C9B2A9685C0 /* WatchSnapshotTests.swift */,
 				4AB8C5EA497D1094E86F69C4 /* WeakNetworkE2ETests.swift */,
 				3E28E523060F422EBB981891 /* WeakNetworkE2ETests+Changes.swift */,
@@ -6294,6 +6302,7 @@
 				A4193627154269EC92BA2EE2 /* WatchAgentDetailView.swift in Sources */,
 				637B9C4A8FF183FD0CBA65E7 /* WatchAgentsView.swift in Sources */,
 				9F18DC490B0F6C1971BB4C86 /* WatchAppStore.swift in Sources */,
+				74684DC1D2EC4706D5444049 /* WatchClientHelpers.swift in Sources */,
 				B55C7581241839740B11A78B /* WatchComplicationSignature.swift in Sources */,
 				7E63E9D0F62283E6866D47E4 /* WatchSessionClient.swift in Sources */,
 				080051EB3BC63DC69DFBE3C5 /* WatchSnapshotCodec.swift in Sources */,
@@ -6325,6 +6334,7 @@
 				1BA661C2FF1B08DFA1A14190 /* UsageWidgetSnapshot.swift in Sources */,
 				59E406782B7861C6346299D7 /* UsageWidgetText.swift in Sources */,
 				76E0CC664D27EA2CD48DEAC4 /* WatchAgentsWidget.swift in Sources */,
+				A132ABA4AF53B42B40AB9A50 /* WatchClientHelpers.swift in Sources */,
 				321EC61E7BB1CB818A6D22BA /* WatchComplicationSignature.swift in Sources */,
 				1A9D3CD0042691A22271A9B1 /* WatchNeedsYouWidget.swift in Sources */,
 				BCAFE7094CC5CBBB7A3AFB47 /* WatchSnapshotCodec.swift in Sources */,
@@ -7269,6 +7279,7 @@
 				49044143DCF6AF3729D20CFE /* VolcengineFrame.swift in Sources */,
 				2B6AC2CCE69832D077D7CBB7 /* VolcengineSpeech.swift in Sources */,
 				7D9B3174CD6E3F6384B2FA30 /* WatchBridge.swift in Sources */,
+				D2594AE51B8EFD98D51F2DE9 /* WatchClientHelpers.swift in Sources */,
 				DB81088EEB507ECBB1F115A5 /* WatchComplicationSignature.swift in Sources */,
 				BA101B5E0E7A4085533FC1AB /* WatchConnectivityTransport.swift in Sources */,
 				F2B5F96F32D6A0BFC2348C3D /* WatchSnapshotBuilder.swift in Sources */,
@@ -7955,6 +7966,7 @@
 				3BF21E53FFA012D9810A675E /* VolcengineSpeechTests.swift in Sources */,
 				BFE02F9C58F080B95770E878 /* WakeCommandTests.swift in Sources */,
 				DC9235891995A58B67E02C4A /* WatchBridgeTests.swift in Sources */,
+				9B091A6A98814CEF575638EC /* WatchClientEngineTests.swift in Sources */,
 				D2320F72A7FBA1802CB2169F /* WatchSnapshotTests.swift in Sources */,
 				BD19365545967B07EC52F493 /* WeakNetworkE2ETests+Changes.swift in Sources */,
 				C6E6E92365F39EDDD50CDE49 /* WeakNetworkE2ETests.swift in Sources */,

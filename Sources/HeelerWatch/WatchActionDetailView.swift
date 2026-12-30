@@ -5,7 +5,16 @@ struct WatchActionDetailView: View {
     let agentID: WatchAgentID
 
     @State private var replyText = ""
-    @State private var hasAutoEnriched = false
+
+    private struct EnrichKey: Equatable {
+        let agentID: WatchAgentID
+        let promptState: WatchPromptState?
+        let isReachable: Bool
+    }
+
+    private var enrichKey: EnrichKey {
+        EnrichKey(agentID: agentID, promptState: item?.promptState, isReachable: store.isPhoneReachable)
+    }
 
     private var item: WatchActionItem? {
         store.actionItem(for: agentID)
@@ -48,9 +57,8 @@ struct WatchActionDetailView: View {
             }
             .navigationTitle(item?.kind.displayTitle ?? String(localized: "Triage"))
             .navigationBarTitleDisplayMode(.inline)
-            .task {
-                guard !hasAutoEnriched, let item, shouldAutoEnrich(item) else { return }
-                hasAutoEnriched = true
+            .task(id: enrichKey) {
+                guard store.isPhoneReachable, let item, shouldAutoEnrich(item) else { return }
                 await store.refresh(enrichAgentID: item.id)
             }
         }
@@ -168,6 +176,14 @@ struct WatchActionDetailView: View {
                 Text("Loading prompt...")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                Button {
+                    Task { await store.refresh(enrichAgentID: item.id) }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                        .font(.caption2)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!store.isPhoneReachable || store.isSyncing)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)

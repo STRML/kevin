@@ -90,7 +90,8 @@ final class HeelerAppModel {
         activity: AppActivityCoordinator = AppActivityCoordinator(),
         liveActivityHosts: LiveActivityHostPublisher = LiveActivityHostPublisher(),
         protectedDataNotificationCenter: NotificationCenter = .default,
-        watchTransport: any WatchConnectivityTransport = InertWatchConnectivityTransport()
+        watchTransport: any WatchConnectivityTransport = InertWatchConnectivityTransport(),
+        watchTiming: WatchBridge.Timing = WatchBridge.Timing()
     ) {
         self.pushRegistration = pushRegistration
         self.sceneDirectory = sceneDirectory
@@ -100,7 +101,8 @@ final class HeelerAppModel {
         self.activity = activity
         self.liveActivityHosts = liveActivityHosts
         watchBridge = WatchBridge(
-            transport: watchTransport, console: console, hostStore: hostStore, activity: activity)
+            transport: watchTransport, console: console, hostStore: hostStore, activity: activity,
+            timing: watchTiming)
         let backgroundKeepAlive = BackgroundConnectionKeepAliveController()
         self.backgroundKeepAlive = backgroundKeepAlive
         activity.backgroundKeepAlive = backgroundKeepAlive

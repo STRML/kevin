@@ -75,7 +75,7 @@ final class LiveWatchConnectivityTransport: NSObject, WatchConnectivityTransport
     static let shared = LiveWatchConnectivityTransport()
 
     /// The key of the snapshot in an application context or complication transfer.
-    static let snapshotKey = "watch_snapshot_v1"
+    static let snapshotKey = WatchWireConstants.snapshotContextKey
 
     private struct Handlers: Sendable {
         var onReachabilityChange: @Sendable () -> Void = {}

@@ -75,7 +75,8 @@ enum WatchSnapshotBuilder {
     }
 
     static func sessionToken(_ session: AgentSessionInfo?) -> String? {
-        session.map { "\($0.agent)|\($0.kind.rawValue)|\($0.source)|\($0.value)" }
+        WatchSnapshotCodec.canonicalSessionToken(
+            session.map { "\($0.agent)|\($0.kind.rawValue)|\($0.source)|\($0.value)" })
     }
 
     static func status(_ status: AgentStatus) -> WatchAgentStatus {

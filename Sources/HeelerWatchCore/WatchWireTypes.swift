@@ -4,6 +4,10 @@ import Foundation
 /// through `WatchSnapshotCodec`, which bounds sizes and checks the version.
 let WatchWireVersion = 1
 
+enum WatchWireConstants {
+    static let snapshotContextKey = "watch_snapshot_v1"
+}
+
 struct WatchAgentID: Codable, Hashable, Sendable {
     let hostID: UUID
     let paneID: String
@@ -88,7 +92,7 @@ enum WatchPromptState: Codable, Equatable, Sendable {
 
 struct WatchActionItem: Identifiable, Codable, Equatable, Sendable {
     let id: WatchAgentID
-    let sessionToken: String?
+    var sessionToken: String?
     let kind: WatchActionKind
     var displayTitle: String
     var hostName: String
@@ -103,7 +107,7 @@ struct WatchActionItem: Identifiable, Codable, Equatable, Sendable {
 
 struct WatchAgentSummary: Identifiable, Codable, Equatable, Sendable {
     let id: WatchAgentID
-    let sessionToken: String?
+    var sessionToken: String?
     let status: WatchAgentStatus
     var displayTitle: String
     var hostName: String
@@ -148,15 +152,18 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     var agents: [WatchAgentSummary]
     var usage: UsageWidgetSnapshot?
 
-    /// The copy for a complication transfer: no answerable prompt and no
-    /// message text.
+    /// The copy for a complication transfer: no answerable prompt, no dynamic
+    /// prompt/refusal text, and no message previews.
     func forComplicationTransfer() -> WatchSnapshot {
         var copy = self
         copy.isComplicationProjection = true
         for index in copy.actionItems.indices {
-            if case .choices = copy.actionItems[index].promptState {
-                copy.actionItems[index].promptState = .unavailable(
-                    reason: String(localized: "Open Kevin on Watch to view prompt."))
+            copy.actionItems[index].summaryText = ""
+            switch copy.actionItems[index].promptState {
+            case .choices, .needsTerminal, .unavailable:
+                copy.actionItems[index].promptState = .unavailable(reason: "")
+            case .loading:
+                break
             }
         }
         for index in copy.agents.indices {
@@ -188,13 +195,13 @@ enum WatchCommand: Codable, Equatable, Sendable {
         agentID: WatchAgentID, sessionToken: String?, choiceID: String, fingerprint: WatchDialogFingerprint)
     case sendPrompt(agentID: WatchAgentID, sessionToken: String?, text: String)
     case stopAgent(agentID: WatchAgentID, sessionToken: String?)
-    case dismissActionItem(agentID: WatchAgentID)
+    case dismissActionItem(agentID: WatchAgentID, sessionToken: String?, kind: WatchActionKind)
 
     var agentID: WatchAgentID? {
         switch self {
         case .refresh(let id): id
         case .performChoice(let id, _, _, _), .sendPrompt(let id, _, _), .stopAgent(let id, _),
-            .dismissActionItem(let id):
+            .dismissActionItem(let id, _, _):
             id
         }
     }

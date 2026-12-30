@@ -42,16 +42,20 @@ final class WatchAppStore {
 
     private(set) var snapshot: WatchSnapshot?
     private(set) var isPhoneReachable = false
+    private(set) var isSceneActive = false
     private(set) var isSyncing = false
     private(set) var inFlightAgentIDs: Set<WatchAgentID> = []
-    private(set) var uncertainAgentIDs: Set<WatchAgentID> = []
+    private(set) var retryTracker = WatchCommandRetryTracker()
     private(set) var statusBanner: WatchStatusBanner?
+
+    var uncertainAgentIDs: Set<WatchAgentID> {
+        retryTracker.uncertainAgentIDs
+    }
 
     private let sessionClient: WatchSessionClient
     private let snapshotStore: WatchSnapshotStore
     private var lastReloadedSignature: WatchComplicationSignature?
     private var lastFullTimelineReloadAt: Date?
-    private var pendingRetryRequestIDs: [WatchAgentID: (requestID: UUID, command: WatchCommand)] = [:]
     private var inFlightEnrichAgentIDs: Set<WatchAgentID> = []
     private var bannerDismissTask: Task<Void, Never>?
 
@@ -120,7 +124,14 @@ final class WatchAppStore {
     }
 
     func isUncertain(_ agentID: WatchAgentID) -> Bool {
-        uncertainAgentIDs.contains(agentID)
+        retryTracker.isUncertain(agentID)
+    }
+
+    func setSceneActive(_ active: Bool) {
+        isSceneActive = active
+        if active, isPhoneReachable {
+            Task { await refresh(enrichAgentID: nil) }
+        }
     }
 
     func dismissBanner() {
@@ -136,7 +147,11 @@ final class WatchAppStore {
     // MARK: Incoming Sync
 
     private func handleReachabilityChange(_ reachable: Bool) {
+        let becameReachable = reachable && !isPhoneReachable
         isPhoneReachable = reachable
+        if becameReachable && isSceneActive {
+            Task { await refresh(enrichAgentID: nil) }
+        }
     }
 
     private func handleSnapshotData(_ data: Data) {
@@ -161,8 +176,7 @@ final class WatchAppStore {
         snapshotStore.write(incoming)
 
         if !incoming.isComplicationProjection {
-            uncertainAgentIDs.removeAll()
-            pendingRetryRequestIDs.removeAll()
+            retryTracker.didReceiveFullSnapshot(confirmedAt: incoming.confirmedAt, now: now)
         }
 
         let newSignature = WatchComplicationSignature.from(incoming, now: now)
@@ -223,11 +237,12 @@ final class WatchAppStore {
             isSyncing = !inFlightEnrichAgentIDs.isEmpty
         }
 
+        let requestID = UUID()
         let request = WatchCommandRequest(
-            requestID: UUID(),
+            requestID: requestID,
             command: .refresh(enrichAgentID: enrichAgentID))
         let result = await sessionClient.sendCommand(request)
-        handleCommandResult(result, command: request.command, targetAgentID: nil)
+        handleCommandResult(result, requestID: requestID, command: request.command, targetAgentID: nil)
     }
 
     @discardableResult
@@ -262,7 +277,8 @@ final class WatchAppStore {
 
     @discardableResult
     func dismissActionItem(_ item: WatchActionItem) async -> Bool {
-        let command = WatchCommand.dismissActionItem(agentID: item.id)
+        let command = WatchCommand.dismissActionItem(
+            agentID: item.id, sessionToken: item.sessionToken, kind: item.kind)
         return await runAgentCommand(command, agentID: item.id) == .ok
     }
 
@@ -272,51 +288,50 @@ final class WatchAppStore {
             return nil
         }
         guard !inFlightAgentIDs.contains(agentID) else { return nil }
-        guard !uncertainAgentIDs.contains(agentID) else {
+        guard !retryTracker.isUncertain(agentID) else {
             showBanner(.warning, String(localized: "Outcome unknown - check on iPhone"))
             return nil
         }
 
-        let requestID: UUID
-        if let pending = pendingRetryRequestIDs[agentID], pending.command == command {
-            requestID = pending.requestID
-        } else {
-            requestID = UUID()
-        }
+        let requestID = retryTracker.requestID(for: command, agentID: agentID, now: .now)
 
         inFlightAgentIDs.insert(agentID)
         defer { inFlightAgentIDs.remove(agentID) }
 
         let request = WatchCommandRequest(requestID: requestID, command: command)
         let result = await sessionClient.sendCommand(request)
-        return handleCommandResult(result, command: command, targetAgentID: agentID)
+        return handleCommandResult(result, requestID: requestID, command: command, targetAgentID: agentID)
     }
 
     @discardableResult
     private func handleCommandResult(
         _ result: WatchCommandSendResult,
+        requestID: UUID,
         command: WatchCommand,
         targetAgentID: WatchAgentID?
     ) -> WatchCommandOutcome? {
+        let timestamp = Date.now
         switch result {
         case .response(let response):
             if let snapshot = response.snapshot {
                 _ = applyIncomingSnapshot(snapshot)
             }
             if let targetAgentID {
-                pendingRetryRequestIDs.removeValue(forKey: targetAgentID)
+                retryTracker.recordOutcome(
+                    agentID: targetAgentID, requestID: requestID, command: command,
+                    outcome: response.outcome, at: timestamp)
             }
-            applyOutcomeBanner(response.outcome, message: response.message, targetAgentID: targetAgentID)
+            applyOutcomeBanner(response.outcome, message: response.message)
             return response.outcome
         case .unreachable:
             isPhoneReachable = sessionClient.isReachable
             showBanner(.warning, String(localized: "iPhone unreachable"))
             return nil
-        case .transportUncertain(let requestID, _):
+        case .transportUncertain(let uncertainRequestID):
             isPhoneReachable = sessionClient.isReachable
             if let targetAgentID {
-                uncertainAgentIDs.insert(targetAgentID)
-                pendingRetryRequestIDs[targetAgentID] = (requestID: requestID, command: command)
+                retryTracker.recordTransportUncertain(
+                    agentID: targetAgentID, requestID: uncertainRequestID, command: command, at: timestamp)
             }
             showBanner(.warning, String(localized: "Outcome unknown - check on iPhone"))
             return nil
@@ -328,8 +343,7 @@ final class WatchAppStore {
 
     private func applyOutcomeBanner(
         _ outcome: WatchCommandOutcome,
-        message: String?,
-        targetAgentID: WatchAgentID?
+        message: String?
     ) {
         switch outcome {
         case .ok:
@@ -339,9 +353,6 @@ final class WatchAppStore {
                 dismissBanner()
             }
         case .sentUncertain:
-            if let targetAgentID {
-                uncertainAgentIDs.insert(targetAgentID)
-            }
             showBanner(.warning, message ?? String(localized: "Outcome unknown - check on iPhone"))
         case .stagedInComposer:
             showBanner(.info, message ?? String(localized: "Staged on iPhone"))

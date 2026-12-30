@@ -117,6 +117,8 @@ final class AppActivityCoordinator {
     static let backgroundPollInterval: Duration = .seconds(2)
 
     private(set) var phase: AppActivityPhase = .active
+    private(set) var isSuspending = false
+    @ObservationIgnored private var suspendWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// Increments on every foreground return, whether or not the grace period
     /// ever reached `.suspended`.
@@ -225,6 +227,31 @@ final class AppActivityCoordinator {
         }
     }
 
+    /// Waits for an in-flight `.suspended` teardown (`ConsoleStore.suspend()`)
+    /// to report `didFinishSuspending()`, bounded by `timeout`, so a rapid
+    /// back-to-back headless command never runs against connections mid-teardown.
+    func waitForPendingSuspendToFinish(timeout: Duration = .seconds(3)) async {
+        guard isSuspending else { return }
+        let waiterID = UUID()
+        await withCheckedContinuation { continuation in
+            guard isSuspending else {
+                continuation.resume()
+                return
+            }
+            suspendWaiters[waiterID] = continuation
+            Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return
+                }
+                if let pending = self?.suspendWaiters.removeValue(forKey: waiterID) {
+                    pending.resume()
+                }
+            }
+        }
+    }
+
     /// Keeps the connections up, or brings them back, until the matching
     /// `endHeadlessActivity(_:)`.
     func beginHeadlessActivity() -> UUID {
@@ -234,10 +261,16 @@ final class AppActivityCoordinator {
             headlessToken = granter.begin { [weak self] in self?.headlessTimeDidExpire() }
         }
         // Extended background already holds live connections; its heartbeat stays.
-        guard !isHoldingExtendedBackground, phase == .suspended || graceTask != nil else { return holder }
-        graceTask?.cancel()
-        graceTask = nil
-        releaseBackgroundExecution()
+        guard !isHoldingExtendedBackground else { return holder }
+        if graceTask != nil {
+            // Preserve the Background Grace Period rather than dropping straight to suspend on release.
+            graceTask?.cancel()
+            graceTask = nil
+            releaseBackgroundExecution()
+            pendingDidEnterBackground = true
+            return holder
+        }
+        guard phase == .suspended else { return holder }
         phase = .active
         eventsContinuation.yield(.activated)
         return holder
@@ -333,6 +366,10 @@ final class AppActivityCoordinator {
     /// longer needs to stay awake. No-op after a foreground bounce beat the
     /// teardown home, or when expiration already took the assertion back.
     func didFinishSuspending() {
+        isSuspending = false
+        let waiters = suspendWaiters.values
+        suspendWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
         guard phase == .suspended else { return }
         releaseBackgroundExecution()
     }
@@ -374,6 +411,7 @@ final class AppActivityCoordinator {
         guard headlessHolders.isEmpty, phase != .suspended else { return }
         observedSuspensionDuringAbsence = true
         phase = .suspended
+        isSuspending = true
         eventsContinuation.yield(.suspended)
     }
 

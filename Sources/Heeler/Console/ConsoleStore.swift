@@ -7560,12 +7560,18 @@ extension ConsoleStore {
         }
     }
 
-    /// A prompt dictated on the Watch. Unlike `deliverAgentPrompt` it never
-    /// answers a dialog that appeared meanwhile and never submits or stages
-    /// over a paste still waiting in the program's input box.
-    func deliverWatchPrompt(_ prompt: String, to agentID: ConsoleAgent.ID) async -> WatchPromptDeliveryOutcome {
+    /// A prompt dictated on the Watch. Validates through `ChatSendRules`,
+    /// never answers a dialog that appeared meanwhile, never submits or stages
+    /// over a paste still waiting in the program's input box, and verifies
+    /// session identity across any startup wait.
+    func deliverWatchPrompt(
+        _ prompt: String, to agentID: ConsoleAgent.ID, sessionToken: String?
+    ) async -> WatchPromptDeliveryOutcome {
         let gone = WatchPromptDeliveryOutcome.failed(reason: String(localized: "That Agent is no longer listed."))
-        guard agents.contains(where: { $0.id == agentID }) else { return gone }
+        guard let initial = agents.first(where: { $0.id == agentID }) else { return gone }
+        guard WatchSnapshotBuilder.sessionToken(initial.agent.agentSession) == sessionToken else {
+            return .blockedChanged
+        }
         if projections[agentID.hostID]?.isStartingProgram(ofPane: agentID.paneID) == true {
             await waitForAgent(agentID, timeout: .seconds(6))
             guard projections[agentID.hostID]?.isStartingProgram(ofPane: agentID.paneID) != true else {
@@ -7573,14 +7579,23 @@ extension ConsoleStore {
             }
         }
         guard let target = agents.first(where: { $0.id == agentID }) else { return gone }
-        guard Self.takesWatchPrompt(target.agent.status) else { return .blockedChanged }
+        guard WatchSnapshotBuilder.sessionToken(target.agent.agentSession) == sessionToken,
+            Self.takesWatchPrompt(target.agent.status)
+        else { return .blockedChanged }
+        let outgoing: String
+        switch Self.prepareWatchPromptText(prompt, agentKind: target.agent.kind) {
+        case .success(let text):
+            outgoing = text
+        case .failure(let refusal):
+            return .failed(reason: refusal.message)
+        }
         let hostID = target.hostID
         if let sender = projections[hostID]?.checkedComposerSend(
             for: target.agent.paneID,
             keepingTo: corePin(on: hostID),
             live: { [weak self] in self?.projections[hostID] })
         {
-            guard let outcome = await Self.sendWatchPrompt(prompt, over: sender) else {
+            guard let outcome = await Self.sendWatchPrompt(outgoing, over: sender) else {
                 return .withheldDraftPending
             }
             switch outcome {
@@ -7589,18 +7604,64 @@ extension ConsoleStore {
             case .outcomeUnknown:
                 return .sentUncertain
             case .refused(let refusal):
-                return await stageWatchPrompt(prompt, to: agentID, reason: refusal.message)
+                // `.notSubmitted` already pasted into the terminal and left a withheld ticket;
+                // do not duplicate-stage it into the iPhone Composer.
+                if case .notSubmitted = refusal {
+                    return .failed(reason: refusal.message)
+                }
+                return await stageWatchPrompt(
+                    prompt, to: agentID, sessionToken: sessionToken, reason: refusal.message)
             case .failed(let detail):
-                return await stageWatchPrompt(prompt, to: agentID, reason: detail)
+                return await stageWatchPrompt(
+                    prompt, to: agentID, sessionToken: sessionToken, reason: detail)
             }
         }
         do {
-            _ = try await promptAgent(AgentPromptParams(target: target.agent.paneID, text: prompt), on: hostID)
+            _ = try await promptAgent(AgentPromptParams(target: target.agent.paneID, text: outgoing), on: hostID)
             return .sent
         } catch {
             let reason = (error as? TransportError)?.presentation.message ?? String(describing: error)
-            return await stageWatchPrompt(prompt, to: agentID, reason: reason)
+            return await stageWatchPrompt(prompt, to: agentID, sessionToken: sessionToken, reason: reason)
         }
+    }
+
+    struct WatchPromptRejection: Error, Equatable, Sendable {
+        let message: String
+    }
+
+    /// Validates and normalizes Watch-dictated text through `ChatSendRules`
+    /// (blocking shell `!`, Oh My Pi `$ `, unapproved `/commands`, exit words,
+    /// invisible-scalar smuggling, and unsafe scalars).
+    static func prepareWatchPromptText(
+        _ prompt: String, agentKind: String
+    ) -> Result<String, WatchPromptRejection> {
+        if let program = ChatProgram(rawValue: agentKind) {
+            let rules = ChatSendRules(program: program, commands: [])
+            if let refusal = rules.validate(prompt) {
+                return .failure(WatchPromptRejection(message: refusal.message))
+            }
+            let normalized = rules.outgoingText(prompt)
+            guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .failure(WatchPromptRejection(message: String(localized: "The prompt is empty.")))
+            }
+            return .success(normalized)
+        }
+        let clean = TerminalTextSafety.normalizingNewlines(ChatSendRules.removingInvisibles(prompt))
+        let trimmed = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(WatchPromptRejection(message: String(localized: "The prompt is empty.")))
+        }
+        guard TerminalTextSafety.containsOnlySafeScalars(clean) else {
+            return .failure(
+                WatchPromptRejection(message: String(localized: "The message contains terminal control characters.")))
+        }
+        if trimmed.hasPrefix("!") || trimmed.hasPrefix("$ ") || trimmed.hasPrefix("$$ ")
+            || ChatSendRules.isLeadingSlashCommand(trimmed)
+        {
+            return .failure(
+                WatchPromptRejection(message: String(localized: "Open the terminal on iPhone to run commands.")))
+        }
+        return .success(clean)
     }
 
     static func takesWatchPrompt(_ status: AgentStatus) -> Bool {
@@ -7608,19 +7669,23 @@ extension ConsoleStore {
     }
 
     /// Nil, with nothing sent, while `sender` holds a paste of its own.
+    /// Always uses `.chat` so headless input-box safety holds stay active.
     static func sendWatchPrompt(_ prompt: String, over sender: any CheckedComposerSend) async -> CheckedSendOutcome? {
         guard sender.withheldTicket == nil else { return nil }
-        let route: ComposerRoute = sender is CmuxComposerSend || sender is RexComposerSend ? .terminal : .chat
-        return await sender.send(prompt, route: route, attach: nil)
+        return await sender.send(prompt, route: .chat, attach: nil)
     }
 
-    /// Stages a prompt that was not sent, unless the Agent has since raised a dialog.
+    /// Stages a prompt that was not sent, failing closed if the Agent exited,
+    /// rotated sessions, or raised a dialog meanwhile.
     private func stageWatchPrompt(
-        _ prompt: String, to agentID: ConsoleAgent.ID, reason: String
+        _ prompt: String, to agentID: ConsoleAgent.ID, sessionToken: String?, reason: String
     ) async -> WatchPromptDeliveryOutcome {
-        if let status = agents.first(where: { $0.id == agentID })?.agent.status, !Self.takesWatchPrompt(status) {
-            return .blockedChanged
+        guard let current = agents.first(where: { $0.id == agentID }) else {
+            return .failed(reason: String(localized: "That Agent is no longer listed."))
         }
+        guard WatchSnapshotBuilder.sessionToken(current.agent.agentSession) == sessionToken,
+            Self.takesWatchPrompt(current.agent.status)
+        else { return .blockedChanged }
         await stageDraftIfNotAlreadyMatching(prompt, to: agentID)
         return .stagedInComposer(reason: reason)
     }

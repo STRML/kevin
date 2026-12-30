@@ -188,6 +188,7 @@ struct AgentLiveActivitySmallFamilyTests {
         #expect(small.rows.isEmpty)
         #expect(small.overflowCount == 0)
         #expect(small.accessibilityLabel == "mbp, 1 needs you · 1 working, May be out of date")
+        #expect(small.accessibilityLabel(isPrivacyRedacted: true) == "1 needs you · 1 working, May be out of date")
     }
 
     @Test func hostLabelShownOnlyForMultipleHostsAndPrefersSnapshotName() {
