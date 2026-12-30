@@ -1,5 +1,5 @@
 {
-  "version": "0.5.43",
+  "version": "0.5.44",
   "files": [
     {
       "path": "cmux/agy-prompt.js",
@@ -319,7 +319,7 @@
     },
     {
       "path": "shared/usage/pricing.json",
-      "sha256": "0a5539718e0a529f859f26709330783f4cb38d81737af9ab8545a2f4eed2430e"
+      "sha256": "abea0f5bb11f7dcb15c520c4476a048f810f6b8cba40a67c6426bf0a7d26c8f1"
     },
     {
       "path": "shared/usage/process-environment.js",
@@ -451,7 +451,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "0c0a72f37b65278675b9ada783aed91e0960a5d97fc6faadb5ed4c3325f8aac3"
+      "sha256": "53694f7d56201249a57b27d8e61ede99ba7ff15778cc8405aa1cf09a623bbb13"
     }
   ]
 }
