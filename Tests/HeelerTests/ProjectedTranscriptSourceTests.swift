@@ -377,6 +377,76 @@ struct ProjectedTranscriptSourceTests {
         let polled = await live.poll(context: Self.idle)
         #expect(Self.userTexts(polled) == ["First prompt", Self.compactionSummary])
         #expect(Self.dividers(polled).isEmpty)
+
+        // Single user-only, assistant-only, and typeless role=user predecessors each keep the pasted prompt visible.
+        let singlePredecessors: [[String: Any]] = [
+            Self.claudeRow(seq: 4, type: "user", text: "Only user"),
+            Self.claudeRow(seq: 4, type: "assistant", text: "Only assistant"),
+            [
+                "seq": 4, "byteOff": 4_000, "byteLen": 900, "type": "record",
+                "role": "user", "ts": "2026-12-03T01:00:04Z", "text": "Typeless user",
+            ],
+        ]
+        for predecessor in singlePredecessors {
+            let engine = try await claudeEngine(rows: [
+                predecessor,
+                Self.claudeRow(seq: 5, type: "user", text: Self.compactionSummary),
+            ])
+            let snap = await engine.open(directories: ["/home/dev/proj"], context: Self.idle)
+            #expect(Self.userTexts(snap).contains(Self.compactionSummary))
+            #expect(Self.dividers(snap).isEmpty)
+        }
+    }
+
+    @Test func claudeCompactionSummaryRecognizedAcrossManyIntermediateRowsAndRejectsNonBoundaryOrToolRows() async throws {
+        // Ten non-message records between compact_boundary and summary still classify as a compaction summary.
+        var rows: [[String: Any]] = [
+            Self.claudeRow(seq: 1, type: "user", text: "Earlier prompt"),
+            Self.claudeRow(seq: 2, type: "system", text: "Conversation compacted"),
+        ]
+        for seq in 3...12 {
+            rows.append(Self.claudeRow(seq: seq, type: "attachment", text: ""))
+        }
+        rows.append(Self.claudeRow(seq: 13, type: "user", text: Self.compactionSummary))
+        let wide = try await claudeEngine(rows: rows)
+        let wideOpened = await wide.open(directories: ["/home/dev/proj"], context: Self.idle)
+        #expect(Self.userTexts(wideOpened) == ["Earlier prompt"])
+        #expect(Self.dividers(wideOpened).map(\.kind) == [.compaction])
+        #expect(Self.dividers(wideOpened).first?.detail?.hasPrefix("Add a retry to the payment call.") == true)
+
+        // A non-system row or system+role=user row with "Conversation compacted" is not a compact_boundary.
+        let fakeBoundaryRows: [[String: Any]] = [
+            Self.claudeRow(seq: 2, type: "user", text: "Prior prompt"),
+            Self.claudeRow(seq: 3, type: "attachment", text: "Conversation compacted"),
+            [
+                "seq": 4, "byteOff": 4_000, "byteLen": 900, "type": "system",
+                "role": "user", "ts": "2026-12-03T01:00:04Z", "text": "Conversation compacted",
+            ],
+            Self.claudeRow(seq: 5, type: "user", text: Self.compactionSummary),
+        ]
+        let fakeEngine = try await claudeEngine(rows: fakeBoundaryRows)
+        let fakeOpened = await fakeEngine.open(directories: ["/home/dev/proj"], context: Self.idle)
+        #expect(Self.userTexts(fakeOpened).contains(Self.compactionSummary))
+        #expect(Self.dividers(fakeOpened).isEmpty)
+
+        // A user row with tools stays a user/tool_result row even after a compact_boundary.
+        let toolSummaryRow: [String: Any] = [
+            "seq": 6, "byteOff": 6_000, "byteLen": 900, "type": "user",
+            "role": "user", "ts": "2026-12-03T01:00:06Z", "text": Self.compactionSummary,
+            "tools": [["name": "tool_result", "summary": "ok"]],
+        ]
+        var toolSource = ProjectedTranscriptSource(
+            program: .claude, sessionID: Self.claudeSessionID, explicitPath: Self.claudePath,
+            client: try Self.claudeIndexClient(rows: [
+                Self.claudeRow(seq: 4, type: "system", text: "Conversation compacted"),
+                toolSummaryRow,
+            ]))
+        let toolLines = try #require(try await toolSource.open(await FakeSFTPFiles().hostFiles()))
+        if case .claude(let record) = toolLines.last?.predecoded {
+            #expect(record.isCompactSummary == false)
+        } else {
+            Issue.record("Expected predecoded ClaudeRecord")
+        }
     }
 
     @Test func claudeCompactionRowsKeepTheirMarksInTheLinesBytes() async throws {
@@ -392,6 +462,7 @@ struct ProjectedTranscriptSourceTests {
         }
         #expect(decoded[0]["type"] as? String == "system")
         #expect(decoded[0]["subtype"] as? String == "compact_boundary")
+        #expect(decoded[0]["content"] as? String == "Conversation compacted")
         #expect(decoded[1]["subtype"] == nil)
         #expect(decoded[2]["type"] as? String == "user")
         #expect(decoded[2]["isCompactSummary"] as? Bool == true)

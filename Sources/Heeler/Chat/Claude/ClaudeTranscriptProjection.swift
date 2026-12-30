@@ -946,24 +946,26 @@ enum ClaudeTranscriptProjection {
     /// summary when it opens otherwise.
     static func compactionPreview(_ summary: String) -> String {
         guard summary.hasPrefix(compactionPreamble) else { return summary }
+        var body = String(summary.dropFirst(compactionPreamble.count))
+        // Claude Code 2.1.358 lists the tools used before the summary in a
+        // reminder block of its own, ahead of the `Summary:` line. Strip each
+        // leading block up to its first closing tag so CRLF line endings or
+        // trailing text on the closing line cannot leak or swallow the summary.
+        while true {
+            let trimmed = body.drop(while: { $0.isWhitespace || $0.isNewline })
+            guard trimmed.hasPrefix("<system-reminder>"),
+                let closeRange = trimmed.dropFirst("<system-reminder>".count).range(of: "</system-reminder>")
+            else { break }
+            body = String(trimmed[closeRange.upperBound...])
+        }
         var lines = Array(
-            summary.dropFirst(compactionPreamble.count).split(separator: "\n", omittingEmptySubsequences: false)
+            body.replacingOccurrences(of: "\r\n", with: "\n")
+                .split(separator: "\n", omittingEmptySubsequences: false)
                 .map(String.init))
         func dropLeading(_ isDropped: (String) -> Bool) {
             lines = Array(lines.drop { isDropped($0.trimmingCharacters(in: .whitespaces)) })
         }
         dropLeading(\.isEmpty)
-        // Claude Code 2.1.358 lists the tools used before the summary in a
-        // reminder block of its own, ahead of the `Summary:` line. Each
-        // leading block goes, whether it spans lines or sits on one.
-        while lines.first?.trimmingCharacters(in: .whitespaces).hasPrefix("<system-reminder>") == true,
-            let close = lines.firstIndex(where: {
-                $0.trimmingCharacters(in: .whitespaces).hasSuffix("</system-reminder>")
-            })
-        {
-            lines.removeSubrange(...close)
-            dropLeading(\.isEmpty)
-        }
         dropLeading { $0 == "Summary:" }
         dropLeading(\.isEmpty)
         // The first heading of Claude Code's own English summary, matched,

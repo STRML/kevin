@@ -1786,33 +1786,36 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     /// held before it say: it follows the compaction's boundary row, or
     /// rows that were not read, where the boundary may lie. A prompt the
     /// user pasted with the same opening follows a message instead, and
-    /// stays a prompt. Chat previews a summary under the compaction divider.
+    /// stays a prompt.
     private static func isClaudeCompactionSummary(_ row: ProjectedTranscriptRow, in state: ProjectedState) -> Bool {
         guard row.text?.hasPrefix(ClaudeTranscriptProjection.compactionPreamble) == true,
             row.tools?.isEmpty ?? true
         else { return false }
-        // Claude Code writes records off the conversation between the two,
-        // each a row of its own.
-        for distance in 1...maxRowsFromCompactBoundaryToSummary {
-            let seq = row.seq - distance
-            guard seq >= 0 else { return false }
+        var seq = row.seq - 1
+        while seq >= 0 {
             guard let earlier = state.rowsBySeq[seq] else { return true }
             if isClaudeCompactBoundary(earlier) { return true }
-            let type = (earlier.type ?? earlier.role ?? "").lowercased()
-            if type == "user" || type == "assistant" { return false }
+            if isClaudeConversationMessage(earlier) { return false }
+            seq -= 1
         }
         return false
     }
 
-    /// Claude Code 2.1.358 writes one record between a boundary and its
-    /// summary; the allowance is for versions that write more.
-    private static let maxRowsFromCompactBoundaryToSummary = 8
+    /// Matches the user/assistant routing in `synthesizeClaudeLine`.
+    private static func isClaudeConversationMessage(_ row: ProjectedTranscriptRow) -> Bool {
+        let normalizedRole = (row.role ?? row.type ?? "system").lowercased()
+        let rawType = (row.type ?? normalizedRole).lowercased()
+        return rawType == "user" || normalizedRole == "user"
+            || rawType == "assistant" || normalizedRole == "assistant"
+    }
 
     /// Whether a row is a `compact_boundary` record, the one that places the
     /// compaction divider. A row carries no subtype, so the boundary is
     /// known by the fixed content Claude Code writes on it.
     private static func isClaudeCompactBoundary(_ row: ProjectedTranscriptRow) -> Bool {
-        (row.type ?? "").lowercased() == "system" && row.text == claudeCompactBoundaryContent
+        !isClaudeConversationMessage(row)
+            && (row.type ?? "").lowercased() == "system"
+            && row.text == claudeCompactBoundaryContent
     }
 
     /// The `content` of Claude Code's `compact_boundary` record (2.1.358),
