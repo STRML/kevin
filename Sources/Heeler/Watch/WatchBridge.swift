@@ -370,7 +370,7 @@ final class WatchBridge {
             return refusal(.hostUnreachable, String(localized: "The Host did not connect. Try again."))
         }
         let (outcome, message) = await perform(request.command)
-        publishNow(bypassComplicationThrottleOnClear: true)
+        publishNow(force: true, bypassComplicationThrottleOnClear: true)
         return WatchCommandResponse(
             requestID: request.requestID, outcome: outcome,
             message: message.map(CoordinatorSecretRedactor.redact), snapshot: makeSnapshot())

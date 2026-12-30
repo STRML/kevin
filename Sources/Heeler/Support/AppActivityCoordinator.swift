@@ -232,9 +232,26 @@ final class AppActivityCoordinator {
     /// back-to-back headless command never runs against connections mid-teardown.
     func waitForPendingSuspendToFinish(timeout: Duration = .seconds(3)) async {
         guard isSuspending else { return }
-        let assertion = granter.begin {}
-        defer { if let assertion { granter.end(assertion) } }
+        @MainActor final class TokenSlot {
+            var token: BackgroundExecutionToken?
+        }
+        let slot = TokenSlot()
         let waiterID = UUID()
+        slot.token = granter.begin { [weak self] in
+            if let token = slot.token {
+                slot.token = nil
+                self?.granter.end(token)
+            }
+            if let pending = self?.suspendWaiters.removeValue(forKey: waiterID) {
+                pending.resume()
+            }
+        }
+        defer {
+            if let token = slot.token {
+                slot.token = nil
+                granter.end(token)
+            }
+        }
         await withCheckedContinuation { continuation in
             guard isSuspending else {
                 continuation.resume()

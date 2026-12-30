@@ -1311,7 +1311,7 @@ struct CmuxChatTypingTests {
         let freshTyping = CmuxChatTyping(clock: clock.clock, open: { try cleanPane.open() })
         let composer = CmuxComposerSend(typing: { freshTyping }, isCurrent: { true })
 
-        // Unprimed headless .chat fails before prime, then succeeds cleanly after primeForHeadlessChat().
+        // Priming a fresh headless CmuxComposerSend lets route: .chat succeed without prior UI reads.
         try await composer.primeForHeadlessChat()
         let sent = await ConsoleStore.sendWatchPrompt("continue", over: composer)
         #expect(sent == .submitted)
