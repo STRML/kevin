@@ -1385,8 +1385,29 @@ final class BlockedCardStore {
                 resuming original: BlockedCard? = nil, at firstPage: Int = 0) async {
         guard delivery == nil, progress == .ready, case .card(let shown) = content,
             let form = QuestionForm(card: original ?? shown), answers.count == form.questions.count
-        else { return }
+        else {
+            AppLog.event(
+                .warn, .dialog, "Question form submit ignored by guard",
+                fields: [
+                    "program": program.rawValue,
+                    "host": io.hostName ?? "",
+                    "hasDelivery": "\(delivery != nil)",
+                    "progress": "\(progress)",
+                    "firstPage": "\(firstPage)",
+                    "answerCount": "\(answers.count)",
+                ])
+            return
+        }
         guard beginRexAnswer(shown, from: shownCard) else { return }
+        AppLog.event(
+            .info, .dialog, "Submitting question form",
+            fields: [
+                "program": program.rawValue,
+                "host": io.hostName ?? "",
+                "questionCount": "\(form.questions.count)",
+                "firstPage": "\(firstPage)",
+                "fingerprint": shown.dialog.fingerprint.description,
+            ])
         actingSessionCheck = shownSessionCheck
         defer {
             actingRexCard = nil
@@ -1407,12 +1428,23 @@ final class BlockedCardStore {
             }
         }
         guard var current = await observeBeforeActing() else {
+            AppLog.event(
+                .warn, .dialog, "Question form submit aborted: unreadable screen",
+                fields: ["program": program.rawValue, "host": io.hostName ?? "", "firstPage": "\(firstPage)"])
             finish(notice: Self.unreadMessage)
             return
         }
         present(current)
         guard current.result.fingerprint == shown.dialog.fingerprint, matchesDisplayedCmuxCard(current),
               var page = current.result.dialog else {
+            AppLog.event(
+                .warn, .dialog, "Question form submit aborted: prompt changed",
+                fields: [
+                    "program": program.rawValue,
+                    "host": io.hostName ?? "",
+                    "expected": shown.dialog.fingerprint.description,
+                    "observed": current.result.fingerprint?.description ?? "none",
+                ])
             finish(notice: Self.changedMessage)
             return
         }
@@ -1438,6 +1470,14 @@ final class BlockedCardStore {
                 plan = try DialogActionPlanner.plan(
                     form.action(answers[index], forQuestion: index, on: page), for: page, toolUseID: toolUseID)
             } catch {
+                AppLog.event(
+                    .warn, .dialog, "Question form page plan failed",
+                    fields: [
+                        "program": program.rawValue,
+                        "host": io.hostName ?? "",
+                        "page": "\(index + 1)/\(form.questions.count)",
+                        "error": error.message,
+                    ])
                 if index == 0 {
                     finish(notice: error.message)
                 } else {
@@ -1449,6 +1489,13 @@ final class BlockedCardStore {
                 case .sent(let turned) = await send(
                     plan.steps, to: page.fingerprint, stopReason: stopped, turnedReason: answered)
             else {
+                AppLog.event(
+                    .warn, .dialog, "Question form stopped on page send",
+                    fields: [
+                        "program": program.rawValue,
+                        "host": io.hostName ?? "",
+                        "page": "\(index + 1)/\(form.questions.count)",
+                    ])
                 return
             }
             // Codex and Antigravity CLI submit every answer with the last
@@ -1460,6 +1507,14 @@ final class BlockedCardStore {
                 return
             }
             guard let turned, let next = turned.result.dialog else {
+                AppLog.event(
+                    .warn, .dialog, "Question form stopped after page turn",
+                    fields: [
+                        "program": program.rawValue,
+                        "host": io.hostName ?? "",
+                        "page": "\(index + 1)/\(form.questions.count)",
+                        "hasTurned": "\(turned != nil)",
+                    ])
                 stopPartWay(on: page.fingerprint, last: turned ?? current, reason: stopped)
                 return
             }

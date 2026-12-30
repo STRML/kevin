@@ -104,15 +104,24 @@ struct AgyDialogPlanner {
     /// multi-select answer's digit selects and toggles it, and Enter
     /// submits the checked ones. Esc skips the question.
     private func question(_ action: DialogAction) throws(DialogPlanError) -> DialogActionPlan {
+        let totalRows = dialog.agyTotalQuestionRows
+        let answerRange = 1..<max(1, totalRows)
         switch action {
         case .choose(let ordinal):
-            guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
-            guard option.role == .answer else { throw .needsText }
+            let number: Int?
+            if let option = dialog.option(ordinal) {
+                guard option.role == .answer else { throw .needsText }
+                number = option.number
+            } else if dialog.isScrolled, answerRange.contains(ordinal) {
+                number = ordinal
+            } else {
+                throw .noSuchOption(ordinal)
+            }
             guard !dialog.isMultiSelect else {
                 throw .unsupported(String(localized: "A multi-select question takes its answers as a set."))
             }
             try answerFieldClosed()
-            guard let digit = DialogActionPlanner.digitKey(option.number) else {
+            guard let digit = DialogActionPlanner.digitKey(number) else {
                 throw .unsupported(String(localized: "Option \(ordinal) has no digit key. Answer it in the terminal."))
             }
             return Self.plan([.keys([digit])] + nextPage())
@@ -150,40 +159,66 @@ struct AgyDialogPlanner {
         var written: String?
         if let text { written = try DialogActionPlanner.fieldText(text) }
         guard !ordinals.isEmpty || written != nil else { throw .emptySelection }
+        let totalRows = dialog.agyTotalQuestionRows
+        let answerRange = 1..<max(1, totalRows)
         for ordinal in ordinals.sorted() {
-            guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
-            guard option.role == .answer else {
-                throw .unsupported(String(localized: "Option \(ordinal) is not an answer Kevin can check."))
+            if let option = dialog.option(ordinal) {
+                guard option.role == .answer else {
+                    throw .unsupported(String(localized: "Option \(ordinal) is not an answer Kevin can check."))
+                }
+            } else if !(dialog.isScrolled && answerRange.contains(ordinal)) {
+                throw .noSuchOption(ordinal)
             }
         }
         guard !dialog.hasTypedText else { throw .textFieldNotEmpty }
-        let toggles = dialog.options.filter {
-            $0.role == .answer && ordinals.contains($0.ordinal) != dialog.focus.checked.contains($0.ordinal)
+        let toggles: [(ordinal: Int, number: Int?)]
+        if dialog.isScrolled {
+            toggles = answerRange.compactMap { ordinal in
+                let isChecked = dialog.focus.checked.contains(ordinal)
+                guard ordinals.contains(ordinal) != isChecked else { return nil }
+                let number = dialog.option(ordinal)?.number ?? ordinal
+                return (ordinal, number)
+            }
+        } else {
+            toggles = dialog.options.compactMap { option in
+                guard option.role == .answer,
+                    ordinals.contains(option.ordinal) != dialog.focus.checked.contains(option.ordinal)
+                else { return nil }
+                return (option.ordinal, option.number)
+            }
         }
         // An empty field already open takes the text, but a digit for a
         // check would be typed into it.
         if written == nil || !toggles.isEmpty { try answerFieldClosed() }
         var builder = StepBuilder(dialog: dialog)
         var checked = dialog.focus.checked
-        for option in toggles {
-            guard let digit = DialogActionPlanner.digitKey(option.number) else {
-                throw .unsupported(String(localized: "Option \(option.ordinal) has no digit key."))
+        for toggle in toggles {
+            guard let digit = DialogActionPlanner.digitKey(toggle.number) else {
+                throw .unsupported(String(localized: "Option \(toggle.ordinal) has no digit key."))
             }
-            checked.formSymmetricDifference([option.ordinal])
+            checked.formSymmetricDifference([toggle.ordinal])
             builder.keys(digit)
             builder.expect(.checked(checked))
         }
         if let written {
-            guard let field = dialog.options.first(where: { $0.role == .otherText && $0.input != nil }) else {
+            let fieldOrdinal: Int
+            let fieldNumber: Int?
+            if let field = dialog.options.first(where: { $0.role == .otherText && $0.input != nil }) {
+                fieldOrdinal = field.ordinal
+                fieldNumber = field.number
+            } else if dialog.isScrolled, totalRows > 1 {
+                fieldOrdinal = totalRows
+                fieldNumber = totalRows
+            } else {
                 throw .unsupported(String(localized: "The question has no Write-in row."))
             }
-            if dialog.focus.feedbackOrdinal != field.ordinal {
-                guard let digit = DialogActionPlanner.digitKey(field.number) else {
+            if dialog.focus.feedbackOrdinal != fieldOrdinal {
+                guard let digit = DialogActionPlanner.digitKey(fieldNumber) else {
                     throw .unsupported(
-                        String(localized: "Option \(field.ordinal) has no digit key. Answer it in the terminal."))
+                        String(localized: "Option \(fieldOrdinal) has no digit key. Answer it in the terminal."))
                 }
                 builder.keys(digit)
-                builder.expect(.feedbackMode(ordinal: field.ordinal))
+                builder.expect(.feedbackMode(ordinal: fieldOrdinal))
             }
             builder.paste(written)
             builder.expect(.inputText(written))
@@ -205,9 +240,17 @@ struct AgyDialogPlanner {
     /// question Enter there submits the checked answers too, so the text
     /// goes with them (`submitSelection`).
     private func writeIn(_ ordinal: Int, text: String) throws(DialogPlanError) -> DialogActionPlan {
-        guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
-        guard option.role == .otherText, option.input != nil else {
-            throw .unsupported(String(localized: "Option \(ordinal) is not a text field."))
+        let totalRows = dialog.agyTotalQuestionRows
+        let number: Int?
+        if let option = dialog.option(ordinal) {
+            guard option.role == .otherText, option.input != nil else {
+                throw .unsupported(String(localized: "Option \(ordinal) is not a text field."))
+            }
+            number = option.number
+        } else if dialog.isScrolled, ordinal == totalRows, totalRows > 1 {
+            number = totalRows
+        } else {
+            throw .noSuchOption(ordinal)
         }
         guard !dialog.isMultiSelect else {
             throw .unsupported(String(localized: "A multi-select question takes its written answer with Submit."))
@@ -216,7 +259,7 @@ struct AgyDialogPlanner {
         guard !dialog.hasTypedText else { throw .textFieldNotEmpty }
         var steps: [DialogStep] = []
         if dialog.focus.feedbackOrdinal != ordinal {
-            guard let digit = DialogActionPlanner.digitKey(option.number) else {
+            guard let digit = DialogActionPlanner.digitKey(number) else {
                 throw .unsupported(String(localized: "Option \(ordinal) has no digit key. Answer it in the terminal."))
             }
             steps += [.keys([digit]), .expect(.feedbackMode(ordinal: ordinal))]

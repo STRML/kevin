@@ -284,6 +284,13 @@ struct DialogSubject: Sendable, Hashable {
     var environment: String?
     /// Questions: the question text shown on this page.
     var question: String?
+    /// Antigravity CLI question: options scrolled off the top or bottom of
+    /// the dialog viewport (`↑ N more` / `↓ N more`).
+    var hiddenOptionsAbove = 0
+    var hiddenOptionsBelow = 0
+    /// Antigravity CLI question: the hint row advertises multi-select
+    /// (`space`), used if every checkbox row scrolled off the top.
+    var isMultiSelectHint = false
     /// Claude's “↑ N more lines” on a question whose heading is off screen.
     var clippedQuestionIndicator: String?
     /// Oh My Pi 19.2.1's `HtmlFormDialog`: Esc releases keyboard focus to
@@ -386,7 +393,21 @@ struct BlockedDialog: Sendable, Hashable {
 
     /// The option at a 1-based ordinal.
     func option(_ ordinal: Int) -> DialogOption? {
-        options.indices.contains(ordinal - 1) ? options[ordinal - 1] : nil
+        if options.indices.contains(ordinal - 1), options[ordinal - 1].ordinal == ordinal {
+            return options[ordinal - 1]
+        }
+        return options.first { $0.ordinal == ordinal }
+    }
+
+    /// Whether Antigravity CLI scrolled options above or below the viewport.
+    var isScrolled: Bool {
+        subject.hiddenOptionsAbove > 0 || subject.hiddenOptionsBelow > 0
+    }
+
+    /// Total option rows (answers plus `Write-in...`) on an Antigravity CLI
+    /// question, including rows hidden above or below the scrolled viewport.
+    var agyTotalQuestionRows: Int {
+        subject.hiddenOptionsAbove + options.count + subject.hiddenOptionsBelow
     }
 
     /// An Oh My Pi question whose composer holds focus (draft guard or
@@ -408,7 +429,13 @@ struct BlockedDialog: Sendable, Hashable {
     var isMultiSelect: Bool {
         switch kind {
         case .claudeQuestion: options.contains { $0.role == .next }
-        case .agyQuestion, .ompQuestion: options.contains { $0.isChecked != nil }
+        case .agyQuestion:
+            if options.contains(where: { $0.role == .answer }) {
+                options.contains { $0.isChecked != nil }
+            } else {
+                subject.isMultiSelectHint
+            }
+        case .ompQuestion: options.contains { $0.isChecked != nil }
         default: false
         }
     }

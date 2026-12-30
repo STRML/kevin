@@ -259,6 +259,10 @@ extension DialogExpectation {
         case .dropdownClosed:
             return !focus.dropdownOpen
         case .checked(let ordinals):
+            if dialog.isScrolled {
+                let visibleAnswers = Set(dialog.options.filter { $0.role == .answer }.map(\.ordinal))
+                return focus.checked == ordinals.intersection(visibleAnswers)
+            }
             return focus.checked == ordinals
         case .page, .queuedNotice:
             return false

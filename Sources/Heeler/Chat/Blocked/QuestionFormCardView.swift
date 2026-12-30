@@ -26,7 +26,14 @@ struct QuestionFormCard: View {
         self.maxHeight = maxHeight
         // Options already checked in the terminal stay checked.
         let shown = card.dialog.options.filter { $0.role == .answer }
-        let checked = Set(shown.indices.filter { card.dialog.focus.checked.contains(shown[$0].ordinal) })
+        let checked = Set(
+            shown.enumerated().compactMap { idx, option -> Int? in
+                guard card.dialog.focus.checked.contains(option.ordinal) else { return nil }
+                if card.dialog.isScrolled, let number = option.number, number > 0 {
+                    return number - 1
+                }
+                return idx
+            })
         _draft = State(initialValue: QuestionFormDraft(form: form, checked: checked))
     }
 

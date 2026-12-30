@@ -83,10 +83,32 @@ struct QuestionForm: Equatable, Sendable {
         default:
             return false
         }
-        let shown = dialog.options.filter { $0.role == .answer }.map { DialogRowScanner.comparable($0.label) }
-        return DialogRowScanner.comparable(dialog.subject.question ?? dialog.title)
+        guard DialogRowScanner.comparable(dialog.subject.question ?? dialog.title)
             == DialogRowScanner.comparable(question.text)
-            && shown == question.options.map { DialogRowScanner.comparable($0.label) }
+        else { return false }
+        if dialog.kind == .agyQuestion, dialog.isScrolled {
+            // Scrolled agy question viewport: total rows equal answers + Write-in...,
+            // and every visible option matches its exact 1-based slot in the transcript.
+            guard dialog.agyTotalQuestionRows == question.options.count + 1 else { return false }
+            let expectedLabels = question.options.map { DialogRowScanner.comparable($0.label) }
+            for option in dialog.options {
+                guard let number = option.number else { return false }
+                switch option.role {
+                case .answer:
+                    let idx = number - 1
+                    guard expectedLabels.indices.contains(idx),
+                        DialogRowScanner.comparable(option.label) == expectedLabels[idx]
+                    else { return false }
+                case .otherText:
+                    guard number == question.options.count + 1 else { return false }
+                default:
+                    return false
+                }
+            }
+            return true
+        }
+        let shown = dialog.options.filter { $0.role == .answer }.map { DialogRowScanner.comparable($0.label) }
+        return shown == question.options.map { DialogRowScanner.comparable($0.label) }
     }
 
     /// What gives `answer` on `dialog`, the page for question `index`.
@@ -96,8 +118,25 @@ struct QuestionForm: Equatable, Sendable {
         guard page(dialog, shows: index) else {
             throw .unsupported(String(localized: "Question \(index + 1) on screen isn't the one the card showed."))
         }
-        let answers = dialog.options.filter { $0.role == .answer }
+        let question = questions[index]
         let isMultiSelect = dialog.isMultiSelect
+        if dialog.kind == .agyQuestion, dialog.isScrolled {
+            switch answer {
+            case .option(let choice) where !isMultiSelect && question.options.indices.contains(choice):
+                return .choose(ordinal: choice + 1)
+            case .options(let choices, let text)
+                where isMultiSelect && choices.allSatisfy(question.options.indices.contains):
+                return .submitSelection(Set(choices.map { $0 + 1 }), text: text)
+            case .text(let text) where !isMultiSelect:
+                return .respond(ordinal: question.options.count + 1, text: text)
+            case .skipped where skipsPageByPage:
+                return .skipQuestion
+            default:
+                break
+            }
+            throw .unsupported(String(localized: "Question \(index + 1) doesn't take that answer."))
+        }
+        let answers = dialog.options.filter { $0.role == .answer }
         switch answer {
         case .option(let choice) where !isMultiSelect && answers.indices.contains(choice):
             return .choose(ordinal: answers[choice].ordinal)

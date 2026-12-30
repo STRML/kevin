@@ -1173,4 +1173,130 @@ struct AgyDialogParserTests {
         ])
         #expect(AgyScreen(clippedHint).showsDialog)
     }
+
+    // MARK: Scrolled Questions (bug report 20261230-190818-13b5f7)
+
+    @Test func readsScrolledSingleSelectQuestionAndPlansOffscreenOptionAndWriteIn() throws {
+        // Mirrors the live agy viewport where long options push rows 2..Write-in... behind `↓ 3 more`.
+        let screen = ScreenFixture.synthetic([
+            "\(SGR.bold)Question\(SGR.reset)",
+            String(repeating: "─", count: 81),
+            "",
+            "\(SGR.bold)Question 1/4: How far should we go on removing the options-checking function?\(SGR.reset)",
+            "",
+            "> 1. (Recommended) Remove the options-checking workflow and let Ordered go straight",
+            "to Deposit without requiring options_confirmed",
+            "  ↓ 3 more",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)→\(SGR.reset) Next · \(SGR.bold)enter\(SGR.reset) Select · \(SGR.bold)esc\(SGR.reset) Skip · \(SGR.bold)ctrl+r\(SGR.reset) Review",
+        ])
+
+        let dialog = try #require(AgyDialogParser.parse(screen).dialog)
+        #expect(dialog.kind == .agyQuestion)
+        #expect(dialog.progress == "Question 1/4")
+        #expect(!dialog.isMultiSelect)
+        #expect(dialog.isScrolled)
+        #expect(dialog.subject.hiddenOptionsAbove == 0)
+        #expect(dialog.subject.hiddenOptionsBelow == 3)
+        #expect(dialog.agyTotalQuestionRows == 4)
+        #expect(dialog.options.count == 1)
+        #expect(
+            dialog.options[0].label
+                == "Remove the options-checking workflow and let Ordered go straight to Deposit without requiring options_confirmed")
+        #expect(dialog.options[0].detail == "Recommended")
+
+        let q1 = ChatQuestion(
+            text: "How far should we go on removing the options-checking function?",
+            options: [
+                .init(label: "Remove the options-checking workflow and let Ordered go straight to Deposit without requiring options_confirmed"),
+                .init(label: "Keep options_confirmed for SharePoint only"),
+                .init(label: "Leave workflow untouched and only hide badges"),
+            ])
+        let q2 = ChatQuestion(text: "Second question?", options: [.init(label: "A"), .init(label: "B")])
+        let q3 = ChatQuestion(text: "Third question?", options: [.init(label: "X"), .init(label: "Y")], isMultiSelect: true)
+        let q4 = ChatQuestion(text: "Fourth question?", options: [.init(label: "Yes"), .init(label: "No")])
+        let request = ChatPendingRequest(
+            entryID: .init("ask-1"), callID: "call-1", kind: .question, toolName: "ask_question",
+            summary: q1.text, questions: [q1, q2, q3, q4])
+        let card = BlockedCard(dialog: dialog, request: request)
+        let form = try #require(QuestionForm(card: card))
+        #expect(form.page(dialog, shows: 0))
+
+        // Off-screen option 3 (index 2) plans direct digit "3" + next page expectation.
+        let pick3 = try form.action(.option(2), forQuestion: 0, on: dialog)
+        let plan3 = try AgyDialogPlanner(dialog: dialog).plan(pick3)
+        #expect(plan3.steps == [.keys(["3"]), .expect(.page("Question 2/4"))])
+
+        // Off-screen Write-in... (row 4) plans digit "4", feedbackMode(4), paste, inputText, enter, next page.
+        let writeIn = try form.action(.text("Keep SLA only"), forQuestion: 0, on: dialog)
+        let planWrite = try AgyDialogPlanner(dialog: dialog).plan(writeIn)
+        #expect(
+            planWrite.steps == [
+                .keys(["4"]),
+                .expect(.feedbackMode(ordinal: 4)),
+                .paste("Keep SLA only"),
+                .expect(.inputText("Keep SLA only")),
+                .keys(["enter"]),
+                .expect(.page("Question 2/4")),
+            ])
+    }
+
+    @Test func scrolledMultiSelectQuestionKeepsFingerprintAndMatchesVisibleCheckedSlice() throws {
+        let topSlice = ScreenFixture.synthetic([
+            "\(SGR.bold)Question\(SGR.reset)",
+            String(repeating: "─", count: 81),
+            "",
+            "\(SGR.bold)Question 3/4: Which accessories should stay active?\(SGR.reset)",
+            "",
+            "> 1. [ ] Alpha kit",
+            "  2. [ ] Beta kit",
+            "  ↓ 3 more",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)space\(SGR.reset) Toggle · \(SGR.bold)enter\(SGR.reset) Submit",
+        ])
+        let midSlice = ScreenFixture.synthetic([
+            "\(SGR.bold)Question\(SGR.reset)",
+            String(repeating: "─", count: 81),
+            "",
+            "\(SGR.bold)Question 3/4: Which accessories should stay active?\(SGR.reset)",
+            "",
+            "  ↑ 1 more",
+            "  2. [x] Beta kit",
+            "> 3. [x] Gamma kit",
+            "  4. [ ] Delta kit",
+            "  ↓ 1 more",
+            "",
+            "  \(SGR.bold)↑/↓\(SGR.reset) Navigate · \(SGR.bold)space\(SGR.reset) Toggle · \(SGR.bold)enter\(SGR.reset) Submit",
+        ])
+
+        let topDialog = try #require(AgyDialogParser.parse(topSlice).dialog)
+        let midDialog = try #require(AgyDialogParser.parse(midSlice).dialog)
+
+        #expect(topDialog.isMultiSelect)
+        #expect(midDialog.isMultiSelect)
+        #expect(topDialog.agyTotalQuestionRows == 5)
+        #expect(midDialog.agyTotalQuestionRows == 5)
+        #expect(topDialog.fingerprint.matches(midDialog.fingerprint))
+        #expect(midDialog.option(3)?.label == "Gamma kit")
+        #expect(midDialog.focus.focusedOrdinal == 3)
+        #expect(midDialog.focus.checked == [2, 3])
+
+        // Toggling options 1..4 on a scrolled multi-select question plans digits 1..4 + enter.
+        let plan = try AgyDialogPlanner(dialog: topDialog).plan(.submitSelection([1, 2, 3, 4], text: nil))
+        #expect(
+            plan.steps == [
+                .keys(["1"]), .expect(.checked([1])),
+                .keys(["2"]), .expect(.checked([1, 2])),
+                .keys(["3"]), .expect(.checked([1, 2, 3])),
+                .keys(["4"]), .expect(.checked([1, 2, 3, 4])),
+                .keys(["enter"]),
+                .expect(.page("Question 4/4")),
+            ])
+
+        // When option 1 scrolls above the viewport (`↑ 1 more`), checking `{1, 2, 3}`
+        // matches the visible checked slice `{2, 3}` cleanly.
+        let midObservation = DialogObservation(screen: midSlice, program: .agy)
+        #expect(DialogExpectation.checked([1, 2, 3]).isMet(by: midObservation, fingerprint: topDialog.fingerprint))
+        #expect(!DialogExpectation.checked([1, 2, 3, 4]).isMet(by: midObservation, fingerprint: topDialog.fingerprint))
+    }
 }

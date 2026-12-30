@@ -443,14 +443,17 @@ enum AgyDialogParser {
             text += " " + rows[index].trimmedText
             index += 1
         }
-        guard let sheet = AgyOptionSheet(rows, in: index..<frame.hintRow, amendable: false),
-            let last = sheet.rows.last, last.label == writeIn
+        guard let sheet = AgyOptionSheet(rows, in: index..<frame.hintRow, amendable: false, allowsScroll: true)
         else { return nil }
+        let totalRows = sheet.hiddenAbove + sheet.rows.count + sheet.hiddenBelow
+        if sheet.hiddenBelow == 0 {
+            guard let last = sheet.rows.last, last.label == writeIn else { return nil }
+        }
         var options: [DialogOption] = []
         for row in sheet.rows {
             guard let number = row.number else { return nil }
             if row.label == writeIn {
-                guard row.ordinal == sheet.rows.count else { return nil }
+                guard sheet.hiddenBelow == 0, row.ordinal == totalRows else { return nil }
                 options.append(
                     DialogOption(
                         ordinal: row.ordinal, number: number, label: writeIn, role: .otherText,
@@ -476,14 +479,24 @@ enum AgyDialogParser {
         }
         // A question is single-select or multi-select throughout.
         let boxes = options.filter { $0.role == .answer }.map { $0.isChecked != nil }
-        guard Set(boxes).count == 1 else { return nil }
+        if boxes.isEmpty {
+            guard sheet.hiddenAbove > 0 else { return nil }
+        } else {
+            guard Set(boxes).count == 1 else { return nil }
+        }
         var focus = sheet.focus
         focus.checked = Set(options.filter { $0.isChecked == true }.map(\.ordinal))
         var subject = DialogSubject()
         subject.question = text
+        subject.hiddenOptionsAbove = sheet.hiddenAbove
+        subject.hiddenOptionsBelow = sheet.hiddenBelow
+        let hintText = rows[frame.hintRow].trimmedText.lowercased()
+        subject.isMultiSelectHint = hintText.contains("space ")
+        let isScrolled = sheet.hiddenAbove > 0 || sheet.hiddenBelow > 0
         return dialog(
             .agyQuestion, title: text, body: [text], progress: "Question \(match.1)/\(match.2)", options: options,
-            focus: focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
+            focus: focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows),
+            scrolledOptionCount: isScrolled ? totalRows : nil)
     }
 
     private static let writeIn = "Write-in..."
@@ -691,14 +704,15 @@ enum AgyDialogParser {
 
     private static func dialog(
         _ kind: BlockedDialogKind, title: String, body: [String], progress: String?, options: [DialogOption],
-        focus: DialogFocusState, frame: AgyDialogFrame, subject: DialogSubject, optionRows: [[Int]]
+        focus: DialogFocusState, frame: AgyDialogFrame, subject: DialogSubject, optionRows: [[Int]],
+        scrolledOptionCount: Int? = nil
     ) -> BlockedDialog {
         BlockedDialog(
             kind: kind, title: title, sourceSuffix: nil, positionLabel: nil, body: body, progress: progress,
             options: options, rows: frame.titleRow..<(frame.hintRow + 1),
             fingerprint: DialogFingerprint(
                 program: .agy, kind: kind, title: title, sourceSuffix: nil, body: body, progress: progress,
-                options: options),
+                options: options, scrolledOptionCount: scrolledOptionCount),
             focus: focus, subject: subject, terminalChoices: TerminalDialogSpan.options(optionRows))
     }
 
@@ -884,15 +898,21 @@ private struct AgyOptionSheet {
 
     let rows: [Row]
     let focus: DialogFocusState
+    let hiddenAbove: Int
+    let hiddenBelow: Int
 
     /// - Parameter amendable: A command's rows, which Tab can turn into a
     ///   note field.
-    init?(_ screen: [ScreenRow], in range: Range<Int>, amendable: Bool) {
+    /// - Parameter allowsScroll: Question sheets can scroll long option lists
+    ///   behind `↑ N more` / `↓ N more` indicators.
+    init?(_ screen: [ScreenRow], in range: Range<Int>, amendable: Bool, allowsScroll: Bool = false) {
         var rows: [Row] = []
         var labels: [String] = []
         var focused: Int?
         var field: (ordinal: Int, text: [String])?
         var answerField: [String]?
+        var hiddenAbove = 0
+        var hiddenBelow = 0
         var index = range.lowerBound
         while index < range.upperBound {
             let row = screen[index]
@@ -903,8 +923,23 @@ private struct AgyOptionSheet {
                 index += 1
                 continue
             }
+            let text = row.trimmedText
+            if allowsScroll, rows.isEmpty, hiddenAbove == 0,
+                let above = Self.scrollIndicator(text, arrow: "↑")
+            {
+                hiddenAbove = above
+                index += 1
+                continue
+            }
+            if allowsScroll, !rows.isEmpty, hiddenBelow == 0, field == nil,
+                let below = Self.scrollIndicator(text, arrow: "↓")
+            {
+                hiddenBelow = below
+                index += 1
+                continue
+            }
             if let option = DialogRowScanner.numberedOption(in: row, pointer: ">") {
-                guard option.number == rows.count + 1 else { return nil }
+                guard hiddenBelow == 0, option.number == hiddenAbove + rows.count + 1 else { return nil }
                 let isFocused = option.isPointed
                 if isFocused {
                     guard focused == nil else { return nil }
@@ -915,7 +950,6 @@ private struct AgyOptionSheet {
                 index += 1
                 continue
             }
-            let text = row.trimmedText
             if row.isBlank {
                 index += 1
                 continue
@@ -931,7 +965,7 @@ private struct AgyOptionSheet {
                 // Secondary hint rows (such as `f full diff`) above the final hint row.
                 index += 1
                 continue
-            } else if !rows.isEmpty, let indent = row.indent, indent >= 0,
+            } else if !rows.isEmpty, hiddenBelow == 0, let indent = row.indent, indent >= 0,
                 !(indent == 4 && text.hasPrefix(">")),
                 text != "Your answer:",
                 screen[index - 1].isBlank == false
@@ -964,6 +998,16 @@ private struct AgyOptionSheet {
             Row(screenRows: row.screenRows, ordinal: row.ordinal, number: row.number, label: label, isFocused: row.isFocused)
         }
         self.focus = focus
+        self.hiddenAbove = hiddenAbove
+        self.hiddenBelow = hiddenBelow
+    }
+
+    private static func scrollIndicator(_ text: String, arrow: Character) -> Int? {
+        guard let first = text.first, first == arrow,
+            let match = text.dropFirst().trimmingCharacters(in: .whitespaces).wholeMatch(of: /(\d+)\s+more/),
+            let count = Int(match.1), count > 0
+        else { return nil }
+        return count
     }
 
     /// The labels Tab gives a command's rows, by the label each had.

@@ -29,12 +29,17 @@ struct DialogFingerprint: Hashable, Sendable, CustomStringConvertible {
     init(
         program: ChatProgram, kind: BlockedDialogKind, title: String, sourceSuffix: String?,
         body: [String], progress: String?, options: [DialogOption], requestLines: [String]? = nil,
-        ruleLines: [String]? = nil
+        ruleLines: [String]? = nil, scrolledOptionCount: Int? = nil
     ) {
         let heading = title + (sourceSuffix.map { "·" + $0 } ?? "")
-        let optionFields = options.map { option in
-            "\(option.number.map(String.init) ?? "-"):\(Self.fingerprintLabel(of: option))"
-        }
+        let optionFields =
+            if let scrolledOptionCount {
+                ["scrolled:\(scrolledOptionCount)"]
+            } else {
+                options.map { option in
+                    "\(option.number.map(String.init) ?? "-"):\(Self.fingerprintLabel(of: option))"
+                }
+            }
         self.init(
             value: Self.digest([
                 program.rawValue, kind.rawValue, heading, Self.list(body), progress ?? "", Self.list(optionFields),
