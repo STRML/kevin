@@ -373,6 +373,10 @@ enum ProjectedGzipCodec {
 /// or Tailscale Serve) as well as a `TransportBridge` closure (e.g., tunneled over an
 /// existing SSH exec / direct-streamlocal Unix socket to `<helperDir>/transcript-index.sock`).
 actor ProjectedTranscriptClient {
+    /// Keys state held outside this actor. Unlike an `ObjectIdentifier`,
+    /// it is never reused by a later client.
+    nonisolated let identity = UUID()
+
     struct BridgeRequest: Equatable, Sendable {
         let method: String
         let path: String

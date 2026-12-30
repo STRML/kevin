@@ -1195,6 +1195,58 @@ struct ClaudeSyntheticTranscriptTests {
         #expect(ClaudeTranscriptProjection.compactionPreview(bare) == bare)
     }
 
+    @Test("A compaction's preview skips the reminder block Claude Code writes before the summary")
+    func compactionPreviewSkipsLeadingReminder() {
+        // Claude Code 2.1.358.
+        let summary = ClaudeTranscriptProjection.compactionPreamble + """
+
+
+            <system-reminder>
+            <tools-used-before-summary>Bash, Edit, Read</tools-used-before-summary>
+            </system-reminder>
+            Summary:
+            1. Primary Request and Intent:
+               The user asked to add a retry to the payment sheet.
+            """
+        #expect(
+            ClaudeTranscriptProjection.compactionPreview(summary)
+                == "The user asked to add a retry to the payment sheet.")
+        // Several blocks, one of them on a single line.
+        let several = ClaudeTranscriptProjection.compactionPreamble + """
+
+
+            <system-reminder><tools-used-before-summary>Bash</tools-used-before-summary></system-reminder>
+
+            <system-reminder>
+            A hook ran.
+            </system-reminder>
+            Summary:
+            Add a retry.
+            """
+        #expect(ClaudeTranscriptProjection.compactionPreview(several) == "Add a retry.")
+        // A reminder that never closes is kept: nothing says where it ends.
+        let open = ClaudeTranscriptProjection.compactionPreamble + "\n\n<system-reminder>\nSummary:\nAdd a retry."
+        #expect(ClaudeTranscriptProjection.compactionPreview(open) == "<system-reminder>\nSummary:\nAdd a retry.")
+        // CRLF line endings still strip the leading reminder block cleanly.
+        let crlf = ClaudeTranscriptProjection.compactionPreamble
+            + "\r\n\r\n<system-reminder>\r\n<tools-used-before-summary>Bash</tools-used-before-summary>\r\n</system-reminder>\r\nSummary:\r\n1. Primary Request and Intent:\r\n   Keep CRLF summary."
+        #expect(ClaudeTranscriptProjection.compactionPreview(crlf) == "Keep CRLF summary.")
+        // Inline text after </system-reminder> is preserved and does not match a later closing tag.
+        let inlineAfterClose = ClaudeTranscriptProjection.compactionPreamble + """
+
+
+            <system-reminder>A</system-reminder> Summary:
+            1. Primary Request and Intent:
+               Keep this summary.
+            2. Example:
+               <system-reminder>B</system-reminder>
+               After.
+            """
+        #expect(
+            ClaudeTranscriptProjection.compactionPreview(inlineAfterClose)
+                .hasPrefix("Keep this summary."))
+    }
+
     @Test("A compaction's preview keeps the first section's items at one level")
     func compactionPreviewFirstSectionLevel() {
         // Claude Code 2.1.302 (verify2 D-V1-02): several items under the

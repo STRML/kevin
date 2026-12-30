@@ -1071,6 +1071,39 @@ struct ProjectedTranscriptClientTests {
         _ = try #require(try await reopenedA.open(files.hostFiles()))
         #expect(!reopenedA.isUsingProjectedIndex)
         #expect(tailCallsA.withLock { $0 } == 1)
+
+        // A distinct client has a fresh identity and does not inherit path A's SFTP fallback mark.
+        let freshTailCalls = Mutex(0)
+        let freshClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":93}"#.utf8))
+                case "/v1/tail":
+                    freshTailCalls.withLock { $0 += 1 }
+                    let json = """
+                    {
+                      "path": "\(pathA)",
+                      "fileSize": \(rawA.utf8.count),
+                      "totalRows": 1,
+                      "nextSeq": 1,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 80, "type": "user", "role": "user", "ts": "2026-12-06T01:00:00Z", "text": "Fresh client"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+        #expect(freshClient.identity != client.identity)
+        var freshSource = ProjectedTranscriptSource(
+            program: .claude, sessionID: "session-a", explicitPath: pathA, client: freshClient)
+        _ = try #require(try await freshSource.open(files.hostFiles()))
+        #expect(freshSource.isUsingProjectedIndex)
+        #expect(freshTailCalls.withLock { $0 } == 1)
     }
 
     @Test func markedCachedPathThatMovedRelocatesAfresh() async throws {
