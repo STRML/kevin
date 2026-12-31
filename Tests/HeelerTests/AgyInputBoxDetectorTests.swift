@@ -220,6 +220,10 @@ struct AgyInputBoxDetectorTests {
         "agy-202-tokyo-night-idle-draft-93x16": .draft,
         "agy-203-tokyo-night-idle-after-reply-93x16": .empty,
         "agy-204-tokyo-night-trust-prompt-93x13": .dialog,
+        "agy-205-167-perm-run-command-65x48": .dialog,
+        "agy-206-167-ask-question-single-65x48": .dialog,
+        "agy-207-167-perm-file-create-65x48": .dialog,
+        "agy-208-167-perm-file-access-65x48": .dialog,
     ]
 
     private static func reading(of state: InputBoxState) -> Reading? {
