@@ -879,9 +879,7 @@ private struct AgyDialogFrame {
     /// A dialog's hint row: `↑/↓ Navigate · …`, `enter Submit` while one of
     /// its fields has the keyboard, or `f full diff` on file diffs.
     static func isHint(_ row: ScreenRow) -> Bool {
-        let text = row.trimmedText
-        return text.hasPrefix("↑/↓ Navigate") || text.contains("↑/↓ Navigate")
-            || text.hasPrefix("enter Submit") || text.hasPrefix("f full diff")
+        AgyScreen.isDialogHint(row.trimmedText)
     }
 }
 

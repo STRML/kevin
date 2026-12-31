@@ -84,6 +84,10 @@ struct AgyDialogParserTests {
         "agy-167-ask-question-q2-after-multiselect-writein-120x40": .agyQuestion,
         "agy-200-perm-run-command-under-exited-agy-62x46": .agyCommand,
         "agy-204-tokyo-night-trust-prompt-93x13": .agyWorkspaceTrust,
+        "agy-205-167-perm-run-command-65x48": .agyCommand,
+        "agy-206-167-ask-question-single-65x48": .agyQuestion,
+        "agy-207-167-perm-file-create-65x48": .agyFileCreate,
+        "agy-208-167-perm-file-access-65x48": .agyFileAccess,
     ]
 
     @Test(arguments: ScreenFixture.agy)

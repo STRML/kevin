@@ -748,13 +748,14 @@ struct AgyScreen: Sendable {
     private static func isOverlayRow(_ row: ScreenRow) -> Bool {
         let text = row.trimmedText
         guard !text.isEmpty else { return false }
+        let lowered = text.lowercased()
         if text.hasPrefix("> ") || text == ">" || text.hasPrefix("› ") { return true }
         if text.hasPrefix("Keyboard:")
-            || text.contains("↑/↓ Navigate")
-            || text.contains("enter Select")
-            || text.contains("enter Submit")
-            || text.contains("esc Close")
-            || text.contains("esc Go Back")
+            || lowered.contains("↑/↓ navigate")
+            || lowered.contains("enter select")
+            || lowered.contains("enter submit")
+            || lowered.contains("esc close")
+            || lowered.contains("esc go back")
         {
             return true
         }
@@ -951,6 +952,15 @@ struct AgyScreen: Sendable {
         "Allow this MCP tool?", "Allow this tool?", "Do you trust the contents of this",
     ]
 
+    /// Whether a row's text is a dialog's hint row. agy 1.6.7 draws hints in
+    /// lowercase (`↑/↓ navigate`) where earlier releases capitalized the action
+    /// (`↑/↓ Navigate`), so the case is ignored.
+    static func isDialogHint(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        return lowered.contains("↑/↓ navigate") || lowered.hasPrefix("enter submit")
+            || lowered.hasPrefix("f full diff")
+    }
+
     /// A dialog's hint row near the bottom: `↑/↓ Navigate · …`,
     /// `enter Submit` in a command's Amend field, or `f full diff` on file
     /// diffs. The `/` and `@` popups draw the same hint row, under the box
@@ -958,10 +968,7 @@ struct AgyScreen: Sendable {
     private static func showsDialog(_ rows: [ScreenRow], from start: Int = 0) -> Bool {
         guard start < rows.count else { return false }
         let bottom = rows[start...].filter { !$0.isBlank }.suffix(dialogRows).map(\.trimmedText)
-        if bottom.suffix(6).contains(where: {
-            $0.hasPrefix("↑/↓ Navigate") || $0.contains("↑/↓ Navigate")
-                || $0.hasPrefix("enter Submit") || $0.hasPrefix("f full diff")
-        }) {
+        if bottom.suffix(6).contains(where: isDialogHint) {
             return true
         }
         return bottom.contains { text in

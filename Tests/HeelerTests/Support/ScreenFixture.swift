@@ -229,6 +229,8 @@ enum ScreenFixture {
         // marker, hints and titles in 24-bit colors, nothing dim.
         "agy-201-tokyo-night-idle-empty-93x11", "agy-202-tokyo-night-idle-draft-93x16",
         "agy-203-tokyo-night-idle-after-reply-93x16", "agy-204-tokyo-night-trust-prompt-93x13",
+        "agy-205-167-perm-run-command-65x48", "agy-206-167-ask-question-single-65x48",
+        "agy-207-167-perm-file-create-65x48", "agy-208-167-perm-file-access-65x48",
     ]
 
     /// The Claude and Codex captures that the dialog and input-box suites walk.
