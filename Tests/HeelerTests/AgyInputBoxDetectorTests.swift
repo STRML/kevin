@@ -232,6 +232,7 @@ struct AgyInputBoxDetectorTests {
         "agy-214-167-perm-run-command-blank-line-65x48": .dialog,
         "agy-215-167-perm-run-command-blank-lines-hidden-65x48": .dialog,
         "agy-216-167-tasks-panel-65x48": .below,
+        "agy-217-167-perm-run-command-blank-line-wrapped-65x48": .dialog,
     ]
 
     private static func reading(of state: InputBoxState) -> Reading? {

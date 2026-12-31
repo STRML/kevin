@@ -93,6 +93,7 @@ struct AgyDialogParserTests {
         "agy-211-167-ask-question-multiselect-writein-65x48": .agyQuestion,
         "agy-214-167-perm-run-command-blank-line-65x48": .agyCommand,
         "agy-215-167-perm-run-command-blank-lines-hidden-65x48": .agyCommand,
+        "agy-217-167-perm-run-command-blank-line-wrapped-65x48": .agyCommand,
     ]
 
     /// The card says lines are hidden until the call supplies the whole command.
@@ -125,6 +126,15 @@ struct AgyDialogParserTests {
         #expect(cut.subject.command == #"python3 -c "import json, sys a = 1 b = 2"#)
         #expect(cut.subject.isRequestCut)
         #expect(cut.body.first?.hasSuffix("⋯ (4 lines hidden)") == true)
+    }
+
+    @Test func aWrappedLineAfterABlankLineStaysInTheCommand() throws {
+        let dialog = try Self.dialog("agy-217-167-perm-run-command-blank-line-wrapped-65x48")
+
+        #expect(dialog.subject.command?.hasPrefix(#"python3 -c "import json print(1, 2,"#) == true)
+        #expect(dialog.subject.command?.hasSuffix(#"15, 16, 17, 18, 19, 20, 21, 22, 23)""#) == true)
+        #expect(!dialog.subject.isRequestCut)
+        #expect(dialog.options.map(\.number) == [1, 2, 3, 4])
     }
 
     @Test func hiddenCommandLinesMarkTheRequestCut() throws {

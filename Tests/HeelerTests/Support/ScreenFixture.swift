@@ -239,6 +239,7 @@ enum ScreenFixture {
         "agy-214-167-perm-run-command-blank-line-65x48",
         "agy-215-167-perm-run-command-blank-lines-hidden-65x48",
         "agy-216-167-tasks-panel-65x48",
+        "agy-217-167-perm-run-command-blank-line-wrapped-65x48",
     ]
 
     /// The Claude and Codex captures that the dialog and input-box suites walk.

@@ -153,9 +153,10 @@ enum AgyDialogParser {
         let written = (bodyStart..<questionStart).filter { !rows[$0].isBlank }
         guard let firstRow = written.first else { return nil }
         // A blank line inside a command draws as a blank row, so the command
-        // runs on while the rows keep its indent.
+        // runs on where the row after it keeps the indent. A line too long for
+        // its row continues at column 0.
         let commandRows = written.prefix { row in
-            !rows[firstRow..<row].contains(where: \.isBlank) || (rows[row].indent ?? 0) >= commandIndent
+            row == firstRow || !rows[row - 1].isBlank || (rows[row].indent ?? 0) >= commandIndent
         }
         var commandLines = commandRows.map { rows[$0].trimmedText }
         // agy 1.6.7 ends a command it shows only in part with `⋯ (3 lines hidden)`.
