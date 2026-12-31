@@ -150,22 +150,30 @@ enum AgyDialogParser {
         let headerRow = (content.lowerBound..<questionStart).first { isCommandHeader(rows[$0].trimmedText) }
         let bodyStart = headerRow.map { $0 + 1 } ?? content.lowerBound
         guard bodyStart < questionStart else { return nil }
-        let blocks = Array(bodyStart..<questionStart).split { rows[$0].isBlank }.filter { !$0.isEmpty }
-        guard let commandBlock = blocks.first else { return nil }
-        var commandLines = commandBlock.map { rows[$0].trimmedText }.filter { !$0.isEmpty }
+        let written = (bodyStart..<questionStart).filter { !rows[$0].isBlank }
+        guard let firstRow = written.first else { return nil }
+        // A blank line inside a command draws as a blank row, so the command
+        // runs on while the rows keep its indent.
+        let commandRows = written.prefix { row in
+            !rows[firstRow..<row].contains(where: \.isBlank) || (rows[row].indent ?? 0) >= commandIndent
+        }
+        var commandLines = commandRows.map { rows[$0].trimmedText }
         // agy 1.6.7 ends a command it shows only in part with `⋯ (3 lines hidden)`.
-        let hidesLines = commandLines.last?.wholeMatch(of: /⋯ \(\d+ lines? hidden\)/) != nil
-        if hidesLines { commandLines.removeLast() }
+        var hiddenMark: String?
+        if let last = commandLines.last, last.wholeMatch(of: /⋯ \(\d+ lines? hidden\)/) != nil {
+            hiddenMark = last
+            commandLines.removeLast()
+        }
         let command = commandLines.joined(separator: " ")
         guard !command.isEmpty else { return nil }
         var subject = DialogSubject()
         // A command too long for its rows ends in `…` or truncates mid-string.
         let endsWithEllipsis = command.hasSuffix("…")
-        subject.isRequestCut = hidesLines || endsWithEllipsis || command.contains("…")
+        subject.isRequestCut = hiddenMark != nil || endsWithEllipsis || command.contains("…")
         subject.command =
             endsWithEllipsis ? String(command.dropLast()).trimmingCharacters(in: .whitespaces) : command
         return dialog(
-            .agyCommand, title: asked, body: [command], progress: nil, options: options,
+            .agyCommand, title: asked, body: [hiddenMark.map { "\(command) \($0)" } ?? command], progress: nil, options: options,
             focus: sheet.focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
     }
 
@@ -221,6 +229,8 @@ enum AgyDialogParser {
     }
 
     private static let commandQuestion = "Run this command?"
+    /// The cells agy indents a command's rows by.
+    private static let commandIndent = 3
 
     /// The file's path, cut at the screen's edge or with `…`, with agy's
     /// `+N -N` count beside it when it fits; the changed lines, `N  -  old`
@@ -970,9 +980,12 @@ private struct AgyOptionSheet {
             } else if !rows.isEmpty, hiddenBelow == 0, let indent = row.indent, indent >= 0,
                 !(indent == 4 && text.hasPrefix(">")),
                 text != "Your answer:",
-                screen[index - 1].isBlank == false
+                !screen[index - 1].isBlank
+                    || (amendable && Self.hasOption(numbered: rows.count + 1, in: screen[index..<range.upperBound]))
             {
                 // A label too long for its row continues at column 0 or indented.
+                // A command's `Yes, and always allow …` label quotes the command,
+                // blank lines included, so it runs on until the next option.
                 rows[rows.count - 1].screenRows.append(row.index)
                 labels[labels.count - 1] += " " + text
             } else {
@@ -1002,6 +1015,10 @@ private struct AgyOptionSheet {
         self.focus = focus
         self.hiddenAbove = hiddenAbove
         self.hiddenBelow = hiddenBelow
+    }
+
+    private static func hasOption(numbered number: Int, in rows: ArraySlice<ScreenRow>) -> Bool {
+        rows.contains { DialogRowScanner.numberedOption(in: $0, pointer: ">")?.number == number }
     }
 
     private static func scrollIndicator(_ text: String, arrow: Character) -> Int? {

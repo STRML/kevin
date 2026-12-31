@@ -91,7 +91,41 @@ struct AgyDialogParserTests {
         "agy-209-167-perm-run-command-amend-65x48": .agyCommand,
         "agy-210-167-ask-question-multiselect-65x48": .agyQuestion,
         "agy-211-167-ask-question-multiselect-writein-65x48": .agyQuestion,
+        "agy-214-167-perm-run-command-blank-line-65x48": .agyCommand,
+        "agy-215-167-perm-run-command-blank-lines-hidden-65x48": .agyCommand,
     ]
+
+    /// The card says lines are hidden until the call supplies the whole command.
+    @Test func aCutCommandSaysSoOrShowsTheMatchedCall() throws {
+        let dialog = try Self.dialog("agy-205-167-perm-run-command-65x48")
+        let full = """
+            python3 -c "import json, time, sys, os
+            cfg = {'a': 1, 'b': [1, 2, 3]}
+            for k, v in cfg.items():
+                print(k, json.dumps(v))
+            print('finished with', len(cfg), 'keys', time.strftime('%Y'))"
+            """
+        let call = ChatPendingRequest(
+            entryID: ChatEntryID("c"), callID: "c", kind: .command, toolName: "run_command", summary: full,
+            questions: [])
+
+        #expect(BlockedRequestMatch.agyRequest(on: dialog, call: nil).hasSuffix("⋯ (1 lines hidden)"))
+        #expect(BlockedRequestMatch.request(for: dialog, in: [call])?.callID == "c")
+        #expect(BlockedRequestMatch.agyRequest(on: dialog, call: call) == full)
+    }
+
+    @Test func aBlankLineDoesNotEndTheCommand() throws {
+        let whole = try Self.dialog("agy-214-167-perm-run-command-blank-line-65x48")
+        #expect(whole.subject.command == #"python3 -c "import json print(1)""#)
+        #expect(!whole.subject.isRequestCut)
+        #expect(whole.options.map(\.number) == [1, 2, 3, 4])
+        #expect(whole.options.map(\.role) == [.approve, .approvePersistent, .approvePersistent, .decline])
+
+        let cut = try Self.dialog("agy-215-167-perm-run-command-blank-lines-hidden-65x48")
+        #expect(cut.subject.command == #"python3 -c "import json, sys a = 1 b = 2"#)
+        #expect(cut.subject.isRequestCut)
+        #expect(cut.body.first?.hasSuffix("⋯ (4 lines hidden)") == true)
+    }
 
     @Test func hiddenCommandLinesMarkTheRequestCut() throws {
         let dialog = try Self.dialog("agy-205-167-perm-run-command-65x48")

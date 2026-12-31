@@ -236,6 +236,9 @@ enum ScreenFixture {
         "agy-211-167-ask-question-multiselect-writein-65x48",
         "agy-212-167-working-message-queued-65x48",
         "agy-213-167-slash-popup-65x48",
+        "agy-214-167-perm-run-command-blank-line-65x48",
+        "agy-215-167-perm-run-command-blank-lines-hidden-65x48",
+        "agy-216-167-tasks-panel-65x48",
     ]
 
     /// The Claude and Codex captures that the dialog and input-box suites walk.
