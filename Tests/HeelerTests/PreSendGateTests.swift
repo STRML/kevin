@@ -135,6 +135,8 @@ struct PreSendGateTests {
             "agy-181-idle-background-task-after-esc-62x46", "agy-185-idle-after-tasks-62x46",
             // agy's tokyo night color scheme (#863).
             "agy-201-tokyo-night-idle-empty-93x11", "agy-203-tokyo-night-idle-after-reply-93x16",
+            // agy 1.6.7, whose footer reads `press ↑ to edit queued messages`.
+            "agy-212-167-working-message-queued-65x48",
         ]
         let screen = try ScreenFixture.screen(stem)
         let state = InputBoxStateDetector.detect(screen, program: .agy)

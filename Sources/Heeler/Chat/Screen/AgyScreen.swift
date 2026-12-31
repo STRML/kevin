@@ -271,8 +271,11 @@ struct AgyScreen: Sendable {
     ]
 
     /// Footer hints while a turn runs: `esc to cancel`, and `Press up to
-    /// edit queued messages` while a message sent during the turn waits.
-    static let workingHints: Set<String> = ["esc to cancel", "Press up to edit queued messages"]
+    /// edit queued messages` (`press ↑ to …` from 1.6.7) while a message sent
+    /// during the turn waits.
+    static let workingHints: Set<String> = [
+        "esc to cancel", "Press up to edit queued messages", "press ↑ to edit queued messages",
+    ]
 
     init(_ screen: ANSIScreen) {
         let rows = screen.rows
@@ -748,14 +751,14 @@ struct AgyScreen: Sendable {
     private static func isOverlayRow(_ row: ScreenRow) -> Bool {
         let text = row.trimmedText
         guard !text.isEmpty else { return false }
-        let lowered = text.lowercased()
         if text.hasPrefix("> ") || text == ">" || text.hasPrefix("› ") { return true }
         if text.hasPrefix("Keyboard:")
-            || lowered.contains("↑/↓ navigate")
-            || lowered.contains("enter select")
-            || lowered.contains("enter submit")
-            || lowered.contains("esc close")
-            || lowered.contains("esc go back")
+            || text.contains("↑/↓ Navigate")
+            || text.contains("enter Select")
+            || text.contains("enter Submit")
+            || text.contains("esc Close")
+            || text.contains("esc Go Back")
+            || hintItems(text).contains(where: overlayHintItems.contains)
         {
             return true
         }
@@ -952,13 +955,25 @@ struct AgyScreen: Sendable {
         "Allow this MCP tool?", "Allow this tool?", "Do you trust the contents of this",
     ]
 
-    /// Whether a row's text is a dialog's hint row. agy 1.6.7 draws hints in
-    /// lowercase (`↑/↓ navigate`) where earlier releases capitalized the action
-    /// (`↑/↓ Navigate`), so the case is ignored.
+    /// agy 1.6.7 draws hint rows in lowercase (`↑/↓ navigate · enter select`)
+    /// where earlier releases capitalized the action (`↑/↓ Navigate`). Without
+    /// the capital, `enter submit` reads like prose, so a lowercase hint counts
+    /// only as a whole item between the row's ` · ` separators.
+    private static let overlayHintItems: Set<String> = [
+        "↑/↓ navigate", "enter select", "enter submit", "esc close", "esc go back",
+    ]
+
+    private static func hintItems(_ text: String) -> [String] {
+        text.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Whether a row's text is a dialog's hint row.
     static func isDialogHint(_ text: String) -> Bool {
-        let lowered = text.lowercased()
-        return lowered.contains("↑/↓ navigate") || lowered.hasPrefix("enter submit")
-            || lowered.hasPrefix("f full diff")
+        if text.contains("↑/↓ Navigate") || text.hasPrefix("enter Submit") || text.hasPrefix("f full diff") {
+            return true
+        }
+        let items = hintItems(text)
+        return items.contains("↑/↓ navigate") || items.first == "enter submit"
     }
 
     /// A dialog's hint row near the bottom: `↑/↓ Navigate · …`,

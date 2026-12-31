@@ -224,6 +224,11 @@ struct AgyInputBoxDetectorTests {
         "agy-206-167-ask-question-single-65x48": .dialog,
         "agy-207-167-perm-file-create-65x48": .dialog,
         "agy-208-167-perm-file-access-65x48": .dialog,
+        "agy-209-167-perm-run-command-amend-65x48": .dialog,
+        "agy-210-167-ask-question-multiselect-65x48": .dialog,
+        "agy-211-167-ask-question-multiselect-writein-65x48": .dialog,
+        "agy-212-167-working-message-queued-65x48": .empty,
+        "agy-213-167-slash-popup-65x48": .below,
     ]
 
     private static func reading(of state: InputBoxState) -> Reading? {

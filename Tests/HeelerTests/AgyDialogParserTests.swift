@@ -88,7 +88,31 @@ struct AgyDialogParserTests {
         "agy-206-167-ask-question-single-65x48": .agyQuestion,
         "agy-207-167-perm-file-create-65x48": .agyFileCreate,
         "agy-208-167-perm-file-access-65x48": .agyFileAccess,
+        "agy-209-167-perm-run-command-amend-65x48": .agyCommand,
+        "agy-210-167-ask-question-multiselect-65x48": .agyQuestion,
+        "agy-211-167-ask-question-multiselect-writein-65x48": .agyQuestion,
     ]
+
+    @Test func hiddenCommandLinesMarkTheRequestCut() throws {
+        let dialog = try Self.dialog("agy-205-167-perm-run-command-65x48")
+
+        #expect(dialog.subject.isRequestCut)
+        #expect(dialog.subject.command?.contains("hidden") == false)
+        #expect(dialog.subject.command?.hasSuffix("print(k, json.dumps(v))") == true)
+    }
+
+    @Test(arguments: [
+        "Press Enter submits the form", "Enter submitted values", "In the center select the option",
+        "enter submit the form", "file desc closed", "use ↑/↓ navigate keys",
+    ])
+    func proseIsNotAHintRow(_ text: String) {
+        #expect(!AgyScreen.isDialogHint(text))
+    }
+
+    @Test(arguments: ["↑/↓ navigate", "↑/↓ navigate · enter select · esc skip", "↑/↓ Navigate · tab Amend", "enter submit · esc back"])
+    func hintRowsReadInEitherCase(_ text: String) {
+        #expect(AgyScreen.isDialogHint(text))
+    }
 
     @Test(arguments: ScreenFixture.agy)
     func everyCaptureReadsAsItsDialogOrNone(_ stem: String) throws {

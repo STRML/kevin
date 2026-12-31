@@ -231,6 +231,11 @@ enum ScreenFixture {
         "agy-203-tokyo-night-idle-after-reply-93x16", "agy-204-tokyo-night-trust-prompt-93x13",
         "agy-205-167-perm-run-command-65x48", "agy-206-167-ask-question-single-65x48",
         "agy-207-167-perm-file-create-65x48", "agy-208-167-perm-file-access-65x48",
+        "agy-209-167-perm-run-command-amend-65x48",
+        "agy-210-167-ask-question-multiselect-65x48",
+        "agy-211-167-ask-question-multiselect-writein-65x48",
+        "agy-212-167-working-message-queued-65x48",
+        "agy-213-167-slash-popup-65x48",
     ]
 
     /// The Claude and Codex captures that the dialog and input-box suites walk.

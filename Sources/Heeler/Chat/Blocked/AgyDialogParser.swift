@@ -152,12 +152,16 @@ enum AgyDialogParser {
         guard bodyStart < questionStart else { return nil }
         let blocks = Array(bodyStart..<questionStart).split { rows[$0].isBlank }.filter { !$0.isEmpty }
         guard let commandBlock = blocks.first else { return nil }
-        let command = commandBlock.map { rows[$0].trimmedText }.filter { !$0.isEmpty }.joined(separator: " ")
+        var commandLines = commandBlock.map { rows[$0].trimmedText }.filter { !$0.isEmpty }
+        // agy 1.6.7 ends a command it shows only in part with `⋯ (3 lines hidden)`.
+        let hidesLines = commandLines.last?.wholeMatch(of: /⋯ \(\d+ lines? hidden\)/) != nil
+        if hidesLines { commandLines.removeLast() }
+        let command = commandLines.joined(separator: " ")
         guard !command.isEmpty else { return nil }
         var subject = DialogSubject()
         // A command too long for its rows ends in `…` or truncates mid-string.
         let endsWithEllipsis = command.hasSuffix("…")
-        subject.isRequestCut = endsWithEllipsis || command.contains("…")
+        subject.isRequestCut = hidesLines || endsWithEllipsis || command.contains("…")
         subject.command =
             endsWithEllipsis ? String(command.dropLast()).trimmingCharacters(in: .whitespaces) : command
         return dialog(
