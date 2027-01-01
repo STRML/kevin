@@ -19,7 +19,7 @@ assert SPEC is not None and SPEC.loader is not None
 budget = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(budget)
 
-EXPORTED, LOCAL, PRIVATE_EXTERN, UNDEFINED = 0x0F, 0x0E, 0x1F, 0x01
+EXPORTED, LOCAL, PRIVATE_EXTERN, UNDEFINED, ABSOLUTE = 0x0F, 0x0E, 0x1F, 0x01, 0x03
 CPU_TYPE_ARM64, MH_EXECUTE, LC_UUID = 0x0100000C, 2, 0x1B
 
 
@@ -62,9 +62,9 @@ class BudgetTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    def write_ipa(self, payload: bytes):
+    def write_ipa(self, payload: bytes, name: str = budget.IPA_EXECUTABLE):
         with zipfile.ZipFile(self.ipa, "w") as ipa:
-            ipa.writestr("Payload/Kevin.app/Kevin", payload)
+            ipa.writestr(name, payload)
             ipa.writestr("Symbols/a.symbols", b"not counted")
 
     def run_check(self) -> tuple[int, str]:
@@ -94,6 +94,18 @@ class BudgetTests(unittest.TestCase):
         self.write_ipa(b"ipa!")
         self.assert_fails("IPA Payload is 1 bytes over budget")
 
+    def test_fails_on_an_ipa_without_the_app_executable(self):
+        for name in ("Symbols/b.symbols", "Payload/Kevin.app/Info.plist"):
+            with self.subTest(name=name):
+                self.write_ipa(b"ipa", name)
+                self.assert_fails("IPA has no Payload/Kevin.app/Kevin")
+
+    def test_keeps_app_failures_when_the_ipa_cannot_be_read(self):
+        self.write(self.app / "Assets.car", b"cars")
+        self.write(self.ipa, b"not a zip")
+        self.assert_fails("Assets.car is 1 bytes over budget")
+        self.assert_fails("not a zip file")
+
     def test_fails_when_a_budgeted_file_is_missing(self):
         (self.app / "Assets.car").unlink()
         self.assert_fails("Assets.car is missing")
@@ -104,7 +116,7 @@ class BudgetTests(unittest.TestCase):
         self.assert_fails("it was not stripped")
 
     def test_fails_unless_the_entry_point_is_exported(self):
-        for kind in (LOCAL, PRIVATE_EXTERN, UNDEFINED):
+        for kind in (LOCAL, PRIVATE_EXTERN, UNDEFINED, ABSOLUTE):
             with self.subTest(kind=kind):
                 self.write(self.app / budget.RUNTIME, mach_o([(budget.RUNTIME_EXPORT, kind)]))
                 self.assert_fails("does not export")
@@ -125,8 +137,21 @@ class BudgetTests(unittest.TestCase):
         self.assert_fails("dwarfdump")
 
     def test_fails_on_a_binary_it_cannot_read(self):
-        self.write(self.app / budget.RUNTIME, b"not a Mach-O")
+        self.write(self.app / budget.RUNTIME, bytes(64))
         self.assert_fails("not a thin 64-bit Mach-O")
+
+    def test_fails_on_malformed_load_commands_and_string_tables(self):
+        # Byte offsets in mach_o(): the first command's cmdsize, then LC_SYMTAB's strsize.
+        for offset, value, message in (
+            (36, 0, "load command of 0 bytes"),
+            (52, 1_000_000, "string table runs past the end"),
+            (52, 1, "subsection not found"),
+        ):
+            with self.subTest(message=message):
+                broken = bytearray(self.runtime)
+                struct.pack_into("<I", broken, offset, value)
+                self.write(self.app / budget.RUNTIME, bytes(broken))
+                self.assert_fails(message)
 
 
 if __name__ == "__main__":

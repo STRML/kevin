@@ -13,6 +13,7 @@ from testflight import ReleaseError, macho_uuids
 
 RUNTIME = "Frameworks/HeelerOverlayRuntime.framework/HeelerOverlayRuntime"
 RUNTIME_EXPORT = "_heeler_overlay_install_runtime"
+IPA_EXECUTABLE = "Payload/Kevin.app/Kevin"
 MAX_RUNTIME_SYMBOLS = 5_000
 
 # Bytes: an unsigned Release archive plus 5%. Lower them when a build shrinks.
@@ -32,7 +33,7 @@ DSYMS = {
 
 MH_MAGIC_64 = 0xFEEDFACF
 LC_SYMTAB = 0x2
-N_STAB, N_PEXT, N_TYPE, N_EXT = 0xE0, 0x10, 0x0E, 0x01
+N_STAB, N_PEXT, N_TYPE, N_EXT, N_SECT = 0xE0, 0x10, 0x0E, 0x01, 0x0E
 
 
 def load_commands(data: bytes, path: Path) -> dict[int, int]:
@@ -42,6 +43,8 @@ def load_commands(data: bytes, path: Path) -> dict[int, int]:
     commands, offset = {}, 32
     for _ in range(struct.unpack_from("<I", data, 16)[0]):
         command, size = struct.unpack_from("<II", data, offset)
+        if size < 8:
+            raise ValueError(f"{path}: load command of {size} bytes")
         commands[command] = offset
         offset += size
     return commands
@@ -53,13 +56,15 @@ def symbols(path: Path) -> tuple[int, set[str]]:
     offset = load_commands(data, path).get(LC_SYMTAB)
     if offset is None:
         return 0, set()
-    symoff, count, stroff, _ = struct.unpack_from("<IIII", data, offset + 8)
+    symoff, count, stroff, strsize = struct.unpack_from("<IIII", data, offset + 8)
+    strings = data[stroff : stroff + strsize]
+    if len(strings) != strsize:
+        raise ValueError(f"{path}: string table runs past the end of the file")
     exported = set()
     for index in range(count):
         name, kind = struct.unpack_from("<IB", data, symoff + index * 16)
-        if kind & N_EXT and kind & N_TYPE and not kind & (N_STAB | N_PEXT):
-            start = stroff + name
-            exported.add(data[start : data.index(b"\0", start)].decode())
+        if kind & N_EXT and kind & N_TYPE == N_SECT and not kind & (N_STAB | N_PEXT):
+            exported.add(strings[name : strings.index(b"\0", name)].decode())
     return count, exported
 
 
@@ -88,6 +93,14 @@ def check_app(app: Path) -> list[str]:
     return failures
 
 
+def check_ipa(path: Path) -> list[str]:
+    with zipfile.ZipFile(path) as ipa:
+        payload = [i for i in ipa.infolist() if i.filename.startswith("Payload/")]
+    if IPA_EXECUTABLE not in {i.filename for i in payload}:
+        return [f"IPA has no {IPA_EXECUTABLE}"]
+    return over("IPA Payload", sum(i.compress_size for i in payload), IPA_PAYLOAD_CEILING)
+
+
 def check_dsyms(app: Path, archive: Path) -> list[str]:
     failures = []
     for binary, dsym in DSYMS.items():
@@ -105,18 +118,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ipa", type=Path)
     parser.add_argument("--archive", type=Path, help="also require matching dSYMs")
     args = parser.parse_args(argv)
+    failures = []
     try:
-        failures = check_app(args.app)
+        failures += check_app(args.app)
         if args.ipa:
-            with zipfile.ZipFile(args.ipa) as ipa:
-                size = sum(
-                    i.compress_size for i in ipa.infolist() if i.filename.startswith("Payload/")
-                )
-            failures += over("IPA Payload", size, IPA_PAYLOAD_CEILING)
+            failures += check_ipa(args.ipa)
         if args.archive:
             failures += check_dsyms(args.app, args.archive)
     except (OSError, ValueError, ReleaseError, struct.error, zipfile.BadZipFile) as error:
-        failures = [str(error)]
+        failures.append(str(error))
     for failure in failures:
         print(f"error: {failure}", file=sys.stderr)
     return 1 if failures else 0
