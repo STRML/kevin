@@ -52,6 +52,84 @@ enum ChatImagePath {
         hasImageExtension(path) || hasVideoExtension(path)
     }
 
+    /// Expands slash-alternation filename shorthands written in prose or code
+    /// spans (such as `Dark-SRX-0/1.jpg`, `White-SRX-Detail-1/2.jpg`, or
+    /// `uploads/Dark-SRX-0/1/5.jpg`) into individual candidate paths in order.
+    /// Returns empty for ordinary directory paths. Callers should always check
+    /// the literal path on the Host first so real directories like `v-1/2.jpg`
+    /// take precedence.
+    static func shorthandAlternations(of path: String) -> [String] {
+        guard path.contains("/") else { return [] }
+        let prefix: String
+        let remainder: Substring
+        if path.hasPrefix("~/") {
+            prefix = "~/"
+            remainder = path.dropFirst(2)
+        } else if path.hasPrefix("/") {
+            prefix = "/"
+            remainder = path.dropFirst()
+        } else {
+            prefix = ""
+            remainder = path[...]
+        }
+        let segments = remainder.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count >= 2, !segments.contains(where: \.isEmpty) else { return [] }
+        let lastSegment = segments[segments.count - 1]
+        guard let dot = lastSegment.lastIndex(of: "."), dot > lastSegment.startIndex else { return [] }
+        let lastAlt = lastSegment[..<dot]
+        let ext = lastSegment[lastSegment.index(after: dot)...]
+        guard !ext.isEmpty, ext.count <= 12,
+            ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) })
+        else { return [] }
+
+        let isNumeric = lastAlt.count >= 1 && lastAlt.count <= 6 && lastAlt.allSatisfy { $0.isASCII && $0.isNumber }
+        let isShortWord = !isNumeric && lastAlt.count >= 1 && lastAlt.count <= 8
+            && lastAlt.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        guard isNumeric || isShortWord else { return [] }
+
+        func matchesClass(_ token: Substring) -> Bool {
+            if isNumeric {
+                return token.count >= 1 && token.count <= 6 && token.allSatisfy { $0.isASCII && $0.isNumber }
+            }
+            guard token.count >= 1 && token.count <= 8,
+                token.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) })
+            else { return false }
+            // Keep non-numeric alternations same-case so paths like
+            // `rush-sr-sim-baseline/README.md` are not treated as shorthands.
+            let lastAllLower = lastAlt.allSatisfy { !$0.isLetter || $0.isLowercase }
+            let tokenAllLower = token.allSatisfy { !$0.isLetter || $0.isLowercase }
+            let lastAllUpper = lastAlt.allSatisfy { !$0.isLetter || $0.isUppercase }
+            let tokenAllUpper = token.allSatisfy { !$0.isLetter || $0.isUppercase }
+            let lastTitle = lastAlt.first?.isUppercase == true && lastAlt.dropFirst().allSatisfy { !$0.isLetter || $0.isLowercase }
+            let tokenTitle = token.first?.isUppercase == true && token.dropFirst().allSatisfy { !$0.isLetter || $0.isLowercase }
+            return (lastAllLower && tokenAllLower) || (lastAllUpper && tokenAllUpper) || (lastTitle && tokenTitle)
+        }
+
+        // Walk backwards across any intermediate single-token alternations
+        // (e.g. `0/1/5.jpg`) until we hit `<stem><sep><firstAlt>`.
+        var middleAlts: [Substring] = []
+        var baseIndex = segments.count - 2
+        while baseIndex > 0, matchesClass(segments[baseIndex]) {
+            middleAlts.append(segments[baseIndex])
+            baseIndex -= 1
+            if middleAlts.count >= 6 { break }
+        }
+        let baseSegment = segments[baseIndex]
+        guard let sepIndex = baseSegment.lastIndex(where: { $0 == "-" || $0 == "_" }),
+            sepIndex > baseSegment.startIndex
+        else { return [] }
+        let stem = baseSegment[...sepIndex]
+        let firstAlt = baseSegment[baseSegment.index(after: sepIndex)...]
+        guard matchesClass(firstAlt) else { return [] }
+
+        let alts = [firstAlt] + middleAlts.reversed() + [lastAlt]
+        guard alts.count <= 8, Set(alts).count > 1 else { return [] }
+
+        let dirSegments = segments[..<baseIndex]
+        let dirPrefix = dirSegments.isEmpty ? prefix : prefix + dirSegments.joined(separator: "/") + "/"
+        return alts.map { "\(dirPrefix)\(stem)\($0).\(ext)" }
+    }
+
     private static func pathExtension(of path: String) -> String? {
         guard let dot = path.lastIndex(of: "."),
             !path[dot...].contains("/"),

@@ -660,6 +660,77 @@ struct ChatImagePreviewTests {
         #expect(traversalCandidates.isEmpty)
     }
 
+    @Test func shorthandAlternationsExpandNumericAndWordShorthandsWithoutFalsePositives() {
+        #expect(ChatImagePath.shorthandAlternations(of: "Dark-SRX-0/1.jpg") == [
+            "Dark-SRX-0.jpg", "Dark-SRX-1.jpg",
+        ])
+        #expect(ChatImagePath.shorthandAlternations(of: "White-SRX-Detail-1/2.jpg") == [
+            "White-SRX-Detail-1.jpg", "White-SRX-Detail-2.jpg",
+        ])
+        #expect(ChatImagePath.shorthandAlternations(of: "uploads/2024/05/Dark-SRX-0/1/5.jpg") == [
+            "uploads/2024/05/Dark-SRX-0.jpg",
+            "uploads/2024/05/Dark-SRX-1.jpg",
+            "uploads/2024/05/Dark-SRX-5.jpg",
+        ])
+        #expect(ChatImagePath.shorthandAlternations(of: "/var/empty/uploads/Dark-SRX-0/1.jpg") == [
+            "/var/empty/uploads/Dark-SRX-0.jpg",
+            "/var/empty/uploads/Dark-SRX-1.jpg",
+        ])
+        #expect(ChatImagePath.shorthandAlternations(of: "~/renders/srx_front/rear.png") == [
+            "~/renders/srx_front.png", "~/renders/srx_rear.png",
+        ])
+        #expect(ChatImagePath.shorthandAlternations(of: "rush-sr-sim-baseline/README.md").isEmpty)
+        #expect(ChatImagePath.shorthandAlternations(of: "ac_baseline/data/colliders.ini").isEmpty)
+        #expect(ChatImagePath.shorthandAlternations(of: "2024/05/photo.jpg").isEmpty)
+    }
+
+    @Test func fallbackHostPathCandidatesResolveSlashAlternationShorthandFromTranscript() {
+        let cwd = "/var/empty/git/rush/rushautoworks"
+        let entries: [ChatEntry] = [
+            ChatEntry(
+                id: ChatEntryID(rawValue: "r1"),
+                sourceOffset: 1,
+                content: .tool(ChatToolActivity(
+                    kind: .fileRead,
+                    name: "read_file",
+                    title: "/var/empty/git/rush/rushautoworks/uploads/uploads/2024/05/Dark-SRX-1.jpg",
+                    status: .succeeded))),
+            ChatEntry(
+                id: ChatEntryID(rawValue: "r2"),
+                sourceOffset: 2,
+                content: .tool(ChatToolActivity(
+                    kind: .fileRead,
+                    name: "read_file",
+                    title: "/var/empty/git/rush/rushautoworks/uploads/uploads/2024/05/Dark-SRX-0.jpg",
+                    status: .succeeded))),
+            ChatEntry(
+                id: ChatEntryID(rawValue: "r3"),
+                sourceOffset: 3,
+                content: .tool(ChatToolActivity(
+                    kind: .fileRead,
+                    name: "read_file",
+                    title: "/var/empty/git/rush/rushautoworks/uploads/uploads/2024/05/White-SRX-Detail-1.jpg",
+                    status: .succeeded))),
+        ]
+
+        let darkCandidates = AgentChatStore.fallbackHostPathCandidates(
+            for: "Dark-SRX-0/1.jpg",
+            primaryResolved: "\(cwd)/Dark-SRX-0/1.jpg",
+            cwd: cwd,
+            entries: entries)
+        #expect(darkCandidates.prefix(2) == [
+            "/var/empty/git/rush/rushautoworks/uploads/uploads/2024/05/Dark-SRX-0.jpg",
+            "/var/empty/git/rush/rushautoworks/uploads/uploads/2024/05/Dark-SRX-1.jpg",
+        ])
+
+        let whiteCandidates = AgentChatStore.fallbackHostPathCandidates(
+            for: "White-SRX-Detail-1/2.jpg",
+            primaryResolved: "\(cwd)/White-SRX-Detail-1/2.jpg",
+            cwd: cwd,
+            entries: entries)
+        #expect(whiteCandidates.first == "/var/empty/git/rush/rushautoworks/uploads/uploads/2024/05/White-SRX-Detail-1.jpg")
+    }
+
     private static func png() -> Data {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 160), format: {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1; return format
