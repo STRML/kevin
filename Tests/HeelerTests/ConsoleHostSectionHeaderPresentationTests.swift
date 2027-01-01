@@ -410,4 +410,24 @@ struct HostConnectionDetailPresentationTests {
             HostConnectionDetailPresentation(
                 host: host, status: .connected, standingFailure: nil, lastFailure: failure) == nil)
     }
+
+    @Test func rawSSHErrorTokensHumanizeForDisplayWhilePathsStayMonospaced() throws {
+        let raw = try #require(
+            HostConnectionDetailPresentation(
+                host: host,
+                status: .reconnecting(
+                    attempt: 8, delay: .seconds(5),
+                    failure: .sshUnreachable(detail: "connectionFailed")),
+                standingFailure: nil))
+        #expect(raw.detail == "Could not reach the SSH server.")
+        #expect(!raw.isMonospacedDetail)
+
+        let socket = try #require(
+            HostConnectionDetailPresentation(
+                host: host,
+                status: .failed(.socketNotFound(path: "/var/empty/herdr.sock")),
+                standingFailure: nil))
+        #expect(socket.detail == "/var/empty/herdr.sock")
+        #expect(socket.isMonospacedDetail)
+    }
 }

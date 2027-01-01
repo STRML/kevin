@@ -89,6 +89,9 @@ struct ConsoleFittedFormModifier: ViewModifier {
 /// away. There it cannot be resized, so it shows no grabber.
 struct ConsoleStatusSheetPresentationModifier: ViewModifier {
     let presentation: ConsoleSheetPresentation
+    /// When set on compact width, fits the initial sheet detent to the
+    /// measured height instead of opening a tall 60% sheet over short content.
+    var compactDetentHeight: CGFloat? = nil
 
     /// Every page of the form, the list and any Host pushed from it, on the
     /// ground the list's rows sit on, so a push never changes the material.
@@ -102,9 +105,15 @@ struct ConsoleStatusSheetPresentationModifier: ViewModifier {
                 .modifier(ConsoleFittedFormModifier(presentation: presentation))
                 .presentationBackground(Self.formBackground)
         case .inheritedSheet:
-            content
-                .presentationDetents([.fraction(0.6), .large])
-                .presentationDragIndicator(.visible)
+            if let compactDetentHeight {
+                content
+                    .presentationDetents([.height(compactDetentHeight), .large])
+                    .presentationDragIndicator(.visible)
+            } else {
+                content
+                    .presentationDetents([.fraction(0.6), .large])
+                    .presentationDragIndicator(.visible)
+            }
         }
     }
 }

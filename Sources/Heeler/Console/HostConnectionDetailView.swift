@@ -103,9 +103,36 @@ struct HostConnectionDetailPresentation: Equatable {
         self.failure = failure
         let presentation = failure.presentation(usesHerdrEndpoint: host.herdrEndpoint != nil)
         summary = presentation.summary
-        detail = presentation.detail
+        detail = Self.readableDetail(presentation.detail)
         let isStopped = if case .failed = status { true } else { false }
         recoverySuggestion = isStopped ? presentation.recoverySuggestion : nil
+    }
+
+    /// Translates raw `SSHError` case names produced by `String(describing:)`
+    /// into clear prose while leaving real messages and paths intact.
+    static func readableDetail(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        switch trimmed {
+        case "connectionFailed":
+            return String(localized: "Could not reach the SSH server.")
+        case "targetUnreachable":
+            return String(localized: "The Host is unreachable on this network.")
+        case "invalidEndpoint":
+            return String(localized: "The Host address or port is invalid.")
+        case "algorithmNegotiationFailed":
+            return String(localized: "SSH key or cipher negotiation failed.")
+        case "connectionInvalidated":
+            return String(localized: "The SSH connection was interrupted.")
+        default:
+            return raw
+        }
+    }
+
+    var isMonospacedDetail: Bool {
+        guard let detail else { return false }
+        return detail.contains("/") || detail.contains("\\") || detail.contains(":")
     }
 }
 
@@ -126,6 +153,7 @@ struct HostConnectionDetailView: View {
     let onRetry: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var measuredCompactHeight: CGFloat = 340
 
     var body: some View {
         NavigationStack {
@@ -133,7 +161,13 @@ struct HostConnectionDetailView: View {
                 presentation: presentation, host: host, catalog: catalog,
                 sheetPresentation: sheetPresentation,
                 isRetryInFlight: isRetryInFlight, onStop: onStop,
-                onAcknowledge: onAcknowledge, onRetry: onRetry
+                onAcknowledge: onAcknowledge, onRetry: onRetry,
+                onMeasureCompactHeight: { height in
+                    let clamped = min(max(height.rounded(.up), 270), 540)
+                    if abs(clamped - measuredCompactHeight) >= 4 {
+                        measuredCompactHeight = clamped
+                    }
+                }
             )
             .toolbar {
                 // A form sheet has no grabber to pull down.
@@ -144,7 +178,10 @@ struct HostConnectionDetailView: View {
                 }
             }
         }
-        .modifier(ConsoleStatusSheetPresentationModifier(presentation: sheetPresentation))
+        .modifier(
+            ConsoleStatusSheetPresentationModifier(
+                presentation: sheetPresentation,
+                compactDetentHeight: measuredCompactHeight))
     }
 }
 
@@ -159,82 +196,31 @@ struct HostConnectionDetailContent: View {
     var onStop: (() -> Void)? = nil
     var onAcknowledge: (() -> Void)? = nil
     let onRetry: () -> Void
+    var onMeasureCompactHeight: ((CGFloat) -> Void)? = nil
 
     @State private var isEditing = false
+    @State private var cardHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 10) {
-                    HostStatusGlyph(tone: presentation.tone)
-                    Text(presentation.title)
-                        .font(.headline)
-                    if let attempt = presentation.attempt {
-                        Text(attempt)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
+            statusCard
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    cardHeight = height
+                    reportCompactHeight()
                 }
-                Text(
-                    presentation.isDialing
-                        ? String(localized: "Connecting to \(presentation.address)…") : presentation.address
-                )
-                .font(.subheadline.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                VStack(alignment: .leading, spacing: 6) {
-                    if presentation.isDialing {
-                        Text("Previous attempt")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .textCase(.uppercase)
-                    }
-                    Text(presentation.summary)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(presentation.isDialing ? .secondary : .primary)
-                    if let detail = presentation.detail {
-                        Text(detail)
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                    if let suggestion = presentation.recoverySuggestion {
-                        Text(suggestion)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
         }
         .consoleSheetPage()
-        // Pinned: however long the failure's detail, the one action
-        // stays in reach.
+        // Pinned: however long the failure's detail, the actions stay in reach.
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                retryButton
-                if presentation.canStop, let onStop {
-                    Button("Stop Connecting", role: .cancel, action: onStop)
-                        .controlSize(.large)
-                        .accessibilityHint(
-                            String(localized: "Stops trying to connect without waiting for a timeout. The Host stays paused until you retry."))
+            actionFooter
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    footerHeight = height
+                    reportCompactHeight()
                 }
-                if let onAcknowledge {
-                    Button("Acknowledge", action: onAcknowledge)
-                        .controlSize(.large)
-                        .accessibilityIdentifier("host.connection.acknowledge")
-                        .accessibilityHint(
-                            String(localized: "Hides this connection error until the Host connects and disconnects again."))
-                }
-            }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                // A form has no home indicator below it: the button sits as
-                // far from the sheet's bottom edge as from its sides.
-                .padding(.bottom, sheetPresentation == .form ? 20 : 12)
         }
         .navigationTitle(presentation.hostName)
         .navigationBarTitleDisplayMode(.inline)
@@ -252,11 +238,140 @@ struct HostConnectionDetailContent: View {
         }
     }
 
+    private func reportCompactHeight() {
+        guard cardHeight > 0, footerHeight > 0 else { return }
+        // Reserve inline navigation bar + grabber chrome (~68 pt).
+        onMeasureCompactHeight?(cardHeight + footerHeight + 68)
+    }
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                HostStatusGlyph(tone: presentation.tone)
+                Text(presentation.title)
+                    .font(.headline)
+                Spacer(minLength: 8)
+                if let attempt = presentation.attempt {
+                    Text(attempt)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(.quaternary, in: Capsule())
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "network")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                Text(
+                    presentation.isDialing
+                        ? String(localized: "Connecting to \(presentation.address)…")
+                        : presentation.address
+                )
+                .font(.footnote.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            }
+
+            Divider()
+                .opacity(0.45)
+
+            VStack(alignment: .leading, spacing: 5) {
+                if presentation.isDialing {
+                    Text("Previous attempt")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .textCase(.uppercase)
+                }
+                Text(presentation.summary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(presentation.isDialing ? .secondary : .primary)
+                if let detail = presentation.detail {
+                    Text(detail)
+                        .font(presentation.isMonospacedDetail ? .footnote.monospaced() : .footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if let suggestion = presentation.recoverySuggestion {
+                    Text(suggestion)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5)
+        )
+    }
+
+    private var actionFooter: some View {
+        let maxButtonWidth: CGFloat = sheetPresentation == .form ? 360 : .infinity
+        let showStop = presentation.canStop && onStop != nil
+        let showAck = onAcknowledge != nil
+        return VStack(spacing: 10) {
+            retryButton
+                .frame(maxWidth: maxButtonWidth)
+
+            if showStop || showAck {
+                HStack(spacing: 10) {
+                    if let onStop, presentation.canStop {
+                        Button(role: .cancel, action: onStop) {
+                            Text("Stop Connecting")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.secondary)
+                        .controlSize(.large)
+                        .accessibilityHint(
+                            String(localized: "Stops trying to connect without waiting for a timeout. The Host stays paused until you retry."))
+                    }
+                    if let onAcknowledge {
+                        Button(action: onAcknowledge) {
+                            Text("Acknowledge")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.secondary)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("host.connection.acknowledge")
+                        .accessibilityHint(
+                            String(localized: "Hides this connection error until the Host connects and disconnects again."))
+                    }
+                }
+                .frame(maxWidth: maxButtonWidth)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        // A form has no home indicator below it: the button sits as
+        // far from the sheet's bottom edge as from its sides.
+        .padding(.bottom, sheetPresentation == .form ? 20 : 12)
+    }
+
     @ViewBuilder
     private var retryButton: some View {
         let busy = isRetryInFlight || presentation.isDialing
         Button(action: onRetry) {
             Text(busy ? "Connecting…" : "Retry Now")
+                .font(.body.weight(.semibold))
                 // An overlay, not a sibling: the spinner is taller than the
                 // label and would grow the button.
                 .overlay(alignment: .leading) {
@@ -271,8 +386,6 @@ struct HostConnectionDetailContent: View {
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
-        // Across a whole form the bar would outweigh the failure it answers.
-        .frame(maxWidth: sheetPresentation == .form ? 360 : .infinity)
         // Busy keeps the prominent look rather than a disabled gray, so the
         // spinner reads as work under way.
         .allowsHitTesting(!busy)
