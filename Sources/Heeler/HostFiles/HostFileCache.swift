@@ -171,10 +171,10 @@ actor HostFileCache: DeviceCache {
             let next = current + Int64(key.size)
             knownTotalBytes = next
             if next > policy.totalBudget {
-                prune()
+                prune(protecting: version)
             }
         } else {
-            prune()
+            prune(protecting: version)
         }
         guard fileManager.fileExists(atPath: destination.path) else {
             return nil
@@ -271,7 +271,7 @@ actor HostFileCache: DeviceCache {
         prune(reason: "prune")
     }
 
-    private func prune(reason: String) {
+    private func prune(reason: String = "prune", protecting protectedVersion: URL? = nil) {
         removeLegacyCopiesOnce()
         var removedHostFolders = 0
         var removedFiles = 0
@@ -320,9 +320,13 @@ actor HostFileCache: DeviceCache {
             }
         }
         var total = copies.reduce(Int64(0)) { $0 + $1.size }
+        let protectedPath = protectedVersion?.standardizedFileURL.path
         if total > policy.totalBudget {
             for copy in copies.sorted(by: { $0.opened < $1.opened }) {
                 guard total > policy.lowWater else { break }
+                if let protectedPath, copy.version.standardizedFileURL.path == protectedPath {
+                    continue
+                }
                 removeItem(copy.version)
                 removedFiles += 1
                 total -= copy.size

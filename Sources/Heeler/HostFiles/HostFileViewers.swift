@@ -150,14 +150,18 @@ struct HostFileMediaView: View {
     }
 
     private let source: Source
+    private let onFailure: @MainActor @Sendable ((any Error)?) -> Void
     @State private var player: AVPlayer?
+    @State private var statusObservation: NSKeyValueObservation?
 
-    init(url: URL) {
+    init(url: URL, onFailure: @escaping @MainActor @Sendable ((any Error)?) -> Void = { _ in }) {
         self.source = .url(url)
+        self.onFailure = onFailure
     }
 
-    init(stream: HostFileMediaStream) {
+    init(stream: HostFileMediaStream, onFailure: @escaping @MainActor @Sendable ((any Error)?) -> Void = { _ in }) {
         self.source = .stream(stream)
+        self.onFailure = onFailure
     }
 
     var body: some View {
@@ -170,17 +174,24 @@ struct HostFileMediaView: View {
                 case .url(let url):
                     player = AVPlayer(url: url)
                 case .stream(let stream):
-                    player = AVPlayer(playerItem: AVPlayerItem(asset: stream.makeAsset()))
+                    let item = AVPlayerItem(asset: stream.makeAsset())
+                    statusObservation = item.observe(\.status, options: [.new]) { observedItem, _ in
+                        guard observedItem.status == .failed else { return }
+                        let error = observedItem.error
+                        Task { @MainActor in
+                            onFailure(error)
+                        }
+                    }
+                    player = AVPlayer(playerItem: item)
                 }
                 self.player = player
                 player.play()
             }
             .onDisappear {
-                player?.pause()
-                if case .stream(let stream) = source {
-                    stream.stop()
-                    player?.replaceCurrentItem(with: nil)
-                    player = nil
+                // Entering AVPlayer fullscreen fires SwiftUI onDisappear; keep
+                // the player and stream alive across fullscreen transitions.
+                if case .url = source {
+                    player?.pause()
                 }
             }
             .accessibilityIdentifier("host-files-player")

@@ -113,8 +113,83 @@ struct HostFileMediaStreamTests {
         #expect(stream.streamURL.scheme == HostFileMediaStream.urlScheme)
         let asset = stream.makeAsset()
         #expect(asset.url == stream.streamURL)
+        #expect(asset.referenceRestrictions == .forbidAll)
 
         preview.discard()
+    }
+
+    @Test("makeAsset forbids all external media references and streamRange rejects unacceptable paths")
+    func referenceRestrictionsAndPathValidation() async throws {
+        let host = SyntheticMovieHost(size: 1024)
+        let pace = await MainActor.run { HostFilePace() }
+        let stream = HostFileMediaStream(
+            path: "/var/empty/genealogy.mov",
+            fileName: "genealogy.mov",
+            kind: .video,
+            size: 1024,
+            files: host.files,
+            pace: pace
+        )
+        let asset = stream.makeAsset()
+        #expect(asset.referenceRestrictions == .forbidAll)
+        #expect(asset.url.scheme == HostFileMediaStream.urlScheme)
+
+        let badStream = HostFileMediaStream(
+            path: "",
+            fileName: "bad.mov",
+            kind: .video,
+            size: 1024,
+            files: host.files,
+            pace: pace
+        )
+        await #expect(throws: HostFileCopy.Failure.missing) {
+            try await badStream.streamRange(offset: 0, length: 16, toEnd: false) { _ in }
+        }
+    }
+
+    @MainActor
+    @Test("Stream survives transient disappear/discard and surfaces playback failures")
+    func streamSurvivesTransientDisappearAndSurfacesFailure() async throws {
+        let (cache, cleanup) = Self.makeCache()
+        defer { cleanup() }
+        let host = SyntheticMovieHost(size: Self.movieSize)
+        let preview = HostFilePreview(
+            path: "/var/empty/genealogy.mp4",
+            name: "genealogy.mp4",
+            size: Self.movieSize,
+            modified: nil,
+            files: host.files,
+            hostID: UUID(),
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+        preview.open()
+        try await Self.waitUntil {
+            if case .streamingMedia = preview.phase { return true }
+            return false
+        }
+        guard case .streamingMedia(let stream) = preview.phase else {
+            Issue.record("Expected streamingMedia phase")
+            return
+        }
+
+        // Transient discard (such as fullscreen presentation firing onDisappear)
+        // cancels in-flight reads without permanently killing the stream.
+        preview.discard()
+        let bytes = Mutex(Data())
+        try await stream.streamRange(offset: 0, length: 64, toEnd: false) { chunk in
+            bytes.withLock { $0.append(chunk) }
+        }
+        #expect(bytes.withLock { $0 } == Self.syntheticBytes(offset: 0, count: 64))
+
+        // Playback failure transitions the preview to .failed for Try Again.
+        preview.mediaPlaybackFailed(HostFileCopy.Failure.changed)
+        if case .failed = preview.phase {
+            // Expected.
+        } else {
+            Issue.record("Expected .failed phase after mediaPlaybackFailed")
+        }
     }
 
     @Test("Byte-range probes, 64-bit moov reads, overlapping cache hits, and bounded memory")

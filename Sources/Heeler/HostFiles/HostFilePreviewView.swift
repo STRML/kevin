@@ -79,7 +79,9 @@ struct HostFilePreviewView: View {
         case .media(let url):
             HostFileMediaView(url: url)
         case .streamingMedia(let stream):
-            HostFileMediaView(stream: stream)
+            HostFileMediaView(stream: stream) { error in
+                preview.mediaPlaybackFailed(error)
+            }
         case .document(let url):
             HostFileDocumentView(url: url)
                 .ignoresSafeArea(edges: .bottom)

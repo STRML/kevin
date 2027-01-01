@@ -131,7 +131,12 @@ final class HostFilePreview: Identifiable {
     @ObservationIgnored private var key: HostFileCache.Key?
     /// A whole text file's bytes, which make its copy without a second read.
     @ObservationIgnored private var wholeText: Data?
+    @ObservationIgnored private var activeStream: HostFileMediaStream?
     @ObservationIgnored private var isDiscarded = false
+
+    deinit {
+        activeStream?.stop()
+    }
 
     init(
         path: String, name: String, displayTitle: String? = nil, size: UInt64?, modified: Date?,
@@ -234,16 +239,25 @@ final class HostFilePreview: Identifiable {
     /// read stays on this device.
     func discard() {
         isDiscarded = true
-        stopActiveStream()
+        activeStream?.cancelActiveRequests()
         task?.cancel()
         exportTask?.cancel()
         dropCopy()
     }
 
-    private func stopActiveStream() {
-        if case .streamingMedia(let stream) = phase {
-            stream.stop()
+    /// Surfaces a streaming `AVPlayerItem` failure in the UI with Try Again.
+    func mediaPlaybackFailed(_ error: (any Error)?) {
+        stopActiveStream()
+        if let error {
+            fail(error)
+        } else {
+            phase = .failed(String(localized: "Couldn't play this media file. Try again."))
         }
+    }
+
+    private func stopActiveStream() {
+        activeStream?.stop()
+        activeStream = nil
     }
 
     private func dropCopy() {
@@ -322,6 +336,7 @@ final class HostFilePreview: Identifiable {
                         size: size,
                         files: files,
                         pace: pace)
+                    activeStream = stream
                     phase = .streamingMedia(stream)
                 }
             case .document:

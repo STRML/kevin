@@ -16,6 +16,10 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         let data: Data
     }
 
+    private struct DelegateRequestBox: @unchecked Sendable {
+        let request: AVAssetResourceLoadingRequest
+    }
+
     private struct State {
         var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
         var activeDirectTasks: [UUID: Task<Void, Never>] = [:]
@@ -52,8 +56,13 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         super.init()
     }
 
+    deinit {
+        stop()
+    }
+
     /// The custom-scheme URL handed to `AVURLAsset` so AVFoundation routes
-    /// all byte-range reads through this delegate.
+    /// all byte-range reads through this delegate. Fails closed to the custom
+    /// scheme rather than `file://`.
     var streamURL: URL {
         var components = URLComponents()
         components.scheme = Self.urlScheme
@@ -63,17 +72,46 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
             return url
         }
         components.path = "/\(id.uuidString)"
-        return components.url ?? URL(filePath: "/")
+        if let url = components.url {
+            return url
+        }
+        var fallback = URLComponents()
+        fallback.scheme = Self.urlScheme
+        fallback.host = "media"
+        return fallback.url ?? URL(filePath: "/dev/null")
     }
 
-    /// Creates an `AVURLAsset` wired to this resource loader delegate.
+    /// Creates an `AVURLAsset` wired to this resource loader delegate with all
+    /// external media reference atoms (`rmra`/`rdrf`) forbidden.
     func makeAsset() -> AVURLAsset {
-        let asset = AVURLAsset(url: streamURL)
+        let asset = AVURLAsset(
+            url: streamURL,
+            options: [
+                AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
+            ]
+        )
         asset.resourceLoader.setDelegate(self, queue: delegateQueue)
         return asset
     }
 
-    /// Cancels all active SFTP loading tasks and clears the in-memory block cache.
+    /// Cancels in-flight loading tasks and clears the cache without permanently
+    /// poisoning the stream, so transient UI transitions (such as fullscreen
+    /// presentation) can resume playback cleanly.
+    func cancelActiveRequests() {
+        let tasksToCancel: [Task<Void, Never>] = state.withLock { state in
+            let all = Array(state.activeTasks.values) + Array(state.activeDirectTasks.values)
+            state.activeTasks.removeAll()
+            state.activeDirectTasks.removeAll()
+            state.blockCache.removeAll()
+            return all
+        }
+        for task in tasksToCancel {
+            task.cancel()
+        }
+    }
+
+    /// Permanently stops the stream, cancelling all active SFTP loading tasks
+    /// and clearing the in-memory block cache.
     func stop() {
         let tasksToCancel: [Task<Void, Never>] = state.withLock { state in
             state.isStopped = true
@@ -120,6 +158,11 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         _ resourceLoader: AVAssetResourceLoader,
         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
     ) -> Bool {
+        guard loadingRequest.request.url?.scheme == Self.urlScheme,
+            RemoteFilePath.isAcceptable(path)
+        else {
+            return false
+        }
         let isStopped = state.withLock { $0.isStopped }
         guard !isStopped else { return false }
 
@@ -138,6 +181,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         let requestedLength = UInt64(max(0, dataRequest.requestedLength))
         let toEnd = dataRequest.requestsAllDataToEndOfResource
         let requestKey = ObjectIdentifier(loadingRequest)
+        let box = DelegateRequestBox(request: loadingRequest)
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -150,13 +194,26 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
                     length: requestedLength,
                     toEnd: toEnd
                 ) { chunk in
-                    dataRequest.respond(with: chunk)
+                    let delivered = await self.onDelegateQueue {
+                        guard !box.request.isCancelled else { return false }
+                        box.request.dataRequest?.respond(with: chunk)
+                        return true
+                    }
+                    if !delivered {
+                        throw CancellationError()
+                    }
                 }
-                guard !Task.isCancelled, !loadingRequest.isCancelled else { return }
-                loadingRequest.finishLoading()
+                guard !Task.isCancelled else { return }
+                await self.onDelegateQueue {
+                    guard !box.request.isCancelled else { return }
+                    box.request.finishLoading()
+                }
             } catch {
-                guard !Task.isCancelled, !loadingRequest.isCancelled else { return }
-                loadingRequest.finishLoading(with: error)
+                guard !Task.isCancelled else { return }
+                await self.onDelegateQueue {
+                    guard !box.request.isCancelled else { return }
+                    box.request.finishLoading(with: error)
+                }
             }
         }
 
@@ -187,8 +244,11 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         offset: UInt64,
         length: UInt64,
         toEnd: Bool,
-        onChunk: @Sendable (Data) -> Void
+        onChunk: @Sendable (Data) async throws -> Void
     ) async throws {
+        guard RemoteFilePath.isAcceptable(path) else {
+            throw HostFileCopy.Failure.missing
+        }
         guard offset < size else { return }
         let targetEnd: UInt64
         if toEnd {
@@ -208,7 +268,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
 
             let remaining = targetEnd - cursor
             if let cached = cachedSlice(at: cursor, maxBytes: remaining) {
-                onChunk(cached)
+                try await onChunk(cached)
                 cursor += UInt64(cached.count)
                 continue
             }
@@ -230,12 +290,12 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
             insertCachedBlock(offset: cursor, data: piece)
             let deliverCount = Int(min(UInt64(piece.count), remaining))
             let chunk = deliverCount == piece.count ? piece : piece.prefix(deliverCount)
-            onChunk(chunk)
+            try await onChunk(chunk)
             cursor += UInt64(chunk.count)
         }
     }
 
-    /// Starts a tracked streaming task (used by tests to verify `stop()` cancellation).
+    /// Starts a tracked streaming task (used by tests to verify cancellation).
     func startTrackedStream(
         offset: UInt64,
         length: UInt64,
@@ -250,7 +310,9 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
                 _ = self.state.withLock { $0.activeDirectTasks.removeValue(forKey: taskID) }
             }
             do {
-                try await self.streamRange(offset: offset, length: length, toEnd: toEnd, onChunk: onChunk)
+                try await self.streamRange(offset: offset, length: length, toEnd: toEnd) { chunk in
+                    onChunk(chunk)
+                }
                 onComplete(nil)
             } catch {
                 onComplete(error)
@@ -272,6 +334,14 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         task?.cancel()
     }
 
+    private func onDelegateQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            delegateQueue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
     // MARK: - Bounded LRU Block Cache
 
     private func cachedSlice(at offset: UInt64, maxBytes: UInt64) -> Data? {
@@ -283,8 +353,8 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
             }
             let block = state.blockCache.remove(at: index)
             state.blockCache.append(block)
-            let localStart = Int(offset - block.offset)
-            let available = block.data.count - localStart
+            let localStart = block.data.startIndex + Int(offset - block.offset)
+            let available = block.data.endIndex - localStart
             let count = Int(min(UInt64(available), maxBytes))
             return block.data.subdata(in: localStart..<(localStart + count))
         }
