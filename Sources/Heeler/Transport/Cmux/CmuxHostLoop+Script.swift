@@ -25,12 +25,9 @@ _REAL_SUBPROCESS_RUN = subprocess.run
 
 TIMING = {
     "poll": 1.0 / 15,
+    # Never slower, however quiet the Host: a title's spinner, the Helper's statuses and output all
+    # show an agent working only to a listing that falls inside its turn, and cmux need not announce one.
     "list": 1.0,
-    # How often to list a quiet Host with only shells on it. An agent's turn may show only as a
-    # title's spinner, a Helper status or output, to a listing that falls inside it, so a Host with
-    # anything else running is never listed less often than `list`.
-    "idle_list": 2.0,
-    "idle_after": 30.0,
     "renew": 1.0,
     "heartbeat": 5.0,
     "silence": 30.0,
@@ -1091,13 +1088,6 @@ def agent_program(terminal):
     source = terminal.get("agent_source")
     return source.lower() if isinstance(source, str) and source else os.path.basename(
         terminal.get("foreground_executable") or "").lower()
-
-
-def at_a_login_shell(terminal):
-    """ps names a login shell `-zsh`. A script, which may be running an agent, has no dash."""
-    command = terminal.get("foreground_executable") or ""
-    return (command.startswith("-") and os.path.basename(command[1:]) in LOGIN_SHELLS
-            and not terminal.get("agent_source") and not terminal.get("agent_state"))
 
 
 def pane_output_at(terminal, born):
@@ -2816,7 +2806,6 @@ class Loop:
         self.listed = {}
         self.inventory = None
         self.list_at = 0.0
-        self.active_at = time.monotonic()
         self.retry_at = 0.0
         self.failures = 0
         self.reported = None
@@ -3301,12 +3290,6 @@ class Loop:
     def is_omp_surface(self, surface):
         return isinstance(surface, str) and surface.upper() in self.omp_surfaces
 
-    def list_gap(self, only_shells):
-        idle = time.monotonic() >= self.active_at + self.timing["idle_after"]
-        # Without cmux's events, which bring the next listing forward, nothing makes up for a slow one.
-        relaxed = only_shells and idle and not self.attached and self.event_sock is not None
-        return self.timing["idle_list" if relaxed else "list"]
-
     def publish(self, listing):
         inventory = inventory_of(listing)
         started = [t["id"] for w in inventory["workspaces"] for t in w["terminals"] if t["is_ready"]]
@@ -3315,7 +3298,6 @@ class Loop:
             return
         self.refresh_summaries()
         omp_surfaces = set()
-        only_shells = True
         next_procs = self.cmux.process_info_by_surface if isinstance(self.cmux, CmuxNext) else {}
         for workspace in inventory["workspaces"]:
             workspace_dir = workspace.get("current_directory")
@@ -3413,12 +3395,8 @@ class Loop:
                       and not has_title_spinner and not omp_active_output
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
-                if not at_a_login_shell(terminal) or helper_status is not None or prog_status is not None:
-                    only_shells = False
         now = time.monotonic()
-        if inventory != self.inventory:
-            self.active_at = now
-        self.list_at = now + self.list_gap(only_shells)
+        self.list_at = now + self.timing["list"]
         self.fast_list_deadlines = [t for t in self.fast_list_deadlines if t > now]
         if self.fast_list_deadlines:
             self.list_at = min(self.list_at, self.fast_list_deadlines[0])
@@ -4671,8 +4649,6 @@ class Loop:
                 self.alive_at = time.monotonic() + self.timing["heartbeat"]
                 self.emit("alive", now=host_now())
             return
-        self.active_at = time.monotonic()
-        self.list_at = min(self.list_at, self.active_at + self.timing["list"])
         try:
             self.admit(command)
             run = self.commands.get(name) if isinstance(name, str) else None
