@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Foundation
 import Synchronization
 import Testing
@@ -181,6 +182,65 @@ struct HostFileMediaStreamTests {
         #expect(try await loadTask.value)
 
         stream.stop()
+        await #expect(throws: CancellationError.self) {
+            try await stream.streamRange(offset: 0, length: 64, toEnd: false) { _ in }
+        }
+    }
+
+    @MainActor
+    @Test("HostFileMediaPlayerRepresentable dismantle pauses player, releases preview closure, and stops stream immediately")
+    func mediaViewTeardownPausesReleasesAndStopsStream() async throws {
+        let (cache, cleanup) = Self.makeCache()
+        defer { cleanup() }
+        let wav = Self.makeSyntheticWAV()
+        let host = RealMediaHost(bytes: wav)
+        var preview: HostFilePreview? = HostFilePreview(
+            path: "/var/empty/tone.wav",
+            name: "tone.wav",
+            size: UInt64(wav.count),
+            modified: nil,
+            files: host.files,
+            hostID: UUID(),
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+        weak var weakPreview = preview
+        preview?.open()
+        try await Self.waitUntil {
+            if case .streamingMedia = preview?.phase { return true }
+            return false
+        }
+        guard case .streamingMedia(let stream) = preview?.phase else {
+            Issue.record("Expected streamingMedia phase")
+            return
+        }
+
+        let controller = AVPlayerViewController()
+        let coordinator = HostFileMediaPlayerRepresentable.Coordinator()
+        do {
+            let retainedPreview = try #require(preview)
+            coordinator.configure(controller: controller, source: .stream(stream)) { error in
+                retainedPreview.mediaPlaybackFailed(error)
+            }
+        }
+        preview = nil
+        #expect(weakPreview != nil)
+
+        let player = try #require(controller.player)
+        #expect(player.currentItem != nil)
+        #expect(coordinator.statusObservation != nil)
+
+        HostFileMediaPlayerRepresentable.dismantleUIViewController(controller, coordinator: coordinator)
+
+        #expect(controller.player == nil)
+        #expect(player.rate == 0)
+        #expect(player.currentItem == nil)
+        #expect(coordinator.statusObservation == nil)
+        #expect(coordinator.onFailure == nil)
+        #expect(coordinator.stream == nil)
+        #expect(weakPreview == nil)
+
         await #expect(throws: CancellationError.self) {
             try await stream.streamRange(offset: 0, length: 64, toEnd: false) { _ in }
         }
