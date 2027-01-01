@@ -960,6 +960,7 @@
 		94C855C53DADD0B57838ACB3 /* TmuxLoopText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79368C626707B1E406106981 /* TmuxLoopText.swift */; };
 		94DD783B6F8044B5F2DD952A /* BugReportSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F99470FFF70B85D2F29586A5 /* BugReportSnapshot.swift */; };
 		94E07A9365CE848179C2D8D9 /* SideBySideDiffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281FC10F8501F05C6D4D3C8D /* SideBySideDiffTests.swift */; };
+		94F3B4ECAE850AC8B798AB7D /* AmbitionConsolePerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 487B3BECB51161B2181C0B37 /* AmbitionConsolePerfTests.swift */; };
 		950179DD8580B71A6BBAF0C2 /* HerdrAPITypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7065C3BE109D2F52AE3BC2 /* HerdrAPITypes.swift */; };
 		9583D6804B8922588AD7F154 /* HostDraftTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9D664871CA1A56418C106BC /* HostDraftTests.swift */; };
 		95923E381E231E216700BDFE /* LinuxHostFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B8E41CE87F3866C108A6357 /* LinuxHostFixture.swift */; };
@@ -2187,6 +2188,7 @@
 		484680CFCFE6FDA31712C9E9 /* GrokToolActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokToolActivityTests.swift; sourceTree = "<group>"; };
 		486179D8400BD10ECC235EFE /* AgentRowLayoutResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRowLayoutResolverTests.swift; sourceTree = "<group>"; };
 		4877ACD3B274890E1B1430C0 /* HerdrCoreTurnEndTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreTurnEndTests.swift; sourceTree = "<group>"; };
+		487B3BECB51161B2181C0B37 /* AmbitionConsolePerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmbitionConsolePerfTests.swift; sourceTree = "<group>"; };
 		48B853441AF972F5F05ADA67 /* AgentStatusPaletteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStatusPaletteTests.swift; sourceTree = "<group>"; };
 		48EF1E70193168E3794D6266 /* SkeletonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkeletonTests.swift; sourceTree = "<group>"; };
 		48F025CF6E2C3068BF911290 /* IBMPlexMono-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "IBMPlexMono-Regular.ttf"; sourceTree = "<group>"; };
@@ -3518,6 +3520,7 @@
 				734BF77E90D0078DABABF2CB /* AgyTranscriptReducerTests.swift */,
 				1C0B08A00E22F8B2A2B342D4 /* AgyWindowTrimTests.swift */,
 				F4A10B9EDBADA422A19C9925 /* Ambition100xPerfTests.swift */,
+				487B3BECB51161B2181C0B37 /* AmbitionConsolePerfTests.swift */,
 				0A8B652D3C598761A02E9535 /* AmpChatTests.swift */,
 				8312DDAA1D7F4763CA3DDA6D /* ANSIScreenDecoderTests.swift */,
 				CFB39D40748D247CC747A83D /* AppActivityCoordinatorTests.swift */,
@@ -4029,6 +4032,7 @@
 				17292F6548C42EE456D6A397 /* WorkspaceTerminalPresentationTests.swift */,
 				442A5127B47FF6FF8840B0B9 /* WorktreeDetailStoreTests.swift */,
 				8AC4D9448CE3E0CDBBF8F3C2 /* WorktreeRemovalTests.swift */,
+				78AC259E9A98C30B31674C3C /* .claude */,
 				F09D5406EDB3C8B098F27EE8 /* ChatFixtures */,
 				F3E669D1CA6D978A80B0080D /* Fixtures */,
 				B62ADE8AB17B60B766C866C1 /* Support */,
@@ -4895,6 +4899,13 @@
 				1A3BD235B5209892137FCAF9 /* PhotosPickerImageSelection.swift */,
 			);
 			path = Images;
+			sourceTree = "<group>";
+		};
+		78AC259E9A98C30B31674C3C /* .claude */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = .claude;
 			sourceTree = "<group>";
 		};
 		79A5ABBAB2C1535722C9D474 /* Diagnostics */ = {
@@ -7070,6 +7081,7 @@
 				DE29F47E606C1C05DA95DFE3 /* AgyTranscriptReducerTests.swift in Sources */,
 				EA1BA5FFEDEBA2021A17AE9B /* AgyWindowTrimTests.swift in Sources */,
 				3C283F0175D2274D23BB3D22 /* Ambition100xPerfTests.swift in Sources */,
+				94F3B4ECAE850AC8B798AB7D /* AmbitionConsolePerfTests.swift in Sources */,
 				0EF7A06881F44E4733573AE8 /* AmpChatTests.swift in Sources */,
 				2148C7A8E3AD93AD1943AD77 /* AppActivityCoordinatorTests.swift in Sources */,
 				F2EDACBD031E425D1B629920 /* AppAppearanceSettingsTests.swift in Sources */,
