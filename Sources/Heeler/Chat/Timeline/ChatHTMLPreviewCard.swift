@@ -269,7 +269,6 @@ final class ChatInlineHTMLWebViewPool {
                     self.drainGeneration == generation,
                     self.available.count < Self.maxPoolSize
                 else { return }
-                recycled.navigationDelegate = self.idleNavigationDelegate
                 self.available.append(recycled)
             }
             if Thread.isMainThread {
@@ -282,17 +281,12 @@ final class ChatInlineHTMLWebViewPool {
 
     func drain() {
         drainGeneration &+= 1
-        for view in available {
+        for view in available + Array(clearing.values) {
             view.navigationDelegate = idleNavigationDelegate
             view.stopLoading()
             view.loadHTMLString("", baseURL: nil)
         }
         available.removeAll()
-        for view in clearing.values {
-            view.navigationDelegate = idleNavigationDelegate
-            view.stopLoading()
-            view.loadHTMLString("", baseURL: nil)
-        }
         clearing.removeAll()
     }
 }

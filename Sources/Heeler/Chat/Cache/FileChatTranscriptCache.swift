@@ -154,27 +154,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         ) { [weak self] _ in
             self?.setProtectedDataLocked(false)
         }
-        if protectedDataAvailable == nil {
-            let initialEpoch = lockState.withLock { $0.epoch }
-            if Thread.isMainThread {
-                let available = MainActor.assumeIsolated { UIApplication.shared.isProtectedDataAvailable }
-                lockState.withLock { state in
-                    guard state.epoch == initialEpoch else { return }
-                    state.isLocked = !available
-                    state.epoch &+= 1
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let available = UIApplication.shared.isProtectedDataAvailable
-                    self.lockState.withLock { state in
-                        guard state.epoch == initialEpoch else { return }
-                        state.isLocked = !available
-                        state.epoch &+= 1
-                    }
-                }
-            }
-        }
+        syncProtectedDataLockState()
         #endif
     }
 
@@ -201,6 +181,31 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             state.isLocked = locked
             state.epoch &+= 1
         }
+    }
+
+    private nonisolated func syncProtectedDataLockState() {
+        #if canImport(UIKit)
+        guard protectedDataAvailableOverride == nil else { return }
+        let epochAtCall = lockState.withLock { $0.epoch }
+        if Thread.isMainThread {
+            let available = MainActor.assumeIsolated { UIApplication.shared.isProtectedDataAvailable }
+            lockState.withLock { state in
+                guard state.epoch == epochAtCall else { return }
+                state.isLocked = !available
+                state.epoch &+= 1
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let available = UIApplication.shared.isProtectedDataAvailable
+                self.lockState.withLock { state in
+                    guard state.epoch == epochAtCall else { return }
+                    state.isLocked = !available
+                    state.epoch &+= 1
+                }
+            }
+        }
+        #endif
     }
 
     private nonisolated var canOpenProtectedFiles: Bool {
@@ -617,12 +622,12 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             try mutableURL.setResourceValues(values)
         } catch {
             if Self.isProtectedDataError(error) {
-                setProtectedDataLocked(true)
+                syncProtectedDataLockState()
             }
             logFailure("write", error)
             if didWrite && !Self.isProtectedDataError(error) {
-                _ = removeFile(url)
-                if let sidecarURL { _ = removeFile(sidecarURL) }
+                removeFile(url)
+                if let sidecarURL { removeFile(sidecarURL) }
             }
             return false
         }
@@ -657,8 +662,8 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
 
     func remove(_ key: ChatCacheKey) {
         let storageName = savedBaselines.removeValue(forKey: key)?.storageName ?? key.storageName
-        _ = removeFile(fileURL(hostID: key.hostID, storageName: storageName))
-        _ = removeFile(deltaURL(hostID: key.hostID, storageName: storageName))
+        removeFile(fileURL(hostID: key.hostID, storageName: storageName))
+        removeFile(deltaURL(hostID: key.hostID, storageName: storageName))
     }
 
     func retainHosts(_ hostIDs: Set<UUID>) {
@@ -1030,7 +1035,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             return true
         } catch {
             if Self.isProtectedDataError(error) {
-                setProtectedDataLocked(true)
+                syncProtectedDataLockState()
             }
             logFailure("remove", error)
             return false
@@ -1047,7 +1052,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             return true
         } catch {
             if Self.isProtectedDataError(error) {
-                setProtectedDataLocked(true)
+                syncProtectedDataLockState()
             }
             logFailure("remove", error)
             return false

@@ -208,6 +208,15 @@ struct AmbitionWatchdogMemoryPerfTests {
         await Task.yield()
         try await Task.sleep(for: .milliseconds(30))
         #expect(chromeView.overrideUserInterfaceStyle == .dark)
+
+        chromeView.removeFromSuperview()
+        let rebuiltChrome = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 64))
+        controller.view.addSubview(rebuiltChrome)
+        agentsBridge.layoutSubviews()
+        #expect(rebuiltChrome.overrideUserInterfaceStyle == .dark)
+        rebuiltChrome.overrideUserInterfaceStyle = .unspecified
+        agentsBridge.layoutSubviews()
+        #expect(rebuiltChrome.overrideUserInterfaceStyle == .dark)
     }
 
     // MARK: - 2. ChatHTMLPreviewCard
@@ -450,8 +459,19 @@ struct AmbitionWatchdogMemoryPerfTests {
         await cache.removeHost(hostCID)
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "v1/\(hostCID.uuidString.lowercased())").path))
 
-        // Failed removeAll must NOT falsely report diskUsage() == 0.
         lock.available = true
+        await raceCache.save(hostBDoc)
+        let immutableHostID = UUID(uuidString: "6F1D5C2A-0000-4000-8000-00000000000D")!
+        var immutableDoc = initial
+        immutableDoc.key = ChatCacheKey(hostID: immutableHostID, herdrSession: "", program: .claude, conversationID: "uchg")
+        await raceCache.save(immutableDoc)
+        let immutableURL = root.appending(path: "v1/\(immutableHostID.uuidString.lowercased())/\(immutableDoc.key.storageName).json")
+        if chflags(immutableURL.path, UInt32(UF_IMMUTABLE)) == 0 {
+            await raceCache.remove(immutableDoc.key)
+            _ = chflags(immutableURL.path, 0)
+            #expect(await raceCache.load(hostBDoc.key) == .hit(hostBDoc))
+        }
+
         let eraseParent = FileManager.default.temporaryDirectory
             .appending(path: "AmbitionEraseParent-\(UUID().uuidString)", directoryHint: .isDirectory)
         let eraseRoot = eraseParent.appending(path: "cache", directoryHint: .isDirectory)
@@ -508,10 +528,7 @@ struct AmbitionWatchdogMemoryPerfTests {
 
     @Test func blockedCardStoreAdaptiveBackoffRatchet() async throws {
         let prompt = try ScreenFixture.screen("claude-02-c1-bash-blocked")
-        let changedScreen = ANSIScreen(
-            rows: prompt.rows,
-            reportedColumns: prompt.reportedColumns,
-            cursor: ScreenCursor(row: 0, column: 1, visible: true))
+        let cleared = ScreenFixture.synthetic(["Ready", "> "])
 
         let unchangedClock = ManualClock()
         let unchangedPane = CountingScreenPane(screen: prompt)
@@ -568,7 +585,10 @@ struct AmbitionWatchdogMemoryPerfTests {
                         value += 1
                         return value
                     }
-                    return count >= 6 ? changedScreen : prompt
+                    if (3...5).contains(count) {
+                        throw TransportError.hostFeatureUnavailable(feature: "screen")
+                    }
+                    return prompt
                 },
                 sendKeys: { _ in },
                 paste: { _ in }),
@@ -581,17 +601,42 @@ struct AmbitionWatchdogMemoryPerfTests {
         await resetStore.refresh()
         await resetStore.perform(.choose(ordinal: 1))
 
-        #expect(unchangedPollReads <= 10, "Expected >=5x poll reduction vs 51 baseline, got \(unchangedPollReads)")
-        #expect(errorPollReads <= 10, "Expected >=5x poll reduction vs 51 baseline, got \(errorPollReads)")
-        #expect(unchangedClock.sleeps.prefix(4) == [.milliseconds(60), .milliseconds(120), .milliseconds(240), .milliseconds(480)])
+        #expect(errorPollReads <= 10, "Expected >=5x error poll reduction vs 51 baseline, got \(errorPollReads)")
         #expect(errorClock.sleeps.prefix(4) == [.milliseconds(60), .milliseconds(120), .milliseconds(240), .milliseconds(480)])
+        #expect(unchangedClock.sleeps.prefix(4) == [.milliseconds(60), .milliseconds(60), .milliseconds(60), .milliseconds(60)])
         #expect(resetClock.sleeps.prefix(5) == [
             .milliseconds(60),
             .milliseconds(120),
             .milliseconds(240),
             .milliseconds(60),
-            .milliseconds(120),
+            .milliseconds(60),
         ])
+
+        for gapStartMs in [480, 900, 1_500, 2_400] {
+            let gapClock = ManualClock()
+            let gapStart = gapClock.clock.now()
+            let gapStore = BlockedCardStore(
+                program: .claude,
+                io: BlockedScreenIO(
+                    readScreen: {
+                        let elapsed = gapClock.clock.now() - gapStart
+                        if elapsed >= .milliseconds(gapStartMs) && elapsed < .milliseconds(gapStartMs + 100) {
+                            return cleared
+                        }
+                        return prompt
+                    },
+                    sendKeys: { _ in },
+                    paste: { _ in }),
+                timing: BlockedCardStore.Timing(
+                    pollInterval: .milliseconds(60),
+                    confirmationWindow: .seconds(3),
+                    grace: .zero),
+                clock: gapClock.clock)
+            gapStore.update(activity: .blocked)
+            await gapStore.refresh()
+            await gapStore.perform(.choose(ordinal: 1))
+            #expect(gapStore.progress == .ready, "Missed 100 ms gap at \(gapStartMs) ms")
+        }
 
         #expect(BlockedCardStore.screenContentMatches(prompt, prompt))
         var frameScreen = prompt

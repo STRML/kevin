@@ -75,8 +75,6 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         private weak var lastWindow: UIWindow?
         private var lastAppliedHidden: Bool?
         private var visibilityApplyScheduled = false
-        private var lastChromeStyle: UIUserInterfaceStyle?
-        private var lastChromeSubviewSignature = 0
         #if DEBUG
         private(set) var visibilityMutationCount = 0
         private(set) var deferredVisibilityScheduleCount = 0
@@ -224,31 +222,18 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
                 case .light: .light
                 default: .unspecified
                 }
-            let subviews = controller.view.subviews
-            let signature = subviews.reduce(0) { $0 ^ ObjectIdentifier($1).hashValue }
-            if styledController === controller,
-                Self.owners.object(forKey: controller) === self,
-                lastChromeStyle == style,
-                lastChromeSubviewSignature == signature
-            {
-                return
-            }
-            for chrome in subviews where !isDescendant(of: chrome) {
+            for chrome in controller.view.subviews where !isDescendant(of: chrome) {
                 if chrome.overrideUserInterfaceStyle != style {
                     chrome.overrideUserInterfaceStyle = style
                 }
             }
             styledController = controller
-            lastChromeStyle = style
-            lastChromeSubviewSignature = signature
             Self.owners.setObject(self, forKey: controller)
         }
 
         private func resetChromeScheme() {
             let controller = styledController
             styledController = nil
-            lastChromeStyle = nil
-            lastChromeSubviewSignature = 0
             guard let controller,
                 Self.owners.object(forKey: controller) === self
             else { return }

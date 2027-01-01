@@ -2553,9 +2553,10 @@ final class BlockedCardStore {
     }
 
     /// Reads until `isMet` holds or the window closes, with the last read.
-    /// Applies adaptive exponential backoff (`base -> 2x -> 4x -> 8x`,
-    /// defaulting to `60ms -> 120ms -> 240ms -> 480ms`) on consecutive
-    /// unchanged or failing reads, resetting immediately on any screen change.
+    /// Keeps `pollInterval` (60 ms) on successful reads so brief gaps between
+    /// back-to-back identical prompts are never skipped, while applying
+    /// adaptive exponential backoff (`base -> 2x -> 4x -> 8x`, defaulting to
+    /// `60ms -> 120ms -> 240ms -> 480ms`) on consecutive failed reads.
     private func poll(
         within window: Duration, until isMet: (DialogObservation) -> Bool
     ) async -> (isMet: Bool, last: DialogObservation?) {
@@ -2563,21 +2564,13 @@ final class BlockedCardStore {
         let baseInterval = timing.pollInterval
         let maxInterval = max(baseInterval, timing.maxPollInterval ?? baseInterval * 8)
         var currentInterval = baseInterval
-        var previousScreen: ANSIScreen?
         var hasReadOnce = false
         var last: DialogObservation?
         while true {
             if let observation = await observe() {
                 last = observation
                 if isMet(observation) { return (true, observation) }
-                if let previousScreen {
-                    let changed = !Self.screenContentMatches(previousScreen, observation.screen)
-                    currentInterval = Self.nextPollInterval(
-                        current: currentInterval, base: baseInterval, max: maxInterval, changed: changed)
-                } else if hasReadOnce {
-                    currentInterval = baseInterval
-                }
-                previousScreen = observation.screen
+                currentInterval = baseInterval
             } else if hasReadOnce {
                 currentInterval = Self.nextPollInterval(
                     current: currentInterval, base: baseInterval, max: maxInterval, changed: false)
