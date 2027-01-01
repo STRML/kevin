@@ -48,7 +48,7 @@ function readingFrom(body) {
 // Claude Code 2.1.12 and earlier leave an unknown control request unanswered,
 // so get_usage would only time out. Later versions answer it with an error.
 const LAST_SILENT_VERSION = [2, 1, 12];
-const atOrBefore = (version, limit) => {
+export const claudeAtOrBefore = (version, limit = LAST_SILENT_VERSION) => {
   for (let index = 0; index < limit.length; index++) if (version[index] !== limit[index]) return version[index] < limit[index];
   return true;
 };
@@ -66,7 +66,7 @@ export async function claudeVersion(runtime, directory, known) {
     const file = statSync(runtime.claude);
     identity = [file.dev, file.ino, file.size, file.mtimeMs].join(":");
   } catch { return null; }
-  if (known?.identity === identity && Array.isArray(known.version) && !atOrBefore(known.version, LAST_SILENT_VERSION)) return known;
+  if (known?.identity === identity && Array.isArray(known.version) && !claudeAtOrBefore(known.version, LAST_SILENT_VERSION)) return known;
   const version = await new Promise(resolve => execFile(runtime.claude, ["--version"], {
     cwd: directory, env: strings(runtime.env),
     timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024,
@@ -109,14 +109,17 @@ export function nextClaudeRead(entries, accounts) {
 /** Ask Claude Code to handle its own sign-in. No prompt or user message is sent. */
 export async function readClaudeLimits(runtime, directory, version = null) {
   if (typeof runtime.claude !== "string" || !runtime.claude.startsWith("/")) return unavailable("programMissing");
-  if (Array.isArray(version) && atOrBefore(version, LAST_SILENT_VERSION)) return unavailable("programTooOld");
+  if (Array.isArray(version) && claudeAtOrBefore(version, LAST_SILENT_VERSION)) return unavailable("programTooOld");
   const reading = await requestClaudeLimits(runtime, directory);
   // Claude Code that cannot use its keychain item answers as if the sign-in
   // had no plan limits. When thebees headroom has cached Claude's statusline
   // or live rate limits on this Host, serve those instead of failing closed.
-  if (process.platform === "darwin" && reading.state === "unavailable" && reading.reason === "noPlanLimits"
-      && !(await keychainUsable(runtime, directory))) {
-    return readHeadroomClaudeLimits(runtime) ?? unavailable("keychainUnavailable");
+  if (reading.state === "unavailable" && reading.reason === "noPlanLimits") {
+    const cached = readHeadroomClaudeLimits(runtime);
+    if (cached) return cached;
+    if (process.platform === "darwin" && !(await keychainUsable(runtime, directory))) {
+      return unavailable("keychainUnavailable");
+    }
   }
   return reading;
 }
@@ -217,7 +220,7 @@ export function readHeadroomClaudeLimits(runtime, now = Date.now()) {
  * Whether this session can use the default keychain. An SSH session on macOS
  * cannot. Only the keychain's settings are asked for; no item is read.
  */
-function keychainUsable(runtime, directory) {
+export function keychainUsable(runtime, directory) {
   return new Promise(resolve => execFile("security", ["show-keychain-info"], {
     cwd: directory, env: strings(runtime.env), timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024,
   }, error => resolve(!error)));

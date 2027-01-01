@@ -283,7 +283,7 @@
     },
     {
       "path": "shared/usage/claude-limits.js",
-      "sha256": "202d168a6c44baf7856976f71891d1f8f4c76ca999ebd1ec5802268c3bf39ccb"
+      "sha256": "abf6f1f06eb7d0a70ecef9e9afed06f33f66e450cb86974d5a85840b284f4cbe"
     },
     {
       "path": "shared/usage/claude-scanner.js",
@@ -339,7 +339,7 @@
     },
     {
       "path": "shared/usage/worker.js",
-      "sha256": "bfb43810c0e00e651272ef8febd25848eec777097c4a750f7a0a3ba7984fbe5d"
+      "sha256": "7d89ee2a03b57596af11a5a6f0c0e00c7bd67d52d3b5b4a38c563e1431a9f6b4"
     },
     {
       "path": "tmux/client.js",
@@ -418,12 +418,16 @@
       "sha256": "70105a7e43b4d48d165224aeb8020e40b389652f1851d0d5be75e23e6f62f916"
     },
     {
+      "path": "usage-claude-reader.js",
+      "sha256": "cafe2ed74e445417881abd9431b1c4a5090a9aee8018804c126563089df22a7d"
+    },
+    {
       "path": "usage-query.js",
       "sha256": "2e66cdfb1d42660a111bf966bce7662ed0cf75263a3eac451d43fe082f2d2a34"
     },
     {
       "path": "usage-worker.js",
-      "sha256": "7ca26937b999fa29b4ecece05b02d73e133a4d98fbab36357468c3b6483ca8bb"
+      "sha256": "b097473189708af4aa4fdb01a5f468ec34c72e5ac9e082112f6d9e6f80d2baf6"
     },
     {
       "path": "usage/account-agent.js",
@@ -432,6 +436,10 @@
     {
       "path": "usage/agy-limits-desktop.js",
       "sha256": "5d178a6da97b7c3f2de04f2f761e2a5d55623be46dec70edc6a449557e6d6ab1"
+    },
+    {
+      "path": "usage/claude-limits-desktop.js",
+      "sha256": "1abcf5fc3c5f3d1821edc9c0ac406dc06213e35252c9b837016e1e3aca2903c3"
     },
     {
       "path": "usage/cmux.js",

@@ -4,9 +4,11 @@
 
 import { runUsageWorker } from "./shared/usage/worker.js";
 import { readAgyLimitsInDesktop } from "./usage/agy-limits-desktop.js";
+import { readClaudeLimitsInDesktop } from "./usage/claude-limits-desktop.js";
 
 try {
   await runUsageWorker({
+    readClaudeLimitsElsewhere: process.platform === "darwin" ? readClaudeLimitsInDesktop : null,
     readAgyLimitsElsewhere: process.platform === "darwin" ? readAgyLimitsInDesktop : null,
   });
 } catch {
