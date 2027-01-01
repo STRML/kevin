@@ -20,32 +20,9 @@ struct RenameSheetView: View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 8) {
-                        TextField(fieldPrompt, text: $store.input)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .focused($isInputFocused)
-                            .disabled(store.state == .renaming)
-                        if !store.input.isEmpty, store.state != .renaming {
-                            Button {
-                                store.input = ""
-                                isInputFocused = true
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .symbolRenderingMode(.monochrome)
-                                    .foregroundStyle(Color(uiColor: .systemGray))
-                            }
-                            // Borderless, or the whole row would be the button.
-                            .buttonStyle(.borderless)
-                            .tint(Color(uiColor: .systemGray))
-                            .contentShape(Rectangle().inset(by: -6))
-                            .accessibilityLabel(
-                                Text(
-                                    "Clear text",
-                                    comment: "Accessibility label for the button that clears the rename text field."
-                                ))
-                        }
-                    }
+                    RenameField(
+                        prompt: fieldPrompt, text: $store.input,
+                        isDisabled: store.state == .renaming, isFocused: $isInputFocused)
                 } footer: {
                     if let message = store.validationMessage {
                         Text(message)
@@ -93,6 +70,43 @@ struct RenameSheetView: View {
         case .tab: String(localized: "Tab name")
         case .agent: String(localized: "e.g. reviewer")
         case .workspace: String(localized: "Workspace label")
+        }
+    }
+}
+
+/// The one text field of a rename sheet, with its clear button.
+struct RenameField: View {
+    let prompt: String
+    @Binding var text: String
+    let isDisabled: Bool
+    let isFocused: FocusState<Bool>.Binding
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField(prompt, text: $text)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .focused(isFocused)
+                .disabled(isDisabled)
+            if !text.isEmpty, !isDisabled {
+                Button {
+                    text = ""
+                    isFocused.wrappedValue = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(Color(uiColor: .systemGray))
+                }
+                // Borderless, or the whole row would be the button.
+                .buttonStyle(.borderless)
+                .tint(Color(uiColor: .systemGray))
+                .contentShape(Rectangle().inset(by: -6))
+                .accessibilityLabel(
+                    Text(
+                        "Clear text",
+                        comment: "Accessibility label for the button that clears the rename text field."
+                    ))
+            }
         }
     }
 }

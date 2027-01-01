@@ -845,14 +845,14 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
         }
         defer { worktreesBeingRemoved.remove(identity) }
 
-        let git = try await beforeEnding { try await worktreeGit() }
+        let git = try await beforeEndingWorktree { try await worktreeGit() }
         if let workspace = workspaces.first(where: { $0.id == identity.workspaceID }),
             workspace.checkoutPath != identity.checkoutPath
         {
             throw WorktreeRemovalError.staleIdentity
         }
-        let mainCheckout = try await beforeEnding { try await git.verifiedMainCheckout(of: identity) }
-        let risk = try await beforeEnding { try await git.removalRisk(ofCheckout: identity.checkoutPath) }
+        let mainCheckout = try await beforeEndingWorktree { try await git.verifiedMainCheckout(of: identity) }
+        let risk = try await beforeEndingWorktree { try await git.removalRisk(ofCheckout: identity.checkoutPath) }
         guard risk.isCovered(by: request.toldRisk) else {
             throw WorktreeRemovalError.changedSinceConfirmation
         }
@@ -1020,15 +1020,6 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
     private func worktreeGit() async throws -> HerdrCoreWorktreeGit {
         let services = try await session.withTransport { $0.hostServices }
         return HerdrCoreWorktreeGit(services: services, gate: gitGate, checkoutRoot: ".heeler")
-    }
-
-    /// A link lost while the checkout is read has ended nothing yet.
-    private func beforeEnding<T>(_ read: () async throws -> T) async throws -> T {
-        do {
-            return try await read()
-        } catch let error as TransportError where error.isRetryable && error != .cancelled {
-            throw WorktreeRemovalError.connectionFailedBeforeEnding
-        }
     }
 
     private func sessionsCarrying(_ path: String) -> Set<String> {
@@ -1887,24 +1878,14 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
             let pid = binder.agentProcess(in: tree), let facts = tree.facts[pid],
             server?.instance == activeServer.instance
         else { throw HarnessConfigEditError.agentEnvironmentUnavailable }
-        let path: String?
-        switch facts.variables["PATH"] {
-        case .value(let value): path = value
-        case .unset: path = nil
-        case .unavailable, nil: throw HarnessConfigEditError.agentEnvironmentUnavailable
-        }
+        let path = try facts.variables["PATH"].requiredForConfigEdit()
         let home: String
-        switch facts.variables["HOME"] {
-        case .value(let value): home = value
-        case .unset: home = try await session.withTransport { $0.hostServices }.hostHomeDirectory()
-        case .unavailable, nil: throw HarnessConfigEditError.agentEnvironmentUnavailable
+        if let value = try facts.variables["HOME"].requiredForConfigEdit() {
+            home = value
+        } else {
+            home = try await session.withTransport { $0.hostServices }.hostHomeDirectory()
         }
-        let xdgConfigHome: String?
-        switch facts.variables["XDG_CONFIG_HOME"] {
-        case .value(let value): xdgConfigHome = value
-        case .unset: xdgConfigHome = nil
-        case .unavailable, nil: throw HarnessConfigEditError.agentEnvironmentUnavailable
-        }
+        let xdgConfigHome = try facts.variables["XDG_CONFIG_HOME"].requiredForConfigEdit()
         let program = OpenCodePluginEdit.program(running: pane.foregroundArguments ?? [pane.command])
         let nonce = HostProcessReader.makeNonce()
         let script = HerdrCoreShellLaunch.versionScript(

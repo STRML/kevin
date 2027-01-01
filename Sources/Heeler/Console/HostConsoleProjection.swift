@@ -1046,14 +1046,12 @@ final class HostConsoleProjection: ConsoleHostProjection {
             resyncRetryTask?.cancel()
             resyncRetryTask = nil
             syncError = nil
-            // A replacement during this request reschedules through its
-            // `.connected`, so the older generation here cannot reopen input.
-            snapshotTransportGeneration = transportGenerationBeforeSnapshot
             apply(
                 snapshot,
                 preservingStatusChangesAfter: statusRevisionBeforeSnapshot,
                 preservingPaneChangesAfter: paneRevisionBeforeSnapshot,
-                requestGeneration: requestGeneration)
+                requestGeneration: requestGeneration,
+                transportGeneration: transportGenerationBeforeSnapshot)
             await session.updateSubscriptions(
                 Self.subscriptions(paneIDs: agentsByPane.keys, protocolVersion: snapshot.protocolVersion))
         } catch {
@@ -1105,11 +1103,16 @@ final class HostConsoleProjection: ConsoleHostProjection {
         _ snapshot: SessionSnapshot,
         preservingStatusChangesAfter snapshotStartRevision: UInt64,
         preservingPaneChangesAfter paneStartRevision: UInt64,
-        requestGeneration: UInt64
+        requestGeneration: UInt64,
+        transportGeneration: UInt64?
     ) {
         let span = PerfTrace.begin("host.snapshot.apply")
         defer { PerfTrace.end(span) }
         let wasAwaitingSnapshot = isAwaitingSnapshot
+        let wasAwaitingFreshSnapshot = isAwaitingFreshSnapshot
+        // A replacement during this request reschedules through its
+        // `.connected`, so the older generation here cannot reopen input.
+        snapshotTransportGeneration = transportGeneration
         if appliedLayoutEpoch != snapshotEpoch || forceNextSidebarLayoutRead {
             appliedLayoutEpoch = snapshotEpoch
             forceNextSidebarLayoutRead = false
@@ -1152,7 +1155,7 @@ final class HostConsoleProjection: ConsoleHostProjection {
         pruneReceiptsReintroducedByCurrentSnapshot(
             requestGeneration: requestGeneration)
         reconcileUnconfirmedWorktreeRemovals(requestGeneration: requestGeneration)
-        if rowsChanged {
+        if rowsChanged || wasAwaitingFreshSnapshot != isAwaitingFreshSnapshot {
             publish()
         }
     }

@@ -24,7 +24,7 @@ struct MainActorContent<Content: View>: View {
 ///
 /// The closure a skipped pass leaves in place captured its builder as it was
 /// then, environment values included, so the key must also change whenever
-/// the builder itself is rebuilt. `ContentPass` is that part of a key.
+/// the builder itself is rebuilt.
 ///
 /// A List's row is used as it is: the List compares it with `==`, while it
 /// takes an `EquatableView` for one opaque row and misses the separator,
@@ -44,17 +44,5 @@ struct KeyedContent<Key: Equatable & Sendable, Content: View>: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.key == rhs.key
-    }
-}
-
-/// Counts a view's body passes, as the part of a `KeyedContent` key that
-/// says the view which built the content has not been rebuilt since.
-@MainActor
-final class ContentPass {
-    private(set) var number = 0
-
-    /// Called from the view's `body`.
-    func advance() {
-        number &+= 1
     }
 }

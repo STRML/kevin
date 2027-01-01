@@ -1330,14 +1330,6 @@ final class RexConsoleProjection: ConsoleHostProjection {
         return receipt
     }
 
-    private func beforeEndingWorktree<T>(_ read: () async throws -> T) async throws -> T {
-        do {
-            return try await read()
-        } catch let error as TransportError where error.isRetryable && error != .cancelled {
-            throw WorktreeRemovalError.connectionFailedBeforeEnding
-        }
-    }
-
     private func hasLiveTerminals(inCheckout checkoutPath: String, workspaceID: String) -> Bool {
         guard let inventory else { return true }
         let normalized = checkoutPath.hasSuffix("/") ? String(checkoutPath.dropLast()) : checkoutPath
@@ -1897,24 +1889,14 @@ final class RexConsoleProjection: ConsoleHostProjection {
             let pid = binder.agentProcess(in: tree), let facts = tree.facts[pid],
             server == activeServer
         else { throw HarnessConfigEditError.agentEnvironmentUnavailable }
-        let path: String?
-        switch facts.variables["PATH"] {
-        case .value(let value): path = value
-        case .unset: path = nil
-        case .unavailable, nil: throw HarnessConfigEditError.agentEnvironmentUnavailable
-        }
+        let path = try facts.variables["PATH"].requiredForConfigEdit()
         let home: String
-        switch facts.variables["HOME"] {
-        case .value(let value): home = value
-        case .unset: home = try await Self.reads(session).hostHomeDirectory()
-        case .unavailable, nil: throw HarnessConfigEditError.agentEnvironmentUnavailable
+        if let value = try facts.variables["HOME"].requiredForConfigEdit() {
+            home = value
+        } else {
+            home = try await Self.reads(session).hostHomeDirectory()
         }
-        let xdgConfigHome: String?
-        switch facts.variables["XDG_CONFIG_HOME"] {
-        case .value(let value): xdgConfigHome = value
-        case .unset: xdgConfigHome = nil
-        case .unavailable, nil: throw HarnessConfigEditError.agentEnvironmentUnavailable
-        }
+        let xdgConfigHome = try facts.variables["XDG_CONFIG_HOME"].requiredForConfigEdit()
         let program = OpenCodePluginEdit.program(running: [details.argv0 ?? details.program ?? SupportedAgentKind.opencode.executable])
         let nonce = HostProcessReader.makeNonce()
         let script = HerdrCoreShellLaunch.versionScript(

@@ -67,7 +67,7 @@ enum ImagePreparationError: Error, Sendable, Equatable {
 
 /// Safely decodes into a bounded thumbnail, applies source orientation, strips
 /// metadata by re-encoding from pixels, and writes one protected app-owned file.
-actor ImagePreparer: ImagePreparing {
+actor ImagePreparer: ImagePreparing, LaunchScopedTemporaryStore {
     struct Configuration: Sendable, Equatable {
         let maximumLongEdge: Int
         let maximumEncodedByteCount: Int
@@ -121,7 +121,7 @@ actor ImagePreparer: ImagePreparing {
         try Task.checkCancellation()
 
         do {
-            try Self.ensureDirectory(directory, fileManager: fileManager)
+            try ProtectedStorage.ensureDirectory(directory, fileManager: fileManager)
         } catch {
             throw ImagePreparationError.localStorageFailed
         }
@@ -182,40 +182,6 @@ actor ImagePreparer: ImagePreparing {
             byteCount: Int64(encoded.data.count))
     }
 
-    static func cleanupRemnants(
-        in directory: URL,
-        preserving preservedName: String? = nil,
-        fileManager: FileManager = .default
-    ) throws {
-        guard fileManager.fileExists(atPath: directory.path) else { return }
-        for url in try fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles])
-        {
-            if let preservedName, url.lastPathComponent == preservedName { continue }
-            try fileManager.removeItem(at: url)
-        }
-    }
-
-    static func cleanupRemnants(fileManager: FileManager = .default) throws {
-        try cleanupRemnants(
-            in: rootDirectory,
-            preserving: launchDirectoryName,
-            fileManager: fileManager)
-    }
-
-    private static func ensureDirectory(_ directory: URL, fileManager: FileManager) throws {
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.complete])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var mutableDirectory = directory
-        try mutableDirectory.setResourceValues(values)
-    }
-
     private static func writeProtected(
         _ data: Data,
         to url: URL,
@@ -223,13 +189,7 @@ actor ImagePreparer: ImagePreparing {
     ) throws {
         do {
             try data.write(to: url, options: .atomic)
-            try fileManager.setAttributes(
-                [.protectionKey: FileProtectionType.complete],
-                ofItemAtPath: url.path)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            var mutableURL = url
-            try mutableURL.setResourceValues(values)
+            try ProtectedStorage.protectFile(url, fileManager: fileManager)
         } catch {
             try? fileManager.removeItem(at: url)
             throw error

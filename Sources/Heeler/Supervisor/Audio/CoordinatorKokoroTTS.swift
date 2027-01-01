@@ -44,32 +44,19 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     ]
 
     static let defaultUnusedMaxAge: TimeInterval = 14 * 24 * 60 * 60
-    private static let readyMarkerFilename = ".kokoro-ane-v3-ready"
     private static let lastUsedMarkerFilename = ".last-used"
-    private let rootDirectoryURL: URL?
+    private var models: CoordinatorTTSModelDirectory
     private var manager: KokoroAneManager?
     private var warmedManagerLoaded = false
     private var warmedVoices: Set<String> = []
-    private var cachedInstalledRoot: URL?
-    private var cachedInstalledBytes: Int64?
     private var activeDownloadTask: Task<Int64, Error>?
     private var activePrepareTask: Task<KokoroAneManager, Error>?
     private(set) var lastLoadDurationMs: Double?
     private(set) var lastLoadSource: String = "cold"
 
     init(directory: URL? = nil) {
-        self.rootDirectoryURL = directory
-    }
-
-    static func defaultModelsRoot() -> URL? {
-        guard let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first else {
-            return nil
-        }
-        return appSupport
-            .appendingPathComponent("Heeler", isDirectory: true)
-            .appendingPathComponent("KokoroCoreML", isDirectory: true)
+        self.models = CoordinatorTTSModelDirectory(
+            override: directory, folder: "KokoroCoreML", readyMarkerFilename: ".kokoro-ane-v3-ready")
     }
 
     static func resolvedVoice(_ raw: String) -> String {
@@ -91,27 +78,27 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         if activeDownloadTask != nil {
             return .downloading
         }
-        guard let root = resolvedRootURL(), let bytes = installedByteCount(at: root) else {
+        guard let installed = models.installed() else {
             return .notDownloaded
         }
-        return .ready(byteCount: bytes)
+        return .ready(byteCount: installed.bytes)
     }
 
     func isInstalled() async -> Bool {
-        guard let root = resolvedRootURL() else { return false }
-        return installedByteCount(at: root) != nil
+        models.installed() != nil
     }
 
     func downloadAndPrepare(voice: String) async throws -> Int64 {
         if let activeDownloadTask {
             return try await activeDownloadTask.value
         }
-        guard let root = resolvedRootURL() else {
+        guard let root = models.root else {
             throw KokoroError.storageUnavailable
         }
         let chosenVoice = Self.resolvedVoice(voice)
+        let marker = models.marker(in: root)
         let task = Task<Int64, Error> {
-            try Self.ensureBackupExcludedDirectory(at: root)
+            try CoordinatorTTSModelDirectory.prepare(at: root)
             let created = KokoroAneManager(
                 variant: .english,
                 defaultVoice: chosenVoice,
@@ -121,9 +108,9 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             do {
                 try await created.initialize()
                 try Task.checkCancellation()
-                try Self.writeReadyMarker(at: root)
+                try Data("v3\n".utf8).write(to: marker, options: .atomic)
                 Self.touchLastUsedMarker(at: root)
-                let bytes = Self.directoryByteCount(at: root)
+                let bytes = CoordinatorTTSModelDirectory.byteCount(at: root)
                 await self.installPreparedManager(created, root: root, byteCount: bytes)
                 return bytes
             } catch {
@@ -139,7 +126,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     func prewarm(voice: String) async {
         let clock = ContinuousClock()
         let start = clock.now
-        guard let root = resolvedRootURL(), installedByteCount(at: root) != nil else { return }
+        guard let root = models.installedRoot else { return }
         let chosenVoice = Self.resolvedVoice(voice)
 
         // Fast path: CoreML graphs already resident and warmed in this process.
@@ -150,7 +137,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
                 warmedVoices.insert(chosenVoice)
             }
             let elapsed = start.duration(to: clock.now)
-            lastLoadDurationMs = Self.milliseconds(from: elapsed)
+            lastLoadDurationMs = CoordinatorTTSModelDirectory.milliseconds(elapsed)
             lastLoadSource = "memory-hit"
             Self.touchLastUsedMarker(at: root)
             return
@@ -179,14 +166,14 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             warmedVoices.insert(chosenVoice)
         }
         let elapsed = start.duration(to: clock.now)
-        lastLoadDurationMs = Self.milliseconds(from: elapsed)
+        lastLoadDurationMs = CoordinatorTTSModelDirectory.milliseconds(elapsed)
         lastLoadSource = wasWarm ? "voice-pack-hit" : "cold"
     }
 
     func synthesize(text: String, voice: String, speed: Double) async throws -> Data {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Data() }
-        guard let root = resolvedRootURL(), installedByteCount(at: root) != nil else {
+        guard let root = models.installedRoot else {
             throw KokoroError.notDownloaded
         }
         let chosenVoice = Self.resolvedVoice(voice)
@@ -248,13 +235,8 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
     func removeDownloadedModel() async throws {
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
-        cachedInstalledRoot = nil
-        cachedInstalledBytes = nil
         await unloadFromMemory()
-        guard let root = resolvedRootURL() else { return }
-        if FileManager.default.fileExists(atPath: root.path) {
-            try FileManager.default.removeItem(at: root)
-        }
+        try models.remove()
     }
 
     @discardableResult
@@ -265,10 +247,9 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
         guard maxAge > 0, activeDownloadTask == nil, manager == nil, activePrepareTask == nil else {
             return false
         }
-        guard let root = resolvedRootURL() else { return false }
-        let fm = FileManager.default
-        let readyMarker = root.appendingPathComponent(Self.readyMarkerFilename)
-        guard fm.fileExists(atPath: readyMarker.path) else { return false }
+        guard let root = models.root,
+            FileManager.default.fileExists(atPath: models.marker(in: root).path)
+        else { return false }
 
         let lastUsedMarker = root.appendingPathComponent(Self.lastUsedMarkerFilename)
         guard let lastUsed = Self.readLastUsedDate(from: lastUsedMarker) else {
@@ -276,10 +257,8 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             return false
         }
         guard now.timeIntervalSince(lastUsed) >= maxAge else { return false }
-        cachedInstalledRoot = nil
-        cachedInstalledBytes = nil
         do {
-            try fm.removeItem(at: root)
+            try models.remove()
             return true
         } catch {
             return false
@@ -290,49 +269,7 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
 
     private func installPreparedManager(_ prepared: KokoroAneManager, root: URL, byteCount: Int64) {
         manager = prepared
-        cachedInstalledRoot = root
-        cachedInstalledBytes = byteCount
-    }
-
-    private func resolvedRootURL() -> URL? {
-        rootDirectoryURL ?? Self.defaultModelsRoot()
-    }
-
-    /// Cached marker check: avoids recursively enumerating hundreds/thousands of
-    /// `.mlmodelc` files on every `prewarm()` / `synthesize()` call.
-    private func installedByteCount(at root: URL) -> Int64? {
-        let marker = root.appendingPathComponent(Self.readyMarkerFilename)
-        guard FileManager.default.fileExists(atPath: marker.path) else {
-            cachedInstalledRoot = nil
-            cachedInstalledBytes = nil
-            return nil
-        }
-        if cachedInstalledRoot == root, let cached = cachedInstalledBytes, cached > 1024 {
-            return cached
-        }
-        let counted = Self.directoryByteCount(at: root)
-        guard counted > 1024 else { return nil }
-        cachedInstalledRoot = root
-        cachedInstalledBytes = counted
-        return counted
-    }
-
-    private static func milliseconds(from duration: Duration) -> Double {
-        let c = duration.components
-        return Double(c.seconds) * 1000.0 + Double(c.attoseconds) / 1_000_000_000_000_000.0
-    }
-
-    private static func ensureBackupExcludedDirectory(at url: URL) throws {
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        var target = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? target.setResourceValues(values)
-    }
-
-    private static func writeReadyMarker(at root: URL) throws {
-        let marker = root.appendingPathComponent(readyMarkerFilename)
-        try Data("v3\n".utf8).write(to: marker, options: [.atomic])
+        models.didInstall(at: root, bytes: byteCount)
     }
 
     private static func touchLastUsedMarker(at root: URL, now: Date = Date()) {
@@ -350,24 +287,5 @@ actor KokoroCoreMLTTSProvider: CoordinatorLocalTTSProvider {
             return Date(timeIntervalSince1970: seconds)
         }
         return try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    }
-
-    static func directoryByteCount(at root: URL) -> Int64 {
-        guard let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return 0
-        }
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                values.isRegularFile == true,
-                let size = values.fileSize
-            else { continue }
-            total += Int64(size)
-        }
-        return total
     }
 }

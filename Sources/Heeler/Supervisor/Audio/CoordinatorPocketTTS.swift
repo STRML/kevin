@@ -46,28 +46,15 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
     ]
 
     private static let logger = Logger(subsystem: "com.samuelreed.kevin", category: "PocketTTS")
-    private static let readyMarkerFilename = ".pocket-tts-18m-ready"
-    private let rootDirectoryURL: URL?
+    private var models: CoordinatorTTSModelDirectory
     private var manager: PocketTtsSmallManager?
-    private var cachedInstalledRoot: URL?
-    private var cachedInstalledBytes: Int64?
     private var activeDownloadTask: Task<Int64, Error>?
     private var activePrepareTask: Task<PocketTtsSmallManager, Error>?
     private var availableVoiceIDs: Set<String> = Set(curatedVoices.map(\.id))
 
     init(directory: URL? = nil) {
-        self.rootDirectoryURL = directory
-    }
-
-    static func defaultModelsRoot() -> URL? {
-        guard let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first else {
-            return nil
-        }
-        return appSupport
-            .appendingPathComponent("Heeler", isDirectory: true)
-            .appendingPathComponent("PocketTTS18m", isDirectory: true)
+        self.models = CoordinatorTTSModelDirectory(
+            override: directory, folder: "PocketTTS18m", readyMarkerFilename: ".pocket-tts-18m-ready")
     }
 
     static func resolvedVoice(_ raw: String, allowed: Set<String> = Set(curatedVoices.map(\.id))) -> String {
@@ -84,27 +71,27 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
         if activeDownloadTask != nil {
             return .downloading
         }
-        guard let root = resolvedRootURL(), let bytes = installedByteCount(at: root) else {
+        guard let installed = models.installed() else {
             return .notDownloaded
         }
-        return .ready(byteCount: bytes)
+        return .ready(byteCount: installed.bytes)
     }
 
     func isInstalled() async -> Bool {
-        guard let root = resolvedRootURL() else { return false }
-        return installedByteCount(at: root) != nil
+        models.installed() != nil
     }
 
     func downloadAndPrepare(voice: String) async throws -> Int64 {
         if let activeDownloadTask {
             return try await activeDownloadTask.value
         }
-        guard let root = resolvedRootURL() else {
+        guard let root = models.root else {
             throw PocketError.storageUnavailable
         }
         let chosenVoice = Self.resolvedVoice(voice, allowed: availableVoiceIDs)
+        let marker = models.marker(in: root)
         let task = Task<Int64, Error> {
-            try Self.ensureBackupExcludedDirectory(at: root)
+            try CoordinatorTTSModelDirectory.prepare(at: root)
             let created = PocketTtsSmallManager(
                 model: .english18m,
                 defaultVoice: chosenVoice,
@@ -112,8 +99,8 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
                 mimiPrecision: .fp32)
             try await created.initialize(directory: root)
             try Task.checkCancellation()
-            try Self.writeReadyMarker(at: root)
-            let bytes = Self.directoryByteCount(at: root)
+            try Data("ok".utf8).write(to: marker, options: .atomic)
+            let bytes = CoordinatorTTSModelDirectory.byteCount(at: root)
             let voices = (try? await created.availableVoices()) ?? []
             await self.installPreparedManager(created, root: root, byteCount: bytes, voices: voices)
             return bytes
@@ -124,7 +111,7 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
     }
 
     func prewarm(voice: String) async {
-        guard let root = resolvedRootURL(), installedByteCount(at: root) != nil else { return }
+        guard let root = models.installedRoot else { return }
         let chosenVoice = Self.resolvedVoice(voice, allowed: availableVoiceIDs)
         let started = ContinuousClock.now
         guard let activeManager = try? await Self.runWithTimeout(seconds: 15, operation: {
@@ -134,8 +121,7 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
             return
         }
         await activeManager.setDefaultVoice(chosenVoice)
-        let ms = started.duration(to: .now).components
-        let elapsedMs = Double(ms.seconds) * 1000.0 + Double(ms.attoseconds) / 1_000_000_000_000_000.0
+        let elapsedMs = CoordinatorTTSModelDirectory.milliseconds(started.duration(to: .now))
         Self.logger.info("PocketTTS prewarm ready in \(elapsedMs, format: .fixed(precision: 0))ms (voice=\(chosenVoice, privacy: .public))")
     }
 
@@ -143,7 +129,7 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
         _ = speed
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Data() }
-        guard let root = resolvedRootURL(), installedByteCount(at: root) != nil else {
+        guard let root = models.installedRoot else {
             throw PocketError.notDownloaded
         }
         let chosenVoice = Self.resolvedVoice(voice, allowed: availableVoiceIDs)
@@ -158,8 +144,7 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
             Self.logger.error("PocketTTS synth failed (chars=\(trimmed.count)): \(error.localizedDescription, privacy: .public)")
             throw error
         }
-        let ms = started.duration(to: .now).components
-        let elapsedMs = Double(ms.seconds) * 1000.0 + Double(ms.attoseconds) / 1_000_000_000_000_000.0
+        let elapsedMs = CoordinatorTTSModelDirectory.milliseconds(started.duration(to: .now))
         Self.logger.info("PocketTTS synth ok in \(elapsedMs, format: .fixed(precision: 0))ms (chars=\(trimmed.count), bytes=\(wav.count))")
         guard !wav.isEmpty else { throw PocketError.emptyOutput }
         return wav
@@ -226,13 +211,8 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
     func removeDownloadedModel() async throws {
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
-        cachedInstalledRoot = nil
-        cachedInstalledBytes = nil
         await unloadFromMemory()
-        guard let root = resolvedRootURL() else { return }
-        if FileManager.default.fileExists(atPath: root.path) {
-            try FileManager.default.removeItem(at: root)
-        }
+        try models.remove()
     }
 
     // MARK: - Helpers
@@ -275,64 +255,9 @@ actor PocketTTSCoreMLProvider: CoordinatorLocalTTSProvider {
         voices: [String]
     ) {
         manager = prepared
-        cachedInstalledRoot = root
-        cachedInstalledBytes = byteCount
+        models.didInstall(at: root, bytes: byteCount)
         if !voices.isEmpty {
             availableVoiceIDs = Set(voices)
         }
-    }
-
-    private func resolvedRootURL() -> URL? {
-        rootDirectoryURL ?? Self.defaultModelsRoot()
-    }
-
-    private func installedByteCount(at root: URL) -> Int64? {
-        let marker = root.appendingPathComponent(Self.readyMarkerFilename)
-        guard FileManager.default.fileExists(atPath: marker.path) else {
-            cachedInstalledRoot = nil
-            cachedInstalledBytes = nil
-            return nil
-        }
-        if cachedInstalledRoot == root, let cached = cachedInstalledBytes, cached > 1024 {
-            return cached
-        }
-        let counted = Self.directoryByteCount(at: root)
-        guard counted > 1024 else { return nil }
-        cachedInstalledRoot = root
-        cachedInstalledBytes = counted
-        return counted
-    }
-
-    private static func ensureBackupExcludedDirectory(at url: URL) throws {
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        var mutable = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? mutable.setResourceValues(values)
-    }
-
-    private static func writeReadyMarker(at root: URL) throws {
-        let marker = root.appendingPathComponent(readyMarkerFilename)
-        try Data("ok".utf8).write(to: marker, options: .atomic)
-    }
-
-    private static func directoryByteCount(at root: URL) -> Int64 {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return 0
-        }
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                values.isRegularFile == true,
-                let size = values.fileSize
-            else { continue }
-            total += Int64(size)
-        }
-        return total
     }
 }

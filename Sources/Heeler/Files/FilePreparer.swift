@@ -187,13 +187,7 @@ enum FileInbox {
             suggestedName: suggestedName,
             fallbackType: fallbackType,
             defaultStem: defaultStem)
-        let inboxDirectory = inboxRoot.appendingPathComponent(
-            "inbox-\(UUID().uuidString.lowercased())",
-            isDirectory: true)
-        let destinationURL = inboxDirectory.appendingPathComponent(filename)
-
-        do {
-            try Self.ensureDirectory(inboxDirectory, fileManager: fileManager)
+        return try stage(filename, in: inboxRoot, fileManager: fileManager) { destinationURL in
             try fileManager.copyItem(at: sourceURL, to: destinationURL)
             let attributes = try fileManager.attributesOfItem(atPath: destinationURL.path)
             guard let size = attributes[.size] as? NSNumber, size.int64Value > 0 else {
@@ -202,14 +196,6 @@ enum FileInbox {
             guard size.int64Value <= maximumByteCount else {
                 throw FilePreparationError.sourceTooLarge
             }
-            try Self.protectFile(destinationURL, fileManager: fileManager)
-            return MaterializedFile(url: destinationURL, cleanupURL: inboxDirectory)
-        } catch let error as FilePreparationError {
-            try? fileManager.removeItem(at: inboxDirectory)
-            throw error
-        } catch {
-            try? fileManager.removeItem(at: inboxDirectory)
-            throw FilePreparationError.localStorageFailed
         }
     }
 
@@ -232,15 +218,27 @@ enum FileInbox {
             suggestedName: suggestedName,
             fallbackType: fallbackType,
             defaultStem: defaultStem)
+        return try stage(filename, in: inboxRoot, fileManager: fileManager) { destinationURL in
+            try data.write(to: destinationURL, options: .atomic)
+        }
+    }
+
+    /// Fills `filename` in a fresh inbox directory, removing the directory if
+    /// that fails.
+    private static func stage(
+        _ filename: String,
+        in inboxRoot: URL,
+        fileManager: FileManager,
+        fill: (URL) throws -> Void
+    ) throws -> MaterializedFile {
         let inboxDirectory = inboxRoot.appendingPathComponent(
             "inbox-\(UUID().uuidString.lowercased())",
             isDirectory: true)
         let destinationURL = inboxDirectory.appendingPathComponent(filename)
-
         do {
-            try Self.ensureDirectory(inboxDirectory, fileManager: fileManager)
-            try data.write(to: destinationURL, options: .atomic)
-            try Self.protectFile(destinationURL, fileManager: fileManager)
+            try ProtectedStorage.ensureDirectory(inboxDirectory, fileManager: fileManager)
+            try fill(destinationURL)
+            try ProtectedStorage.protectFile(destinationURL, fileManager: fileManager)
             return MaterializedFile(url: destinationURL, cleanupURL: inboxDirectory)
         } catch let error as FilePreparationError {
             try? fileManager.removeItem(at: inboxDirectory)
@@ -286,33 +284,12 @@ enum FileInbox {
         if type.conforms(to: .movie) || type.conforms(to: .video) { return "mov" }
         return ""
     }
-
-    private static func ensureDirectory(_ directory: URL, fileManager: FileManager) throws {
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.complete])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var mutableDirectory = directory
-        try mutableDirectory.setResourceValues(values)
-    }
-
-    private static func protectFile(_ url: URL, fileManager: FileManager) throws {
-        try fileManager.setAttributes(
-            [.protectionKey: FileProtectionType.complete],
-            ofItemAtPath: url.path)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var mutableURL = url
-        try mutableURL.setResourceValues(values)
-    }
 }
 
 /// Copies a document-picker result into protected app-owned temporary storage.
 /// The private copy keeps retries independent from the provider's security scope
 /// and has a random local name. The picked name, cleaned, names only the Host copy.
-actor FilePreparer: FilePreparing {
+actor FilePreparer: FilePreparing, LaunchScopedTemporaryStore {
     static let maximumByteCount = 1_024 * 1_024 * 1_024
     static let rootDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("HeelerPreparedFiles", isDirectory: true)
@@ -359,7 +336,7 @@ actor FilePreparer: FilePreparing {
         }
 
         do {
-            try Self.ensureDirectory(directory, fileManager: fileManager)
+            try ProtectedStorage.ensureDirectory(directory, fileManager: fileManager)
         } catch {
             throw FilePreparationError.localStorageFailed
         }
@@ -380,13 +357,7 @@ actor FilePreparer: FilePreparing {
             guard size.int64Value <= maximumByteCount else {
                 throw FilePreparationError.sourceTooLarge
             }
-            try fileManager.setAttributes(
-                [.protectionKey: FileProtectionType.complete],
-                ofItemAtPath: destinationURL.path)
-            var resourceValues = URLResourceValues()
-            resourceValues.isExcludedFromBackup = true
-            var mutableURL = destinationURL
-            try mutableURL.setResourceValues(resourceValues)
+            try ProtectedStorage.protectFile(destinationURL, fileManager: fileManager)
             return PreparedFile(
                 fileURL: destinationURL,
                 fileExtension: fileExtension,
@@ -402,42 +373,5 @@ actor FilePreparer: FilePreparing {
             try? fileManager.removeItem(at: destinationURL)
             throw FilePreparationError.localStorageFailed
         }
-    }
-
-    static func cleanupRemnants(
-        in directory: URL,
-        preserving preservedName: String? = nil,
-        fileManager: FileManager = .default
-    ) throws {
-        guard fileManager.fileExists(atPath: directory.path) else { return }
-        for url in try fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles])
-        {
-            if let preservedName, url.lastPathComponent == preservedName { continue }
-            try fileManager.removeItem(at: url)
-        }
-    }
-
-    static func cleanupRemnants(fileManager: FileManager = .default) throws {
-        try cleanupRemnants(
-            in: rootDirectory,
-            preserving: launchDirectoryName,
-            fileManager: fileManager)
-    }
-
-    private static func ensureDirectory(
-        _ directory: URL,
-        fileManager: FileManager
-    ) throws {
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.complete])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var mutableDirectory = directory
-        try mutableDirectory.setResourceValues(values)
     }
 }
