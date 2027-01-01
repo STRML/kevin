@@ -33,7 +33,7 @@ struct HostFilePreviewView: View {
                     }
                 }
         }
-        .task { preview.open() }
+        .task { preview.openIfNeeded() }
         .overlay {
             if let progress = preview.exportProgress {
                 HostFileExportProgress(received: progress.received, total: progress.total) {

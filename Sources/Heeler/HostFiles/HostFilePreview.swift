@@ -132,6 +132,7 @@ final class HostFilePreview: Identifiable {
     /// A whole text file's bytes, which make its copy without a second read.
     @ObservationIgnored private var wholeText: Data?
     @ObservationIgnored private var activeStream: HostFileMediaStream?
+    @ObservationIgnored private var hasOpened = false
     @ObservationIgnored private var isDiscarded = false
 
     deinit {
@@ -172,8 +173,16 @@ final class HostFilePreview: Identifiable {
         return false
     }
 
+    /// Opens the preview once on initial appearance, ignoring re-triggers from
+    /// transient view lifecycle events such as exiting native fullscreen.
+    func openIfNeeded() {
+        guard !hasOpened else { return }
+        open()
+    }
+
     /// The page showed, or Try Again was tapped.
     func open() {
+        hasOpened = true
         stopActiveStream()
         task?.cancel()
         phase = .loading

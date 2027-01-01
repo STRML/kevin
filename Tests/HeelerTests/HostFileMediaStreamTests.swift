@@ -247,6 +247,60 @@ struct HostFileMediaStreamTests {
     }
 
     @MainActor
+    @Test("openIfNeeded preserves the active stream across fullscreen exit while explicit open restarts")
+    func openIfNeededPreservesActiveStreamWhileExplicitOpenRestarts() async throws {
+        let (cache, cleanup) = Self.makeCache()
+        defer { cleanup() }
+        let wav = Self.makeSyntheticWAV()
+        let host = RealMediaHost(bytes: wav)
+        let preview = HostFilePreview(
+            path: "/var/empty/tone.wav",
+            name: "tone.wav",
+            size: UInt64(wav.count),
+            modified: nil,
+            files: host.files,
+            hostID: UUID(),
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+
+        preview.openIfNeeded()
+        try await Self.waitUntil {
+            if case .streamingMedia = preview.phase { return true }
+            return false
+        }
+        guard case .streamingMedia(let firstStream) = preview.phase else {
+            Issue.record("Expected streamingMedia phase")
+            return
+        }
+
+        preview.openIfNeeded()
+        guard case .streamingMedia(let afterReappear) = preview.phase else {
+            Issue.record("Expected streamingMedia phase after second openIfNeeded")
+            return
+        }
+        #expect(afterReappear === firstStream)
+
+        let bytes = Mutex(Data())
+        try await firstStream.streamRange(offset: 0, length: 32, toEnd: false) { chunk in
+            bytes.withLock { $0.append(chunk) }
+        }
+        #expect(bytes.withLock { $0 }.count == 32)
+
+        preview.open()
+        try await Self.waitUntil {
+            if case .streamingMedia(let nextStream) = preview.phase {
+                return nextStream !== firstStream
+            }
+            return false
+        }
+        await #expect(throws: CancellationError.self) {
+            try await firstStream.streamRange(offset: 0, length: 32, toEnd: false) { _ in }
+        }
+    }
+
+    @MainActor
     @Test("Exhausted retries and changed-file errors drive preview to .failed without burning retries on non-transient errors")
     func terminalErrorsDrivePreviewToFailed() async throws {
         let (cache, cleanup) = Self.makeCache()
