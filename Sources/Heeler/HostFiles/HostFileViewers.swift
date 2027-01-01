@@ -142,23 +142,102 @@ struct HostFileDocumentView: UIViewControllerRepresentable {
     }
 }
 
-/// A video or sound copied from the Host, in the system's player.
+/// A video or sound copied or streamed from the Host, in the system's player.
 struct HostFileMediaView: View {
-    let url: URL
-    @State private var player: AVPlayer?
+    enum Source {
+        case url(URL)
+        case stream(HostFileMediaStream)
+    }
+
+    private let source: Source
+    private let onFailure: @MainActor @Sendable ((any Error)?) -> Void
+
+    init(url: URL, onFailure: @escaping @MainActor @Sendable ((any Error)?) -> Void = { _ in }) {
+        self.source = .url(url)
+        self.onFailure = onFailure
+    }
+
+    init(stream: HostFileMediaStream, onFailure: @escaping @MainActor @Sendable ((any Error)?) -> Void = { _ in }) {
+        self.source = .stream(stream)
+        self.onFailure = onFailure
+    }
 
     var body: some View {
-        VideoPlayer(player: player)
+        HostFileMediaPlayerRepresentable(source: source, onFailure: onFailure)
             .ignoresSafeArea(edges: .bottom)
-            .onAppear {
-                guard player == nil else { return }
+            .accessibilityIdentifier("host-files-player")
+    }
+}
+
+/// Wraps `AVPlayerViewController` so `dismantleUIViewController` tears down
+/// playback and streaming immediately on real dismiss without firing during
+/// native fullscreen presentation.
+struct HostFileMediaPlayerRepresentable: UIViewControllerRepresentable {
+    let source: HostFileMediaView.Source
+    let onFailure: @MainActor @Sendable ((any Error)?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.view.accessibilityIdentifier = "host-files-player"
+        context.coordinator.configure(controller: controller, source: source, onFailure: onFailure)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.teardown(controller: controller)
+    }
+
+    @MainActor
+    final class Coordinator {
+        private(set) var statusObservation: NSKeyValueObservation?
+        private(set) var stream: HostFileMediaStream?
+        private(set) var onFailure: (@MainActor @Sendable ((any Error)?) -> Void)?
+
+        func configure(
+            controller: AVPlayerViewController,
+            source: HostFileMediaView.Source,
+            onFailure: @escaping @MainActor @Sendable ((any Error)?) -> Void
+        ) {
+            self.onFailure = onFailure
+            switch source {
+            case .url(let url):
                 let player = AVPlayer(url: url)
-                self.player = player
-                // The download was the wait: what was opened plays.
+                controller.player = player
+                player.play()
+            case .stream(let stream):
+                self.stream = stream
+                guard let asset = stream.makeAsset() else {
+                    onFailure(HostFileCopy.Failure.missing)
+                    return
+                }
+                let item = AVPlayerItem(asset: asset)
+                statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+                    guard observedItem.status == .failed else { return }
+                    let error = observedItem.error
+                    Task { @MainActor [weak self] in
+                        self?.onFailure?(error)
+                    }
+                }
+                let player = AVPlayer(playerItem: item)
+                controller.player = player
                 player.play()
             }
-            .onDisappear { player?.pause() }
-            .accessibilityIdentifier("host-files-player")
+        }
+
+        func teardown(controller: AVPlayerViewController) {
+            statusObservation?.invalidate()
+            statusObservation = nil
+            onFailure = nil
+            controller.player?.pause()
+            controller.player?.replaceCurrentItem(with: nil)
+            controller.player = nil
+            stream?.stop()
+            stream = nil
+        }
     }
 }
 

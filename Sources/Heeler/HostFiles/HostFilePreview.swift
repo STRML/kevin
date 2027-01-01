@@ -58,6 +58,7 @@ final class HostFilePreview: Identifiable {
         case text(TextDocument)
         case image(URL)
         case media(URL)
+        case streamingMedia(HostFileMediaStream)
         case document(URL)
         /// Not something Files shows; it can still be shared or saved.
         case noPreview
@@ -130,7 +131,13 @@ final class HostFilePreview: Identifiable {
     @ObservationIgnored private var key: HostFileCache.Key?
     /// A whole text file's bytes, which make its copy without a second read.
     @ObservationIgnored private var wholeText: Data?
+    @ObservationIgnored private var activeStream: HostFileMediaStream?
+    @ObservationIgnored private var hasOpened = false
     @ObservationIgnored private var isDiscarded = false
+
+    deinit {
+        activeStream?.stop()
+    }
 
     init(
         path: String, name: String, displayTitle: String? = nil, size: UInt64?, modified: Date?,
@@ -166,8 +173,19 @@ final class HostFilePreview: Identifiable {
         return false
     }
 
+    /// Opens the preview once on initial appearance, ignoring re-triggers from
+    /// transient view lifecycle events such as exiting native fullscreen.
+    func openIfNeeded() {
+        isDiscarded = false
+        guard !hasOpened else { return }
+        open()
+    }
+
     /// The page showed, or Try Again was tapped.
     func open() {
+        isDiscarded = false
+        hasOpened = true
+        stopActiveStream()
         task?.cancel()
         phase = .loading
         task = Task { [weak self] in await self?.load() }
@@ -229,12 +247,29 @@ final class HostFilePreview: Identifiable {
     }
 
     /// The preview closed: the cache keeps its copy, and nothing else it
-    /// read stays on this device.
+    /// read stays on this device. Active media streams are stopped in `deinit`
+    /// so transient `onDisappear` events (such as fullscreen presentation) do
+    /// not stall in-flight playback.
     func discard() {
         isDiscarded = true
         task?.cancel()
         exportTask?.cancel()
         dropCopy()
+    }
+
+    /// Surfaces a streaming `AVPlayerItem` failure in the UI with Try Again.
+    func mediaPlaybackFailed(_ error: (any Error)?) {
+        stopActiveStream()
+        if let error {
+            fail(error)
+        } else {
+            phase = .failed(String(localized: "Couldn't play this media file. Try again."))
+        }
+    }
+
+    private func stopActiveStream() {
+        activeStream?.stop()
+        activeStream = nil
     }
 
     private func dropCopy() {
@@ -303,7 +338,24 @@ final class HostFilePreview: Identifiable {
             case .image where size <= UInt64(ChatImagePreviewReader.maximumBytes):
                 phase = .image(try await copyForViewing(size: size))
             case .video, .audio:
-                phase = size <= Self.copyLimit ? .media(try await copyForViewing(size: size)) : .tooLarge
+                if let url = copyOnDevice() {
+                    phase = .media(url)
+                } else {
+                    let stream = HostFileMediaStream(
+                        path: path,
+                        fileName: name,
+                        kind: kind,
+                        size: size,
+                        files: files,
+                        pace: pace
+                    ) { [weak self] error in
+                        Task { @MainActor [weak self] in
+                            self?.mediaPlaybackFailed(error)
+                        }
+                    }
+                    activeStream = stream
+                    phase = .streamingMedia(stream)
+                }
             case .document:
                 phase = size <= Self.copyLimit ? .document(try await copyForViewing(size: size)) : .tooLarge
             case .image:
