@@ -141,7 +141,6 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     static let failClosedMessage = String(
         localized: "Download the on-device speech model or set an STT model in Settings")
-    static let maxUtterancePCMBytes = 8 * 1024 * 1024
     static let maxRecognizerPendingPCMBytes = 4 * 1024 * 1024
 
     var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)?
@@ -986,7 +985,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             }
             return true
         case .studioWAV:
-            setUtterancePCM(prefix)
+            utterancePCM = prefix
             return true
         }
     }
@@ -1095,7 +1094,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 appendRecognizerPendingPCM(chunk)
             }
         case .studioWAV:
-            appendUtterancePCM(chunk)
+            utterancePCM.append(chunk)
         }
     }
 
@@ -1103,34 +1102,9 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         limit & ~(MemoryLayout<Int16>.size - 1)
     }
 
-    private func setUtterancePCM(_ prefix: Data) {
-        let limit = Self.alignedPCMByteLimit(Self.maxUtterancePCMBytes)
-        if prefix.count > limit {
-            utterancePCM = Data(prefix.suffix(limit))
-        } else {
-            utterancePCM = prefix
-        }
-    }
-
-    private func appendUtterancePCM(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        let limit = Self.alignedPCMByteLimit(Self.maxUtterancePCMBytes)
-        if chunk.count >= limit {
-            utterancePCM = Data(chunk.suffix(limit))
-            return
-        }
-        let overflow = utterancePCM.count + chunk.count - limit
-        if overflow > 0 {
-            let alignedKeep = Self.alignedPCMByteLimit(max(0, limit - chunk.count))
-            var bounded = Data(capacity: alignedKeep + chunk.count)
-            if alignedKeep > 0 {
-                bounded.append(utterancePCM.suffix(alignedKeep))
-            }
-            bounded.append(chunk)
-            utterancePCM = bounded
-        } else {
-            utterancePCM.append(chunk)
-        }
+    private static func evenSuffix(_ data: Data, maxBytes: Int) -> Data {
+        let keep = alignedPCMByteLimit(min(data.count, max(0, maxBytes)))
+        return keep > 0 ? Data(data.suffix(keep)) : Data()
     }
 
     private func setRecognizerPendingPCM(_ prefix: Data) {
@@ -1141,13 +1115,18 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private func appendRecognizerPendingPCM(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
         let limit = Self.alignedPCMByteLimit(Self.maxRecognizerPendingPCMBytes)
-        if chunk.count >= limit {
-            recognizerPendingPCM = [Data(chunk.suffix(limit))]
-            recognizerPendingPCMBytes = limit
+        let alignedChunk = chunk.count.isMultiple(of: MemoryLayout<Int16>.size)
+            ? chunk
+            : Self.evenSuffix(chunk, maxBytes: limit)
+        guard !alignedChunk.isEmpty else { return }
+        if alignedChunk.count >= limit {
+            let tail = Self.evenSuffix(alignedChunk, maxBytes: limit)
+            recognizerPendingPCM = [tail]
+            recognizerPendingPCMBytes = tail.count
             return
         }
-        recognizerPendingPCM.append(chunk)
-        recognizerPendingPCMBytes += chunk.count
+        recognizerPendingPCM.append(alignedChunk)
+        recognizerPendingPCMBytes += alignedChunk.count
         if recognizerPendingPCMBytes <= limit { return }
         var excess = recognizerPendingPCMBytes - limit
         var dropCount = 0

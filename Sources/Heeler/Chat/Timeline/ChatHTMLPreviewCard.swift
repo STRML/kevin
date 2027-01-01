@@ -165,6 +165,25 @@ struct ChatHTMLPreviewCard: View {
 final class ChatInlineHTMLWebViewPool {
     static let shared = ChatInlineHTMLWebViewPool()
     static let maxPoolSize = 3
+    let idleNavigationDelegate = IdleNavigationDelegate()
+
+    @MainActor
+    final class IdleNavigationDelegate: NSObject, WKNavigationDelegate {
+        nonisolated static func navigationPolicy(url: URL?, isMainFrame: Bool) -> WKNavigationActionPolicy {
+            guard isMainFrame, let url else { return .cancel }
+            return url.absoluteString == "about:blank" ? .allow : .cancel
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            Self.navigationPolicy(
+                url: navigationAction.request.url,
+                isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true)
+        }
+    }
+
     private lazy var sharedContentController: WKUserContentController = {
         let controller = WKUserContentController()
         HostFileHTMLView.installPreviewScripts(on: controller)
@@ -177,6 +196,8 @@ final class ChatInlineHTMLWebViewPool {
     }()
 
     private var available: [WKWebView] = []
+    private var clearing: [ObjectIdentifier: WKWebView] = [:]
+    private var drainGeneration: UInt64 = 0
     private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
     var availableCount: Int { available.count }
@@ -230,20 +251,49 @@ final class ChatInlineHTMLWebViewPool {
 
     func recycle(_ view: WKWebView) {
         view.removeFromSuperview()
-        view.navigationDelegate = nil
+        view.navigationDelegate = idleNavigationDelegate
         view.stopLoading()
-        if available.count < Self.maxPoolSize {
-            view.loadHTMLString("", baseURL: nil)
-            available.append(view)
+        view.loadHTMLString("", baseURL: nil)
+        guard available.count + clearing.count < Self.maxPoolSize else { return }
+        let id = ObjectIdentifier(view)
+        guard clearing[id] == nil else { return }
+        clearing[id] = view
+        let generation = drainGeneration
+        view.configuration.websiteDataStore.removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) { [weak self] in
+            let finish: @MainActor () -> Void = {
+                guard let self,
+                    let recycled = self.clearing.removeValue(forKey: id),
+                    self.drainGeneration == generation,
+                    self.available.count < Self.maxPoolSize
+                else { return }
+                recycled.navigationDelegate = self.idleNavigationDelegate
+                self.available.append(recycled)
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(finish)
+            } else {
+                Task { @MainActor in finish() }
+            }
         }
     }
 
     func drain() {
+        drainGeneration &+= 1
         for view in available {
-            view.navigationDelegate = nil
+            view.navigationDelegate = idleNavigationDelegate
             view.stopLoading()
+            view.loadHTMLString("", baseURL: nil)
         }
         available.removeAll()
+        for view in clearing.values {
+            view.navigationDelegate = idleNavigationDelegate
+            view.stopLoading()
+            view.loadHTMLString("", baseURL: nil)
+        }
+        clearing.removeAll()
     }
 }
 

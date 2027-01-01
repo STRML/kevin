@@ -89,9 +89,15 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     private let root: URL
     private let policy: ChatCachePolicy
     private let now: @Sendable () -> Date
+    private struct LockState: Sendable {
+        var isLocked = false
+        var epoch: UInt64 = 0
+    }
+
     /// Test seam overriding the lock-state observer when non-nil.
     private let protectedDataAvailableOverride: (@Sendable () -> Bool)?
-    private let protectedDataLocked = Mutex(false)
+    private let lockState = Mutex(LockState())
+    private let notificationCenter: NotificationCenter
     /// Test seam observing non-protected-data error logs when non-nil.
     private let onErrorLog: (@Sendable (String, NSError) -> Void)?
     /// Where the Host's trusted key is read, which names the machine a saved
@@ -115,7 +121,8 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         now: @escaping @Sendable () -> Date = { Date() },
         knownHosts: any KnownHostsStore = UserDefaultsKnownHostsStore.shared,
         protectedDataAvailable: (@Sendable () -> Bool)? = nil,
-        onErrorLog: (@Sendable (String, NSError) -> Void)? = nil
+        onErrorLog: (@Sendable (String, NSError) -> Void)? = nil,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.root = root
         self.policy = policy
@@ -123,20 +130,9 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         self.knownHosts = knownHosts
         self.protectedDataAvailableOverride = protectedDataAvailable
         self.onErrorLog = onErrorLog
+        self.notificationCenter = notificationCenter
         #if canImport(UIKit)
-        if protectedDataAvailable == nil {
-            if Thread.isMainThread {
-                let available = MainActor.assumeIsolated { UIApplication.shared.isProtectedDataAvailable }
-                protectedDataLocked.withLock { $0 = !available }
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let available = UIApplication.shared.isProtectedDataAvailable
-                    self.setProtectedDataLocked(!available)
-                }
-            }
-        }
-        memoryWarningObserver = NotificationCenter.default.addObserver(
+        memoryWarningObserver = notificationCenter.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
             queue: nil
@@ -144,19 +140,40 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             guard let self else { return }
             Task { await self.clearSavedBaselines() }
         }
-        lockObserver = NotificationCenter.default.addObserver(
+        lockObserver = notificationCenter.addObserver(
             forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
             self?.setProtectedDataLocked(true)
         }
-        unlockObserver = NotificationCenter.default.addObserver(
+        unlockObserver = notificationCenter.addObserver(
             forName: UIApplication.protectedDataDidBecomeAvailableNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
             self?.setProtectedDataLocked(false)
+        }
+        if protectedDataAvailable == nil {
+            let initialEpoch = lockState.withLock { $0.epoch }
+            if Thread.isMainThread {
+                let available = MainActor.assumeIsolated { UIApplication.shared.isProtectedDataAvailable }
+                lockState.withLock { state in
+                    guard state.epoch == initialEpoch else { return }
+                    state.isLocked = !available
+                    state.epoch &+= 1
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let available = UIApplication.shared.isProtectedDataAvailable
+                    self.lockState.withLock { state in
+                        guard state.epoch == initialEpoch else { return }
+                        state.isLocked = !available
+                        state.epoch &+= 1
+                    }
+                }
+            }
         }
         #endif
     }
@@ -164,23 +181,26 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     #if canImport(UIKit)
     deinit {
         if let memoryWarningObserver {
-            NotificationCenter.default.removeObserver(memoryWarningObserver)
+            notificationCenter.removeObserver(memoryWarningObserver)
         }
         if let lockObserver {
-            NotificationCenter.default.removeObserver(lockObserver)
+            notificationCenter.removeObserver(lockObserver)
         }
         if let unlockObserver {
-            NotificationCenter.default.removeObserver(unlockObserver)
+            notificationCenter.removeObserver(unlockObserver)
         }
     }
     #endif
 
     private nonisolated var isProtectedDataLocked: Bool {
-        protectedDataLocked.withLock { $0 }
+        lockState.withLock { $0.isLocked }
     }
 
     private nonisolated func setProtectedDataLocked(_ locked: Bool) {
-        protectedDataLocked.withLock { $0 = locked }
+        lockState.withLock { state in
+            state.isLocked = locked
+            state.epoch &+= 1
+        }
     }
 
     private nonisolated var canOpenProtectedFiles: Bool {
@@ -188,24 +208,19 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         return !isProtectedDataLocked
     }
 
-    private static func isProtectedDataError(_ error: any Error) -> Bool {
+    nonisolated static func isProtectedDataError(_ error: any Error) -> Bool {
         let nsError = error as NSError
-        if isDirectProtectedDataError(nsError) { return true }
         if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
-            isDirectProtectedDataError(underlying)
+            underlying.domain == NSPOSIXErrorDomain
         {
-            return true
-        }
-        return false
-    }
-
-    private static func isDirectProtectedDataError(_ nsError: NSError) -> Bool {
-        if nsError.domain == NSCocoaErrorDomain {
-            return nsError.code == CocoaError.fileReadNoPermission.rawValue
-                || nsError.code == CocoaError.fileWriteNoPermission.rawValue
+            return underlying.code == POSIXError.EPERM.rawValue
         }
         if nsError.domain == NSPOSIXErrorDomain {
             return nsError.code == POSIXError.EPERM.rawValue
+        }
+        if nsError.domain == NSCocoaErrorDomain {
+            return nsError.code == CocoaError.fileReadNoPermission.rawValue
+                || nsError.code == CocoaError.fileWriteNoPermission.rawValue
         }
         return false
     }
@@ -591,9 +606,11 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         }
         let previousSize = fileSize(url)
         let previousSidecarSize = sidecarURL.map(fileSize) ?? 0
+        var didWrite = false
         do {
             try ensureDirectory(hostDirectory(hostID))
             try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+            didWrite = true
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var mutableURL = url
@@ -601,12 +618,12 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         } catch {
             if Self.isProtectedDataError(error) {
                 setProtectedDataLocked(true)
-                logFailure("write", error)
-                return false
             }
             logFailure("write", error)
-            removeFile(url)
-            if let sidecarURL { removeFile(sidecarURL) }
+            if didWrite && !Self.isProtectedDataError(error) {
+                _ = removeFile(url)
+                if let sidecarURL { _ = removeFile(sidecarURL) }
+            }
             return false
         }
         var sidecarRemovedCleanly = true
@@ -640,8 +657,8 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
 
     func remove(_ key: ChatCacheKey) {
         let storageName = savedBaselines.removeValue(forKey: key)?.storageName ?? key.storageName
-        removeFile(fileURL(hostID: key.hostID, storageName: storageName))
-        removeFile(deltaURL(hostID: key.hostID, storageName: storageName))
+        _ = removeFile(fileURL(hostID: key.hostID, storageName: storageName))
+        _ = removeFile(deltaURL(hostID: key.hostID, storageName: storageName))
     }
 
     func retainHosts(_ hostIDs: Set<UUID>) {
@@ -651,8 +668,9 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         let keep = Set(hostIDs.map { $0.uuidString.lowercased() })
         var removedFolders = 0
         for url in contents(of: versionRoot) where !keep.contains(url.lastPathComponent) {
-            removeFile(url)
-            removedFolders += 1
+            if removeFile(url) {
+                removedFolders += 1
+            }
         }
         if removedFolders > 0 {
             Self.log.info(
@@ -668,14 +686,15 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         savedBaselines = savedBaselines.filter { $0.key.hostID != hostID }
         let directory = hostDirectory(hostID)
         guard fileManager.fileExists(atPath: directory.path) else { return }
-        removeFile(directory)
-        Self.log.info("Chat cache sweep removed 1 host folder (reason=hostRemoved)")
+        if removeFile(directory) {
+            Self.log.info("Chat cache sweep removed 1 host folder (reason=hostRemoved)")
+        }
     }
 
     func removeAll() {
         savedBaselines.removeAll()
-        removeFile(root)
-        knownTotalBytes = 0
+        let removed = removeFile(root)
+        knownTotalBytes = removed ? 0 : nil
     }
 
     func diskUsage() -> Int64 {
@@ -1003,25 +1022,24 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    private func removeFile(_ url: URL) {
-        guard canOpenProtectedFiles else { return }
+    @discardableResult
+    private func removeFile(_ url: URL) -> Bool {
         do {
             try fileManager.removeItem(at: url)
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
-            return
+            return true
         } catch {
             if Self.isProtectedDataError(error) {
                 setProtectedDataLocked(true)
-                logFailure("remove", error)
-                return
             }
             logFailure("remove", error)
+            return false
         }
         knownTotalBytes = nil
+        return true
     }
 
     private func removeSidecarQuietly(_ url: URL) -> Bool {
-        guard canOpenProtectedFiles else { return false }
         do {
             try fileManager.removeItem(at: url)
             return true

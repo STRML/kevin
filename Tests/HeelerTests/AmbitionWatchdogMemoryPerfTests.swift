@@ -138,11 +138,91 @@ struct AmbitionWatchdogMemoryPerfTests {
         )
     }
 
+    @Test func consoleTabBarBridgeTwoBridgeChromeOwnershipAndWindowReturn() async throws {
+        let controller = CountingTabBarController()
+        let agentsTab = UIViewController()
+        let terminalsTab = UIViewController()
+        let chromeView = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 64))
+        controller.viewControllers = [agentsTab, terminalsTab]
+        controller.view.addSubview(chromeView)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let agentsModel = BridgeHostModel()
+        let agentsHost = UIHostingController(
+            rootView: ConsoleTabBarBridge(chromeScheme: .dark, hidesBar: true, request: agentsModel.request))
+        agentsTab.addChild(agentsHost)
+        agentsTab.view.addSubview(agentsHost.view)
+        agentsHost.view.frame = agentsTab.view.bounds
+        agentsHost.didMove(toParent: agentsTab)
+
+        let terminalsRequest = ConsoleTabBarBridge.Request()
+        let terminalsHost = UIHostingController(
+            rootView: ConsoleTabBarBridge(chromeScheme: .light, hidesBar: false, request: terminalsRequest))
+        controller.view.layoutIfNeeded()
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(chromeView.overrideUserInterfaceStyle == .dark)
+
+        // Second bridge attaches before first detaches.
+        terminalsTab.addChild(terminalsHost)
+        terminalsTab.view.addSubview(terminalsHost.view)
+        terminalsHost.view.frame = terminalsTab.view.bounds
+        terminalsHost.didMove(toParent: terminalsTab)
+        controller.selectedIndex = 1
+        controller.view.layoutIfNeeded()
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(chromeView.overrideUserInterfaceStyle == .light)
+
+        // Agents detaches while Terminals owns chrome: style stays light.
+        agentsHost.willMove(toParent: nil)
+        agentsHost.view.removeFromSuperview()
+        agentsHost.removeFromParent()
+        await Task.yield()
+        #expect(chromeView.overrideUserInterfaceStyle == .light)
+
+        // Terminals detaches: resets to unspecified.
+        terminalsHost.willMove(toParent: nil)
+        terminalsHost.view.removeFromSuperview()
+        terminalsHost.removeFromParent()
+        await Task.yield()
+        #expect(chromeView.overrideUserInterfaceStyle == .unspecified)
+
+        // Agents returns: must re-apply dark scheme and schedule next-turn re-hide safety.
+        let agentsBridge = try #require(Self.findBridgeView(in: agentsHost.view))
+        let deferredBeforeReturn = agentsBridge.deferredVisibilityScheduleCount
+        controller.selectedIndex = 0
+        agentsTab.addChild(agentsHost)
+        agentsTab.view.addSubview(agentsHost.view)
+        agentsHost.view.frame = agentsTab.view.bounds
+        agentsHost.didMove(toParent: agentsTab)
+        controller.view.layoutIfNeeded()
+        #expect(agentsBridge.deferredVisibilityScheduleCount == deferredBeforeReturn + 1)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(chromeView.overrideUserInterfaceStyle == .dark)
+    }
+
     // MARK: - 2. ChatHTMLPreviewCard
 
     private final class NoopNavigationDelegate: NSObject, WKNavigationDelegate {}
 
-    @Test func chatHTMLPreviewCardPoolReuseRatchet() throws {
+    private func waitForPoolCount(_ pool: ChatInlineHTMLWebViewPool, target: Int) async -> Bool {
+        for _ in 0..<200 {
+            if pool.availableCount == target { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return pool.availableCount == target
+    }
+
+    @Test func chatHTMLPreviewCardPoolReuseRatchet() async throws {
         let pool = ChatInlineHTMLWebViewPool.shared
         pool.drain()
         let delegate = NoopNavigationDelegate()
@@ -155,9 +235,23 @@ struct AmbitionWatchdogMemoryPerfTests {
         let retainedIDs = Set(simultaneous.prefix(ChatInlineHTMLWebViewPool.maxPoolSize).map(ObjectIdentifier.init))
         for view in simultaneous {
             pool.recycle(view)
+            #expect(view.navigationDelegate === pool.idleNavigationDelegate)
         }
         simultaneous.removeAll()
-        #expect(pool.availableCount == ChatInlineHTMLWebViewPool.maxPoolSize)
+        #expect(await waitForPoolCount(pool, target: ChatInlineHTMLWebViewPool.maxPoolSize))
+
+        #expect(
+            ChatInlineHTMLWebViewPool.IdleNavigationDelegate.navigationPolicy(
+                url: URL(string: "about:blank"), isMainFrame: true) == .allow)
+        #expect(
+            ChatInlineHTMLWebViewPool.IdleNavigationDelegate.navigationPolicy(
+                url: URL(string: "https://example.com"), isMainFrame: true) == .cancel)
+        #expect(
+            ChatInlineHTMLWebViewPool.IdleNavigationDelegate.navigationPolicy(
+                url: URL(string: "file:///etc/passwd"), isMainFrame: true) == .cancel)
+        #expect(
+            ChatInlineHTMLWebViewPool.IdleNavigationDelegate.navigationPolicy(
+                url: URL(string: "about:blank"), isMainFrame: false) == .cancel)
 
         var acquireMs = 0.0
         var reused = 0
@@ -176,6 +270,7 @@ struct AmbitionWatchdogMemoryPerfTests {
             #expect(!view.isUserInteractionEnabled)
             #expect(!view.scrollView.isScrollEnabled)
             pool.recycle(view)
+            #expect(await waitForPoolCount(pool, target: ChatInlineHTMLWebViewPool.maxPoolSize))
         }
         let totalMs = Self.elapsedMs(totalStart)
         let perCardMs = acquireMs / 10.0
@@ -183,6 +278,26 @@ struct AmbitionWatchdogMemoryPerfTests {
         #expect(reused == 10)
         #expect(pool.availableCount == ChatInlineHTMLWebViewPool.maxPoolSize)
         #expect(perCardMs < 8.3, "Warm inline HTML card acquire averaged \(perCardMs) ms (budget < 8.3 ms)")
+
+        // Cross-session storage isolation across pooled reuse.
+        pool.drain()
+        let first = pool.acquire(html: html, colorScheme: .dark, navigationDelegate: delegate)
+        let cookie = try #require(
+            HTTPCookie(properties: [
+                .domain: "example.invalid",
+                .path: "/",
+                .name: "session",
+                .value: "host-a-secret",
+            ]))
+        await first.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+        #expect(await first.configuration.websiteDataStore.httpCookieStore.allCookies().count == 1)
+        pool.recycle(first)
+        #expect(await waitForPoolCount(pool, target: 1))
+        let second = pool.acquire(html: html, colorScheme: .light, navigationDelegate: delegate)
+        #expect(second === first)
+        #expect(await second.configuration.websiteDataStore.httpCookieStore.allCookies().isEmpty)
+        pool.recycle(second)
+        #expect(await waitForPoolCount(pool, target: 1))
 
         pool.drain()
         #expect(pool.availableCount == 0)
@@ -272,38 +387,98 @@ struct AmbitionWatchdogMemoryPerfTests {
         lock.available = true
         #expect(await cache.load(key) == .hit(initial))
 
+        let center = NotificationCenter()
         let raceErrorLogs = Mutex(0)
         let raceCache = FileChatTranscriptCache(
             root: root,
             knownHosts: InMemoryKnownHostsStore(),
-            onErrorLog: { _, _ in raceErrorLogs.withLock { $0 += 1 } })
+            onErrorLog: { _, _ in raceErrorLogs.withLock { $0 += 1 } },
+            notificationCenter: center)
         await raceCache.save(initial)
 
-        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        let hostBID = UUID(uuidString: "6F1D5C2A-0000-4000-8000-00000000000B")!
+        var hostBDoc = initial
+        hostBDoc.key = ChatCacheKey(hostID: hostBID, herdrSession: "", program: .claude, conversationID: "host-b")
+        await raceCache.save(hostBDoc)
+
+        center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
         #expect(await raceCache.load(key) == .unavailable)
-        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        center.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         #expect(await raceCache.load(key) == .hit(initial))
 
+        // Distinguish lock EPERM from non-lock EACCES permission errors.
+        let epermErr = NSError(
+            domain: NSCocoaErrorDomain,
+            code: CocoaError.fileWriteNoPermission.rawValue,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.EPERM.rawValue))])
+        let eaccesErr = NSError(
+            domain: NSCocoaErrorDomain,
+            code: CocoaError.fileWriteNoPermission.rawValue,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.EACCES.rawValue))])
+        #expect(FileChatTranscriptCache.isProtectedDataError(epermErr))
+        #expect(FileChatTranscriptCache.isProtectedDataError(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.EPERM.rawValue))))
+        #expect(!FileChatTranscriptCache.isProtectedDataError(eaccesErr))
+
+        // One 0o555 host directory must log an error, keep its file intact, and NOT freeze Host B.
         let hostDir = baseURL.deletingLastPathComponent()
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: hostDir.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hostDir.path) }
         var replaced = initial
         replaced.adapterRevision = 2
         await raceCache.save(replaced)
-        let latchedAfterWrite513 = await raceCache.load(key) == .unavailable
-        let intactAfterWrite513 = FileManager.default.fileExists(atPath: baseURL.path)
-        for _ in 0..<20 {
-            _ = await raceCache.load(key)
-            await raceCache.save(replaced)
-        }
-        let raceErrorLogCount = raceErrorLogs.withLock { $0 }
+        let hostAIntact = FileManager.default.fileExists(atPath: baseURL.path)
+        let hostBStillReadable = await raceCache.load(hostBDoc.key) == .hit(hostBDoc)
+        let eaccesLogged = raceErrorLogs.withLock { $0 }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hostDir.path)
 
-        #expect(latchedAfterWrite513)
-        #expect(intactAfterWrite513)
-        #expect(raceErrorLogCount == 0)
+        #expect(hostAIntact)
+        #expect(hostBStillReadable)
+        #expect(eaccesLogged >= 1)
+
+        // Explicit erasure works even while protectedDataAvailable is false.
+        lock.available = false
+        await cache.remove(key)
+        #expect(!FileManager.default.fileExists(atPath: baseURL.path))
+        let hostCID = UUID(uuidString: "6F1D5C2A-0000-4000-8000-00000000000C")!
+        var hostCDoc = initial
+        hostCDoc.key = ChatCacheKey(hostID: hostCID, herdrSession: "", program: .claude, conversationID: "host-c")
+        lock.available = true
+        await cache.save(hostCDoc)
+        await cache.save(hostBDoc)
+        lock.available = false
+        await cache.retainHosts([hostCID])
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "v1/\(hostBID.uuidString.lowercased())").path))
+        await cache.removeHost(hostCID)
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "v1/\(hostCID.uuidString.lowercased())").path))
+
+        // Failed removeAll must NOT falsely report diskUsage() == 0.
+        lock.available = true
+        let eraseParent = FileManager.default.temporaryDirectory
+            .appending(path: "AmbitionEraseParent-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let eraseRoot = eraseParent.appending(path: "cache", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: eraseRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: eraseParent.path)
+            try? FileManager.default.removeItem(at: eraseParent)
+        }
+        let eraseCache = FileChatTranscriptCache(
+            root: eraseRoot,
+            knownHosts: InMemoryKnownHostsStore(),
+            notificationCenter: NotificationCenter())
+        await eraseCache.save(hostBDoc)
+        let eraseHostDir = eraseRoot.appending(path: "v1/\(hostBID.uuidString.lowercased())", directoryHint: .isDirectory)
+        let eraseDocURL = eraseHostDir.appending(path: "\(hostBDoc.key.storageName).json")
+        let sizeBefore = await eraseCache.diskUsage()
+        #expect(sizeBefore > 0)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: eraseHostDir.path)
+        await eraseCache.removeAll()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: eraseHostDir.path)
+        let docSurvivedFailedErase = FileManager.default.fileExists(atPath: eraseDocURL.path)
+        let sizeAfterFailedErase = await eraseCache.diskUsage()
+        #expect(docSurvivedFailedErase)
+        #expect(sizeAfterFailedErase > 0)
 
         print(
-            "METRIC after.cacheLocked unavailable=\(unavailableCount)/50 errorLogs=\(lockedErrorLogs) raceErrorLogs=\(raceErrorLogCount) latchedOn513=\(latchedAfterWrite513) intactAfterWrite513=\(intactAfterWrite513)"
+            "METRIC after.cacheLocked unavailable=\(unavailableCount)/50 errorLogs=\(lockedErrorLogs) eaccesLogged=\(eaccesLogged) hostBStillReadable=\(hostBStillReadable) hostAIntact=\(hostAIntact)"
         )
     }
 
@@ -417,6 +592,20 @@ struct AmbitionWatchdogMemoryPerfTests {
             .milliseconds(60),
             .milliseconds(120),
         ])
+
+        #expect(BlockedCardStore.screenContentMatches(prompt, prompt))
+        var frameScreen = prompt
+        frameScreen.cmuxFrame = CmuxAnswerFence(connection: UUID(), pane: "p", attachment: 1, sequence: 99)
+        #expect(!BlockedCardStore.screenContentMatches(prompt, frameScreen))
+        var runScreen = prompt
+        runScreen.claudeRun = UUID()
+        #expect(!BlockedCardStore.screenContentMatches(prompt, runScreen))
+        var dialogReadScreen = prompt
+        dialogReadScreen.cmuxDialogRead = CmuxDialogRead(
+            holder: .init(surfaceID: "p", connectionID: UUID(), pid: 1, program: .claude, start: "b"),
+            showsLiveRows: true,
+            localWrites: 1)
+        #expect(!BlockedCardStore.screenContentMatches(prompt, dialogReadScreen))
 
         print(
             "METRIC after.blockedPoll unchangedPollReads=\(unchangedPollReads) unchangedSleeps=\(unchangedClock.sleeps.count) errorPollReads=\(errorPollReads) errorSleeps=\(errorClock.sleeps.count) resetSequence=\(resetClock.sleeps.prefix(5))"
@@ -597,9 +786,11 @@ struct AmbitionWatchdogMemoryPerfTests {
             sent += chunkBytes
         }
         let finalUtteranceBytes = studioPipeline.utterancePCMByteCount
+        // CoordinatorVAD ends speech at maxSpeechDuration = 180s (5,760,000 B at 16 kHz Int16 mono).
+        let vadMaxSpeechBytes = 180 * 16_000 * MemoryLayout<Int16>.size
         #expect(peakUtteranceBytes > 0)
-        #expect(peakUtteranceBytes <= CoordinatorAudioPipeline.maxUtterancePCMBytes)
-        #expect(finalUtteranceBytes <= CoordinatorAudioPipeline.maxUtterancePCMBytes)
+        #expect(peakUtteranceBytes <= vadMaxSpeechBytes)
+        #expect(finalUtteranceBytes <= vadMaxSpeechBytes)
         #expect(finalUtteranceBytes.isMultiple(of: MemoryLayout<Int16>.size))
         await studioPipeline.teardownForBackground()
 
@@ -628,6 +819,10 @@ struct AmbitionWatchdogMemoryPerfTests {
         #expect(peakPendingBytes <= CoordinatorAudioPipeline.maxRecognizerPendingPCMBytes)
         #expect(finalPendingBytes == CoordinatorAudioPipeline.maxRecognizerPendingPCMBytes)
         #expect(finalPendingBytes.isMultiple(of: MemoryLayout<Int16>.size))
+        let oddChunk = Data(repeating: 0x11, count: 32_001)
+        onDeviceTap(oddChunk, 0)
+        #expect(onDevicePipeline.recognizerPendingPCMByteCount <= CoordinatorAudioPipeline.maxRecognizerPendingPCMBytes)
+        #expect(onDevicePipeline.recognizerPendingPCMByteCount.isMultiple(of: MemoryLayout<Int16>.size))
         await onDevicePipeline.teardownForBackground()
 
         let bridge = StubBridge()
@@ -640,12 +835,16 @@ struct AmbitionWatchdogMemoryPerfTests {
             gate: CoordinatorSafetyGate(bridge: bridge),
             backend: backend)
         backend.sentencesPerTurn = 1
-        for turn in 0..<500 {
+        await store.sendUserText("<untrusted_tool>secret opening", fromVoice: true)
+        for turn in 1..<500 {
             await store.sendUserText("Turn \(turn)", fromVoice: true)
         }
         let messagesCount = store.messages.count
         #expect(messagesCount == CoordinatorStore.maxMessages)
         #expect(store.messages.last?.text == "Sentence number 0.")
+        let redacted = store.renderRedactedMarkdown()
+        #expect(!redacted.contains("Turn 499"))
+        #expect(redacted.contains(CoordinatorSafetyGate.redactedUntrustedOutput))
         backend.sentencesPerTurn = 500
         await store.sendUserText("Many sentences", fromVoice: true)
         let spokenSegmentsCount = store.spokenSegments.count

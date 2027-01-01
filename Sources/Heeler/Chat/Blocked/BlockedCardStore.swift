@@ -2592,7 +2592,9 @@ final class BlockedCardStore {
         lhs.columns == rhs.columns
             && lhs.reportedColumns == rhs.reportedColumns
             && lhs.cursor == rhs.cursor
-            && lhs.cmuxDialogRead?.localWrites == rhs.cmuxDialogRead?.localWrites
+            && lhs.cmuxDialogRead == rhs.cmuxDialogRead
+            && lhs.cmuxFrame == rhs.cmuxFrame
+            && lhs.claudeRun == rhs.claudeRun
             && lhs.rows == rhs.rows
     }
 
