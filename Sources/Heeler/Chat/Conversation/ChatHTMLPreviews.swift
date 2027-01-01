@@ -1,23 +1,12 @@
 import Foundation
 
 /// Loads inline HTML previews for `.html`/`.htm` files linked in Chat
-/// assistant replies, mirroring `ChatImageThumbnails`: reads only while a row
-/// is on screen, one file at a time over Chat's Host connection, cached in a
-/// memory-bounded `NSCache`, and leaves files over `automaticBytes` for a tap.
-@MainActor
-@Observable
-final class ChatHTMLPreviews {
+/// assistant replies (see ``ChatRowLoader``), cached in a memory-bounded
+/// `NSCache`, leaving files over `automaticBytes` for a tap.
+final class ChatHTMLPreviews: ChatRowLoader<ChatHTMLPreviews.Page, ChatHTMLPreviews.Stamp> {
     struct Page: Equatable, Sendable {
         let html: String
         let title: String?
-    }
-
-    enum Phase: Equatable {
-        case loading
-        case loaded(Page)
-        case large(bytes: UInt64)
-        case offline
-        case failed(String)
     }
 
     struct Stamp: Hashable, Sendable {
@@ -37,22 +26,8 @@ final class ChatHTMLPreviews {
 
     nonisolated static let automaticBytes: UInt64 = HostFileHTMLAssets.inlineCardLimit
 
-    private var phases: [String: Phase] = [:]
-    @ObservationIgnored private var source: Source
-    @ObservationIgnored private let cache: ChatHTMLPreviewCache
-    @ObservationIgnored private let scope = UUID()
-    @ObservationIgnored private var shown: [String: Int] = [:]
-    @ObservationIgnored private var queue: [String] = []
-    @ObservationIgnored private var current: Run?
-    @ObservationIgnored private var runs = 0
-    @ObservationIgnored private var stamps: [String: Stamp] = [:]
-    @ObservationIgnored private var isHostConnected = true
-
-    private struct Run {
-        let path: String
-        let id: Int
-        let task: Task<Void, Never>
-    }
+    private var source: Source
+    private let cache: ChatHTMLPreviewCache
 
     init(source: Source, cache: ChatHTMLPreviewCache = .shared) {
         self.source = source
@@ -63,120 +38,20 @@ final class ChatHTMLPreviews {
         source.resolve = resolve
     }
 
-    func phase(of path: String) -> Phase {
-        phases[path] ?? .loading
+    override func reader(of path: String) -> @Sendable () async -> Outcome {
+        let request = Request(path: path, scope: scope)
+        let source = source
+        let cache = cache
+        return { await Self.load(request, source: source, cache: cache) }
     }
 
-    func appear(_ path: String) {
-        shown[path, default: 0] += 1
-        guard shown[path] == 1 else { return }
-        if let kept = kept(path) { phases[path] = .loaded(kept) }
-        enqueue(path)
-    }
-
-    func disappear(_ path: String) {
-        guard let count = shown[path] else { return }
-        guard count == 1 else {
-            shown[path] = count - 1
-            return
-        }
-        shown[path] = nil
-        queue.removeAll { $0 == path }
-        if current?.path == path {
-            current?.task.cancel()
-            current = nil
-            startNext()
-        }
-        phases[path] = nil
-    }
-
-    func retry(_ path: String) {
-        guard shown[path] != nil else { return }
-        enqueue(path)
-    }
-
-    func hostConnectionChanged(_ isConnected: Bool) {
-        guard isConnected != isHostConnected else { return }
-        isHostConnected = isConnected
-        guard isConnected else { return }
-        for path in shown.keys where phases[path] == .offline {
-            enqueue(path)
-        }
-    }
-
-    /// Resolves once no read is queued or running, for tests.
-    func settled() async {
-        while let run = current {
-            await run.task.value
-        }
-    }
-
-    private func kept(_ path: String) -> Page? {
-        stamps[path].flatMap { cache.page(for: .init(scope: scope, path: path, stamp: $0)) }
-    }
-
-    private func enqueue(_ path: String) {
-        guard current?.path != path, !queue.contains(path) else { return }
-        guard isHostConnected else {
-            if kept(path) == nil { phases[path] = .offline }
-            return
-        }
-        if case .loaded? = phases[path] {} else { phases[path] = .loading }
-        queue.append(path)
-        startNext()
-    }
-
-    private func startNext() {
-        guard current == nil else { return }
-        while !queue.isEmpty {
-            let path = queue.removeFirst()
-            guard shown[path] != nil else { continue }
-            runs += 1
-            let id = runs
-            let request = Request(path: path, scope: scope)
-            let source = source
-            let cache = cache
-            let task = Task { [weak self] in
-                let outcome = await Self.load(request, source: source, cache: cache)
-                self?.finish(id, outcome)
-            }
-            current = Run(path: path, id: id, task: task)
-            return
-        }
-    }
-
-    private func finish(_ id: Int, _ outcome: Outcome) {
-        guard let run = current, run.id == id else { return }
-        current = nil
-        defer { startNext() }
-        let path = run.path
-        guard shown[path] != nil else { return }
-        switch outcome {
-        case .page(let page, let stamp):
-            stamps[path] = stamp
-            phases[path] = .loaded(page)
-        case .large(let bytes):
-            phases[path] = .large(bytes: bytes)
-        case .failed(let message, let reachedHost):
-            if !reachedHost, let kept = kept(path) {
-                phases[path] = .loaded(kept)
-            } else if !reachedHost, !isHostConnected {
-                phases[path] = .offline
-            } else {
-                phases[path] = .failed(message)
-            }
-        }
+    override func cachedValue(of path: String, stamp: Stamp) -> Page? {
+        cache.page(for: .init(scope: scope, path: path, stamp: stamp))
     }
 
     private struct Request: Sendable {
         let path: String
         let scope: UUID
-    }
-
-    private enum Outcome: Sendable {
-        case page(Page, Stamp)
-        case large(UInt64)
-        case failed(String, reachedHost: Bool)
     }
 
     private nonisolated static func load(
@@ -196,7 +71,7 @@ final class ChatHTMLPreviews {
             }
             let stamp = Stamp(size: size, modificationTime: status.modificationTime)
             let key = ChatHTMLPreviewCache.Key(scope: request.scope, path: request.path, stamp: stamp)
-            if let kept = cache.page(for: key) { return .page(kept, stamp) }
+            if let kept = cache.page(for: key) { return .read(kept, stamp) }
             guard size <= automaticBytes else { return .large(size) }
             guard let data = try await source.files.read(path: resolved, from: 0, to: size, chunk: 64 << 10),
                   HostFileText.looksLikeText(data)
@@ -212,7 +87,7 @@ final class ChatHTMLPreviews {
             try Task.checkCancellation()
             let page = Page(html: inlined.html, title: inlined.title)
             cache.insert(page, cost: max(1, page.html.utf8.count), for: key)
-            return .page(page, stamp)
+            return .read(page, stamp)
         } catch is CancellationError {
             return .failed(String(localized: "Cancelled"), reachedHost: false)
         } catch {

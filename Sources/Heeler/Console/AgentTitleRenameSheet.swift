@@ -11,32 +11,9 @@ struct AgentTitleRenameSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 8) {
-                        TextField("Title", text: $store.input)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .focused($isInputFocused)
-                            .disabled(store.isBusy)
-                        if !store.input.isEmpty, !store.isBusy {
-                            Button {
-                                store.input = ""
-                                isInputFocused = true
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .symbolRenderingMode(.monochrome)
-                                    .foregroundStyle(Color(uiColor: .systemGray))
-                            }
-                            // Borderless, or the whole row would be the button.
-                            .buttonStyle(.borderless)
-                            .tint(Color(uiColor: .systemGray))
-                            .contentShape(Rectangle().inset(by: -6))
-                            .accessibilityLabel(
-                                Text(
-                                    "Clear text",
-                                    comment: "Accessibility label for the button that clears the rename text field."
-                                ))
-                        }
-                    }
+                    RenameField(
+                        prompt: String(localized: "Title"), text: $store.input,
+                        isDisabled: store.isBusy, isFocused: $isInputFocused)
                 } footer: {
                     if !store.input.isEmpty, let message = AgentTitleNaming.validation(store.input) {
                         Text(message).foregroundStyle(.errorInk)

@@ -106,22 +106,6 @@ struct ListRowUnevenFocusHalo: UIViewRepresentable {
     }
 }
 
-/// Fits a plain list row's keyboard focus ring to `shape`, drawn where this
-/// view sits in the row's background. A plain list rings the whole cell, a
-/// square band across the sidebar around the rounded, inset row it frames.
-struct ListRowFocusHalo<S: Shape>: UIViewRepresentable {
-    let shape: S
-
-    func makeUIView(context: Context) -> ListRowFocusHaloView {
-        ListRowFocusHaloView()
-    }
-
-    func updateUIView(_ view: ListRowFocusHaloView, context: Context) {
-        let shape = shape
-        view.outline = .shape { shape.path(in: $0).cgPath }
-    }
-}
-
 /// Fits a grouped list row's keyboard focus ring to the corners its card
 /// rounds on the cell. The cell's own ring has a small radius of its own,
 /// so on a card's first and last rows it overhangs the card's corners.
