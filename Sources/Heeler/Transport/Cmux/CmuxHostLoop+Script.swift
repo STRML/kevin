@@ -26,9 +26,9 @@ _REAL_SUBPROCESS_RUN = subprocess.run
 TIMING = {
     "poll": 1.0 / 15,
     "list": 1.0,
-    # How often to list once nothing is open and nothing has changed or been asked for this long.
-    # cmux's own events still bring the next listing forward. Without them, or with a terminal
-    # whose work is inferred from its output, `list` stands.
+    # How often to list a quiet Host with only shells on it. An agent's turn may show only as a
+    # title's spinner, a Helper status or output, to a listing that falls inside it, so a Host with
+    # anything else running is never listed less often than `list`.
     "idle_list": 2.0,
     "idle_after": 30.0,
     "renew": 1.0,
@@ -1093,6 +1093,13 @@ def agent_program(terminal):
         terminal.get("foreground_executable") or "").lower()
 
 
+def at_a_login_shell(terminal):
+    """ps names a login shell `-zsh`. A script, which may be running an agent, has no dash."""
+    command = terminal.get("foreground_executable") or ""
+    return (command.startswith("-") and os.path.basename(command[1:]) in LOGIN_SHELLS
+            and not terminal.get("agent_source") and not terminal.get("agent_state"))
+
+
 def pane_output_at(terminal, born):
     """A macOS PTY slave's mtime is its last output. Reading its input changes atime."""
     program = agent_program(terminal)
@@ -1559,9 +1566,8 @@ class CmuxNext:
             pass
         try:
             self._tui_call("subscribe", {"tree_events": "coarse"})
-            self.subscribed = True
         except Failure:
-            self.subscribed = False
+            pass
 
         self.surface_uuid_to_num = {}
         self.surface_num_to_uuid = {}
@@ -2782,9 +2788,6 @@ class Loop:
         self.program_statuses = {}
         self.program_status_occupants = {}
         self.omp_output_activity = {}
-        # Whether a listed terminal's work shows only as output in one listing after another: two
-        # writes seen by one listing count once, so these are never listed less often.
-        self.infers_from_output = False
         self.omp_surfaces = set()
         self.git_repos = {}
         self.summary_sent_at = -math.inf
@@ -3298,14 +3301,10 @@ class Loop:
     def is_omp_surface(self, surface):
         return isinstance(surface, str) and surface.upper() in self.omp_surfaces
 
-    def note_activity(self):
-        self.active_at = time.monotonic()
-        self.list_at = min(self.list_at, self.active_at + self.timing["list"])
-
-    def list_gap(self):
-        pushed = self.cmux.subscribed if isinstance(self.cmux, CmuxNext) else self.event_sock is not None
+    def list_gap(self, only_shells):
         idle = time.monotonic() >= self.active_at + self.timing["idle_after"]
-        relaxed = pushed and idle and not self.attached and not self.infers_from_output
+        # Without cmux's events, which bring the next listing forward, nothing makes up for a slow one.
+        relaxed = only_shells and idle and not self.attached and self.event_sock is not None
         return self.timing["idle_list" if relaxed else "list"]
 
     def publish(self, listing):
@@ -3316,7 +3315,7 @@ class Loop:
             return
         self.refresh_summaries()
         omp_surfaces = set()
-        infers_from_output = False
+        only_shells = True
         next_procs = self.cmux.process_info_by_surface if isinstance(self.cmux, CmuxNext) else {}
         for workspace in inventory["workspaces"]:
             workspace_dir = workspace.get("current_directory")
@@ -3333,8 +3332,6 @@ class Loop:
                     elif not command and isinstance(pinfo.get("command"), str) and pinfo["command"]:
                         command = pinfo["command"]
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command, foreground_start=born)
-                if tty and agent_program(terminal) in OUTPUT_ACTIVITY_PROGRAMS:
-                    infers_from_output = True
                 raw_title = terminal.get("title") or ""
                 src_low = (terminal.get("agent_source") or "").lower()
                 exe_low = os.path.basename(command or "").lower()
@@ -3416,11 +3413,12 @@ class Loop:
                       and not has_title_spinner and not omp_active_output
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
-        self.infers_from_output = infers_from_output
+                if not at_a_login_shell(terminal) or helper_status is not None or prog_status is not None:
+                    only_shells = False
         now = time.monotonic()
         if inventory != self.inventory:
             self.active_at = now
-        self.list_at = now + self.list_gap()
+        self.list_at = now + self.list_gap(only_shells)
         self.fast_list_deadlines = [t for t in self.fast_list_deadlines if t > now]
         if self.fast_list_deadlines:
             self.list_at = min(self.list_at, self.fast_list_deadlines[0])
@@ -4673,7 +4671,8 @@ class Loop:
                 self.alive_at = time.monotonic() + self.timing["heartbeat"]
                 self.emit("alive", now=host_now())
             return
-        self.note_activity()
+        self.active_at = time.monotonic()
+        self.list_at = min(self.list_at, self.active_at + self.timing["list"])
         try:
             self.admit(command)
             run = self.commands.get(name) if isinstance(name, str) else None

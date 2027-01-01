@@ -134,6 +134,19 @@ if options.pop("emulate_scoped_ps", False):
 else:
     process_reader = processes
 
+# A test moves the loop's clock on by writing the seconds here, and a quiet spell passes at once.
+if options.pop("movable_clock", False):
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+        def monotonic(self):
+            try:
+                with open(source_path + ".clock", encoding="utf-8") as handle:
+                    return time.monotonic() + float(handle.read() or 0)
+            except FileNotFoundError:
+                return time.monotonic()
+    namespace["time"] = Clock()
+
 # cmux's event stream, acknowledged and then silent.
 if options.pop("event_stream", False):
     far_ends = []
@@ -3880,39 +3893,96 @@ def write_helper_cmux_file(fake, name, panes, boot="boot-1", v=1, raw=None, wrot
     return path
 
 
-class IdleListingTests(unittest.TestCase):
-    """How often an unwatched Host is listed once nothing on it has changed for a while."""
+SHELLS = """
+  100   100   100 ttys001  Wed Jan 01 00:00:00 2020 -zsh
+  101   101   101 ttys002  Wed Jan 01 00:00:00 2020 -/opt/homebrew/bin/fish
+"""
 
-    TIMING = {"list": 0.05, "idle_after": 0.2, "idle_list": 3.0}
+
+class QuietHostTests(unittest.TestCase):
+    """A Host on which nothing has happened for ten minutes. cmux announces no agent's turn, so one
+    of half a second has to fall on a listing; only a Host of shells may be listed less often."""
 
     def start(self, fake, event_stream=True, **options):
-        return Loop(
-            self, fake=fake, timing=self.TIMING, options={"event_stream": event_stream}, **options)
+        loop = Loop(
+            self, fake=fake, timing={"list": 0.1, "silence": 10_000.0},
+            options={"event_stream": event_stream, "movable_clock": True}, **options)
+        loop.expect("inventory")
+        self.pass_time(loop, 600)
+        return loop
+
+    def pass_time(self, loop, seconds):
+        clock = loop.table.with_suffix(".clock")
+        new = clock.with_suffix(".new")
+        new.write_text(str(seconds), encoding="utf-8")
+        os.replace(new, clock)
+        listed = self.listed(loop.fake)
+        # Two, as the listing due when the clock moved says nothing of the next.
+        until(lambda: self.listed(loop.fake) >= listed + 2, timeout=5.0, what="a listing")
+
+    def listed(self, fake):
+        return len(fake.called("mobile.workspace.list"))
 
     def listings_in(self, fake, seconds):
-        before = len(fake.called("mobile.workspace.list"))
+        before = self.listed(fake)
         time.sleep(seconds)
-        return len(fake.called("mobile.workspace.list")) - before
+        return self.listed(fake) - before
 
-    def test_a_quiet_host_is_listed_less_until_something_is_asked_of_it(self):
+    def shells(self):
         fake = FakeCmux()
-        loop = self.start(fake)
-        loop.expect("inventory")
-        time.sleep(0.6)
-        self.assertLessEqual(self.listings_in(fake, 1.0), 1)
-        before = len(fake.called("mobile.workspace.list"))
+        fake.ttys[TWO] = "ttys002"
+        return fake
+
+    def test_a_host_of_shells_is_listed_less_until_it_is_used(self):
+        fake = self.shells()
+        loop = self.start(fake, process_table=SHELLS)
+        self.assertLessEqual(self.listings_in(fake, 1.5), 1)
         loop.send(id=1, gen=1, cmd="attach", surface_id=ONE)
         loop.assert_ok(loop.result(1))
-        until(lambda: len(fake.called("mobile.workspace.list")) >= before + 10, timeout=2.5, what="brisk listing")
+        self.assertGreaterEqual(self.listings_in(fake, 1.5), 5)
+        self.pass_time(loop, 1200)
+        self.assertGreaterEqual(self.listings_in(fake, 1.5), 5)
 
-    def test_a_host_without_an_event_stream_is_never_listed_less(self):
-        fake = FakeCmux()
-        self.start(fake, event_stream=False).expect("inventory")
-        time.sleep(0.6)
-        self.assertGreaterEqual(self.listings_in(fake, 1.0), 4)
+    def test_a_host_of_shells_without_an_event_stream_is_not_listed_less(self):
+        fake = self.shells()
+        self.start(fake, event_stream=False, process_table=SHELLS)
+        self.assertGreaterEqual(self.listings_in(fake, 1.5), 5)
+
+    def test_anything_but_a_login_shell_keeps_a_host_listed_often(self):
+        for command in ("/opt/homebrew/bin/node", "/bin/bash", "-python"):
+            with self.subTest(command=command):
+                fake = self.shells()
+                self.start(fake, process_table=SHELLS.replace("-zsh", command))
+                self.assertGreaterEqual(self.listings_in(fake, 1.5), 5)
+
+    def states(self, loop):
+        found = [
+            t["agent_state"] for e in loop.seen if e["t"] == "inventory"
+            for w in e["workspaces"] for t in w["terminals"] if t["id"] == ONE]
+        return [state for index, state in enumerate(found) if index == 0 or state != found[index - 1]]
+
+    def test_a_short_turn_shown_by_a_titles_spinner_is_seen(self):
+        fake = self.shells()
+        pane = fake.workspaces[0]["terminals"][0]
+        pane["title"] = "task"
+        loop = self.start(fake, process_table=SHELLS.replace("-zsh", "/opt/homebrew/bin/claude"))
+        for title in ("✳ task", "task"):
+            with fake.lock:
+                pane["title"] = title
+            time.sleep(0.5)
+        until(lambda: self.states(loop) == [None, "working", None], timeout=1.0, what="the turn")
+
+    def test_a_short_turn_told_by_the_helper_is_seen(self):
+        fake = self.shells()
+        write_statuses(fake, {ONE: {"session": "s", "status": "idle"}})
+        loop = self.start(fake, process_table=SHELLS)
+        for status in ("working", "idle"):
+            write_statuses(fake, {ONE: {"session": "s", "status": status}})
+            time.sleep(0.5)
+        until(lambda: self.states(loop) == [None, "working", None], timeout=1.0, what="the turn")
 
     @unittest.skipUnless(os.uname().sysname == "Darwin", "cmux uses macOS PTYs")
-    def test_two_writes_between_idle_listings_still_show_an_agent_working(self):
+    def test_a_short_turn_inferred_from_output_is_seen(self):
         for program in ("codex", "omp"):
             with self.subTest(program=program):
                 master, slave = os.openpty()
@@ -3921,22 +3991,15 @@ class IdleListingTests(unittest.TestCase):
                 os.write(slave, b"x")
                 os.read(master, 1)
                 tty = os.path.basename(os.ttyname(slave))
-                fake = FakeCmux()
+                fake = self.shells()
                 fake.ttys[ONE] = tty
-                loop = self.start(fake, process_table=f"20 20 20 {tty} Wed Jan 01 00:00:00 2020 {program}")
-                first = loop.expect("inventory")["workspaces"][0]["terminals"][0]
-                self.assertIsNone(first["agent_state"])
-                time.sleep(0.6)
-                # Right after a listing, so that both writes would fall before the next idle one.
-                before = len(fake.called("mobile.workspace.list"))
-                until(lambda: len(fake.called("mobile.workspace.list")) > before, timeout=4.0, what="a listing")
+                table = SHELLS + f"20 20 20 {tty} Wed Jan 01 00:00:00 2020 {program}"
+                loop = self.start(fake, process_table=table)
                 for _ in range(2):
                     os.write(slave, b"x")
                     os.read(master, 1)
-                    time.sleep(0.3)
-                until(lambda: any(
-                    t["agent_state"] == "working" for e in loop.seen if e["t"] == "inventory"
-                    for w in e["workspaces"] for t in w["terminals"]), timeout=3.5, what=f"{program} working")
+                    time.sleep(0.5)
+                until(lambda: self.states(loop) == [None, "working"], timeout=1.0, what="the turn")
 
 
 class SummaryTests(unittest.TestCase):

@@ -136,7 +136,6 @@ class FakeCmuxNextStack:
         self.app_calls = []
         self.acp_calls = []
         self.next_surface_num = 10
-        self.refuses_subscribe = False
         self.pending_dialogs = [
             {
                 "id": "dlg-q1",
@@ -192,8 +191,6 @@ class FakeCmuxNextStack:
                 "app": "cmux-tui", "protocol": 12, "pid": 9999,
                 "session": "cmux-app", "session_id": "sess-xyz", "generation": 7,
             }}]
-        if cmd == "subscribe" and self.refuses_subscribe:
-            return [{"id": req_id, "ok": False, "error": {"code": "unknown_cmd", "message": "subscribe"}}]
         if cmd in ("set-client-info", "subscribe", "send", "send-key", "scroll-surface",
                    "resize-attached-view", "release-attached-view-size", "detach-attached-view",
                    "set-size-counts", "set-size-policy"):
@@ -377,18 +374,17 @@ class CmuxNextHostLoopTests(unittest.TestCase):
         self.stack.close()
         self.tmp.cleanup()
 
-    def _spawn_loop(self, **timing):
+    def _spawn_loop(self):
         env = os.environ.copy()
         env.pop("CMUX_SOCKET_PATH", None)
         env["CMUX_NEXT_SOCKET_PATH"] = self.stack.app_path
         env["CMUX_TUI_SOCKET"] = ""
         env["CMUX_MUX_SOCKET"] = ""
         body = PROGRAM.split('if __name__ == "__main__":', 1)[0]
-        timing = dict({"list": 0.25, "poll": 0.05}, **timing)
         runner = (
             body
             + "\n"
-            + f"sys.exit(main(['loop', 'test-next'], state_dir={self.state_dir!r}, timing={timing!r}))\n"
+            + f"sys.exit(main(['loop', 'test-next'], state_dir={self.state_dir!r}, timing={{'list': 0.25, 'poll': 0.05}}))\n"
         )
         proc = subprocess.Popen(
             [sys.executable, "-u", "-c", runner],
@@ -432,34 +428,6 @@ class CmuxNextHostLoopTests(unittest.TestCase):
         table = "100 1 ttys009 zsh CMUX_TUI_TERMINAL_ID=term_abc123 PATH=/usr/bin\n"
         found = MODULE["ttys_by_environment"](table)
         self.assertEqual(found.get(expected), "ttys009")
-
-    def test_idle_listing_slows_only_while_cmux_next_sends_events(self):
-        for refused in (False, True):
-            with self.subTest(refused=refused):
-                self.stack.refuses_subscribe = refused
-                proc = self._spawn_loop(list=0.1, idle_after=0.2, idle_list=3.0)
-                try:
-                    self._read_until(proc, lambda e: e.get("t") == "inventory")
-                    time.sleep(1.0)
-                    before = self._listings()
-                    time.sleep(1.5)
-                    listed = self._listings() - before
-                finally:
-                    proc.stdin.close()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-                    proc.stdout.close()
-                    proc.stderr.close()
-                if refused:
-                    self.assertGreaterEqual(listed, 4)
-                else:
-                    self.assertLessEqual(listed, 1)
-
-    def _listings(self):
-        return sum(call.get("cmd") == "list-workspaces" for call in self.stack.tui_calls)
 
     def test_full_end_to_end_cmux_next_flow(self):
         proc = self._spawn_loop()
