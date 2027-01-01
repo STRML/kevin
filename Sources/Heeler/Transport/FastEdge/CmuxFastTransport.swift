@@ -199,6 +199,7 @@ actor CmuxFastTransport: CmuxTransport {
     private var closed = false
 
     static let fastConnectTimeout: Duration = .milliseconds(1500)
+    static let directFirstOverlayStagger: Duration = .milliseconds(400)
     private static let secondaryRouteStagger: Duration = .milliseconds(120)
 
     static func connect(
@@ -231,9 +232,6 @@ actor CmuxFastTransport: CmuxTransport {
             deviceKey: deviceKey,
             timeout: timeout)
 
-        if let lease = settings.routeLease {
-            await lease.leases.move(lease.host, to: winningIndex)
-        }
         let companion = LazySSHCompanion(settings: settings)
         // Warm SSH silently in the background AFTER fast-edge is already live.
         await companion.warmInBackground()
@@ -245,11 +243,15 @@ actor CmuxFastTransport: CmuxTransport {
             deviceKey: deviceKey,
             initialChannel: channel,
             companionSSH: companion)
-        return CmuxFastTransport(
+        let transport = CmuxFastTransport(
             routeID: route.id,
             exec: exec,
             viewports: viewports,
             companionSSH: companion)
+        if let lease = settings.routeLease {
+            await transport.holdRouteLease(lease, routeIndex: winningIndex)
+        }
+        return transport
     }
 
     private static func raceRoutes(
@@ -260,15 +262,43 @@ actor CmuxFastTransport: CmuxTransport {
         deviceKey: NoiseIK.KeyPair,
         timeout: Duration
     ) async throws -> (Int, SSHRoute, CmuxFastEdgeChannel) {
+        try await raceCandidates(
+            candidates: candidates,
+            preferredIndex: preferredIndex,
+            directFirstStagger: directFirstOverlayStagger,
+            secondaryStagger: secondaryRouteStagger,
+            dial: { route in
+                try await CmuxFastEdgeChannel.connect(
+                    host: route.host,
+                    port: peer.port,
+                    overlay: route.overlay,
+                    peer: peer,
+                    client: client,
+                    deviceKey: deviceKey,
+                    timeout: timeout)
+            },
+            abandon: { channel in
+                await channel.abandon()
+            })
+    }
+
+    /// Races fast-edge route candidates:
+    /// - With a `preferredIndex`, starts the preferred route immediately and
+    ///   staggers the rest by `secondaryStagger`.
+    /// - Without a `preferredIndex`, when both direct (`overlay == nil`) and
+    ///   overlay (`overlay != nil`) candidates are present, starts direct
+    ///   candidates first and holds overlay candidates for `directFirstStagger`
+    ///   (releasing them immediately if every direct candidate fails).
+    static func raceCandidates<Channel: Sendable>(
+        candidates: [(Int, SSHRoute)],
+        preferredIndex: Int?,
+        directFirstStagger: Duration = directFirstOverlayStagger,
+        secondaryStagger: Duration = secondaryRouteStagger,
+        dial: @escaping @Sendable (SSHRoute) async throws -> Channel,
+        abandon: @escaping @Sendable (Channel) async -> Void
+    ) async throws -> (Int, SSHRoute, Channel) {
         if candidates.count == 1, let only = candidates.first {
-            let channel = try await CmuxFastEdgeChannel.connect(
-                host: only.1.host,
-                port: peer.port,
-                overlay: only.1.overlay,
-                peer: peer,
-                client: client,
-                deviceKey: deviceKey,
-                timeout: timeout)
+            let channel = try await dial(only.1)
             return (only.0, only.1, channel)
         }
 
@@ -278,42 +308,63 @@ actor CmuxFastTransport: CmuxTransport {
             candidates
         }
 
-        return try await withThrowingTaskGroup(of: (Int, SSHRoute, CmuxFastEdgeChannel).self) { group in
+        let directCount = ordered.count { $0.1.overlay == nil }
+        let hasOverlay = ordered.contains { $0.1.overlay != nil }
+        let staggerOverlays = preferredIndex == nil && directCount > 0 && hasOverlay
+        let directGate = staggerOverlays ? DirectWaveGate() : nil
+
+        return try await withThrowingTaskGroup(of: RaceOutcome<Channel>.self) { group in
             for (rank, entry) in ordered.enumerated() {
-                let delay: Duration = (preferredIndex != nil && rank > 0) ? secondaryRouteStagger : .zero
+                let isOverlay = entry.1.overlay != nil
+                let isStaggeredOverlay = staggerOverlays && isOverlay
+                let delay: Duration = (preferredIndex != nil && rank > 0) ? secondaryStagger : .zero
                 group.addTask {
-                    if delay > .zero {
-                        try await Task.sleep(for: delay)
+                    do {
+                        if isStaggeredOverlay, let directGate {
+                            try await directGate.wait(for: directFirstStagger)
+                        } else if delay > .zero {
+                            try await Task.sleep(for: delay)
+                        }
+                        let channel = try await dial(entry.1)
+                        return .won(entry.0, entry.1, channel)
+                    } catch {
+                        return .failed(isDirect: !isOverlay, error: error)
                     }
-                    let channel = try await CmuxFastEdgeChannel.connect(
-                        host: entry.1.host,
-                        port: peer.port,
-                        overlay: entry.1.overlay,
-                        peer: peer,
-                        client: client,
-                        deviceKey: deviceKey,
-                        timeout: timeout)
-                    return (entry.0, entry.1, channel)
                 }
             }
 
+            var remainingDirect = directCount
             var lastError: any Error = TransportError.sshUnreachable(
                 detail: String(localized: "Fast-edge routes unavailable."))
-            while let result = await group.nextResult() {
-                switch result {
-                case .success(let winner):
+            while let outcome = try await group.next() {
+                switch outcome {
+                case .won(let index, let route, let channel):
                     group.cancelAll()
-                    while let extra = await group.nextResult() {
-                        if case .success(let loser) = extra {
-                            await loser.2.abandon()
+                    while let extra = try await group.next() {
+                        if case .won(_, _, let loser) = extra {
+                            await abandon(loser)
                         }
                     }
-                    return winner
-                case .failure(let error):
+                    return (index, route, channel)
+                case .failed(let isDirect, let error):
                     lastError = error
+                    if staggerOverlays, isDirect, remainingDirect > 0 {
+                        remainingDirect -= 1
+                        if remainingDirect == 0 {
+                            await directGate?.release()
+                        }
+                    }
                 }
             }
             throw lastError
+        }
+    }
+
+    func holdRouteLease(_ lease: HostRouteLease, routeIndex: Int) async {
+        await lease.leases.move(lease.host, to: routeIndex)
+        _ = await lease.leases.hold(routeIndex, for: lease.host) { [weak self] in
+            guard let self else { return false }
+            return await self.isConnected
         }
     }
 
@@ -405,5 +456,61 @@ actor CmuxFastTransport: CmuxTransport {
     func probe(timeout: Duration) async -> Bool {
         guard !closed else { return false }
         return await session.probe(timeout: timeout)
+    }
+}
+
+private enum RaceOutcome<Channel: Sendable>: Sendable {
+    case won(Int, SSHRoute, Channel)
+    case failed(isDirect: Bool, error: any Error)
+}
+
+/// Holds staggered overlay dials for up to `duration`, releasing them at once
+/// if every direct candidate fails first or if the caller is cancelled.
+private actor DirectWaveGate {
+    private var released = false
+    private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+
+    func wait(for duration: Duration) async throws {
+        if released { return }
+        try Task.checkCancellation()
+        let id = UUID()
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if released {
+                    continuation.resume()
+                } else if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters[id] = continuation
+                    timer = Task { [weak self] in
+                        do {
+                            try await Task.sleep(for: duration)
+                        } catch {
+                            return
+                        }
+                        await self?.resume(id: id, result: .success(()))
+                    }
+                }
+            }
+        } onCancel: {
+            Task { await self.resume(id: id, result: .failure(CancellationError())) }
+        }
+    }
+
+    func release() {
+        guard !released else { return }
+        released = true
+        let pending = waiters.values
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume()
+        }
+    }
+
+    private func resume(id: UUID, result: Result<Void, any Error>) {
+        guard let continuation = waiters.removeValue(forKey: id) else { return }
+        continuation.resume(with: result)
     }
 }

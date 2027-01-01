@@ -59,19 +59,40 @@ struct HostConsoleLink {
 /// Host detail's Routes (ADR 0058): every route of the Host, with the one
 /// its connections hold marked, or each route's own failure when a dial
 /// reached none. Its header carries the Host's one Reconnect, which is Stop
-/// while a Server dials. Routes are added and edited in Edit.
+/// while a Server dials.
 struct HostRoutesSection: View {
     let routes: [HostRoute]
     let presentation: HostRoutesPresentation
     let reconnect: (@MainActor () -> Void)?
     let stopConnecting: (@MainActor () -> Void)?
+    let addRoute: (@MainActor () -> Void)?
 
     @Environment(OverlayNetworkStore.self) private var overlayNetworks: OverlayNetworkStore?
+
+    init(
+        routes: [HostRoute],
+        presentation: HostRoutesPresentation,
+        reconnect: (@MainActor () -> Void)?,
+        stopConnecting: (@MainActor () -> Void)?,
+        addRoute: (@MainActor () -> Void)? = nil
+    ) {
+        self.routes = routes
+        self.presentation = presentation
+        self.reconnect = reconnect
+        self.stopConnecting = stopConnecting
+        self.addRoute = addRoute
+    }
 
     var body: some View {
         Section {
             ForEach(Array(routes.enumerated()), id: \.element.id) { @Sendable item in
                 MainActorContent { row(item.offset, item.element) }
+            }
+            if let addRoute {
+                Button(action: addRoute) {
+                    Label("Add Route", systemImage: "plus")
+                }
+                .accessibilityIdentifier("hosts.host.addRoute")
             }
         } header: {
             header
