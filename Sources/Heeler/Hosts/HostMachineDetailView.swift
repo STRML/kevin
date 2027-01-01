@@ -444,8 +444,21 @@ struct HostMachineDetailView: View {
         do {
             try Self.persistAddedRoute(draft, to: machine, in: catalog)
         } catch {
+            routeSaveError = Self.saveFailureMessage(for: error)
+        }
+    }
+
+    private static func saveFailureMessage(for error: any Error) -> String {
+        switch error {
+        case HostStoreError.unknownHost:
+            return String(localized: "This Host is no longer in the catalog.")
+        case HostStoreError.catalogUnreadable:
+            return String(localized: "The Host catalog could not be read, so changes were not saved.")
+        case HostStoreError.sessionNameRefused(let reason):
+            return reason
+        default:
             let description = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            routeSaveError = description.isEmpty
+            return description.isEmpty
                 ? String(localized: "The changes could not be saved.")
                 : description
         }

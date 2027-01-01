@@ -233,8 +233,6 @@ actor CmuxFastTransport: CmuxTransport {
             timeout: timeout)
 
         let companion = LazySSHCompanion(settings: settings)
-        // Warm SSH silently in the background AFTER fast-edge is already live.
-        await companion.warmInBackground()
         let exec = CmuxFastEdgeExec(
             host: route.host,
             overlay: route.overlay,
@@ -251,6 +249,8 @@ actor CmuxFastTransport: CmuxTransport {
         if let lease = settings.routeLease {
             await transport.holdRouteLease(lease, routeIndex: winningIndex)
         }
+        // Warm SSH silently in the background AFTER fast-edge holds the lease.
+        await companion.warmInBackground()
         return transport
     }
 
@@ -362,10 +362,21 @@ actor CmuxFastTransport: CmuxTransport {
     }
 
     func holdRouteLease(_ lease: HostRouteLease, routeIndex: Int) async {
-        await lease.leases.move(lease.host, to: routeIndex)
-        _ = await lease.leases.hold(routeIndex, for: lease.host) { [weak self] in
+        await Self.registerRouteLease(lease, routeIndex: routeIndex) { [weak self] in
             guard let self else { return false }
             return await self.isConnected
+        }
+    }
+
+    static func registerRouteLease(
+        _ lease: HostRouteLease,
+        routeIndex: Int,
+        isAlive: @escaping HostRouteLeases.Liveness
+    ) async {
+        let settled = await lease.leases.hold(routeIndex, for: lease.host, while: isAlive)
+        if settled != routeIndex {
+            await lease.leases.move(lease.host, to: routeIndex)
+            _ = await lease.leases.hold(routeIndex, for: lease.host, while: isAlive)
         }
     }
 

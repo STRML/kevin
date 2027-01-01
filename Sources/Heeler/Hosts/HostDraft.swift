@@ -12,15 +12,21 @@ enum HostRouteAddressParser {
         let trimmedPort = portText.trimmingCharacters(in: .whitespacesAndNewlines)
         var candidate = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        for scheme in ["ssh://", "tcp://"] {
-            if candidate.lowercased().hasPrefix(scheme) {
-                candidate = String(candidate.dropFirst(scheme.count))
-                break
-            }
+        let lowered = candidate.lowercased()
+        if lowered.hasPrefix("ssh://") {
+            candidate = String(candidate.dropFirst("ssh://".count))
+        } else if lowered.hasPrefix("tcp://") {
+            candidate = String(candidate.dropFirst("tcp://".count))
+        } else if candidate.contains("://") {
+            return Parsed(address: "", port: nil)
         }
 
-        if let slashIndex = candidate.firstIndex(of: "/") {
-            candidate = String(candidate[..<slashIndex])
+        if candidate.contains("://") {
+            return Parsed(address: "", port: nil)
+        }
+
+        if let delimiterIndex = candidate.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            candidate = String(candidate[..<delimiterIndex])
         }
 
         if let atIndex = candidate.lastIndex(of: "@") {
@@ -57,6 +63,10 @@ enum HostRouteAddressParser {
             }
         }
 
+        guard !host.isEmpty, isCleanHost(host) else {
+            return Parsed(address: "", port: nil)
+        }
+
         let resolvedPort: Int?
         if let embeddedPortText {
             guard let embeddedPort = validPort(embeddedPortText) else {
@@ -74,8 +84,20 @@ enum HostRouteAddressParser {
         return Parsed(address: host, port: resolvedPort)
     }
 
+    private static func isCleanHost(_ host: String) -> Bool {
+        !host.unicodeScalars.contains { scalar in
+            scalar == "\\"
+                || scalar.properties.isWhitespace
+                || scalar.properties.generalCategory == .control
+        }
+    }
+
     private static func validPort(_ text: String) -> Int? {
-        guard let value = Int(text), (1...65535).contains(value) else { return nil }
+        guard !text.isEmpty,
+              text.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              let value = Int(text),
+              (1...65535).contains(value)
+        else { return nil }
         return value
     }
 }

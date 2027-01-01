@@ -77,14 +77,42 @@ struct HostRoutesPolishTests {
         #expect(plainRoute.port == 22)
     }
 
-    @Test(arguments: ["192.168.1.50:99999", "192.168.1.50:0", "box.local:abc", "[fd00::1]:70000"])
-    func rejectsInvalidEmbeddedPorts(_ input: String) {
+    @Test(arguments: [
+        "192.168.1.50:99999",
+        "192.168.1.50:0",
+        "192.168.1.50:+2222",
+        "box.local:abc",
+        "[fd00::1]:70000",
+        "sftp://192.168.1.50",
+        "https://192.168.1.50",
+        "ssh://ssh://192.168.1.50",
+        "192.168.1.50\\bad",
+        "bad host.local",
+        "bad\u{0007}host.local",
+    ])
+    func rejectsInvalidEmbeddedPortsAndSchemes(_ input: String) {
         var draft = HostRouteDraft()
         draft.address = input
         draft.port = "22"
 
         #expect(!draft.isValid)
         #expect(draft.makeRoute() == nil)
+    }
+
+    @Test func truncatesQueryAndFragmentBeforeUserDelimiter() throws {
+        var queryDraft = HostRouteDraft()
+        queryDraft.address = "ssh://192.168.1.50:2222?user=a@b"
+        queryDraft.port = "22"
+        let queryRoute = try #require(queryDraft.makeRoute())
+        #expect(queryRoute.address == "192.168.1.50")
+        #expect(queryRoute.port == 2222)
+
+        var fragmentDraft = HostRouteDraft()
+        fragmentDraft.address = "ssh://192.168.1.50#foo@bar"
+        fragmentDraft.port = "22"
+        let fragmentRoute = try #require(fragmentDraft.makeRoute())
+        #expect(fragmentRoute.address == "192.168.1.50")
+        #expect(fragmentRoute.port == 22)
     }
 
     // MARK: - System-VPN Tailscale -> LAN upgrade
@@ -132,6 +160,20 @@ struct HostRoutesPolishTests {
         #expect(HostRouteUpgrade.candidates(among: routes, holding: 1) == [4])
         #expect(HostRouteUpgrade.candidates(among: routes, holding: 2).isEmpty)
         #expect(HostRouteUpgrade.candidates(among: routes, holding: 3).isEmpty)
+    }
+
+    @Test func upgradesTailscaleIPv6ToLANAndSkipsTailscaleIPv6AsLANCandidate() {
+        let routes = [
+            HostRoute(address: "100.64.0.10"),
+            HostRoute(address: "fd7a:115c:a1e0::1"),
+            HostRoute(address: "192.168.1.50"),
+            HostRoute(address: "fd12:3456::1"),
+        ]
+
+        // Holding IPv4 Tailscale skips Tailscale IPv6 (not a LAN route) and picks LAN IPv4 + non-Tailscale ULA.
+        #expect(HostRouteUpgrade.candidates(among: routes, holding: 0) == [2, 3])
+        // Holding Tailscale IPv6 upgrades to LAN IPv4 + non-Tailscale ULA.
+        #expect(HostRouteUpgrade.candidates(among: routes, holding: 1) == [2, 3])
     }
 
     @Test func neverUpgradesFromLANOrPublicDirectRoute() {
@@ -199,6 +241,30 @@ struct HostRoutesPolishTests {
         #expect(winnerIndex == 1)
         #expect(winnerRoute.host == "100.64.0.50")
         #expect(elapsed < .seconds(2))
+    }
+
+    @Test func registerRouteLeasePreservesSiblingHolderWhenSecondLinkCloses() async {
+        let clock = Mutex(ContinuousClock.now)
+        let leases = HostRouteLeases(now: { clock.withLock { $0 } })
+        let host = HostMachine.Connection(
+            Host(
+                username: "dev",
+                routes: [HostRoute(address: "192.168.1.50"), HostRoute(address: "100.64.0.50")]))
+        let lease = HostRouteLease(host: host, leases: leases)
+        let linkAAlive = Mutex(true)
+        let linkBAlive = Mutex(true)
+
+        await CmuxFastTransport.registerRouteLease(lease, routeIndex: 0) { linkAAlive.withLock { $0 } }
+        await CmuxFastTransport.registerRouteLease(lease, routeIndex: 0) { linkBAlive.withLock { $0 } }
+
+        // Link B closes while link A stays live; lease must survive past moveGrace.
+        linkBAlive.withLock { $0 = false }
+        clock.withLock { $0 = $0.advanced(by: HostRouteLeases.moveGrace + .seconds(5)) }
+        #expect(await leases.route(for: host) == 0)
+
+        // Once link A also closes, the lease is pruned.
+        linkAAlive.withLock { $0 = false }
+        #expect(await leases.route(for: host) == nil)
     }
 
     // MARK: - Direct Add Route persistence across HostMachine servers

@@ -43,7 +43,7 @@ enum HostRouteUpgrade {
         if let octets = parseIPv4(host) {
             return octets.0 == 100 && (octets.1 & 0xC0) == 64
         }
-        return false
+        return isTailscaleIPv6(host)
     }
 
     static func isLocalAddress(_ raw: String) -> Bool {
@@ -58,7 +58,7 @@ enum HostRouteUpgrade {
                 || (octets.0 == 192 && octets.1 == 168)
                 || (octets.0 == 169 && octets.1 == 254)
         }
-        return isIPv6ULA(host)
+        return isIPv6ULA(host) && !isTailscaleIPv6(host)
     }
 
     private static func normalizedHost(_ raw: String) -> String {
@@ -84,12 +84,31 @@ enum HostRouteUpgrade {
         )
     }
 
-    private static func isIPv6ULA(_ host: String) -> Bool {
+    private static func parseIPv6(_ host: String) -> in6_addr? {
         let withoutZone = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
         var addr = in6_addr()
-        guard withoutZone.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return false }
+        guard withoutZone.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return nil }
+        return addr
+    }
+
+    private static func isIPv6ULA(_ host: String) -> Bool {
+        guard let addr = parseIPv6(host) else { return false }
         let firstByte = withUnsafeBytes(of: addr) { $0[0] }
         return (firstByte & 0xFE) == 0xFC
+    }
+
+    /// Tailscale's ULA prefix `fd7a:115c:a1e0::/48` lives inside `fc00::/7`
+    /// but reaches the machine over Tailscale, not the local LAN.
+    private static func isTailscaleIPv6(_ host: String) -> Bool {
+        guard let addr = parseIPv6(host) else { return false }
+        return withUnsafeBytes(of: addr) { bytes in
+            bytes[0] == 0xFD
+                && bytes[1] == 0x7A
+                && bytes[2] == 0x11
+                && bytes[3] == 0x5C
+                && bytes[4] == 0xA1
+                && bytes[5] == 0xE0
+        }
     }
 }
 
