@@ -1,6 +1,5 @@
 import Foundation
 import os
-import SwiftUI
 
 /// Script elevation for inline and display LaTeX math rendered in Chat.
 enum ChatMathScript: Int, Codable, Hashable, Sendable {
@@ -13,12 +12,6 @@ enum ChatMathScript: Int, Codable, Hashable, Sendable {
 enum ChatMathScriptAttribute: AttributedStringKey {
     typealias Value = ChatMathScript
     static let name = "HeelerChatMathScript"
-}
-
-extension AttributeScopes {
-    struct HeelerChatMathAttributes: AttributeScope {
-        let mathScript: ChatMathScriptAttribute
-    }
 }
 
 /// One block of an assistant message's Markdown, in reading order: a
@@ -808,6 +801,38 @@ enum ChatMarkdown {
     /// Foundation's Markdown parser drops empty-label links like `[](https://...)`
     /// completely. Rewrite them to autolinks `<https://...>` outside code spans
     /// and fenced code blocks while preserving exact line breaks.
+    /// Advances a CommonMark code-fence tracker for `line`. Returns `true`
+    /// when `line` is part of (or opens/closes) a fenced block.
+    static func advanceFenceState(
+        line: Substring,
+        char: inout Character?,
+        length: inout Int,
+        maxLeadingSpaces: Int = 3
+    ) -> Bool {
+        let leading = line.prefix(while: { $0 == " " || $0 == "\t" })
+        let trimmed = line.dropFirst(leading.count)
+        if let activeChar = char {
+            let runLength = trimmed.prefix(while: { $0 == activeChar }).count
+            if runLength >= length,
+                trimmed.dropFirst(runLength).allSatisfy({ $0 == " " || $0 == "\t" })
+            {
+                char = nil
+                length = 0
+            }
+            return true
+        }
+        let width = maxLeadingSpaces == .max ? 0 : leading.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+        if width <= maxLeadingSpaces, let first = trimmed.first, first == "`" || first == "~" {
+            let runLength = trimmed.prefix(while: { $0 == first }).count
+            if runLength >= 3 {
+                char = first
+                length = runLength
+                return true
+            }
+        }
+        return false
+    }
+
     private static func normalizingEmptyWebLinks(_ source: String) -> String {
         guard source.contains("](") else { return source }
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
@@ -818,26 +843,9 @@ enum ChatMarkdown {
         var changed = false
 
         for line in lines {
-            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-            if let activeChar = fenceChar {
-                let runLength = trimmed.prefix(while: { $0 == activeChar }).count
-                if runLength >= fenceLength,
-                   trimmed.dropFirst(runLength).allSatisfy({ $0 == " " || $0 == "\t" })
-                {
-                    fenceChar = nil
-                    fenceLength = 0
-                }
+            if advanceFenceState(line: line, char: &fenceChar, length: &fenceLength, maxLeadingSpaces: .max) {
                 result.append(String(line))
                 continue
-            }
-            if let first = trimmed.first, first == "`" || first == "~" {
-                let runLength = trimmed.prefix(while: { $0 == first }).count
-                if runLength >= 3 {
-                    fenceChar = first
-                    fenceLength = runLength
-                    result.append(String(line))
-                    continue
-                }
             }
             let rewritten = rewriteEmptyWebLinks(inLine: line)
             if rewritten != line {
@@ -1696,8 +1704,6 @@ struct ChatMathTable: Sendable {
     let closeSentinel: Character
     let entries: [Entry]
 
-    var isEmpty: Bool { entries.isEmpty }
-
     func placeholder(at index: Int) -> String {
         "\(openSentinel)HM\(index)\(closeSentinel)"
     }
@@ -1733,33 +1739,27 @@ struct ChatMathTable: Sendable {
         markingImageLinks: Bool,
         to output: inout AttributedString
     ) {
-        guard containsPlaceholder(in: text) else {
+        func appendPlain(_ piece: String) {
             if markingImageLinks {
-                ChatImageLink.append(text, attributes: attributes, to: &output)
+                ChatImageLink.append(piece, attributes: attributes, to: &output)
             } else {
-                output.append(AttributedString(text, attributes: attributes))
+                output.append(AttributedString(piece, attributes: attributes))
             }
+        }
+
+        guard containsPlaceholder(in: text) else {
+            appendPlain(text)
             return
         }
 
         var cursor = text.startIndex
         while cursor < text.endIndex {
             guard let openIndex = text[cursor...].firstIndex(of: openSentinel) else {
-                let tail = String(text[cursor...])
-                if markingImageLinks {
-                    ChatImageLink.append(tail, attributes: attributes, to: &output)
-                } else {
-                    output.append(AttributedString(tail, attributes: attributes))
-                }
+                appendPlain(String(text[cursor...]))
                 break
             }
             if openIndex > cursor {
-                let prefix = String(text[cursor..<openIndex])
-                if markingImageLinks {
-                    ChatImageLink.append(prefix, attributes: attributes, to: &output)
-                } else {
-                    output.append(AttributedString(prefix, attributes: attributes))
-                }
+                appendPlain(String(text[cursor..<openIndex]))
             }
             if let match = matchPlaceholder(in: text, at: openIndex), entries.indices.contains(match.index) {
                 output.append(ChatMathRenderer.render(entries[match.index].expression, inheriting: attributes))
@@ -1834,7 +1834,7 @@ enum ChatMathPreprocessor {
         func register(raw: String, expression: String, isDisplay: Bool) -> String {
             let idx = entries.count
             entries.append(.init(raw: raw, expression: expression, isDisplay: isDisplay))
-            return "\(openSentinel)HM\(idx)\(closeSentinel)"
+            return ChatMathTable(openSentinel: openSentinel, closeSentinel: closeSentinel, entries: entries).placeholder(at: idx)
         }
 
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
@@ -1847,148 +1847,79 @@ enum ChatMathPreprocessor {
         enum MultilineMathKind {
             case doubleDollar
             case bracket
+
+            var opener: String {
+                switch self {
+                case .doubleDollar: "$$"
+                case .bracket: "\\["
+                }
+            }
+
+            var closer: String {
+                switch self {
+                case .doubleDollar: "$$"
+                case .bracket: "\\]"
+                }
+            }
         }
         var activeMultiline: MultilineMathKind?
         var multilineRawLines: [Substring] = []
         var multilineBodyLines: [String] = []
         var multilinePrefixIndent = ""
 
+        func flushMultiline() {
+            let raw = multilineRawLines.map(String.init).joined(separator: "\n")
+            let expr = multilineBodyLines.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            appendDisplayBlock(
+                placeholder: register(raw: raw, expression: expr, isDisplay: true),
+                indent: multilinePrefixIndent,
+                to: &outputLines)
+            activeMultiline = nil
+            multilineRawLines.removeAll(keepingCapacity: true)
+            multilineBodyLines.removeAll(keepingCapacity: true)
+        }
+
         for line in lines {
-            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            let leadingSpaces = line.prefix(while: { $0 == " " || $0 == "\t" })
+            let trimmed = line.dropFirst(leadingSpaces.count)
             let trimmedBoth = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
 
-            if let activeChar = fenceChar {
-                let runLength = trimmed.prefix(while: { $0 == activeChar }).count
-                if runLength >= fenceLength,
-                    trimmed.dropFirst(runLength).allSatisfy({ $0 == " " || $0 == "\t" })
-                {
-                    fenceChar = nil
-                    fenceLength = 0
-                }
+            if activeMultiline == nil,
+                ChatMarkdown.advanceFenceState(line: line, char: &fenceChar, length: &fenceLength, maxLeadingSpaces: 3)
+            {
                 outputLines.append(String(line))
                 continue
             }
 
             if let kind = activeMultiline {
                 multilineRawLines.append(line)
-                switch kind {
-                case .doubleDollar:
-                    if trimmedBoth == "$$" {
-                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
-                        let expr = multilineBodyLines.joined(separator: "\n")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        appendDisplayBlock(
-                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
-                            indent: multilinePrefixIndent,
-                            to: &outputLines)
-                        activeMultiline = nil
-                        multilineRawLines.removeAll(keepingCapacity: true)
-                        multilineBodyLines.removeAll(keepingCapacity: true)
-                        continue
-                    }
-                    if trimmedBoth.hasSuffix("$$"), !isEscapedSuffix(trimmedBoth, suffixCount: 2) {
-                        let tailBody = String(trimmedBoth.dropLast(2))
-                        if !tailBody.isEmpty { multilineBodyLines.append(tailBody) }
-                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
-                        let expr = multilineBodyLines.joined(separator: "\n")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        appendDisplayBlock(
-                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
-                            indent: multilinePrefixIndent,
-                            to: &outputLines)
-                        activeMultiline = nil
-                        multilineRawLines.removeAll(keepingCapacity: true)
-                        multilineBodyLines.removeAll(keepingCapacity: true)
-                        continue
-                    }
+                if trimmedBoth == kind.closer {
+                    flushMultiline()
+                } else if trimmedBoth.hasSuffix(kind.closer), !isEscapedSuffix(trimmedBoth, suffixCount: 2) {
+                    let tailBody = String(trimmedBoth.dropLast(2))
+                    if !tailBody.isEmpty { multilineBodyLines.append(tailBody) }
+                    flushMultiline()
+                } else {
                     multilineBodyLines.append(String(line))
-                    continue
-
-                case .bracket:
-                    if trimmedBoth == "\\]" {
-                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
-                        let expr = multilineBodyLines.joined(separator: "\n")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        appendDisplayBlock(
-                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
-                            indent: multilinePrefixIndent,
-                            to: &outputLines)
-                        activeMultiline = nil
-                        multilineRawLines.removeAll(keepingCapacity: true)
-                        multilineBodyLines.removeAll(keepingCapacity: true)
-                        continue
-                    }
-                    if trimmedBoth.hasSuffix("\\]"), !isEscapedSuffix(trimmedBoth, suffixCount: 2) {
-                        let tailBody = String(trimmedBoth.dropLast(2))
-                        if !tailBody.isEmpty { multilineBodyLines.append(tailBody) }
-                        let raw = multilineRawLines.map(String.init).joined(separator: "\n")
-                        let expr = multilineBodyLines.joined(separator: "\n")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        appendDisplayBlock(
-                            placeholder: register(raw: raw, expression: expr, isDisplay: true),
-                            indent: multilinePrefixIndent,
-                            to: &outputLines)
-                        activeMultiline = nil
-                        multilineRawLines.removeAll(keepingCapacity: true)
-                        multilineBodyLines.removeAll(keepingCapacity: true)
-                        continue
-                    }
-                    multilineBodyLines.append(String(line))
-                    continue
                 }
+                continue
             }
 
-            let leadingSpaces = line.prefix(while: { $0 == " " || $0 == "\t" })
             let leadingSpaceWidth = leadingSpaces.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
 
-            if leadingSpaceWidth <= 3, let first = trimmed.first, first == "`" || first == "~" {
-                let runLength = trimmed.prefix(while: { $0 == first }).count
-                if runLength >= 3 {
-                    fenceChar = first
-                    fenceLength = runLength
-                    outputLines.append(String(line))
-                    continue
-                }
-            }
-
-            // Indented code block lines (4+ spaces) outside lists are left untouched
-            // as a further safety layer; BlockBuilder also restores raw math inside
-            // any `.code` block.
-            if leadingSpaceWidth <= 3 {
-                if trimmedBoth == "$$" {
-                    activeMultiline = .doubleDollar
-                    multilineRawLines = [line]
-                    multilineBodyLines = []
-                    multilinePrefixIndent = String(leadingSpaces)
-                    continue
-                }
-                if trimmedBoth == "\\[" {
-                    activeMultiline = .bracket
-                    multilineRawLines = [line]
-                    multilineBodyLines = []
-                    multilinePrefixIndent = String(leadingSpaces)
-                    continue
-                }
-                if trimmedBoth.hasPrefix("$$"),
-                    !trimmedBoth.dropFirst(2).contains("$$")
-                {
-                    let remainder = String(trimmedBoth.dropFirst(2))
-                    activeMultiline = .doubleDollar
-                    multilineRawLines = [line]
-                    multilineBodyLines = remainder.isEmpty ? [] : [remainder]
-                    multilinePrefixIndent = String(leadingSpaces)
-                    continue
-                }
-                if trimmedBoth.hasPrefix("\\["),
-                    !trimmedBoth.dropFirst(2).contains("\\]")
-                {
-                    let remainder = String(trimmedBoth.dropFirst(2))
-                    activeMultiline = .bracket
-                    multilineRawLines = [line]
-                    multilineBodyLines = remainder.isEmpty ? [] : [remainder]
-                    multilinePrefixIndent = String(leadingSpaces)
-                    continue
-                }
+            if leadingSpaceWidth <= 3,
+                let kind = [MultilineMathKind.doubleDollar, .bracket].first(where: { kind in
+                    trimmedBoth == kind.opener
+                        || (trimmedBoth.hasPrefix(kind.opener) && !trimmedBoth.dropFirst(2).contains(kind.closer))
+                })
+            {
+                let remainder = String(trimmedBoth.dropFirst(2))
+                activeMultiline = kind
+                multilineRawLines = [line]
+                multilineBodyLines = remainder.isEmpty ? [] : [remainder]
+                multilinePrefixIndent = String(leadingSpaces)
+                continue
             }
 
             // Single-line standalone display math (`$$...$$` or `\[...\]`).
@@ -2045,20 +1976,14 @@ enum ChatMathPreprocessor {
     }
 
     private static func matchStandaloneSingleLineDisplay(_ trimmed: String) -> String? {
-        if trimmed.count > 4, trimmed.hasPrefix("$$"), trimmed.hasSuffix("$$"),
-            !isEscapedSuffix(trimmed, suffixCount: 2)
-        {
-            let inner = String(trimmed.dropFirst(2).dropLast(2))
-            if !inner.contains("$$"), !inner.trimmingCharacters(in: .whitespaces).isEmpty {
-                return inner.trimmingCharacters(in: .whitespaces)
-            }
-        }
-        if trimmed.count > 4, trimmed.hasPrefix("\\["), trimmed.hasSuffix("\\]"),
-            !isEscapedSuffix(trimmed, suffixCount: 2)
-        {
-            let inner = String(trimmed.dropFirst(2).dropLast(2))
-            if !inner.contains("\\]"), !inner.trimmingCharacters(in: .whitespaces).isEmpty {
-                return inner.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count > 4 else { return nil }
+        for (opener, closer) in [("$$", "$$"), ("\\[", "\\]")] {
+            if trimmed.hasPrefix(opener), trimmed.hasSuffix(closer), !isEscapedSuffix(trimmed, suffixCount: 2) {
+                let inner = String(trimmed.dropFirst(2).dropLast(2))
+                if !inner.contains(closer) {
+                    let stripped = inner.trimmingCharacters(in: .whitespaces)
+                    if !stripped.isEmpty { return stripped }
+                }
             }
         }
         return nil

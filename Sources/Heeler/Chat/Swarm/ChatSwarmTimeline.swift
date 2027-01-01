@@ -110,56 +110,30 @@ enum ChatSwarmBoardFilter: Equatable, Hashable, Sendable {
             }
         }
 
-        let doneCount = swarm.boardPosts.count { $0.isMarkedDone }
-        if doneCount > 0 {
-            result.append(
-                Option(
-                    filter: .done,
-                    label: String(localized: "Done"),
-                    count: doneCount,
-                    kind: .done))
-        }
-
-        let stallCount = swarm.boardPosts.count { $0.isMarkedStall }
-        if stallCount > 0 {
-            result.append(
-                Option(
-                    filter: .stall,
-                    label: String(localized: "Stall"),
-                    count: stallCount,
-                    kind: .stall))
-        }
-
+        var doneCount = 0
+        var stallCount = 0
         var postAuthors: Set<String> = []
         var authorAppearance: [String] = []
-        for post in swarm.boardPosts where !post.agent.isEmpty {
-            let key = post.agent.lowercased()
-            if postAuthors.insert(key).inserted {
+        for post in swarm.boardPosts {
+            if post.isMarkedDone { doneCount += 1 }
+            if post.isMarkedStall { stallCount += 1 }
+            if !post.agent.isEmpty, postAuthors.insert(post.agent.lowercased()).inserted {
                 authorAppearance.append(post.agent)
             }
         }
+        if doneCount > 0 {
+            result.append(Option(filter: .done, label: String(localized: "Done"), count: doneCount, kind: .done))
+        }
+        if stallCount > 0 {
+            result.append(Option(filter: .stall, label: String(localized: "Stall"), count: stallCount, kind: .stall))
+        }
         if authorAppearance.count >= 2 {
             var added: Set<String> = []
-            var orderedAuthors: [String] = []
-            for member in swarm.members {
-                let key = member.name.lowercased()
+            for name in swarm.members.map(\.name) + authorAppearance {
+                let key = name.lowercased()
                 if postAuthors.contains(key), added.insert(key).inserted {
-                    orderedAuthors.append(member.name)
+                    result.append(Option(filter: .author(name), label: "@\(name)", count: nil, kind: .neutral))
                 }
-            }
-            for author in authorAppearance {
-                let key = author.lowercased()
-                if added.insert(key).inserted {
-                    orderedAuthors.append(author)
-                }
-            }
-            for author in orderedAuthors {
-                result.append(
-                    Option(
-                        filter: .author(author),
-                        label: "@\(author)",
-                        count: nil,
-                        kind: .neutral))
             }
         }
 
@@ -209,40 +183,132 @@ final class ChatSwarmSheetActivity {
 #endif
 
 @MainActor
+private final class ChatSwarmBlockCache<Key: Hashable & Sendable> {
+    private let parser = ChatSwarmMarkdownParser()
+    private var scope: String?
+    private var blocksByKey: [Key: (text: String, blocks: [ChatMarkdownBlock])] = [:]
+    private var inFlightKeys: [Key: String] = [:]
+    private var parseTask: Task<Void, Never>?
+    private var liveKeys: Set<Key>?
+    #if DEBUG
+    var activity: ChatSwarmSheetActivity?
+    #endif
+    var onChange: (() -> Void)?
+
+    var count: Int { blocksByKey.count }
+    var keys: Set<Key> { Set(blocksByKey.keys) }
+
+    deinit { parseTask?.cancel() }
+
+    func setScope(_ newScope: String?) {
+        scope = newScope
+    }
+
+    func blocks(for key: Key, text: String) -> [ChatMarkdownBlock]? {
+        guard let entry = blocksByKey[key], entry.text == text else { return nil }
+        return entry.blocks
+    }
+
+    func prune(keeping live: Set<Key>) {
+        liveKeys = live
+        if blocksByKey.keys.contains(where: { !live.contains($0) }) {
+            blocksByKey = blocksByKey.filter { live.contains($0.key) }
+        }
+    }
+
+    func enqueue(_ items: [(id: Key, parserKey: String, source: String)]) {
+        var missing: [(id: Key, parserKey: String, source: String)] = []
+        var seen: Set<Key> = []
+        for item in items where seen.insert(item.id).inserted {
+            if blocksByKey[item.id]?.text == item.source { continue }
+            missing.append(item)
+        }
+        guard !missing.isEmpty else { return }
+        if parseTask != nil, missing.allSatisfy({ inFlightKeys[$0.id] == $0.source }) { return }
+
+        parseTask?.cancel()
+        inFlightKeys = Dictionary(missing.map { ($0.id, $0.source) }, uniquingKeysWith: { first, _ in first })
+        let activeScope = scope
+        let parser = self.parser
+        let batch = missing.map { (key: $0.parserKey, source: $0.source) }
+        let idByParserKey = Dictionary(missing.map { ($0.parserKey, $0.id) }, uniquingKeysWith: { first, _ in first })
+
+        #if DEBUG
+        let debugActivity = activity
+        debugActivity?.tasks += 1
+        debugActivity?.parseJobsStarted += 1
+        #endif
+        parseTask = Task { [weak self] in
+            #if DEBUG
+            defer { debugActivity?.tasks -= 1 }
+            #endif
+            await parser.parseBatch(batch) { [weak self] entries in
+                guard let self, self.scope == activeScope else { return }
+                var changed = false
+                for entry in entries {
+                    guard let id = idByParserKey[entry.key] else { continue }
+                    if self.inFlightKeys[id] == entry.source {
+                        self.inFlightKeys.removeValue(forKey: id)
+                    }
+                    if let live = self.liveKeys, !live.contains(id) { continue }
+                    if self.blocksByKey[id]?.text != entry.source {
+                        self.blocksByKey[id] = (entry.source, entry.blocks)
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.onChange?()
+                }
+            }
+        }
+    }
+
+    func settled() async {
+        await parseTask?.value
+    }
+
+    func reset(scope newScope: String? = nil) {
+        parseTask?.cancel()
+        parseTask = nil
+        scope = newScope
+        blocksByKey.removeAll()
+        inFlightKeys.removeAll()
+        liveKeys = nil
+    }
+}
+
+@MainActor
 @Observable
 final class ChatSwarmBoardModel {
     #if DEBUG
     let sheetActivity = ChatSwarmSheetActivity()
     #endif
 
-    private struct RowSource: Equatable {
-        var message: AgySwarmSnapshot.BoardMessage
-        var citedSeqs: [Int]
-        var opensDetail: Bool
-        var isHighlighted: Bool
-        var isFirst: Bool
-        var isLast: Bool
-    }
-
     private struct RowMemo {
-        var source: RowSource
+        var source: ChatSwarmBoardRow
         var revision: Int
     }
 
     private(set) var blocksRevision = 0
 
-    @ObservationIgnored private let parser = ChatSwarmMarkdownParser()
+    @ObservationIgnored private let blockCache = ChatSwarmBlockCache<Int>()
     @ObservationIgnored private var trackedSwarmID: String?
     @ObservationIgnored private var warmedBoardRevision: Int?
-    @ObservationIgnored private var blocksBySeq: [Int: (text: String, blocks: [ChatMarkdownBlock])] = [:]
-    @ObservationIgnored private var inFlightSeqs: [Int: String] = [:]
-    @ObservationIgnored private var parseTask: Task<Void, Never>?
     @ObservationIgnored private var rowMemos: [Int: RowMemo] = [:]
     @ObservationIgnored private var lastRowRevision = 0
     @ObservationIgnored private(set) var measuredHeights: [Int: ChatMeasuredHeight] = [:]
     @ObservationIgnored private var scopeGeneration = 0
     @ObservationIgnored private var lastScopeKey: String?
     @ObservationIgnored private var liveSeqs: Set<Int>?
+
+    init() {
+        #if DEBUG
+        blockCache.activity = sheetActivity
+        #endif
+        blockCache.onChange = { [weak self] in
+            self?.blocksRevision &+= 1
+        }
+    }
 
     /// Pre-parses Markdown off the main actor for the newest few board posts
     /// so opening recent posts in the Post Detail reader is instantaneous
@@ -255,6 +321,7 @@ final class ChatSwarmBoardModel {
         if trackedSwarmID != swarm.id {
             reset()
             trackedSwarmID = swarm.id
+            blockCache.setScope(swarm.id)
         }
         forgetPosts(notIn: swarm.knownPostSeqs)
         guard warmedBoardRevision != swarm.boardRevision else { return }
@@ -269,14 +336,14 @@ final class ChatSwarmBoardModel {
         if trackedSwarmID != swarmID {
             reset()
             trackedSwarmID = swarmID
+            blockCache.setScope(swarmID)
         }
         enqueueMissingBlocks(posts: posts)
     }
 
     func parsedBlocks(for seq: Int, text: String) -> [ChatMarkdownBlock]? {
         let _ = blocksRevision
-        guard let entry = blocksBySeq[seq], entry.text == text else { return nil }
-        return entry.blocks
+        return blockCache.blocks(for: seq, text: text)
     }
 
     func generation(for swarmID: String, filter: ChatSwarmBoardFilter) -> Int {
@@ -298,6 +365,7 @@ final class ChatSwarmBoardModel {
         if trackedSwarmID != swarmID {
             reset()
             trackedSwarmID = swarmID
+            blockCache.setScope(swarmID)
         }
         let gen = generation(for: swarmID, filter: filter)
         var deduped: [AgySwarmSnapshot.BoardMessage] = []
@@ -323,20 +391,13 @@ final class ChatSwarmBoardModel {
                 isHighlighted: highlightedSeq == post.seq,
                 isFirst: isFirst,
                 isLast: isLast)
-            let source = RowSource(
-                message: post,
-                citedSeqs: cited,
-                opensDetail: opensDetail,
-                isHighlighted: highlightedSeq == post.seq,
-                isFirst: isFirst,
-                isLast: isLast)
             let revision: Int
-            if let old = rowMemos[post.seq], old.source == source {
+            if let old = rowMemos[post.seq], old.source == row {
                 revision = old.revision
             } else {
                 lastRowRevision &+= 1
                 revision = lastRowRevision
-                rowMemos[post.seq] = RowMemo(source: source, revision: revision)
+                rowMemos[post.seq] = RowMemo(source: row, revision: revision)
             }
             items.append(
                 ChatSwarmListItem(
@@ -357,9 +418,7 @@ final class ChatSwarmBoardModel {
     private func forgetPosts(notIn live: Set<Int>) {
         liveSeqs = live
         if rowMemos.keys.contains(where: { !live.contains($0) }) { rowMemos = rowMemos.filter { live.contains($0.key) } }
-        if blocksBySeq.keys.contains(where: { !live.contains($0) }) {
-            blocksBySeq = blocksBySeq.filter { live.contains($0.key) }
-        }
+        blockCache.prune(keeping: live)
         if measuredHeights.keys.contains(where: { !live.contains($0) }) {
             measuredHeights = measuredHeights.filter { live.contains($0.key) }
         }
@@ -373,8 +432,6 @@ final class ChatSwarmBoardModel {
     func forgetMeasuredHeights(keeping kept: Set<Int>) {
         measuredHeights = measuredHeights.filter { kept.contains($0.key) }
     }
-
-    deinit { parseTask?.cancel() }
 
     /// Brief feedback for the current board. A dismissal or a new task ID cancels the delay.
     func waitForFeedback(_ duration: Duration) async -> Bool {
@@ -396,26 +453,23 @@ final class ChatSwarmBoardModel {
     }
 
     func settled() async {
-        await parseTask?.value
+        await blockCache.settled()
     }
 
     /// How many entries each per-post cache holds, for the tests that keep a board open.
     var cacheCounts: (parsed: Int, rows: Int, heights: Int) {
-        (blocksBySeq.count, rowMemos.count, measuredHeights.count)
+        (blockCache.count, rowMemos.count, measuredHeights.count)
     }
 
     /// Which posts each per-post cache holds.
     var cachedPostSeqs: (parsed: Set<Int>, rows: Set<Int>, heights: Set<Int>) {
-        (Set(blocksBySeq.keys), Set(rowMemos.keys), Set(measuredHeights.keys))
+        (blockCache.keys, Set(rowMemos.keys), Set(measuredHeights.keys))
     }
 
     func reset() {
-        parseTask?.cancel()
-        parseTask = nil
+        blockCache.reset()
         trackedSwarmID = nil
         warmedBoardRevision = nil
-        blocksBySeq.removeAll()
-        inFlightSeqs.removeAll()
         rowMemos.removeAll()
         measuredHeights.removeAll()
         lastScopeKey = nil
@@ -423,55 +477,7 @@ final class ChatSwarmBoardModel {
     }
 
     private func enqueueMissingBlocks(posts: [AgySwarmSnapshot.BoardMessage]) {
-        var missing: [(seq: Int, key: String, source: String)] = []
-        var seen: Set<Int> = []
-        for post in posts where seen.insert(post.seq).inserted {
-            if let existing = blocksBySeq[post.seq], existing.text == post.text {
-                continue
-            }
-            missing.append((seq: post.seq, key: "post:\(post.seq)", source: post.text))
-        }
-        guard !missing.isEmpty else { return }
-
-        // Skip cancelling an active parse if it is already covering the exact same targets.
-        let alreadyCovered = missing.allSatisfy { inFlightSeqs[$0.seq] == $0.source }
-        if alreadyCovered, parseTask != nil { return }
-
-        parseTask?.cancel()
-        inFlightSeqs = Dictionary(missing.map { ($0.seq, $0.source) }, uniquingKeysWith: { first, _ in first })
-        let swarmID = trackedSwarmID
-        let parser = self.parser
-        let batch = missing.map { (key: $0.key, source: $0.source) }
-        let seqByKey = Dictionary(missing.map { ($0.key, $0.seq) }, uniquingKeysWith: { first, _ in first })
-
-        #if DEBUG
-        let activity = sheetActivity
-        activity.tasks += 1
-        activity.parseJobsStarted += 1
-        #endif
-        parseTask = Task { [weak self] in
-            #if DEBUG
-            defer { activity.tasks -= 1 }
-            #endif
-            await parser.parseBatch(batch) { [weak self] entries in
-                guard let self, self.trackedSwarmID == swarmID else { return }
-                var changed = false
-                for entry in entries {
-                    guard let seq = seqByKey[entry.key] else { continue }
-                    if self.inFlightSeqs[seq] == entry.source {
-                        self.inFlightSeqs.removeValue(forKey: seq)
-                    }
-                    if let live = self.liveSeqs, !live.contains(seq) { continue }
-                    if self.blocksBySeq[seq]?.text != entry.source {
-                        self.blocksBySeq[seq] = (entry.source, entry.blocks)
-                        changed = true
-                    }
-                }
-                if changed {
-                    self.blocksRevision &+= 1
-                }
-            }
-        }
+        blockCache.enqueue(posts.map { (id: $0.seq, parserKey: "post:\($0.seq)", source: $0.text) })
     }
 }
 
@@ -504,15 +510,18 @@ final class ChatSwarmWorkerModel {
 
     private(set) var blocksRevision = 0
 
-    @ObservationIgnored private let parser = ChatSwarmMarkdownParser()
+    @ObservationIgnored private let blockCache = ChatSwarmBlockCache<String>()
     @ObservationIgnored private var trackedMember: String?
-    @ObservationIgnored private var blocksByKey: [String: (text: String, blocks: [ChatMarkdownBlock])] = [:]
-    @ObservationIgnored private var inFlightKeys: [String: String] = [:]
-    @ObservationIgnored private var parseTask: Task<Void, Never>?
     @ObservationIgnored private var rowMemos: [ChatSwarmWorkerItemID: RowMemo] = [:]
     @ObservationIgnored private var lastRowRevision = 0
     @ObservationIgnored private(set) var measuredHeights: [ChatSwarmWorkerItemID: ChatMeasuredHeight] = [:]
     @ObservationIgnored private var generation = 0
+
+    init() {
+        blockCache.onChange = { [weak self] in
+            self?.blocksRevision &+= 1
+        }
+    }
 
     static func collapseInfo(for text: String) -> (isCollapsible: Bool, lineCount: Int) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -523,7 +532,7 @@ final class ChatSwarmWorkerModel {
     }
 
     func settled() async {
-        await parseTask?.value
+        await blockCache.settled()
     }
 
     func ensureBlocks(
@@ -536,58 +545,26 @@ final class ChatSwarmWorkerModel {
         if trackedMember != memberName {
             reset(to: memberName)
         }
-        var missing: [(key: String, source: String)] = []
+        var targets: [(id: String, parserKey: String, source: String)] = []
+        if isAssignmentExpanded, let assignment {
+            let key = "assignment:\(assignment.seq)"
+            targets.append((id: key, parserKey: key, source: assignment.text))
+        }
         for entry in entries.reversed() {
             switch entry.content {
             case .assistant(let msg):
                 let collapse = Self.collapseInfo(for: msg.text)
                 guard !collapse.isCollapsible || expandedEntries.contains(entry.id) else { continue }
                 let key = "entry:\(entry.id.rawValue)"
-                if blocksByKey[key]?.text != msg.text {
-                    missing.append((key: key, source: msg.text))
-                }
+                targets.append((id: key, parserKey: key, source: msg.text))
             case .reasoning(let reasoning) where expandedEntries.contains(entry.id):
                 let key = "reasoning:\(entry.id.rawValue)"
-                if blocksByKey[key]?.text != reasoning.text {
-                    missing.append((key: key, source: reasoning.text))
-                }
+                targets.append((id: key, parserKey: key, source: reasoning.text))
             default:
                 break
             }
         }
-        if isAssignmentExpanded, let assignment {
-            let key = "assignment:\(assignment.seq)"
-            if blocksByKey[key]?.text != assignment.text {
-                missing.insert((key: key, source: assignment.text), at: 0)
-            }
-        }
-        guard !missing.isEmpty else { return }
-        let alreadyCovered = missing.allSatisfy { inFlightKeys[$0.key] == $0.source }
-        if alreadyCovered, parseTask != nil { return }
-
-        parseTask?.cancel()
-        inFlightKeys = Dictionary(missing.map { ($0.key, $0.source) }, uniquingKeysWith: { first, _ in first })
-        let targetMember = memberName
-        let parser = self.parser
-
-        parseTask = Task { [weak self] in
-            await parser.parseBatch(missing) { [weak self] built in
-                guard let self, self.trackedMember == targetMember else { return }
-                var changed = false
-                for item in built {
-                    if self.inFlightKeys[item.key] == item.source {
-                        self.inFlightKeys.removeValue(forKey: item.key)
-                    }
-                    if self.blocksByKey[item.key]?.text != item.source {
-                        self.blocksByKey[item.key] = (item.source, item.blocks)
-                        changed = true
-                    }
-                }
-                if changed {
-                    self.blocksRevision &+= 1
-                }
-            }
-        }
+        blockCache.enqueue(targets)
     }
 
     func buildState(
@@ -796,16 +773,12 @@ final class ChatSwarmWorkerModel {
     }
 
     private func blocks(forKey key: String, text: String) -> [ChatMarkdownBlock]? {
-        guard let existing = blocksByKey[key], existing.text == text else { return nil }
-        return existing.blocks
+        blockCache.blocks(for: key, text: text)
     }
 
     private func reset(to memberName: String) {
-        parseTask?.cancel()
-        parseTask = nil
+        blockCache.reset(scope: memberName)
         trackedMember = memberName
-        blocksByKey.removeAll()
-        inFlightKeys.removeAll()
         rowMemos.removeAll()
         measuredHeights.removeAll()
         generation &+= 1
@@ -918,7 +891,7 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
 
     private let listAccessibilityIdentifier: String
     private let layout = ChatSwarmCollectionLayout<ItemID>()
-    private lazy var collectionView = ChatSwarmCollectionView(frame: .zero, collectionViewLayout: layout)
+    private lazy var collectionView = ChatCollectionView(frame: .zero, collectionViewLayout: layout)
     private var cellRegistration: UICollectionView.CellRegistration<ChatSwarmHostingCell<ItemID>, ItemID>?
     private var appliedGeneration: Int?
     private var heldState: ChatSwarmListState<ItemID, Payload>?
@@ -1008,9 +981,7 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
                 builder(item)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, item.topSpacing)
-                    .padding(.horizontal, 16)
-                    .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
-                    .frame(maxWidth: .infinity)
+                    .chatContentColumn()
             }
             .margins(.all, 0)
             .minSize(width: 0, height: 0)
@@ -1085,57 +1056,24 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
             UIView.performWithoutAnimation {
                 layout.updateAnchor = anchor
                 isUpdatingRows = true
-                if collectionView.numberOfSections > 0,
-                    collectionView.numberOfItems(inSection: 0) == orderedIDs.count
-                {
-                    collectionView.reconfigureItems(at: changedIndices.map { IndexPath(item: $0, section: 0) })
-                } else {
-                    structureGeneration += 1
-                    collectionView.reloadData()
-                }
-                isUpdatingRows = false
-                layout.updateAnchor = nil
-                collectionView.layoutIfNeeded()
-                restore(anchor)
-                collectionView.layoutIfNeeded()
-                restore(anchor)
+                reconfigureOrReload(changedIndices.map { IndexPath(item: $0, section: 0) })
+                finishLayoutUpdate(anchor: anchor)
             }
-            redrawResizedRows(changedIDs, heightsBefore: heightsBefore)
-            if disclosureAnchor != nil {
-                latch.disclosureSettled(
-                    isAtEnd: ChatFollowLatch.isAtEnd(
-                        offset: collectionView.contentOffset.y,
-                        maxOffset: collectionView.maxOffsetY))
-            }
+            finishPostUpdate(changedIDs: changedIDs, heightsBefore: heightsBefore)
             return
         }
 
-        var nextIDs: [ItemID] = []
-        var nextItems: [ChatSwarmListItem<ItemID, Payload>] = []
-        var nextIndexByID: [ItemID: Int] = [:]
-        changedIDs.removeAll(keepingCapacity: true)
-        nextIDs.reserveCapacity(state.items.count)
-        nextItems.reserveCapacity(state.items.count)
-        nextIndexByID.reserveCapacity(state.items.count)
-        for item in state.items {
-            if nextIndexByID[item.id] == nil {
-                let pos = nextIDs.count
-                nextIDs.append(item.id)
-                nextItems.append(item)
-                nextIndexByID[item.id] = pos
-                if let oldIndex = indexByID[item.id] {
-                    let old = orderedItems[oldIndex]
-                    if old.revision != item.revision || old.topSpacing != item.topSpacing {
-                        changedIDs.append(item.id)
-                    }
-                }
-            }
+        let deduped = deduplicate(state.items) { item in
+            guard let oldIndex = indexByID[item.id] else { return false }
+            let old = orderedItems[oldIndex]
+            return old.revision != item.revision || old.topSpacing != item.topSpacing
         }
+        changedIDs = deduped.changedIDs
 
         let anchor = captureAnchor()
         let heightsBefore = rowHeights(changedIDs)
         let previousIDs = orderedIDs
-        let plan = ChatTimelineDiff.plan(from: previousIDs, to: nextIDs)
+        let plan = ChatTimelineDiff.plan(from: previousIDs, to: deduped.ids)
         var mayHaveRemovedItems = true
 
         UIView.performWithoutAnimation {
@@ -1144,32 +1082,25 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
             switch plan {
             case .noChange:
                 mayHaveRemovedItems = false
-                orderedItems = nextItems
+                orderedItems = deduped.items
                 let paths = changedIDs.compactMap { indexByID[$0].map { IndexPath(item: $0, section: 0) } }
                 if !paths.isEmpty {
-                    if collectionView.numberOfSections > 0,
-                        collectionView.numberOfItems(inSection: 0) == orderedIDs.count
-                    {
-                        collectionView.reconfigureItems(at: paths)
-                    } else {
-                        structureGeneration += 1
-                        collectionView.reloadData()
-                    }
+                    reconfigureOrReload(paths)
                 }
             case .reload:
-                commitReload(ids: nextIDs, items: nextItems, indexByID: nextIndexByID)
+                commitReload(ids: deduped.ids, items: deduped.items, indexByID: deduped.indexByID)
             case .batch(let deletes, let inserts):
                 mayHaveRemovedItems = !deletes.isEmpty
                 let canBatch =
                     !previousIDs.isEmpty
-                    && !nextIDs.isEmpty
+                    && !deduped.ids.isEmpty
                     && collectionView.numberOfSections > 0
                     && collectionView.numberOfItems(inSection: 0) == previousIDs.count
                 if canBatch {
                     collectionView.performBatchUpdates {
-                        self.orderedIDs = nextIDs
-                        self.orderedItems = nextItems
-                        self.indexByID = nextIndexByID
+                        self.orderedIDs = deduped.ids
+                        self.orderedItems = deduped.items
+                        self.indexByID = deduped.indexByID
                         self.structureGeneration += 1
                         if !deletes.isEmpty {
                             collectionView.deleteItems(at: deletes.map { IndexPath(item: $0, section: 0) })
@@ -1180,29 +1111,47 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
                     }
                     if !changedIDs.isEmpty {
                         let insertedSet = Set(inserts)
-                        var reconfigurePaths: [IndexPath] = []
-                        reconfigurePaths.reserveCapacity(changedIDs.count)
-                        for id in changedIDs {
-                            if let index = indexByID[id], !insertedSet.contains(index) {
-                                reconfigurePaths.append(IndexPath(item: index, section: 0))
-                            }
+                        let reconfigurePaths = changedIDs.compactMap { id in
+                            indexByID[id].flatMap { insertedSet.contains($0) ? nil : IndexPath(item: $0, section: 0) }
                         }
                         if !reconfigurePaths.isEmpty {
                             collectionView.reconfigureItems(at: reconfigurePaths)
                         }
                     }
                 } else {
-                    commitReload(ids: nextIDs, items: nextItems, indexByID: nextIndexByID)
+                    commitReload(ids: deduped.ids, items: deduped.items, indexByID: deduped.indexByID)
                 }
             }
-            isUpdatingRows = false
-            layout.updateAnchor = nil
-            collectionView.layoutIfNeeded()
-            restore(anchor)
-            collectionView.layoutIfNeeded()
-            restore(anchor)
+            finishLayoutUpdate(anchor: anchor)
         }
 
+        finishPostUpdate(changedIDs: changedIDs, heightsBefore: heightsBefore)
+        if mayHaveRemovedItems {
+            layout.forgetMeasurements(keeping: Set(orderedIDs))
+        }
+    }
+
+    private func reconfigureOrReload(_ paths: [IndexPath]) {
+        if collectionView.numberOfSections > 0,
+            collectionView.numberOfItems(inSection: 0) == orderedIDs.count
+        {
+            collectionView.reconfigureItems(at: paths)
+        } else {
+            structureGeneration += 1
+            collectionView.reloadData()
+        }
+    }
+
+    private func finishLayoutUpdate(anchor: (id: ItemID, distance: CGFloat)?) {
+        isUpdatingRows = false
+        layout.updateAnchor = nil
+        collectionView.layoutIfNeeded()
+        restore(anchor)
+        collectionView.layoutIfNeeded()
+        restore(anchor)
+    }
+
+    private func finishPostUpdate(changedIDs: [ItemID], heightsBefore: [ItemID: CGFloat]) {
         redrawResizedRows(changedIDs, heightsBefore: heightsBefore)
         if disclosureAnchor != nil {
             latch.disclosureSettled(
@@ -1210,17 +1159,16 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
                     offset: collectionView.contentOffset.y,
                     maxOffset: collectionView.maxOffsetY))
         }
-        if mayHaveRemovedItems {
-            layout.forgetMeasurements(keeping: Set(orderedIDs))
-        }
     }
 
     private func deduplicate(
-        _ items: [ChatSwarmListItem<ItemID, Payload>]
-    ) -> (ids: [ItemID], items: [ChatSwarmListItem<ItemID, Payload>], indexByID: [ItemID: Int]) {
+        _ items: [ChatSwarmListItem<ItemID, Payload>],
+        isChanged: (ChatSwarmListItem<ItemID, Payload>) -> Bool = { _ in false }
+    ) -> (ids: [ItemID], items: [ChatSwarmListItem<ItemID, Payload>], indexByID: [ItemID: Int], changedIDs: [ItemID]) {
         var ids: [ItemID] = []
         var uniqueItems: [ChatSwarmListItem<ItemID, Payload>] = []
         var map: [ItemID: Int] = [:]
+        var changedIDs: [ItemID] = []
         ids.reserveCapacity(items.count)
         uniqueItems.reserveCapacity(items.count)
         map.reserveCapacity(items.count)
@@ -1228,8 +1176,11 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
             map[item.id] = ids.count
             ids.append(item.id)
             uniqueItems.append(item)
+            if isChanged(item) {
+                changedIDs.append(item.id)
+            }
         }
-        return (ids, uniqueItems, map)
+        return (ids, uniqueItems, map, changedIDs)
     }
 
     private func commitReload(
@@ -1368,21 +1319,21 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
         latch.scrolled(isAtEnd: atEnd)
     }
 
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        guard !decelerate else { return }
-        latch.userScrollEnded(
-            isAtEnd: ChatFollowLatch.isAtEnd(
-                offset: collectionView.contentOffset.y,
-                maxOffset: collectionView.maxOffsetY))
+    private func finishUserScroll(trackingCheck: Bool = false) {
+        let atEnd = ChatFollowLatch.isAtEnd(
+            offset: collectionView.contentOffset.y,
+            maxOffset: collectionView.maxOffsetY)
+        latch.userScrollEnded(isAtEnd: trackingCheck ? (atEnd && !collectionView.isTracking) : atEnd)
         releaseHoldIfBack()
     }
 
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard !decelerate else { return }
+        finishUserScroll()
+    }
+
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        latch.userScrollEnded(
-            isAtEnd: ChatFollowLatch.isAtEnd(
-                offset: collectionView.contentOffset.y,
-                maxOffset: collectionView.maxOffsetY) && !scrollView.isTracking)
-        releaseHoldIfBack()
+        finishUserScroll(trackingCheck: true)
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
@@ -1393,11 +1344,7 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
     }
 
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
-        latch.userScrollEnded(
-            isAtEnd: ChatFollowLatch.isAtEnd(
-                offset: collectionView.contentOffset.y,
-                maxOffset: collectionView.maxOffsetY))
-        releaseHoldIfBack()
+        finishUserScroll()
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
@@ -1485,25 +1432,6 @@ final class ChatSwarmListController<ItemID: Hashable & Sendable, Payload: Sendab
     }
 }
 
-final class ChatSwarmCollectionView: UICollectionView {
-    var shouldPin: () -> Bool = { false }
-
-    var minOffsetY: CGFloat { -adjustedContentInset.top }
-
-    var maxOffsetY: CGFloat {
-        max(minOffsetY, contentSize.height + adjustedContentInset.bottom - bounds.height)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard shouldPin() else { return }
-        let end = maxOffsetY
-        if abs(contentOffset.y - end) > 0.25 {
-            contentOffset.y = end
-        }
-    }
-}
-
 final class ChatSwarmHostingCell<ItemID: Hashable & Sendable>: UICollectionViewCell {
     var itemID: ItemID?
 
@@ -1553,12 +1481,7 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     private(set) var geometry = ChatTimelineGeometry()
     private var ids: [ItemID] = []
     private var indexByID: [ItemID: Int] = [:]
-    private var measured: [ItemID: ChatMeasuredHeight] = [:]
-    private var measuredStamps: [ItemID: UInt64] = [:]
-    private var measuredOrder: [(id: ItemID, stamp: UInt64)] = []
-    private var measuredOrderHead = 0
-    private var nextMeasuredStamp: UInt64 = 0
-    private let maximumMeasuredEntries: Int
+    private var measured: ChatBoundedLRUCache<ItemID, ChatMeasuredHeight>
     private var width: CGFloat = 0
     private var metricsKey: MetricsKey?
     private var lastStructureGeneration = -1
@@ -1567,7 +1490,7 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     private var textMetrics = ChatTextMetrics.standard
 
     init(maximumMeasuredEntries: Int = 4_000) {
-        self.maximumMeasuredEntries = max(1, maximumMeasuredEntries)
+        self.measured = ChatBoundedLRUCache(capacity: maximumMeasuredEntries)
         super.init()
     }
 
@@ -1579,7 +1502,7 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     var measuredCount: Int { measured.count }
 
     func hasMeasuredHeight(for id: ItemID) -> Bool {
-        measured[id] != nil
+        measured.contains(id)
     }
 
     func index(of id: ItemID) -> Int? {
@@ -1591,22 +1514,13 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
     }
 
     func seedMeasurements(_ saved: [ItemID: ChatMeasuredHeight]) {
-        measured.reserveCapacity(min(maximumMeasuredEntries, measured.count + saved.count))
-        measuredStamps.reserveCapacity(min(maximumMeasuredEntries, measuredStamps.count + saved.count))
-        for (id, entry) in saved where measured[id] == nil {
-            measured[id] = entry
-            touchMeasuredOrder(id)
+        for (id, entry) in saved where !measured.contains(id) {
+            measured.insert(entry, for: id)
         }
-        evictMeasuredOverflow()
     }
 
     func forgetMeasurements(keeping kept: Set<ItemID>) {
-        if measured.count > kept.count || measured.keys.contains(where: { !kept.contains($0) }) {
-            measured = measured.filter { kept.contains($0.key) }
-            measuredStamps = measuredStamps.filter { measured[$0.key] != nil }
-            compactMeasuredOrderIfNeeded()
-        }
-        evictMeasuredOverflow()
+        measured.removeAll { !kept.contains($0) }
         onForgetMeasurements?(kept)
     }
 
@@ -1757,58 +1671,17 @@ final class ChatSwarmCollectionLayout<ItemID: Hashable & Sendable>: UICollection
             width: width,
             contentSizeCategory: contentSizeCategory,
             revision: info.revision)
-        measured[id] = entry
-        touchMeasuredOrder(id)
-        evictMeasuredOverflow()
+        measured.insert(entry, for: id)
         onMeasure?(id, entry)
     }
 
-    private func touchMeasuredOrder(_ id: ItemID) {
-        nextMeasuredStamp &+= 1
-        measuredStamps[id] = nextMeasuredStamp
-        measuredOrder.append((id, nextMeasuredStamp))
-        compactMeasuredOrderIfNeeded()
-    }
-
-    private func evictMeasuredOverflow() {
-        guard measured.count > maximumMeasuredEntries else { return }
-        while measured.count > maximumMeasuredEntries, measuredOrderHead < measuredOrder.count {
-            let entry = measuredOrder[measuredOrderHead]
-            measuredOrderHead += 1
-            if measuredStamps[entry.id] == entry.stamp {
-                measured.removeValue(forKey: entry.id)
-                measuredStamps.removeValue(forKey: entry.id)
-            }
-        }
-        compactMeasuredOrderIfNeeded()
-    }
-
-    private func compactMeasuredOrderIfNeeded() {
-        let liveSpan = measuredOrder.count - measuredOrderHead
-        if measuredOrderHead >= 1024, measuredOrderHead * 2 >= measuredOrder.count {
-            measuredOrder.removeFirst(measuredOrderHead)
-            measuredOrderHead = 0
-        } else if liveSpan > max(512, measured.count * 4) {
-            var compacted: [(id: ItemID, stamp: UInt64)] = []
-            compacted.reserveCapacity(measured.count)
-            for idx in measuredOrderHead..<measuredOrder.count {
-                let entry = measuredOrder[idx]
-                if measuredStamps[entry.id] == entry.stamp {
-                    compacted.append(entry)
-                }
-            }
-            measuredOrder = compacted
-            measuredOrderHead = 0
-        }
-    }
-
     private func estimatedHeight(for id: ItemID) -> CGFloat {
-        if let cached = measured[id], cached.height.isFinite, cached.height > 0 {
+        if let cached = measured.peek(id), cached.height.isFinite, cached.height > 0 {
             return cached.height
         }
         guard let info = rowInfo(id) else { return ChatRowSeed.system.height }
         return ChatHeightEstimate(
-            cached: measured[id],
+            cached: nil,
             seed: info.seed,
             extent: info.extent,
             textWidth: textWidth,

@@ -94,9 +94,7 @@ enum GitHubBody {
         for section in sections(of: source, limit: limit) {
             var parsed = ChatMarkdown.blocks(from: section)
             if !blocks.isEmpty, let first = parsed.first {
-                parsed[0] = ChatMarkdownBlock(
-                    kind: first.kind, content: first.content, text: first.text, listDepth: first.listDepth,
-                    quoteDepth: first.quoteDepth, blankLineBefore: true, table: first.table)
+                parsed[0] = first.withBlankLineBefore(true)
             }
             blocks += parsed
         }
@@ -112,7 +110,8 @@ enum GitHubBody {
         var sections: [String] = []
         var start = 0
         var bytes = 0
-        var fence: Substring?
+        var fenceChar: Character?
+        var fenceLength = 0
         var anyBreak: Int?
         var marginBreak: Int?
         var index = 0
@@ -125,23 +124,25 @@ enum GitHubBody {
                 start = end
                 index = end
                 bytes = 0
-                fence = nil
+                fenceChar = nil
+                fenceLength = 0
                 anyBreak = nil
                 marginBreak = nil
                 continue
             }
             bytes += size
-            let trimmed = line.drop { $0 == " " || $0 == "\t" }
-            if let open = fence {
-                if trimmed.hasPrefix(open), trimmed.dropFirst(open.count).allSatisfy({ $0 == open.first || $0.isWhitespace }) {
-                    fence = nil
-                }
-            } else if let marker = trimmed.prefixMatch(of: /```+|~~~+/) {
-                fence = marker.output
-            } else if trimmed.isEmpty, index > start {
-                anyBreak = index
-                if index + 1 < lines.count, let next = lines[index + 1].first, next != " ", next != "\t" {
-                    marginBreak = index
+            let inFence = ChatMarkdown.advanceFenceState(
+                line: line,
+                char: &fenceChar,
+                length: &fenceLength,
+                maxLeadingSpaces: .max)
+            if !inFence {
+                let trimmed = line.drop { $0 == " " || $0 == "\t" }
+                if trimmed.isEmpty, index > start {
+                    anyBreak = index
+                    if index + 1 < lines.count, let next = lines[index + 1].first, next != " ", next != "\t" {
+                        marginBreak = index
+                    }
                 }
             }
             index += 1

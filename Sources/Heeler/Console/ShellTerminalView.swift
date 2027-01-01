@@ -378,11 +378,7 @@ struct ShellTerminalView: View {
     }
 
     private var composerModeControl: TerminalAgentSwitcherModeControl {
-        .button(
-            systemImage: AgentDirectInputPresentation.messageBoxSymbol,
-            accessibilityLabel: AgentDirectInputPresentation.messageBoxLabel,
-            accessibilityHint: AgentDirectInputPresentation.messageBoxHint,
-            action: { selectInputMode(.direct) })
+        TerminalKeyboardChrome.composerModeControl { selectInputMode(.direct) }
     }
 
     @ViewBuilder
@@ -459,36 +455,24 @@ struct ShellTerminalView: View {
 
     @ViewBuilder
     private var edgeKeyColumn: some View {
-        if isDirectInput {
-            AgentTerminalKeyStrip(
-                surface: .directInput,
-                percent: terminal.zoom.percent,
-                keyboardControl: keyboardControl,
-                sendKey: keyboardControl.sendTerminalKey,
-                paste: { keyboardControl.paste($0) },
-                pasteImage: pasteImageHandler,
-                customKeyboard: isToolsKeyboardPresented,
-                restoresInParent: true,
-                placement: .rightEdge) {
-                    AgentDirectInputMoreMenu(
-                        actions: shellComposerActions,
-                        restoreComposerThen: { action in
-                            selectInputMode(.composer)
-                            action()
-                        })
-                }
-        } else {
-            AgentTerminalKeyStrip(
-                surface: .agentComposer,
-                percent: terminal.zoom.percent,
-                keyboardControl: keyboardControl,
-                sendKey: keyboardControl.sendTerminalKey,
-                paste: composer.insertIntoDraft,
-                pasteImage: pasteImageHandler,
-                customKeyboard: composerKeyboardPresentation == .tools,
-                restoresInParent: true,
-                placement: .rightEdge) { EmptyView() }
-        }
+        TerminalEdgeKeyColumn(
+            isDirectInput: isDirectInput,
+            percent: terminal.zoom.percent,
+            keyboardControl: keyboardControl,
+            sendKey: keyboardControl.sendTerminalKey,
+            directPaste: { keyboardControl.paste($0) },
+            directPasteImage: pasteImageHandler,
+            composerPaste: composer.insertIntoDraft,
+            composerPasteImage: pasteImageHandler,
+            isDirectToolsKeyboard: isToolsKeyboardPresented,
+            isComposerToolsKeyboard: composerKeyboardPresentation == .tools) {
+                AgentDirectInputMoreMenu(
+                    actions: shellComposerActions,
+                    restoreComposerThen: { action in
+                        selectInputMode(.composer)
+                        action()
+                    })
+            }
     }
 
     private var terminalSurface: some View {
@@ -537,7 +521,8 @@ struct ShellTerminalView: View {
             .padding(.bottom, keyboardLayout.contentInset)
             .overlay(alignment: .bottom) {
                 if activeKeyboardPresentation != .hidden {
-                    AgentToolsKeyboard(
+                    TerminalToolsKeyboardDock(
+                        isShown: isToolsKeyboardPresented,
                         insertText: { text in
                             if isDirectInput {
                                 keyboardControl.paste(text)
@@ -551,12 +536,6 @@ struct ShellTerminalView: View {
                         height: keyboardLayout.availableToolsHeight,
                         quickKeysEnabled: store.takesInput,
                         sendQuickKey: keyboardControl.sendTerminalKey)
-                    .customKeyboardForTabNavigation(isToolsKeyboardPresented)
-                    .opacity(isToolsKeyboardPresented ? 1 : 0)
-                    .disabled(!isToolsKeyboardPresented)
-                    .allowsHitTesting(isToolsKeyboardPresented)
-                    .accessibilityElement(children: isToolsKeyboardPresented ? .contain : .ignore)
-                    .accessibilityHidden(!isToolsKeyboardPresented)
                 }
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -636,16 +615,7 @@ struct ShellTerminalView: View {
             .sheet(isPresented: $isShowingSnippets) {
                 SnippetsManagementView(store: terminal.snippets)
             }
-            .alert(
-                "Paste Blocked",
-                isPresented: Binding(
-                    get: { store.pasteErrorMessage != nil },
-                    set: { if !$0 { store.clearPasteError() } })
-            ) {
-                Button("OK", role: .cancel) { store.clearPasteError() }
-            } message: {
-                Text(store.pasteErrorMessage ?? "")
-            }
+            .terminalPasteBlockedAlert(message: store.pasteErrorMessage, clear: store.clearPasteError)
             .modifier(ConsoleDetailPresentationRegistration(
                 agentID: agentID,
                 isPresenting: isConfirmingClose || store.pendingPaste != nil
@@ -713,19 +683,10 @@ struct ShellTerminalView: View {
     }
 
     private func prepareComposerKeyboardPresentation(_ presentation: AgentComposerKeyboardPresentation) {
-        switch presentation {
-        case .tools:
-            keyboardInset.pauseHeightCapture()
-        case .hidden:
-            keyboardInset.resumeHeightCapture()
-            keyboardInset.reconcileDismissedIfNeeded()
-        case .system:
-            keyboardInset.resumeHeightCapture()
-            keyboardInset.expectSoftwareKeyboard()
-        }
-        if composerKeyboardPresentation == .tools, presentation != .tools {
-            keyboardInset.skipKeyboardRideLeavingToolsDock()
-        }
+        TerminalKeyboardChrome.prepareComposerKeyboardPresentation(
+            current: composerKeyboardPresentation,
+            next: presentation,
+            inset: keyboardInset)
     }
 
     private var terminalTopInset: CGFloat {
@@ -969,74 +930,31 @@ struct ShellTerminalView: View {
     @ViewBuilder
     private var statusOverlay: some View {
         if let presentation = TerminalStatusPresentation(status: store.terminalStatus) {
-            switch presentation.kind {
-            case .connecting:
-                HostLinkStatus(
-                    link: presentation.hostLink,
-                    hostName: hostName,
-                    title: presentation.title,
-                    detail: presentation.message,
-                    theme: terminal.themes.selection(for: themeAppearance),
-                    appearance: themeAppearance,
-                    backdrop: true)
-            case .ended:
-                TerminalStatusDialog(
-                    systemImage: "cable.connector.slash",
-                    title: presentation.title,
-                    message: presentation.message,
-                    palette: themePalette,
-                    dimsBackground: presentation.dimsBackground
-                ) {
-                    Button("Reattach") { store.retryTerminal() }
-                        .buttonStyle(.terminalStatusPrimary)
+            TerminalStatusDialogOverlay(
+                presentation: presentation,
+                hostName: hostName,
+                theme: terminal.themes.selection(for: themeAppearance),
+                appearance: themeAppearance,
+                palette: themePalette,
+                finishedMessage: finishedMessage,
+                onReattach: { store.retryTerminal() }) {
                     if !managesLifecycle, offersTakeOver {
                         Button("Take Over") { store.takeOverTerminal() }
                             .buttonStyle(.terminalStatusSecondary)
                             .accessibilityHint("Disconnects another client's attachment to this terminal")
                     }
                 }
-            case .finished:
-                TerminalStatusDialog(
-                    systemImage: "stop.circle",
-                    title: presentation.title,
-                    message: finishedMessage ?? presentation.message,
-                    palette: themePalette,
-                    dimsBackground: presentation.dimsBackground)
-            }
         }
     }
 
     @ViewBuilder
     private var pasteReviewSheet: some View {
         if let review = store.pendingPaste {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("\(review.lineCount) lines, \(review.characterCount) characters")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    ScrollView {
-                        Text(review.preview)
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(12)
-                    .background(.quaternary, in: .rect(cornerRadius: 10))
-                }
-                .padding()
-                .navigationTitle("Review Paste")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel", role: .cancel) { store.cancelPaste() }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Paste") { store.confirmPaste() }
-                            .disabled(!store.canConfirmPaste)
-                    }
-                }
-            }
-            .presentationDetents([.medium, .large])
+            TerminalPasteReviewSheet(
+                review: review,
+                canConfirm: store.canConfirmPaste,
+                onCancel: { store.cancelPaste() },
+                onConfirm: { store.confirmPaste() })
         }
     }
 }
