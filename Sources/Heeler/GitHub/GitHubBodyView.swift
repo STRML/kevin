@@ -79,11 +79,11 @@ struct GitHubBodyView: View {
             ChatMarkdownView(blocks: blocks)
                 .textSelection(.enabled)
         case .media(let group, _):
-            GitHubIndented(listDepth: group.listDepth, quoteDepth: group.quoteDepth) {
+            ChatMarkdownIndented(listDepth: group.listDepth, quoteDepth: group.quoteDepth) {
                 GitHubMediaFlow(items: group.items, actions: actions)
             }
         case .table(let table, _):
-            GitHubIndented(listDepth: table.listDepth, quoteDepth: table.quoteDepth) {
+            ChatMarkdownIndented(listDepth: table.listDepth, quoteDepth: table.quoteDepth) {
                 GitHubMediaTableView(table: table, actions: actions)
             }
         }
@@ -150,32 +150,6 @@ struct GitHubBodyView: View {
         }
     }
 }
-
-/// Content set in as a block of its list items and quotes is: a bar for
-/// each quote, and the indent of an item's text.
-private struct GitHubIndented<Content: View>: View {
-    let listDepth: Int
-    let quoteDepth: Int
-    @ViewBuilder let content: Content
-    @ScaledMetric(relativeTo: .body) private var indent: CGFloat = 18
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(0..<quoteDepth, id: \.self) { @Sendable _ in
-                MainActorContent {
-                    Capsule()
-                        .fill(Color(uiColor: .tertiaryLabel))
-                        .frame(width: 3)
-                }
-            }
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.leading, CGFloat(listDepth) * indent)
-    }
-}
-
-// MARK: - Pictures and videos
 
 /// Pictures and videos side by side while they fit, each at most its own
 /// width, as a browser lays out images in a line.

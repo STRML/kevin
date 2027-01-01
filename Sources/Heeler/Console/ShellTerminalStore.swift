@@ -276,26 +276,11 @@ final class AgentOpenTerminalStore {
 @MainActor
 @Observable
 final class ShellTerminalStore {
-    private enum LifecycleState {
-        case active
-        case rejoinRequired
-        case left
-    }
-
     let identity: ShellTerminalIdentity
-    let input = TerminalInputController()
-    private(set) var terminal: AttachTerminalStore
+    private let lifecycle: TerminalAttachLifecycle
 
-    @ObservationIgnored private var takeover: Bool
-    @ObservationIgnored private let runTerminal: TerminalSessionRunner
-    @ObservationIgnored private let isOnStage: @MainActor () -> Bool
-    @ObservationIgnored private var transportGeneration: UInt64?
-    @ObservationIgnored private var lifecycleState = LifecycleState.active
-    @ObservationIgnored private var lifecycleTask: Task<Void, Never>?
-    @ObservationIgnored private var lifecycleID: UInt64 = 0
     @ObservationIgnored private var isReplacing = false
     @ObservationIgnored private var replacementID: UInt64 = 0
-    @ObservationIgnored private var activationRecovery = TerminalRecoveryGenerationLatch()
 
     init(
         identity: ShellTerminalIdentity,
@@ -305,133 +290,82 @@ final class ShellTerminalStore {
         runTerminal: @escaping TerminalSessionRunner
     ) {
         self.identity = identity
-        self.takeover = takeover
-        self.transportGeneration = transportGeneration
-        self.isOnStage = isOnStage
-        self.runTerminal = runTerminal
-        terminal = Self.makeTerminal(
-            terminalID: identity.terminalID,
+        self.lifecycle = TerminalAttachLifecycle(
+            target: .terminal(identity.terminalID),
             takeover: takeover,
-            input: input,
             transportGeneration: transportGeneration,
+            isOnStage: isOnStage,
             runTerminal: runTerminal)
     }
 
-    var terminalID: TerminalSurfaceID { terminal.surfaceID }
-    var terminalFeed: TerminalByteFeed { terminal.feed }
-
+    var input: TerminalInputController { lifecycle.input }
+    var terminal: AttachTerminalStore { lifecycle.terminal }
+    var terminalID: TerminalSurfaceID { lifecycle.terminalID }
+    var terminalFeed: TerminalByteFeed { lifecycle.terminalFeed }
     var terminalStatus: AttachTerminalStore.Status {
-        guard lifecycleState == .active, isOnStage() else { return terminal.status }
-        if isReplacing || terminal.status == .stopped { return .connecting }
-        return terminal.status
+        lifecycle.terminalStatus(isRecovering: isReplacing)
     }
 
-    var pendingPaste: TerminalInputController.PasteReview? { input.pendingPaste }
-    var canConfirmPaste: Bool { terminal.status == .live && input.canConfirmPaste }
-    var pasteErrorMessage: String? { input.pasteErrorMessage }
+    var pendingPaste: TerminalInputController.PasteReview? { lifecycle.pendingPaste }
+    var canConfirmPaste: Bool { lifecycle.canConfirmPaste }
+    var pasteErrorMessage: String? { lifecycle.pasteErrorMessage }
 
-    func viewDidResize(cols: Int, rows: Int) {
-        guard lifecycleState == .active, isOnStage() else { return }
-        terminal.viewDidResize(cols: cols, rows: rows)
-    }
-
-    func send(_ data: Data) { terminal.send(data) }
-
-    func beginScrollDrag() {
-        input.beginScrollDrag()
-    }
-
-    func scroll(_ sequence: Data, rows: Int) {
-        input.scroll(sequence, rows: rows)
-    }
-
+    func viewDidResize(cols: Int, rows: Int) { lifecycle.viewDidResize(cols: cols, rows: rows) }
+    func send(_ data: Data) { lifecycle.send(data) }
+    func beginScrollDrag() { lifecycle.beginScrollDrag() }
+    func scroll(_ sequence: Data, rows: Int) { lifecycle.scroll(sequence, rows: rows) }
     func requestPaste(_ text: String, bracketedPaste: Bool) {
-        _ = input.requestPaste(text, bracketedPaste: bracketedPaste)
+        lifecycle.requestPaste(text, bracketedPaste: bracketedPaste)
     }
+    func cancelPaste() { lifecycle.cancelPaste() }
+    func clearPasteError() { lifecycle.clearPasteError() }
+    func confirmPaste() { lifecycle.confirmPaste() }
 
-    func cancelPaste() { input.cancelPaste() }
-    func clearPasteError() { input.clearPasteError() }
-
-    func confirmPaste() {
-        guard canConfirmPaste else { return }
-        _ = input.confirmPaste()
-    }
-
-    /// Whether what the view sends can reach the pane now: the session is live
-    /// and took the view's input. A Rex terminal's does from its first paint
-    /// (ADR 0052).
     var takesInput: Bool { terminal.status == .live && input.isEnabled && input.liveGeneration != nil }
+    var sizeReport: TerminalSizeReport? { lifecycle.sizeReport }
+    var hostColumnCap: Int? { lifecycle.hostColumnCap }
+    var sizeNotice: TerminalSizeNotice? { lifecycle.sizeNotice }
+    func takeTerminalSize() { lifecycle.takeTerminalSize() }
+    func dismissSizeNotice() { lifecycle.dismissSizeNotice() }
+    func sceneDidEnterBackground() { lifecycle.sceneDidEnterBackground() }
+    func sceneDidBecomeActive() { lifecycle.sceneDidBecomeActive() }
 
-    /// How the terminal's size stands with a server that keeps its own, such
-    /// as a Rex Host's: what it shows, what this view asked for, and who owns it.
-    var sizeReport: TerminalSizeReport? { terminal.sizeReport }
-
-    /// The columns the Host keeps for this terminal when it keeps fewer than
-    /// the view asked for; the view fills its width with them.
-    var hostColumnCap: Int? { terminal.hostColumnCap }
-
-    /// What the view says while the terminal shows at a size another device
-    /// set (ADR 0053); nil when there is nothing to say.
-    var sizeNotice: TerminalSizeNotice? { terminal.sizeNotice }
-
-    /// Takes the terminal's size for this view, at the user's tap.
-    func takeTerminalSize() { terminal.takeSize() }
-
-    /// Keeps the size the other device set, and hides the notice.
-    func dismissSizeNotice() { terminal.dismissSizeNotice() }
-
-    /// The scene went to the background: a size the view took is given back.
-    func sceneDidEnterBackground() { terminal.sceneDidEnterBackground() }
-
-    /// The scene came back from the background: the terminal still on its
-    /// screen is shown again, and takes the size again (ADR 0053).
-    func sceneDidBecomeActive() { terminal.sceneDidBecomeActive() }
-
-    /// Whether a password typed into the sheet can reach the pane now.
     var canInsertPassword: Bool { takesInput }
-
-    /// See `TerminalInputController.insertSecret`.
     func insertPassword(_ password: String) -> Bool {
         guard canInsertPassword else { return false }
         return input.insertSecret(password)
     }
 
-    func retryTerminal() { terminal.retry() }
+    func retryTerminal() { lifecycle.retryTerminal() }
+    func setTerminalViewed(_ viewed: Bool) { lifecycle.setTerminalViewed(viewed) }
 
-    /// The retained terminal came on or off screen.
-    func setTerminalViewed(_ viewed: Bool) {
-        terminal.setViewed(viewed)
-    }
-
-    /// Explicitly displaces another writable attach owner after a normal
-    /// attachment was refused. Merely viewing an existing shell never does.
     func takeOverTerminal() {
-        takeover = true
+        lifecycle.takeover = true
         replaceTerminal()
     }
 
     func didBecomeActive(afterPossibleSuspension: Bool) {
-        guard isOnStage() else { return }
-        if lifecycleState == .rejoinRequired {
+        guard lifecycle.isOnStage() else { return }
+        if lifecycle.lifecycleState == .rejoinRequired {
             rejoin()
             return
         }
-        guard lifecycleState == .active else { return }
+        guard lifecycle.lifecycleState == .active else { return }
         if afterPossibleSuspension {
-            if activationRecovery.isActive { return }
+            if lifecycle.activationRecovery.isActive { return }
             if isReplacing {
-                activationRecovery.begin(
-                    projectedGeneration: transportGeneration)
+                lifecycle.activationRecovery.begin(
+                    projectedGeneration: lifecycle.transportGeneration)
                 return
             }
-            if terminal.transportGeneration == transportGeneration,
+            if terminal.transportGeneration == lifecycle.transportGeneration,
                 terminal.status == .waitingForSize || terminal.status == .connecting
             {
                 return
             }
             input.detachSessionForReplacement()
-            activationRecovery.begin(
-                projectedGeneration: transportGeneration)
+            lifecycle.activationRecovery.begin(
+                projectedGeneration: lifecycle.transportGeneration)
             replaceTerminal()
         } else {
             terminal.didBecomeActive()
@@ -439,111 +373,53 @@ final class ShellTerminalStore {
     }
 
     func transportGenerationDidChange(_ generation: UInt64?) {
-        guard let generation, lifecycleState == .active else { return }
-        if let decision = activationRecovery.recordProjection(generation) {
-            advanceTransportGeneration(to: generation)
-            applyActivationRecovery(decision)
-            return
+        lifecycle.transportGenerationDidChange(generation) { [weak self] _ in
+            self?.replaceTerminal()
         }
-        if terminal.transportGeneration == generation {
-            transportGeneration = generation
-            return
-        }
-        if terminal.isAwaitingReattachTransport {
-            // The Attach loop takes the replacement Transport itself. Keep its
-            // feed instead of racing it with a second pipeline.
-            transportGeneration = generation
-            return
-        }
-        guard generation != transportGeneration else { return }
-        transportGeneration = generation
-        replaceTerminal()
-    }
-
-    private func terminalTransportDidBecomeReady(
-        pipelineID: TerminalSurfaceID,
-        generation: UInt64
-    ) {
-        guard
-            let decision = activationRecovery.recordAcquisition(
-                generation, by: pipelineID)
-        else { return }
-        applyActivationRecovery(decision)
-    }
-
-    private func applyActivationRecovery(
-        _ decision: TerminalRecoveryGenerationLatch.Decision
-    ) {
-        switch decision {
-        case .pending:
-            return
-        case .acknowledge(let generation), .retain(let generation):
-            advanceTransportGeneration(to: generation)
-        case .replace(let generation):
-            advanceTransportGeneration(to: generation)
-            replaceTerminal()
-        }
-    }
-
-    private func advanceTransportGeneration(to generation: UInt64) {
-        guard transportGeneration.map({ generation > $0 }) ?? true else { return }
-        transportGeneration = generation
     }
 
     private func replaceTerminal() {
-        guard lifecycleState == .active, isOnStage() else { return }
+        guard lifecycle.lifecycleState == .active, lifecycle.isOnStage() else { return }
         replacementID &+= 1
         let replacementID = replacementID
         isReplacing = true
-        // Before the stop below gets its turn: a showing that began just
-        // now, as the screen came back, takes nothing for the old attach.
         terminal.willBeReplaced()
-        enqueueLifecycleTransition { [weak self] in
+        lifecycle.enqueueLifecycleTransition { [weak self] in
             guard let self else { return }
             guard self.replacementID == replacementID else { return }
             let previous = self.terminal
             await previous.stop(preservingPendingPaste: true)
             guard self.replacementID == replacementID,
-                self.lifecycleState == .active,
-                self.isOnStage()
+                self.lifecycle.lifecycleState == .active,
+                self.lifecycle.isOnStage()
             else {
                 self.abortReplacementOffStage(replacementID: replacementID)
                 return
             }
-            let replacement = Self.makeTerminal(
-                terminalID: self.identity.terminalID,
-                takeover: self.takeover,
+            let replacement = self.lifecycle.makeReplacementTerminal(
                 viewer: .resumed,
-                isViewed: previous.isViewed,
-                sizeShowing: previous.sizeShowing,
-                input: self.input,
-                transportGeneration: self.transportGeneration,
-                runTerminal: self.runTerminal,
-                transportReady: { [weak self] pipelineID, generation in
-                    self?.terminalTransportDidBecomeReady(
-                        pipelineID: pipelineID, generation: generation)
-                },
-                runDidFinish: { [weak self] pipelineID in
-                    self?.activationRecovery.clear(boundTo: pipelineID)
+                previous: previous,
+                replaceForGeneration: { [weak self] _ in
+                    self?.replaceTerminal()
                 })
-            self.terminal = replacement
-            self.activationRecovery.bind(to: replacement.surfaceID)
+            self.lifecycle.terminal = replacement
+            self.lifecycle.activationRecovery.bind(to: replacement.surfaceID)
             self.isReplacing = false
         }
     }
 
     func rejoin() {
-        guard lifecycleState != .active, isOnStage() else { return }
-        activationRecovery.clear()
-        lifecycleState = .active
+        guard lifecycle.lifecycleState != .active, lifecycle.isOnStage() else { return }
+        lifecycle.activationRecovery.clear()
+        lifecycle.lifecycleState = .active
         replacementID &+= 1
         let replacementID = replacementID
         isReplacing = true
-        enqueueLifecycleTransition { [weak self] in
+        lifecycle.enqueueLifecycleTransition { [weak self] in
             guard let self else { return }
             guard self.replacementID == replacementID,
-                self.lifecycleState == .active,
-                self.isOnStage()
+                self.lifecycle.lifecycleState == .active,
+                self.lifecycle.isOnStage()
             else {
                 self.abortReplacementOffStage(replacementID: replacementID)
                 return
@@ -552,107 +428,45 @@ final class ShellTerminalStore {
                 await self.terminal.stop(preservingPendingPaste: true)
             }
             guard self.replacementID == replacementID,
-                self.lifecycleState == .active,
-                self.isOnStage()
+                self.lifecycle.lifecycleState == .active,
+                self.lifecycle.isOnStage()
             else {
                 self.abortReplacementOffStage(replacementID: replacementID)
                 return
             }
-            let replacement = Self.makeTerminal(
-                terminalID: self.identity.terminalID,
-                takeover: self.takeover,
-                isViewed: self.terminal.isViewed,
-                sizeShowing: self.terminal.sizeShowing,
-                input: self.input,
-                transportGeneration: self.transportGeneration,
-                runTerminal: self.runTerminal,
-                transportReady: { [weak self] pipelineID, generation in
-                    self?.terminalTransportDidBecomeReady(
-                        pipelineID: pipelineID, generation: generation)
-                },
-                runDidFinish: { [weak self] pipelineID in
-                    self?.activationRecovery.clear(boundTo: pipelineID)
+            let replacement = self.lifecycle.makeReplacementTerminal(
+                previous: self.terminal,
+                replaceForGeneration: { [weak self] _ in
+                    self?.replaceTerminal()
                 })
-            self.terminal = replacement
-            self.activationRecovery.bind(to: replacement.surfaceID)
+            self.lifecycle.terminal = replacement
+            self.lifecycle.activationRecovery.bind(to: replacement.surfaceID)
             self.isReplacing = false
         }
     }
 
-    /// A queued replacement can become invalid after its predecessor has
-    /// stopped but before SwiftUI delivers a balancing disappear/appear pair.
-    /// Preserve that incomplete outcome so the next on-stage signal rebuilds
-    /// the same remembered terminal instead of leaving a stopped pipeline.
     private func abortReplacementOffStage(replacementID: UInt64) {
         guard self.replacementID == replacementID else { return }
         isReplacing = false
-        activationRecovery.clear()
-        guard lifecycleState == .active, !isOnStage() else { return }
-        lifecycleState = .rejoinRequired
+        lifecycle.activationRecovery.clear()
+        guard lifecycle.lifecycleState == .active, !lifecycle.isOnStage() else { return }
+        lifecycle.lifecycleState = .rejoinRequired
     }
 
     @discardableResult
     func leave() -> Task<Void, Never> {
-        guard lifecycleState != .left else {
-            return lifecycleTask ?? Task {}
+        guard lifecycle.lifecycleState != .left else {
+            return lifecycle.lifecycleTask ?? Task {}
         }
-        lifecycleState = .left
+        lifecycle.lifecycleState = .left
         replacementID &+= 1
         isReplacing = false
-        activationRecovery.clear()
+        lifecycle.activationRecovery.clear()
         input.cancelPaste()
-        // The view may disappear immediately after scheduling this work. A
-        // temporary strong capture guarantees the PTY and terminal lease are
-        // still explicitly ended before this task releases the owner.
-        return enqueueLifecycleTransition { [self] in
+        // Strong capture ensures teardown finishes if SwiftUI drops the owner
+        // right after `onDisappear`.
+        return lifecycle.enqueueLifecycleTransition { [self] in
             await terminal.stop()
         }
-    }
-
-    @discardableResult
-    private func enqueueLifecycleTransition(
-        _ operation: @escaping @MainActor @Sendable () async -> Void
-    ) -> Task<Void, Never> {
-        let previous = lifecycleTask
-        lifecycleID &+= 1
-        let id = lifecycleID
-        let task = Task { @MainActor in
-            await previous?.value
-            await operation()
-        }
-        lifecycleTask = task
-        Task { @MainActor [weak self] in
-            await task.value
-            guard self?.lifecycleID == id else { return }
-            self?.lifecycleTask = nil
-        }
-        return task
-    }
-
-    private static func makeTerminal(
-        terminalID: String,
-        takeover: Bool,
-        viewer: TerminalViewerRole = .interactive,
-        isViewed: Bool = true,
-        sizeShowing: AttachTerminalStore.SizeShowing = AttachTerminalStore.SizeShowing(),
-        input: TerminalInputController,
-        transportGeneration: UInt64?,
-        runTerminal: @escaping TerminalSessionRunner,
-        transportReady: @escaping @MainActor @Sendable (TerminalSurfaceID, UInt64) -> Void = {
-            _, _ in
-        },
-        runDidFinish: @escaping @MainActor @Sendable (TerminalSurfaceID) -> Void = { _ in }
-    ) -> AttachTerminalStore {
-        AttachTerminalStore(
-            target: .terminal(terminalID),
-            takeover: takeover,
-            viewer: viewer,
-            isViewed: isViewed,
-            sizeShowing: sizeShowing,
-            input: input,
-            transportGeneration: transportGeneration,
-            transportReady: transportReady,
-            runDidFinish: runDidFinish,
-            runTerminal: runTerminal)
     }
 }

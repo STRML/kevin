@@ -767,18 +767,7 @@ struct AgentTerminalView: View {
 
     private var alertSurface: some View {
         presentedSurface
-        .alert(
-            "Paste Blocked",
-            isPresented: Binding(
-                get: { attach.pasteErrorMessage != nil },
-                set: { if !$0 { attach.clearPasteError() } })
-        ) {
-            Button("OK", role: .cancel) {
-                attach.clearPasteError()
-            }
-        } message: {
-            Text(attach.pasteErrorMessage ?? "")
-        }
+        .terminalPasteBlockedAlert(message: attach.pasteErrorMessage, clear: attach.clearPasteError)
         .alert(
             "Couldn't Open Link",
             isPresented: Binding(
@@ -1278,8 +1267,8 @@ struct AgentTerminalView: View {
         // candidate row, so no intermediate gap is ever exposed.
         .overlay(alignment: .bottom) {
             if activeKeyboardPresentation != .hidden {
-                let isToolsShown = activeKeyboardPresentation == .tools
-                AgentToolsKeyboard(
+                TerminalToolsKeyboardDock(
+                    isShown: activeKeyboardPresentation == .tools,
                     insertText: insertToolsText,
                     context: terminalKeysContext,
                     keyboardControl: keyboardControl,
@@ -1287,12 +1276,6 @@ struct AgentTerminalView: View {
                     height: composerKeyboardLayout.availableToolsHeight,
                     quickKeysEnabled: true,
                     sendQuickKey: sendAgentQuickKey)
-                .customKeyboardForTabNavigation(isToolsShown)
-                .opacity(isToolsShown ? 1 : 0)
-                .disabled(!isToolsShown)
-                .allowsHitTesting(isToolsShown)
-                .accessibilityElement(children: isToolsShown ? .contain : .ignore)
-                .accessibilityHidden(!isToolsShown)
             }
         }
         .padding(.top, terminalTopInset)
@@ -1457,19 +1440,10 @@ struct AgentTerminalView: View {
     private func prepareComposerKeyboardPresentation(
         _ presentation: AgentComposerKeyboardPresentation
     ) {
-        switch presentation {
-        case .tools:
-            keyboardInset.pauseHeightCapture()
-        case .hidden:
-            keyboardInset.resumeHeightCapture()
-            keyboardInset.reconcileDismissedIfNeeded()
-        case .system:
-            keyboardInset.resumeHeightCapture()
-            keyboardInset.expectSoftwareKeyboard()
-        }
-        if composerKeyboardPresentation == .tools, presentation != .tools {
-            keyboardInset.skipKeyboardRideLeavingToolsDock()
-        }
+        TerminalKeyboardChrome.prepareComposerKeyboardPresentation(
+            current: composerKeyboardPresentation,
+            next: presentation,
+            inset: keyboardInset)
     }
 
     @ViewBuilder
@@ -1543,28 +1517,24 @@ struct AgentTerminalView: View {
 
     /// The quick keys when they sit along the terminal's right edge. The bottom row hides itself then.
     @ViewBuilder private var edgeKeyColumn: some View {
-        if isDirectInput {
-            AgentTerminalKeyStrip(
-                surface: .directInput, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
-                sendKey: sendAgentQuickKey,
-                paste: { text in keyboardControl.paste(text) },
-                pasteImage: console.capabilities(for: agent.hostID).uploads
-                    ? { [console, attach, hostID = agent.hostID, paneID = agent.agent.paneID, corePin = session.corePin] selection in
-                        console.pasteAttachmentIntoTerminal(
-                            .image(selection), paneID: paneID, on: hostID, keepingTo: corePin,
-                            pastePath: { attach.requestPaste($0, bracketedPaste: false) })
-                    } : nil,
-                customKeyboard: usesDirectToolsKeyboard, restoresInParent: true, placement: .rightEdge) {
-                    AgentDirectInputMoreMenu(
-                        actions: composerActions(anchorsClose: true), restoreComposerThen: restoreComposerThen)
-                }
-        } else {
-            AgentTerminalKeyStrip(
-                surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
-                sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
-                customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true,
-                placement: .rightEdge) { EmptyView() }
-        }
+        TerminalEdgeKeyColumn(
+            isDirectInput: isDirectInput,
+            percent: terminal.zoom.percent,
+            keyboardControl: keyboardControl,
+            sendKey: sendAgentQuickKey,
+            directPaste: { text in keyboardControl.paste(text) },
+            directPasteImage: console.capabilities(for: agent.hostID).uploads
+                ? { [console, attach, hostID = agent.hostID, paneID = agent.agent.paneID, corePin = session.corePin] selection in
+                    console.pasteAttachmentIntoTerminal(
+                        .image(selection), paneID: paneID, on: hostID, keepingTo: corePin,
+                        pastePath: { attach.requestPaste($0, bracketedPaste: false) })
+                } : nil,
+            composerPaste: composer.insertIntoDraft,
+            isDirectToolsKeyboard: usesDirectToolsKeyboard,
+            isComposerToolsKeyboard: composerKeyboardPresentation == .tools) {
+                AgentDirectInputMoreMenu(
+                    actions: composerActions(anchorsClose: true), restoreComposerThen: restoreComposerThen)
+            }
     }
 
     /// This window's Attach, since another window can show the same Agent's Composer.
@@ -1656,11 +1626,7 @@ struct AgentTerminalView: View {
     }
 
     private var composerModeControl: TerminalAgentSwitcherModeControl {
-        .button(
-            systemImage: AgentDirectInputPresentation.messageBoxSymbol,
-            accessibilityLabel: AgentDirectInputPresentation.messageBoxLabel,
-            accessibilityHint: AgentDirectInputPresentation.messageBoxHint,
-            action: { selectInputMode(.direct) })
+        TerminalKeyboardChrome.composerModeControl { selectInputMode(.direct) }
     }
 
     /// Switcher toggle glyph: first responder or tools, not software inset alone.
@@ -2345,36 +2311,15 @@ struct AgentTerminalView: View {
         } else if connectionRecoveryTitle == nil,
             let presentation = TerminalStatusPresentation(status: attach.terminalStatus)
         {
-            switch presentation.kind {
-            case .connecting:
-                HostLinkStatus(
-                    link: presentation.hostLink,
-                    hostName: hosts.first { $0.id == agent.hostID }?.displayName,
-                    title: presentation.title,
-                    detail: presentation.message,
-                    theme: terminal.themes.selection(for: themeAppearance),
-                    appearance: themeAppearance,
-                    backdrop: true)
-            case .ended:
-                TerminalStatusDialog(
-                    systemImage: "cable.connector.slash",
-                    title: presentation.title,
-                    message: presentation.message,
-                    palette: themePalette,
-                    dimsBackground: presentation.dimsBackground
-                ) {
-                    Button("Reattach") { attach.retryTerminal() }
-                        .buttonStyle(.terminalStatusPrimary)
-                }
-            case .finished:
-                TerminalStatusDialog(
-                    systemImage: "stop.circle",
-                    title: String(localized: "Agent Ended"),
-                    message: console.agentEndedMessage(of: agent.id, keepingTo: session.corePin)
-                        ?? presentation.message,
-                    palette: themePalette,
-                    dimsBackground: presentation.dimsBackground)
-            }
+            TerminalStatusDialogOverlay(
+                presentation: presentation,
+                hostName: hosts.first { $0.id == agent.hostID }?.displayName,
+                theme: terminal.themes.selection(for: themeAppearance),
+                appearance: themeAppearance,
+                palette: themePalette,
+                finishedTitle: String(localized: "Agent Ended"),
+                finishedMessage: console.agentEndedMessage(of: agent.id, keepingTo: session.corePin),
+                onReattach: { attach.retryTerminal() })
         } else {
             // .live needs nothing, and .stopped only reaches the view while the
             // screen is on its way off stage (see `AgentAttachStore.terminalStatus`).
@@ -2385,35 +2330,11 @@ struct AgentTerminalView: View {
     @ViewBuilder
     private var pasteReviewSheet: some View {
         if let review = attach.pendingPaste {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(
-                        "\(review.lineCount) lines, \(review.characterCount) characters")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    ScrollView {
-                        Text(review.preview)
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(12)
-                    .background(.quaternary, in: .rect(cornerRadius: 10))
-                }
-                .padding()
-                .navigationTitle("Review Paste")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel", role: .cancel) { attach.cancelPaste() }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Paste") { attach.confirmPaste() }
-                            .disabled(!attach.canConfirmPaste)
-                    }
-                }
-            }
-            .presentationDetents([.medium, .large])
+            TerminalPasteReviewSheet(
+                review: review,
+                canConfirm: attach.canConfirmPaste,
+                onCancel: { attach.cancelPaste() },
+                onConfirm: { attach.confirmPaste() })
         }
     }
 

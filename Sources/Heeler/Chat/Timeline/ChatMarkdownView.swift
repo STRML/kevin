@@ -1,4 +1,3 @@
-import CoreText
 import SwiftUI
 import UIKit
 
@@ -24,6 +23,10 @@ struct ChatBoundedLRUCache<Key: Hashable, Value> {
 
     func contains(_ key: Key) -> Bool {
         entries[key] != nil
+    }
+
+    func peek(_ key: Key) -> Value? {
+        entries[key]?.value
     }
 
     mutating func value(for key: Key) -> Value? {
@@ -55,6 +58,21 @@ struct ChatBoundedLRUCache<Key: Hashable, Value> {
     mutating func removeLeastRecent() -> Value? {
         guard let evicted = tail else { return nil }
         return removeNode(evicted)
+    }
+
+    @discardableResult
+    mutating func removeAll(where shouldRemove: (Key) -> Bool) -> Int {
+        var removed = 0
+        var current = head
+        while let key = current {
+            let next = entries[key]?.next
+            if shouldRemove(key) {
+                _ = removeNode(key)
+                removed += 1
+            }
+            current = next
+        }
+        return removed
     }
 
     mutating func removeAll(keepingCapacity: Bool = false) {
@@ -305,46 +323,29 @@ struct ChatMarkdownView: View {
     @ScaledMetric(relativeTo: .body) private var belowHeadingGap: CGFloat = 12
     @ScaledMetric(relativeTo: .body) private var standardIndent: CGFloat = 18
     @ScaledMetric(relativeTo: .subheadline) private var minimumColumnWidth: CGFloat = 112
+    @Environment(\.openURL) private var openURL
     @Environment(\.chatReadingStyle) private var reading
     @Environment(\.chatFonts) private var chatFonts
     @Environment(\.chatFont) private var chatFont
     @Environment(\.agentDisplayDensity) private var density
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.chatFileOpener) private var fileOpener
+    @Environment(\.chatHostLinkOpener) private var hostLinkOpener
     @Environment(\.themeColors) private var themeColors
     @Environment(\.displayScale) private var displayScale
     @Environment(\.chatImageOpener) private var imageOpener
     @Environment(\.chatMarkdownReadsAsOne) private var readsAsOne
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
-    private enum RenderSegment: Sendable {
-        case nativeRun(Range<Int>)
-        case swiftUIBlock(Int)
-
-        var firstIndex: Int {
-            switch self {
-            case .nativeRun(let range): range.lowerBound
-            case .swiftUIBlock(let index): index
-            }
-        }
-    }
-
-    private static func supportsNativeDocumentBlock(_ block: ChatMarkdownBlock) -> Bool {
-        guard !block.hasAnyLinks else { return false }
-        switch block.kind {
-        case .paragraph, .heading, .thematicBreak, .html, .code:
-            return true
-        case .listItem(let marker):
-            return marker != ChatMarkdownBlock.openTask && marker != ChatMarkdownBlock.doneTask
-        case .table:
-            return block.table != nil
-        }
+    private struct BlockEntry: Identifiable {
+        let block: ChatMarkdownBlock
+        let topGap: CGFloat
+        var id: UInt64 { block.renderID }
     }
 
     private func nativeTypography() -> ChatMarkdownNativeTypography {
-        ChatMarkdownNativeTypography(
-            size: chatFonts.size,
-            percent: chatFonts.percent,
+        ChatMarkdownNativeTypography.make(
+            chatFonts: chatFonts,
             reading: reading,
             chatFont: chatFont,
             colorScheme: colorScheme,
@@ -358,28 +359,17 @@ struct ChatMarkdownView: View {
             aboveHeadingGap: aboveHeadingGap,
             belowHeadingGap: belowHeadingGap,
             standardIndent: standardIndent,
-            minimumColumnWidth: minimumColumnWidth)
+            minimumColumnWidth: minimumColumnWidth,
+            canOpenImages: imageOpener != nil,
+            canOpenFiles: fileOpener != nil)
     }
 
-    private func renderSegments() -> [RenderSegment] {
-        var segments: [RenderSegment] = []
-        segments.reserveCapacity(blocks.count)
-        var runStart: Int?
-        for index in blocks.indices {
-            if Self.supportsNativeDocumentBlock(blocks[index]) {
-                if runStart == nil { runStart = index }
-            } else {
-                if let start = runStart {
-                    segments.append(.nativeRun(start..<index))
-                    runStart = nil
-                }
-                segments.append(.swiftUIBlock(index))
-            }
-        }
-        if let start = runStart {
-            segments.append(.nativeRun(start..<blocks.count))
-        }
-        return segments
+    private func linkActions() -> ChatMarkdownLinkActions {
+        ChatMarkdownLinkActions(
+            imageOpener: imageOpener,
+            fileOpener: fileOpener,
+            hostLinkOpener: hostLinkOpener,
+            openURL: { url in openURL(url) })
     }
 
     @ViewBuilder
@@ -388,62 +378,31 @@ struct ChatMarkdownView: View {
         let _ = PerfTrace.count("ChatMarkdownView.blocks", blocks.count)
         let isVoiceOverRunning = voiceOverEnabled || UIAccessibility.isVoiceOverRunning
         if !blocks.isEmpty, readsAsOne, !isVoiceOverRunning {
-            let typography = nativeTypography()
-            if blocks.allSatisfy(Self.supportsNativeDocumentBlock) {
-                ChatMarkdownNativeDocumentView(blocks: blocks, typography: typography)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                let segments = renderSegments()
-                let style = ChatMarkdownBlockStyle(
-                    chatFonts: chatFonts,
-                    themeColors: themeColors,
-                    displayScale: displayScale,
-                    indent: chatFonts.reading == .inherited ? standardIndent : standardIndent * 2 / 3,
-                    canOpenImages: imageOpener != nil,
-                    canOpenFiles: fileOpener != nil,
-                    isMuted: isMuted,
-                    usesFootnoteScale: usesFootnoteScale)
-                let stack = VStack(alignment: .leading, spacing: 0) {
-                    ForEach(segments.indices, id: \.self) { @Sendable segIndex in
-                        MainActorContent {
-                            let segment = segments[segIndex]
-                            let topGap = gap(before: segment.firstIndex)
-                            switch segment {
-                            case .nativeRun(let range):
-                                ChatMarkdownNativeDocumentView(
-                                    blocks: Array(blocks[range]),
-                                    typography: typography)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.top, topGap)
-                            case .swiftUIBlock(let blockIndex):
-                                ChatMarkdownBlockView(block: blocks[blockIndex], style: style)
-                                    .padding(.top, topGap)
-                            }
-                        }
-                    }
-                }
+            ChatMarkdownNativeDocumentView(
+                blocks: blocks,
+                typography: nativeTypography(),
+                linkActions: blocks.contains(where: \.hasAnyLinks) ? linkActions() : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if blocks.contains(where: \.hasAnyLinks) {
-                    stack.chatMessageLinks(opener: imageOpener)
-                } else {
-                    stack
-                }
-            }
         } else {
             let style = ChatMarkdownBlockStyle(
                 chatFonts: chatFonts,
                 themeColors: themeColors,
                 displayScale: displayScale,
-                indent: chatFonts.reading == .inherited ? standardIndent : standardIndent * 2 / 3,
+                indent: ChatMarkdownNativeTypography.indent(for: chatFonts.reading, standardIndent: standardIndent),
                 canOpenImages: imageOpener != nil,
                 canOpenFiles: fileOpener != nil,
                 isMuted: isMuted,
                 usesFootnoteScale: usesFootnoteScale)
             let stack = VStack(alignment: .leading, spacing: 0) {
-                ForEach(blocks.indices, id: \.self) { @Sendable index in
-                    MainActorContent {
-                        ChatMarkdownBlockView(block: blocks[index], style: style)
-                            .padding(.top, gap(before: index))
+                if blocks.count == 1 {
+                    ChatMarkdownBlockView(block: blocks[0], style: style)
+                } else if !blocks.isEmpty {
+                    let entries = blockEntries()
+                    ForEach(entries) { @Sendable entry in
+                        MainActorContent {
+                            ChatMarkdownBlockView(block: entry.block, style: style)
+                                .padding(.top, entry.topGap)
+                        }
                     }
                 }
             }
@@ -456,18 +415,23 @@ struct ChatMarkdownView: View {
         }
     }
 
-    private func gap(before index: Int) -> CGFloat {
-        guard index > 0 else { return 0 }
+    private func blockEntries() -> [BlockEntry] {
+        var entries: [BlockEntry] = []
+        entries.reserveCapacity(blocks.count)
         let factor: CGFloat = (usesFootnoteScale || reading != .inherited) ? 0.55 : 1
-        let block = blocks[index]
-        guard block.blankLineBefore else { return factor * nextLineGap }
-        if case .heading = blocks[index - 1].kind {
-            return factor * belowHeadingGap
+        for index in blocks.indices {
+            let block = blocks[index]
+            let topGap = ChatMarkdownNativeTypography.gap(
+                before: block,
+                previous: index > 0 ? blocks[index - 1] : nil,
+                factor: factor,
+                nextLineGap: nextLineGap,
+                blankLineGap: blankLineGap,
+                aboveHeadingGap: aboveHeadingGap,
+                belowHeadingGap: belowHeadingGap)
+            entries.append(BlockEntry(block: block, topGap: topGap))
         }
-        if case .heading = block.kind {
-            return factor * aboveHeadingGap
-        }
-        return factor * blankLineGap
+        return entries
     }
 
     /// The content with its strong emphasis bold in `font`.
@@ -711,26 +675,102 @@ extension View {
     }
 }
 
+struct ChatMarkdownLinkActions {
+    let imageOpener: ChatImageOpener?
+    let fileOpener: (@MainActor (String, String?) -> Void)?
+    let hostLinkOpener: ChatHostLinkOpener?
+    let openURL: (@MainActor (URL) -> Void)?
+
+    @MainActor
+    func handle(_ url: URL) -> OpenURLAction.Result {
+        if url.scheme == "heeler-chat-file", let fileOpener,
+            let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value {
+            fileOpener(path, nil)
+            return .handled
+        }
+        if let reference = ChatImageLink.opening(url) {
+            imageOpener?.open(reference.path, reference.title)
+            return imageOpener == nil ? .discarded : .handled
+        }
+        guard ChatLinkPolicy.allows(url) else { return .discarded }
+        if let hostLinkOpener, hostLinkOpener.open(url) { return .handled }
+        if let openURL {
+            openURL(url)
+            return .handled
+        }
+        return .systemAction
+    }
+}
+
 private struct ChatMessageLinks: ViewModifier {
     let imageOpener: ChatImageOpener?
     @Environment(\.chatFileOpener) private var fileOpener
     @Environment(\.chatHostLinkOpener) private var hostLinkOpener
 
     func body(content: Content) -> some View {
+        let actions = ChatMarkdownLinkActions(
+            imageOpener: imageOpener,
+            fileOpener: fileOpener,
+            hostLinkOpener: hostLinkOpener,
+            openURL: nil)
         content.environment(\.openURL, OpenURLAction { url in
-            if url.scheme == "heeler-chat-file", let fileOpener,
-                let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value {
-                fileOpener(path, nil)
-                return .handled
-            }
-            if let reference = ChatImageLink.opening(url) {
-                imageOpener?.open(reference.path, reference.title)
-                return imageOpener == nil ? .discarded : .handled
-            }
-            guard ChatLinkPolicy.allows(url) else { return .discarded }
-            if let hostLinkOpener, hostLinkOpener.open(url) { return .handled }
-            return .systemAction
+            actions.handle(url)
         })
+    }
+}
+
+/// Shared quote-bar + list-indent container used by both `ChatMarkdownBlockView`
+/// and `GitHubBodyView`.
+struct ChatMarkdownIndented<Content: View>: View {
+    let listDepth: Int
+    let quoteDepth: Int
+    let isListItem: Bool
+    let isMuted: Bool
+    @ScaledMetric(relativeTo: .body) private var standardIndent: CGFloat = 18
+    @Environment(\.chatFonts) private var chatFonts
+    @ViewBuilder let content: () -> Content
+
+    init(
+        listDepth: Int,
+        quoteDepth: Int,
+        isListItem: Bool = false,
+        isMuted: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.listDepth = listDepth
+        self.quoteDepth = quoteDepth
+        self.isListItem = isListItem
+        self.isMuted = isMuted
+        self.content = content
+    }
+
+    private var leadingIndent: CGFloat {
+        guard listDepth > 0 else { return 0 }
+        let indent = ChatMarkdownNativeTypography.indent(for: chatFonts.reading, standardIndent: standardIndent)
+        return CGFloat(isListItem ? listDepth - 1 : listDepth) * indent
+    }
+
+    var body: some View {
+        if quoteDepth == 0 {
+            content()
+                .foregroundStyle(isMuted ? .secondary : .primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, leadingIndent)
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(0..<quoteDepth, id: \.self) { @Sendable _ in
+                    MainActorContent {
+                        Capsule()
+                            .fill(Color(uiColor: .tertiaryLabel))
+                            .frame(width: 3)
+                    }
+                }
+                content()
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, leadingIndent)
+        }
     }
 }
 
@@ -764,37 +804,20 @@ private struct ChatMarkdownBlockView: View {
     private var chatFonts: ChatSemanticFonts { style.chatFonts }
     private var indent: CGFloat { style.indent }
 
-    var body: some View {
-        if block.quoteDepth == 0 {
-            content
-                .foregroundStyle(style.isMuted ? .secondary : .primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, leadingIndent)
-        } else {
-            HStack(alignment: .top, spacing: 8) {
-                ForEach(0..<block.quoteDepth, id: \.self) { @Sendable _ in
-                    MainActorContent {
-                        Capsule()
-                            .fill(Color(uiColor: .tertiaryLabel))
-                            .frame(width: 3)
-                    }
-                }
-                content
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.leading, leadingIndent)
-        }
+    private var isListItem: Bool {
+        if case .listItem = block.kind { return true }
+        return false
     }
 
-    /// A list item's marker sits one level out from its text; a paragraph
-    /// continuing an item lines up with that text.
-    private var leadingIndent: CGFloat {
-        guard block.listDepth > 0 else { return 0 }
-        if case .listItem = block.kind {
-            return CGFloat(block.listDepth - 1) * indent
+    var body: some View {
+        ChatMarkdownIndented(
+            listDepth: block.listDepth,
+            quoteDepth: block.quoteDepth,
+            isListItem: isListItem,
+            isMuted: style.isMuted
+        ) {
+            content
         }
-        return CGFloat(block.listDepth) * indent
     }
 
     @ViewBuilder
@@ -924,9 +947,8 @@ struct ChatMarkdownCodeBlockView: View {
             ChatMarkdownNativeCodeBlockView(
                 block: block,
                 language: language,
-                typography: ChatMarkdownNativeTypography(
-                    size: chatFonts.size,
-                    percent: chatFonts.percent,
+                typography: ChatMarkdownNativeTypography.make(
+                    chatFonts: chatFonts,
                     reading: chatFonts.reading,
                     chatFont: chatFont,
                     colorScheme: colorScheme,
@@ -934,13 +956,7 @@ struct ChatMarkdownCodeBlockView: View {
                     themeColors: themeColors,
                     displayScale: displayScale,
                     isMuted: false,
-                    usesFootnoteScale: false,
-                    nextLineGap: 4,
-                    blankLineGap: 16,
-                    aboveHeadingGap: 24,
-                    belowHeadingGap: 12,
-                    standardIndent: 18,
-                    minimumColumnWidth: 112))
+                    usesFootnoteScale: false))
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1024,8 +1040,7 @@ struct ChatMarkdownCodeBlockView: View {
     }
 
     private func copyCode() {
-        UIPasteboard.general.string = block.text
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        ChatMarkdownView.copyCodeToPasteboard(block.text)
         copied = true
         resetTask?.cancel()
         resetTask = Task { @MainActor in
@@ -1033,6 +1048,14 @@ struct ChatMarkdownCodeBlockView: View {
             guard !Task.isCancelled else { return }
             copied = false
         }
+    }
+}
+
+extension ChatMarkdownView {
+    @MainActor
+    static func copyCodeToPasteboard(_ code: String) {
+        UIPasteboard.general.string = code
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 }
 
@@ -1918,6 +1941,7 @@ enum ChatCodeSyntaxHighlighter {
 }
 
 struct ChatMarkdownTableView: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     @Environment(\.chatFont) private var chatFont
     @Environment(\.colorScheme) private var colorScheme
@@ -1936,22 +1960,16 @@ struct ChatMarkdownTableView: View {
         if !table.hasAnyLinks, !isVoiceOverRunning {
             ChatMarkdownNativeTableView(
                 table: table,
-                typography: ChatMarkdownNativeTypography(
-                    size: chatFonts.size,
-                    percent: chatFonts.percent,
+                typography: ChatMarkdownNativeTypography.make(
+                    chatFonts: chatFonts,
                     reading: chatFonts.reading,
                     chatFont: chatFont,
                     colorScheme: colorScheme,
-                    density: .defaultValue,
+                    density: density,
                     themeColors: themeColors,
                     displayScale: displayScale,
                     isMuted: false,
                     usesFootnoteScale: false,
-                    nextLineGap: 4,
-                    blankLineGap: 16,
-                    aboveHeadingGap: 24,
-                    belowHeadingGap: 12,
-                    standardIndent: 18,
                     minimumColumnWidth: minimumColumnWidth))
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -2130,6 +2148,8 @@ struct ChatMarkdownNativeStyleKey: Hashable, Sendable {
     let isMuted: Bool
     let usesFootnoteScale: Bool
     let inlineCodeRGBA: UInt64
+    let canOpenImages: Bool
+    let canOpenFiles: Bool
 }
 
 struct ChatMarkdownNativeTypography: Equatable, Sendable {
@@ -2149,9 +2169,55 @@ struct ChatMarkdownNativeTypography: Equatable, Sendable {
     let belowHeadingGap: CGFloat
     let standardIndent: CGFloat
     let minimumColumnWidth: CGFloat
+    var canOpenImages: Bool = false
+    var canOpenFiles: Bool = false
+
+    static func make(
+        chatFonts: ChatSemanticFonts,
+        reading: ChatReadingStyle,
+        chatFont: ChatFontOption,
+        colorScheme: ColorScheme,
+        density: AgentDisplayDensity,
+        themeColors: ThemeColors,
+        displayScale: CGFloat,
+        isMuted: Bool,
+        usesFootnoteScale: Bool,
+        nextLineGap: CGFloat = 4,
+        blankLineGap: CGFloat = 16,
+        aboveHeadingGap: CGFloat = 24,
+        belowHeadingGap: CGFloat = 12,
+        standardIndent: CGFloat = 18,
+        minimumColumnWidth: CGFloat = 112,
+        canOpenImages: Bool = false,
+        canOpenFiles: Bool = false
+    ) -> ChatMarkdownNativeTypography {
+        ChatMarkdownNativeTypography(
+            size: chatFonts.size,
+            percent: chatFonts.percent,
+            reading: reading,
+            chatFont: chatFont,
+            colorScheme: colorScheme,
+            density: density,
+            themeColors: themeColors,
+            displayScale: displayScale,
+            isMuted: isMuted,
+            usesFootnoteScale: usesFootnoteScale,
+            nextLineGap: nextLineGap,
+            blankLineGap: blankLineGap,
+            aboveHeadingGap: aboveHeadingGap,
+            belowHeadingGap: belowHeadingGap,
+            standardIndent: standardIndent,
+            minimumColumnWidth: minimumColumnWidth,
+            canOpenImages: canOpenImages,
+            canOpenFiles: canOpenFiles)
+    }
+
+    static func indent(for reading: ChatReadingStyle, standardIndent: CGFloat) -> CGFloat {
+        reading == .inherited ? standardIndent : standardIndent * 2 / 3
+    }
 
     var indent: CGFloat {
-        reading == .inherited ? standardIndent : standardIndent * 2 / 3
+        Self.indent(for: reading, standardIndent: standardIndent)
     }
 
     var gapFactor: CGFloat {
@@ -2175,20 +2241,41 @@ struct ChatMarkdownNativeTypography: Equatable, Sendable {
             colorScheme: colorScheme,
             isMuted: isMuted,
             usesFootnoteScale: usesFootnoteScale,
-            inlineCodeRGBA: Self.resolvedRGBA(of: themeColors.inlineCode, colorScheme: colorScheme))
+            inlineCodeRGBA: Self.resolvedRGBA(of: themeColors.inlineCode, colorScheme: colorScheme),
+            canOpenImages: canOpenImages,
+            canOpenFiles: canOpenFiles)
+    }
+
+    static func gap(
+        before block: ChatMarkdownBlock,
+        previous: ChatMarkdownBlock?,
+        factor: CGFloat,
+        nextLineGap: CGFloat,
+        blankLineGap: CGFloat,
+        aboveHeadingGap: CGFloat,
+        belowHeadingGap: CGFloat
+    ) -> CGFloat {
+        guard let previous else { return 0 }
+        guard block.blankLineBefore else { return factor * nextLineGap }
+        if case .heading = previous.kind {
+            return factor * belowHeadingGap
+        }
+        if case .heading = block.kind {
+            return factor * aboveHeadingGap
+        }
+        return factor * blankLineGap
     }
 
     func gap(before index: Int, in blocks: [ChatMarkdownBlock]) -> CGFloat {
         guard index > 0 else { return 0 }
-        let block = blocks[index]
-        guard block.blankLineBefore else { return gapFactor * nextLineGap }
-        if case .heading = blocks[index - 1].kind {
-            return gapFactor * belowHeadingGap
-        }
-        if case .heading = block.kind {
-            return gapFactor * aboveHeadingGap
-        }
-        return gapFactor * blankLineGap
+        return Self.gap(
+            before: blocks[index],
+            previous: blocks[index - 1],
+            factor: gapFactor,
+            nextLineGap: nextLineGap,
+            blankLineGap: blankLineGap,
+            aboveHeadingGap: aboveHeadingGap,
+            belowHeadingGap: belowHeadingGap)
     }
 
     private static func resolvedRGBA(of color: Color, colorScheme: ColorScheme) -> UInt64 {
@@ -2211,6 +2298,7 @@ struct ChatMarkdownNativeTypography: Equatable, Sendable {
 final class ChatMarkdownNativeFontPack {
     let body: UIFont
     let listMarker: UIFont
+    let taskSymbol: UIFont
     let heading1: UIFont
     let heading2: UIFont
     let heading3: UIFont
@@ -2225,6 +2313,9 @@ final class ChatMarkdownNativeFontPack {
     let primaryColor: UIColor
     let secondaryColor: UIColor
     let inlineCodeColor: UIColor
+    let linkColor: UIColor
+    let canOpenImages: Bool
+    let canOpenFiles: Bool
 
     static let leftParagraphStyle: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
@@ -2269,6 +2360,9 @@ final class ChatMarkdownNativeFontPack {
             reading: reading, design: design, traits: traits, percent: percent)
         self.listMarker = Self.resolveFont(
             style: bodyStyle, weight: nil, monospaced: false, monospacedDigits: true,
+            reading: reading, design: design, traits: traits, percent: percent)
+        self.taskSymbol = Self.resolveFont(
+            style: .subheadline, weight: nil, monospaced: false, monospacedDigits: false,
             reading: reading, design: design, traits: traits, percent: percent)
 
         if typography.usesFootnoteScale {
@@ -2329,6 +2423,9 @@ final class ChatMarkdownNativeFontPack {
         self.primaryColor = typography.isMuted ? .secondaryLabel : .label
         self.secondaryColor = .secondaryLabel
         self.inlineCodeColor = UIColor(typography.themeColors.inlineCode)
+        self.linkColor = .link
+        self.canOpenImages = typography.canOpenImages
+        self.canOpenFiles = typography.canOpenFiles
     }
 
     func headingFont(_ level: Int) -> UIFont {
@@ -2343,11 +2440,13 @@ final class ChatMarkdownNativeFontPack {
         for content: AttributedString,
         plainText: String,
         hasAnyInlineIntent: Bool,
+        hasAnyLinks: Bool = false,
+        enablesImageSymbols: Bool = true,
         baseFont: UIFont,
         baseColor: UIColor,
         paragraphStyle: NSParagraphStyle = ChatMarkdownNativeFontPack.leftParagraphStyle
     ) -> NSAttributedString {
-        if !hasAnyInlineIntent {
+        if !hasAnyInlineIntent && !hasAnyLinks {
             return NSAttributedString(
                 string: plainText,
                 attributes: [
@@ -2356,14 +2455,24 @@ final class ChatMarkdownNativeFontPack {
                     .paragraphStyle: paragraphStyle,
                 ])
         }
+        let source = (hasAnyLinks && canOpenFiles)
+            ? ChatFileLink.enabling(in: content, enabled: true)
+            : content
         let result = NSMutableAttributedString()
-        for run in content.runs {
+        var previousImagePath: String?
+        for run in source.runs {
             let intent = run.inlinePresentationIntent ?? []
             let isStrong = intent.contains(.stronglyEmphasized)
             let isEm = intent.contains(.emphasized)
             let isCode = intent.contains(.code)
             let isStrike = intent.contains(.strikethrough)
-            let raw = String(content[run.range].characters)
+            let imagePath = canOpenImages ? run[ChatImageLink.PathAttribute.self] : nil
+            let linkURL: URL? = if let imagePath {
+                ChatImageLink.url(for: imagePath, title: run[ChatImageLink.TitleAttribute.self])
+            } else {
+                run.link
+            }
+            let raw = String(source[run.range].characters)
             var attributes: [NSAttributedString.Key: Any] = [
                 .paragraphStyle: paragraphStyle,
             ]
@@ -2375,21 +2484,28 @@ final class ChatMarkdownNativeFontPack {
                     attributes[.font] = isEm
                         ? Self.applyingTraits(to: codeBase, bold: false, italic: true, monospaced: false)
                         : codeBase
-                    attributes[.foregroundColor] = inlineCodeColor
-                    attributes[.backgroundColor] = ChatVisualStyle.inlineCodeBackgroundUIColor
+                    attributes[.foregroundColor] = linkURL == nil ? inlineCodeColor : linkColor
+                    if linkURL == nil {
+                        attributes[.backgroundColor] = ChatVisualStyle.inlineCodeBackgroundUIColor
+                    }
                 } else {
                     pieceText = raw
                     attributes[.font] = Self.applyingTraits(
                         to: baseFont, bold: isStrong, italic: isEm, monospaced: true)
-                    attributes[.foregroundColor] = baseColor
-                    attributes[.backgroundColor] = UIColor.tertiarySystemFill
+                    attributes[.foregroundColor] = linkURL == nil ? baseColor : linkColor
+                    if imagePath == nil {
+                        attributes[.backgroundColor] = UIColor.tertiarySystemFill
+                    }
                 }
             } else {
                 pieceText = raw
                 attributes[.font] = (isStrong || isEm)
                     ? Self.applyingTraits(to: baseFont, bold: isStrong, italic: isEm, monospaced: false)
                     : baseFont
-                attributes[.foregroundColor] = baseColor
+                attributes[.foregroundColor] = linkURL == nil ? baseColor : linkColor
+            }
+            if let linkURL {
+                attributes[.link] = linkURL
             }
             if isStrike {
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -2405,6 +2521,32 @@ final class ChatMarkdownNativeFontPack {
                     attributes[.baselineOffset] = -(runFont.pointSize * 0.18).rounded()
                 }
             }
+            if enablesImageSymbols, let imagePath, imagePath != previousImagePath, let linkURL {
+                let symbol = ChatImageLink.mediaKind(for: imagePath) == .video ? "film" : "photo"
+                let config = UIImage.SymbolConfiguration(font: baseFont)
+                if let image = UIImage(systemName: symbol, withConfiguration: config)?
+                    .withTintColor(linkColor, renderingMode: .alwaysOriginal)
+                {
+                    let attachment = NSTextAttachment()
+                    attachment.image = image
+                    let size = image.size
+                    attachment.bounds = CGRect(
+                        x: 0,
+                        y: ((baseFont.capHeight - size.height) / 2).rounded(),
+                        width: size.width,
+                        height: size.height)
+                    let symbolAttr = NSMutableAttributedString(attachment: attachment)
+                    symbolAttr.append(NSAttributedString(string: "\u{00A0}"))
+                    symbolAttr.addAttributes([
+                        .font: baseFont,
+                        .foregroundColor: linkColor,
+                        .link: linkURL,
+                        .paragraphStyle: paragraphStyle,
+                    ], range: NSRange(location: 0, length: symbolAttr.length))
+                    result.append(symbolAttr)
+                }
+            }
+            previousImagePath = imagePath
             result.append(NSAttributedString(string: pieceText, attributes: attributes))
         }
         return result
@@ -2520,10 +2662,14 @@ struct ChatMarkdownNativePreparedTable {
                     if run[ChatMathScriptAttribute.self] != nil { return true }
                     return false
                 }
+                let hasLink = table.hasAnyLinks && cell.runs.contains { run in
+                    run.link != nil || run[ChatImageLink.PathAttribute.self] != nil || run[ChatFileLink.self] != nil
+                }
                 let attr = fonts.attributedString(
                     for: cell,
                     plainText: plain,
                     hasAnyInlineIntent: hasIntent,
+                    hasAnyLinks: hasLink,
                     baseFont: font,
                     baseColor: .label,
                     paragraphStyle: ChatMarkdownNativeFontPack.paragraphStyle(for: table.columns[col]))
@@ -2549,7 +2695,8 @@ enum ChatMarkdownNativePreparedBlock {
         markerSize: CGSize,
         body: NSAttributedString,
         singleLineCandidate: Bool,
-        fallbackLineHeight: CGFloat)
+        fallbackLineHeight: CGFloat,
+        taskLabel: String? = nil)
     case code(NSAttributedString, measuredSize: CGSize, headerLanguage: String?)
     case table(ChatMarkdownNativePreparedTable)
     case thematicBreak
@@ -2572,6 +2719,7 @@ enum ChatMarkdownNativePreparedBlock {
                 for: block.content,
                 plainText: block.text,
                 hasAnyInlineIntent: block.hasAnyInlineIntent,
+                hasAnyLinks: block.hasAnyLinks,
                 baseFont: paragraphFont,
                 baseColor: baseColor,
                 paragraphStyle: paragraphStyle)
@@ -2584,18 +2732,44 @@ enum ChatMarkdownNativePreparedBlock {
                 for: block.content,
                 plainText: block.text,
                 hasAnyInlineIntent: block.hasAnyInlineIntent,
+                hasAnyLinks: block.hasAnyLinks,
                 baseFont: font,
                 baseColor: baseColor)
             let single = !block.text.contains("\n") && block.text.utf16.count <= 90
             return .text(attr, singleLineCandidate: single, fallbackLineHeight: ceil(font.lineHeight))
 
         case .listItem(let marker):
-            let markerAttr = NSAttributedString(
-                string: marker,
-                attributes: [
-                    .font: fonts.listMarker,
-                    .foregroundColor: UIColor.secondaryLabel,
-                ])
+            let taskSpec: (symbol: String, label: String)? = switch marker {
+            case ChatMarkdownBlock.openTask:
+                ("square", String(localized: "Unchecked", comment: "VoiceOver: a task in a message's or description's checklist that is not done."))
+            case ChatMarkdownBlock.doneTask:
+                ("checkmark.square", String(localized: "Checked", comment: "VoiceOver: a task in a message's or description's checklist that is done."))
+            default:
+                nil
+            }
+            let markerAttr: NSAttributedString
+            if let taskSpec,
+                let image = UIImage(
+                    systemName: taskSpec.symbol,
+                    withConfiguration: UIImage.SymbolConfiguration(font: fonts.taskSymbol))?
+                    .withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal)
+            {
+                let attachment = NSTextAttachment()
+                attachment.image = image
+                attachment.bounds = CGRect(
+                    x: 0,
+                    y: ((fonts.body.capHeight - image.size.height) / 2).rounded(),
+                    width: image.size.width,
+                    height: image.size.height)
+                markerAttr = NSAttributedString(attachment: attachment)
+            } else {
+                markerAttr = NSAttributedString(
+                    string: marker,
+                    attributes: [
+                        .font: fonts.listMarker,
+                        .foregroundColor: UIColor.secondaryLabel,
+                    ])
+            }
             let rawMarkerSize = markerAttr.size()
             let markerSize = CGSize(width: ceil(rawMarkerSize.width), height: ceil(rawMarkerSize.height))
             let bodyPlain = String(block.content.characters)
@@ -2603,6 +2777,7 @@ enum ChatMarkdownNativePreparedBlock {
                 for: block.content,
                 plainText: bodyPlain,
                 hasAnyInlineIntent: block.hasAnyInlineIntent,
+                hasAnyLinks: block.hasAnyLinks,
                 baseFont: fonts.body,
                 baseColor: baseColor)
             let single = !bodyPlain.contains("\n") && bodyPlain.utf16.count <= 90
@@ -2611,14 +2786,32 @@ enum ChatMarkdownNativePreparedBlock {
                 markerSize: markerSize,
                 body: bodyAttr,
                 singleLineCandidate: single,
-                fallbackLineHeight: ceil(fonts.body.lineHeight))
+                fallbackLineHeight: ceil(fonts.body.lineHeight),
+                taskLabel: taskSpec?.label)
 
         case .code(let language):
-            let highlighted = ChatCodeSyntaxHighlighter.highlightedNSAttributedString(
+            var highlighted: NSAttributedString = ChatCodeSyntaxHighlighter.highlightedNSAttributedString(
                 block.text,
                 language: language,
                 font: fonts.codeBody,
                 defaultColor: .label)
+            let opensImages = fonts.canOpenImages && block.hasImageLinks
+            let enablesFileLinks = fonts.canOpenFiles && block.hasFileLinks
+            if opensImages || enablesFileLinks {
+                let linked = NSMutableAttributedString(attributedString: highlighted)
+                let withFiles = enablesFileLinks ? ChatFileLink.enabling(in: block.content, enabled: true) : block.content
+                let withImages = ChatMarkdownView.codeText(withFiles, opensImages: opensImages)
+                var utf16Offset = 0
+                for run in withImages.runs {
+                    let runLen = String(withImages[run.range].characters).utf16.count
+                    if let url = run.link, utf16Offset + runLen <= linked.length {
+                        let range = NSRange(location: utf16Offset, length: runLen)
+                        linked.addAttributes([.link: url, .foregroundColor: fonts.linkColor], range: range)
+                    }
+                    utf16Offset += runLen
+                }
+                highlighted = linked
+            }
             let measured = measureCodeSize(highlighted, font: fonts.codeBody)
             let trimmed = language?.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = (trimmed?.isEmpty == false) ? trimmed : nil
@@ -3196,9 +3389,9 @@ final class ChatMarkdownTableGridUIView: ChatMarkdownStripCanvasView {
 
 @MainActor
 final class ChatMarkdownTableScrollUIView: UIView {
-    private let scrollView = UIScrollView()
+    fileprivate let scrollView = UIScrollView()
     let gridView = ChatMarkdownTableGridUIView()
-    private var lastBlockID: UInt64?
+    fileprivate var lastBlockID: UInt64?
     private var lastTable: ChatMarkdownBlock.Table?
     private var lastTypography: ChatMarkdownNativeTypography?
     private var prepared: ChatMarkdownNativePreparedTable?
@@ -3366,16 +3559,9 @@ private struct ChatMarkdownNativeTableView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownTableScrollUIView, context: Context) -> CGSize? {
-        if let width = proposal.width, width <= 0 {
-            return CGSize(width: 0, height: 0)
-        }
-        let targetWidth: CGFloat
-        if let width = proposal.width, width.isFinite {
-            targetWidth = width
-        } else if uiView.bounds.width > 0 {
-            targetWidth = uiView.bounds.width
-        } else {
-            targetWidth = CGFloat(table.columns.count) * typography.minimumColumnWidth
+        let fallback = CGFloat(table.columns.count) * typography.minimumColumnWidth
+        guard let targetWidth = ChatMarkdownNativeDocumentView.resolvedProposalWidth(proposal, uiView: uiView, fallback: fallback) else {
+            return .zero
         }
         let layout = uiView.resolveStandaloneLayout(forWidth: targetWidth)
         return CGSize(width: targetWidth, height: layout.totalHeight)
@@ -3546,18 +3732,18 @@ final class ChatMarkdownCodeCardUIView: UIView {
     private let languageLabel = UILabel()
     let copyButton = ChatMarkdownCodeCopyButton()
     private let hairlineView = UIView()
-    private let scrollView = UIScrollView()
+    fileprivate let scrollView = UIScrollView()
     let canvasView = ChatMarkdownCodeCanvasUIView()
 
-    private var blockID: UInt64 = 0
+    fileprivate var blockID: UInt64 = 0
     private var rawCode: String = ""
     private var lastHeaderLanguage: String?
     private var lastHighlightedCode: NSAttributedString?
     private var codeSize: CGSize = .zero
     private var headerHeight: CGFloat = 28
     private var hairlineHeight: CGFloat = 0.5
-    private var horizontalPadding: CGFloat = 8
-    private var verticalPadding: CGFloat = 7
+    fileprivate var horizontalPadding: CGFloat = 8
+    fileprivate var verticalPadding: CGFloat = 7
     private var resetTask: Task<Void, Never>?
     private var lastTypography: ChatMarkdownNativeTypography?
 
@@ -3777,8 +3963,7 @@ final class ChatMarkdownCodeCardUIView: UIView {
     }
 
     @objc private func handleCopyTap() {
-        UIPasteboard.general.string = rawCode
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        ChatMarkdownView.copyCodeToPasteboard(rawCode)
         copyButton.setCopied(true)
         setNeedsLayout()
         resetTask?.cancel()
@@ -3807,16 +3992,8 @@ private struct ChatMarkdownNativeCodeBlockView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownCodeCardUIView, context: Context) -> CGSize? {
-        if let width = proposal.width, width <= 0 {
-            return CGSize(width: 0, height: 0)
-        }
-        let targetWidth: CGFloat
-        if let width = proposal.width, width.isFinite {
-            targetWidth = width
-        } else if uiView.bounds.width > 0 {
-            targetWidth = uiView.bounds.width
-        } else {
-            targetWidth = 320
+        guard let targetWidth = ChatMarkdownNativeDocumentView.resolvedProposalWidth(proposal, uiView: uiView, fallback: 320) else {
+            return .zero
         }
         return CGSize(width: targetWidth, height: uiView.standaloneHeight)
     }
@@ -4038,6 +4215,8 @@ final class ChatMarkdownDocumentUIView: UIView {
         }
 
         let blockID: UInt64
+        let hasLinks: Bool
+        let taskLabel: String?
         let blockFrame: CGRect
         let quoteBars: [CGRect]
         let kind: Kind
@@ -4090,6 +4269,13 @@ final class ChatMarkdownDocumentUIView: UIView {
     // Pooled child views reused across cell recycling with zero allocations on steady-state scroll.
     private(set) var codeCardPool: [ChatMarkdownCodeCardUIView] = []
     private(set) var tableScrollPool: [ChatMarkdownTableScrollUIView] = []
+    var linkActions: ChatMarkdownLinkActions?
+    private lazy var linkTapGesture: UITapGestureRecognizer = {
+        let gesture = UITapGestureRecognizer(target: self, action: #selector(handleLinkTap(_:)))
+        gesture.cancelsTouchesInView = false
+        gesture.delegate = self
+        return gesture
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -4104,6 +4290,7 @@ final class ChatMarkdownDocumentUIView: UIView {
             "sublayers": NSNull(),
         ]
         layer.insertSublayer(blockContentLayer, at: 0)
+        addGestureRecognizer(linkTapGesture)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in
             self.markActiveBlockLayersDirty()
         }
@@ -4303,6 +4490,7 @@ final class ChatMarkdownDocumentUIView: UIView {
 
             let blockHeight: CGFloat
             let itemKind: LayoutItem.Kind
+            var taskLabel: String?
 
             switch prepared {
             case .text(let attr, let singleLineCandidate, let fallbackLineHeight):
@@ -4320,7 +4508,8 @@ final class ChatMarkdownDocumentUIView: UIView {
                 blockHeight = height
                 itemKind = .text(attr, CGRect(x: contentX, y: y, width: contentWidth, height: height))
 
-            case .listItem(let markerAttr, let markerSize, let bodyAttr, let singleLineCandidate, let fallbackLineHeight):
+            case .listItem(let markerAttr, let markerSize, let bodyAttr, let singleLineCandidate, let fallbackLineHeight, let itemTaskLabel):
+                taskLabel = itemTaskLabel
                 let markerColWidth = max(indent - 6, markerSize.width)
                 let markerX = contentX + markerColWidth - markerSize.width
                 let bodyX = contentX + markerColWidth + markerSpacing
@@ -4410,6 +4599,8 @@ final class ChatMarkdownDocumentUIView: UIView {
 
             items.append(LayoutItem(
                 blockID: block.renderID,
+                hasLinks: block.hasAnyLinks,
+                taskLabel: taskLabel,
                 blockFrame: CGRect(x: leadingIndent, y: y, width: max(1, width - leadingIndent), height: blockHeight),
                 quoteBars: quoteBars,
                 kind: itemKind))
@@ -4765,15 +4956,131 @@ final class ChatMarkdownDocumentUIView: UIView {
         laidOutPrefixLimit = itemCount
     }
 
-    /// Lazily exposes plain text and code-block copy controls only when
-    /// UIKit / XCUITest queries the accessibility tree (zero scroll cost).
+    func linkURL(at point: CGPoint) -> URL? {
+        guard let snapshot = cachedLayout else { return nil }
+        for item in snapshot.items where item.hasLinks && item.blockFrame.contains(point) {
+            switch item.kind {
+            case .text(let attr, let frame):
+                if let url = Self.linkURL(in: attr, in: frame, at: point) { return url }
+            case .listItem(_, _, let body, let bodyFrame):
+                if let url = Self.linkURL(in: body, in: bodyFrame, at: point) { return url }
+            case .inlineTable(let prepared, let totalWidth, let rowHeights, let frame):
+                if let url = Self.tableLinkURL(
+                    prepared: prepared, totalWidth: totalWidth, rowHeights: rowHeights,
+                    origin: frame.origin, at: point) { return url }
+            case .scrollingTable(let blockID, let prepared, let totalWidth, let rowHeights, _, let frame):
+                if frame.contains(point),
+                    let tableScroll = tableScrollPool.first(where: { !$0.isHidden && $0.lastBlockID == blockID })
+                {
+                    let gridPoint = tableScroll.gridView.convert(point, from: self)
+                    let scrollPoint = tableScroll.scrollView.convert(point, from: self)
+                    if tableScroll.scrollView.bounds.contains(scrollPoint),
+                        let url = Self.tableLinkURL(
+                            prepared: prepared, totalWidth: totalWidth, rowHeights: rowHeights,
+                            origin: .zero, at: gridPoint)
+                    {
+                        return url
+                    }
+                }
+            case .code(let blockID, _, let highlighted, let codeSize, _, let frame):
+                if frame.contains(point),
+                    let card = codeCardPool.first(where: { !$0.isHidden && $0.blockID == blockID })
+                {
+                    let scrollPoint = card.scrollView.convert(point, from: self)
+                    guard card.scrollView.bounds.contains(scrollPoint) else { continue }
+                    let canvasPoint = card.canvasView.convert(point, from: self)
+                    let codeRect = CGRect(
+                        x: card.horizontalPadding,
+                        y: card.verticalPadding,
+                        width: codeSize.width,
+                        height: codeSize.height)
+                    if let url = Self.linkURL(in: highlighted, in: codeRect, at: canvasPoint) { return url }
+                }
+            case .thematicBreak:
+                continue
+            }
+        }
+        return nil
+    }
+
+    @objc private func handleLinkTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended,
+            let url = linkURL(at: gesture.location(in: self)),
+            let linkActions
+        else { return }
+        _ = linkActions.handle(url)
+    }
+
+    private static func tableLinkURL(
+        prepared: ChatMarkdownNativePreparedTable,
+        totalWidth: CGFloat,
+        rowHeights: [CGFloat],
+        origin: CGPoint,
+        at point: CGPoint
+    ) -> URL? {
+        let colCount = prepared.columns.count
+        guard colCount > 0, !rowHeights.isEmpty else { return nil }
+        let colWidth = totalWidth / CGFloat(colCount)
+        let col = Int(floor((point.x - origin.x) / colWidth))
+        guard col >= 0, col < colCount else { return nil }
+        var rowY = origin.y
+        for (rowIndex, rowHeight) in rowHeights.enumerated() {
+            if point.y >= rowY && point.y < rowY + rowHeight {
+                guard prepared.rows.indices.contains(rowIndex),
+                    prepared.rows[rowIndex].indices.contains(col) else { return nil }
+                let cellRect = CGRect(
+                    x: origin.x + CGFloat(col) * colWidth + 8,
+                    y: rowY + 8,
+                    width: max(1, colWidth - 16),
+                    height: max(1, rowHeight - 16))
+                return linkURL(in: prepared.rows[rowIndex][col].text, in: cellRect, at: point)
+            }
+            rowY += rowHeight
+        }
+        return nil
+    }
+
+    private static func linkURL(in attr: NSAttributedString, in rect: CGRect, at point: CGPoint) -> URL? {
+        guard rect.contains(point), attr.length > 0 else { return nil }
+        var hasAnyLink = false
+        attr.enumerateAttribute(.link, in: NSRange(location: 0, length: attr.length), options: []) { value, _, stop in
+            if value != nil {
+                hasAnyLink = true
+                stop.pointee = true
+            }
+        }
+        guard hasAnyLink else { return nil }
+        let storage = NSTextStorage(attributedString: attr)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: max(1, rect.width), height: max(1, rect.height)))
+        container.lineFragmentPadding = 0
+        container.maximumNumberOfLines = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        let localPoint = CGPoint(x: point.x - rect.minX, y: point.y - rect.minY)
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(for: localPoint, in: container, fractionOfDistanceThroughGlyph: &fraction)
+        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+        let glyphRect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
+        guard glyphRect.contains(localPoint) else { return nil }
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < attr.length else { return nil }
+        return attr.attribute(.link, at: charIndex, effectiveRange: nil) as? URL
+    }
+
+    /// Lazily exposes plain text, task labels, and code-block copy controls only
+    /// when UIKit / XCUITest queries the accessibility tree (zero scroll cost).
     override var accessibilityElements: [Any]? {
         get {
             var elements: [Any] = []
             let plainText = currentBlocks.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
             if !plainText.isEmpty {
                 let textElement = UIAccessibilityElement(accessibilityContainer: self)
-                textElement.accessibilityLabel = plainText
+                let taskLabels = cachedLayout?.items.compactMap(\.taskLabel) ?? []
+                textElement.accessibilityLabel = taskLabels.isEmpty
+                    ? plainText
+                    : plainText + ", " + taskLabels.joined(separator: ", ")
                 textElement.accessibilityFrameInContainerSpace = bounds
                 elements.append(textElement)
             }
@@ -4786,31 +5093,45 @@ final class ChatMarkdownDocumentUIView: UIView {
     }
 }
 
+extension ChatMarkdownDocumentUIView: UIGestureRecognizerDelegate {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === linkTapGesture {
+            return linkURL(at: gestureRecognizer.location(in: self)) != nil
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
 private struct ChatMarkdownNativeDocumentView: UIViewRepresentable {
     let blocks: [ChatMarkdownBlock]
     let typography: ChatMarkdownNativeTypography
+    var linkActions: ChatMarkdownLinkActions? = nil
+
+    static func resolvedProposalWidth(_ proposal: ProposedViewSize, uiView: UIView, fallback: CGFloat) -> CGFloat? {
+        if let width = proposal.width, width <= 0 {
+            return nil
+        }
+        if let width = proposal.width, width.isFinite {
+            return width
+        }
+        return uiView.bounds.width > 0 ? uiView.bounds.width : fallback
+    }
 
     func makeUIView(context: Context) -> ChatMarkdownDocumentUIView {
         let view = ChatMarkdownDocumentUIView()
+        view.linkActions = linkActions
         view.apply(blocks: blocks, typography: typography)
         return view
     }
 
     func updateUIView(_ uiView: ChatMarkdownDocumentUIView, context: Context) {
+        uiView.linkActions = linkActions
         uiView.apply(blocks: blocks, typography: typography)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownDocumentUIView, context: Context) -> CGSize? {
-        if let width = proposal.width, width <= 0 {
-            return CGSize(width: 0, height: 0)
-        }
-        let targetWidth: CGFloat
-        if let width = proposal.width, width.isFinite {
-            targetWidth = width
-        } else if uiView.bounds.width > 0 {
-            targetWidth = uiView.bounds.width
-        } else {
-            targetWidth = 320
+        guard let targetWidth = Self.resolvedProposalWidth(proposal, uiView: uiView, fallback: 320) else {
+            return .zero
         }
         return uiView.resolveLayout(forWidth: targetWidth)
     }
