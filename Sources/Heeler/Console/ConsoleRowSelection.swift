@@ -122,29 +122,12 @@ struct ListRowCellFocusHalo: UIViewRepresentable {
 }
 
 final class ListRowFocusHaloView: UIView {
-    enum Outline {
+    enum Outline: Equatable {
         /// A continuous rounded rectangle laid out in this view's bounds.
         case roundedRect(cornerRadius: CGFloat)
         /// A continuous uneven rounded rectangle (shared top and bottom radii).
         case unevenRect(topRadius: CGFloat, bottomRadius: CGFloat)
-        /// A shape laid out in this view's bounds.
-        case shape((CGRect) -> CGPath)
         /// The corners the cell's section rounds.
-        case cellCorners
-
-        fileprivate var cacheKey: OutlineKey? {
-            switch self {
-            case .roundedRect(let r): .roundedRect(r)
-            case .unevenRect(let top, let bottom): .unevenRect(top, bottom)
-            case .cellCorners: .cellCorners
-            case .shape: nil
-            }
-        }
-    }
-
-    fileprivate enum OutlineKey: Equatable {
-        case roundedRect(CGFloat)
-        case unevenRect(CGFloat, CGFloat)
         case cellCorners
     }
 
@@ -157,9 +140,7 @@ final class ListRowFocusHaloView: UIView {
 
     var outline: Outline? {
         didSet {
-            if let nextKey = outline?.cacheKey, let prevKey = oldValue?.cacheKey, nextKey == prevKey {
-                return
-            }
+            guard outline != oldValue else { return }
             setNeedsLayout()
         }
     }
@@ -168,7 +149,7 @@ final class ListRowFocusHaloView: UIView {
     private weak var shapedCell: UICollectionViewCell?
     private weak var shapedEffect: UIFocusEffect?
     private var appliedFrame: CGRect = .null
-    private var appliedOutlineKey: OutlineKey?
+    private var appliedOutline: Outline?
     private var appliedCorners: CornerRadii?
 
     init() {
@@ -209,13 +190,11 @@ final class ListRowFocusHaloView: UIView {
     private func applyHalo() {
         guard window != nil, let outline, let cell, !bounds.isEmpty else { return }
         let frame = convert(bounds, to: cell)
-        let outlineKey = outline.cacheKey
         let corners: CornerRadii? = if case .cellCorners = outline { Self.cornerRadii(of: cell) } else { nil }
 
-        if let outlineKey,
-           shapedCell === cell,
+        if shapedCell === cell,
            cell.focusEffect === shapedEffect,
-           appliedOutlineKey == outlineKey,
+           appliedOutline == outline,
            appliedFrame == frame,
            appliedCorners == corners
         {
@@ -232,13 +211,6 @@ final class ListRowFocusHaloView: UIView {
                 bottomTrailingRadius: bottom, topTrailingRadius: top,
                 style: .continuous
             ).path(in: frame).cgPath
-        case .shape(let makePath):
-            var transform = CGAffineTransform(translationX: frame.minX, y: frame.minY)
-            guard
-                let placed = makePath(CGRect(origin: .zero, size: frame.size))
-                    .copy(using: &transform)
-            else { return }
-            path = placed
         case .cellCorners:
             let radii = corners ?? Self.cornerRadii(of: cell)
             path = UnevenRoundedRectangle(
@@ -255,7 +227,7 @@ final class ListRowFocusHaloView: UIView {
         shapedCell = cell
         shapedEffect = effect
         appliedFrame = frame
-        appliedOutlineKey = outlineKey
+        appliedOutline = outline
         appliedCorners = corners
     }
 
@@ -270,7 +242,7 @@ final class ListRowFocusHaloView: UIView {
         shapedCell = nil
         shapedEffect = nil
         appliedFrame = .null
-        appliedOutlineKey = nil
+        appliedOutline = nil
         appliedCorners = nil
     }
 

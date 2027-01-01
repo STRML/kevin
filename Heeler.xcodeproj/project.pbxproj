@@ -4424,7 +4424,6 @@
 				852879407440CF0A8CEEC9F1 /* Info-AppStore.plist */,
 				4F2771657E65CDB07676F5FB /* Info.plist */,
 				915C9462A4A8AA91C0B91498 /* PrivacyInfo.xcprivacy */,
-				A5B8BB387EE221121964B613 /* .claude */,
 				B4D4269344B0CB8C5FF70E2C /* Accounts */,
 				5EAF41C738D680269BA36247 /* ActionQueue */,
 				D58AE1771E141F40819928C7 /* Attachments */,
@@ -4725,7 +4724,6 @@
 				0123607D5AA9F2DD3E26902A /* WorktreeDetailStore.swift */,
 				669A53C020B39F9DFAFE005E /* WorktreeDetailView.swift */,
 				D71AF3340B0AA8C5F33EF4B7 /* WorktreeRemoval.swift */,
-				913A036DF7C7EDD1360D1D16 /* .claude */,
 			);
 			path = Console;
 			sourceTree = "<group>";
@@ -5066,13 +5064,6 @@
 			path = Fonts;
 			sourceTree = "<group>";
 		};
-		913A036DF7C7EDD1360D1D16 /* .claude */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = .claude;
-			sourceTree = "<group>";
-		};
 		96CABFDCBEF9852C4122F35E /* Support */ = {
 			isa = PBXGroup;
 			children = (
@@ -5110,13 +5101,6 @@
 				8993721F91CDBE79CE1A76F1 /* Fonts */,
 			);
 			path = Resources;
-			sourceTree = "<group>";
-		};
-		A5B8BB387EE221121964B613 /* .claude */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = .claude;
 			sourceTree = "<group>";
 		};
 		A68001CC648F560F30E39869 /* Usage */ = {
