@@ -307,6 +307,7 @@
 		2ED8DE18C27F4EBA914666B5 /* HerdrCoreFirstPaintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A777E3AFA0AB7A8DC84F614 /* HerdrCoreFirstPaintTests.swift */; };
 		2F46124BDF2DA0AFC14260FA /* AgentListFieldsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9B369B42301D8ACC286AC50 /* AgentListFieldsEditor.swift */; };
 		2F8905E394BC4A4E59B5C4B0 /* HerdrCoreDoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11F7EC7F75CCE0247D02EC9A /* HerdrCoreDoneTests.swift */; };
+		300094F9EB4137AE19794F8F /* AmbitionWatchdogMemoryPerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7AED7FD9A71F01FC33E8F89 /* AmbitionWatchdogMemoryPerfTests.swift */; };
 		30B4AE6E1D79A04C047C0808 /* ScriptedCoreTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D910F5434F8DFA0276AF3875 /* ScriptedCoreTransport.swift */; };
 		30D6475F160DC39FA807C98A /* NewTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CA18FC9DB67FF92D19A1C29 /* NewTerminalView.swift */; };
 		30EA29136C0C9819C05F71DB /* AgyToolCall.swift in Sources */ = {isa = PBXBuildFile; fileRef = F032B827C9B69FC29FC83DC1 /* AgyToolCall.swift */; };
@@ -2896,6 +2897,7 @@
 		B75ABC195486D6E47B41C543 /* TmuxControlReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxControlReader.swift; sourceTree = "<group>"; };
 		B76EF39DE950E595EC33F4FC /* ClaudeCodeHooksSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeCodeHooksSection.swift; sourceTree = "<group>"; };
 		B7A56112366DF62FEB5028E7 /* CmuxCellWidth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CmuxCellWidth.swift; sourceTree = "<group>"; };
+		B7AED7FD9A71F01FC33E8F89 /* AmbitionWatchdogMemoryPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmbitionWatchdogMemoryPerfTests.swift; sourceTree = "<group>"; };
 		B7E9A27C6D207D4887132159 /* push-token-v1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "push-token-v1.json"; sourceTree = "<group>"; };
 		B7F661B5D2153414B59FF899 /* ChatMarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMarkdownTests.swift; sourceTree = "<group>"; };
 		B7F9F07B2DC9271353FB29F7 /* CmuxGridFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CmuxGridFixture.swift; sourceTree = "<group>"; };
@@ -3518,6 +3520,7 @@
 				734BF77E90D0078DABABF2CB /* AgyTranscriptReducerTests.swift */,
 				1C0B08A00E22F8B2A2B342D4 /* AgyWindowTrimTests.swift */,
 				F4A10B9EDBADA422A19C9925 /* Ambition100xPerfTests.swift */,
+				B7AED7FD9A71F01FC33E8F89 /* AmbitionWatchdogMemoryPerfTests.swift */,
 				0A8B652D3C598761A02E9535 /* AmpChatTests.swift */,
 				8312DDAA1D7F4763CA3DDA6D /* ANSIScreenDecoderTests.swift */,
 				CFB39D40748D247CC747A83D /* AppActivityCoordinatorTests.swift */,
@@ -7070,6 +7073,7 @@
 				DE29F47E606C1C05DA95DFE3 /* AgyTranscriptReducerTests.swift in Sources */,
 				EA1BA5FFEDEBA2021A17AE9B /* AgyWindowTrimTests.swift in Sources */,
 				3C283F0175D2274D23BB3D22 /* Ambition100xPerfTests.swift in Sources */,
+				300094F9EB4137AE19794F8F /* AmbitionWatchdogMemoryPerfTests.swift in Sources */,
 				0EF7A06881F44E4733573AE8 /* AmpChatTests.swift in Sources */,
 				2148C7A8E3AD93AD1943AD77 /* AppActivityCoordinatorTests.swift in Sources */,
 				F2EDACBD031E425D1B629920 /* AppAppearanceSettingsTests.swift in Sources */,

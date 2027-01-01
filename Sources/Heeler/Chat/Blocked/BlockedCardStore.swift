@@ -159,6 +159,9 @@ final class BlockedCardStore {
         var deliveryPollInterval: Duration = .milliseconds(50)
         /// Between reads while an action checks its steps and effect.
         var pollInterval: Duration = .milliseconds(60)
+        /// Upper bound for adaptive exponential backoff on unchanged/error polls.
+        /// Defaults to `pollInterval * 8` (480 ms for the default 60 ms base).
+        var maxPollInterval: Duration? = nil
         var expectationWindow: Duration = .milliseconds(1_500)
         var confirmationWindow: Duration = .seconds(3)
         /// How long a dialog must have shown before the first key: a key
@@ -2550,19 +2553,57 @@ final class BlockedCardStore {
     }
 
     /// Reads until `isMet` holds or the window closes, with the last read.
+    /// Applies adaptive exponential backoff (`base -> 2x -> 4x -> 8x`,
+    /// defaulting to `60ms -> 120ms -> 240ms -> 480ms`) on consecutive
+    /// unchanged or failing reads, resetting immediately on any screen change.
     private func poll(
         within window: Duration, until isMet: (DialogObservation) -> Bool
     ) async -> (isMet: Bool, last: DialogObservation?) {
         let deadline = clock.now() + window
+        let baseInterval = timing.pollInterval
+        let maxInterval = max(baseInterval, timing.maxPollInterval ?? baseInterval * 8)
+        var currentInterval = baseInterval
+        var previousScreen: ANSIScreen?
+        var hasReadOnce = false
         var last: DialogObservation?
         while true {
             if let observation = await observe() {
                 last = observation
                 if isMet(observation) { return (true, observation) }
+                if let previousScreen {
+                    let changed = !Self.screenContentMatches(previousScreen, observation.screen)
+                    currentInterval = Self.nextPollInterval(
+                        current: currentInterval, base: baseInterval, max: maxInterval, changed: changed)
+                } else if hasReadOnce {
+                    currentInterval = baseInterval
+                }
+                previousScreen = observation.screen
+            } else if hasReadOnce {
+                currentInterval = Self.nextPollInterval(
+                    current: currentInterval, base: baseInterval, max: maxInterval, changed: false)
             }
+            hasReadOnce = true
             if clock.now() >= deadline || Task.isCancelled { return (false, last) }
-            try? await clock.sleep(timing.pollInterval)
+            try? await clock.sleep(currentInterval)
         }
+    }
+
+    nonisolated static func screenContentMatches(_ lhs: ANSIScreen, _ rhs: ANSIScreen) -> Bool {
+        lhs.columns == rhs.columns
+            && lhs.reportedColumns == rhs.reportedColumns
+            && lhs.cursor == rhs.cursor
+            && lhs.cmuxDialogRead?.localWrites == rhs.cmuxDialogRead?.localWrites
+            && lhs.rows == rhs.rows
+    }
+
+    nonisolated static func nextPollInterval(
+        current: Duration,
+        base: Duration,
+        max maxInterval: Duration,
+        changed: Bool
+    ) -> Duration {
+        if changed { return base }
+        return min(maxInterval, max(base, current * 2))
     }
 
     /// The read an answer starts from, tried once more when it fails: on a core it is

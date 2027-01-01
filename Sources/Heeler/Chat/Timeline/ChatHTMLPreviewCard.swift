@@ -158,6 +158,112 @@ struct ChatHTMLPreviewCard: View {
     }
 }
 
+/// Bounded warm reuse pool for inline Chat preview `WKWebView` instances.
+/// Avoids paying synchronous cold WebKit process/configuration construction on
+/// every card mount while capping idle retained views and clearing on memory warnings.
+@MainActor
+final class ChatInlineHTMLWebViewPool {
+    static let shared = ChatInlineHTMLWebViewPool()
+    static let maxPoolSize = 3
+    private lazy var sharedContentController: WKUserContentController = {
+        let controller = WKUserContentController()
+        HostFileHTMLView.installPreviewScripts(on: controller)
+        controller.addUserScript(
+            WKUserScript(
+                source: "document.documentElement.style.overflow = 'hidden';",
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true))
+        return controller
+    }()
+
+    private var available: [WKWebView] = []
+    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+    private(set) var createdCount = 0
+    private(set) var reusedCount = 0
+    private(set) var recycledCount = 0
+    private(set) var droppedCount = 0
+
+    var availableCount: Int { available.count }
+
+    init() {
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.drain()
+            }
+        }
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
+
+    func acquire(
+        html: String,
+        colorScheme: ColorScheme,
+        navigationDelegate: any WKNavigationDelegate
+    ) -> WKWebView {
+        let targetStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        let view: WKWebView
+        if let pooled = available.popLast() {
+            reusedCount += 1
+            view = pooled
+        } else {
+            createdCount += 1
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            config.userContentController = sharedContentController
+            let created = WKWebView(frame: .zero, configuration: config)
+            created.isOpaque = false
+            created.backgroundColor = .systemBackground
+            created.scrollView.backgroundColor = .systemBackground
+            created.scrollView.isScrollEnabled = false
+            created.isUserInteractionEnabled = false
+            view = created
+        }
+        view.navigationDelegate = navigationDelegate
+        if view.overrideUserInterfaceStyle != targetStyle {
+            view.overrideUserInterfaceStyle = targetStyle
+        }
+        view.loadHTMLString(html, baseURL: nil)
+        return view
+    }
+
+    func recycle(_ view: WKWebView) {
+        guard !available.contains(where: { $0 === view }) else { return }
+        view.removeFromSuperview()
+        view.navigationDelegate = nil
+        view.stopLoading()
+        if available.count < Self.maxPoolSize {
+            view.loadHTMLString("", baseURL: nil)
+            available.append(view)
+            recycledCount += 1
+        } else {
+            droppedCount += 1
+        }
+    }
+
+    func drain() {
+        for view in available {
+            view.navigationDelegate = nil
+            view.stopLoading()
+        }
+        available.removeAll()
+    }
+
+    func resetMetrics() {
+        createdCount = 0
+        reusedCount = 0
+        recycledCount = 0
+        droppedCount = 0
+    }
+}
+
 /// Non-interactive, non-scrolling sandboxed `WKWebView` used inside inline Chat
 /// preview cards so the timeline retains full scroll control.
 private struct ChatInlineHTMLWebView: UIViewRepresentable {
@@ -167,25 +273,11 @@ private struct ChatInlineHTMLWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        HostFileHTMLView.installPreviewScripts(on: config.userContentController)
-        config.userContentController.addUserScript(
-            WKUserScript(
-                source: "document.documentElement.style.overflow = 'hidden';",
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true))
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = context.coordinator
-        view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        view.isOpaque = false
-        view.backgroundColor = .systemBackground
-        view.scrollView.backgroundColor = .systemBackground
-        view.scrollView.isScrollEnabled = false
-        view.isUserInteractionEnabled = false
         context.coordinator.shown = html
-        view.loadHTMLString(html, baseURL: nil)
-        return view
+        return ChatInlineHTMLWebViewPool.shared.acquire(
+            html: html,
+            colorScheme: colorScheme,
+            navigationDelegate: context.coordinator)
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
@@ -196,6 +288,11 @@ private struct ChatInlineHTMLWebView: UIViewRepresentable {
         guard context.coordinator.shown != html else { return }
         context.coordinator.shown = html
         view.loadHTMLString(html, baseURL: nil)
+    }
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.shown = nil
+        ChatInlineHTMLWebViewPool.shared.recycle(view)
     }
 
     @MainActor

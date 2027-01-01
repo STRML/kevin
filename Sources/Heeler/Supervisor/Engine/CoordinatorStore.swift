@@ -57,6 +57,9 @@ final class CoordinatorStore {
         }
     }
 
+    static let maxMessages = 200
+    static let maxSpokenSegments = 200
+
     private(set) var messages: [ConversationMessage] = []
     private(set) var voiceState: VoiceState = .idle {
         didSet {
@@ -185,6 +188,7 @@ final class CoordinatorStore {
                 guard let role = ConversationMessage.Role(rawValue: item.role) else { return nil }
                 return ConversationMessage(id: item.id, role: role, text: item.text)
             }
+            trimMessagesIfNeeded()
         }
         audio.onEvent = { [weak self] event in
             self?.handleAudioEvent(event)
@@ -419,7 +423,7 @@ final class CoordinatorStore {
             },
             fallback: lastSpokenParagraphIndex)
         lastSpokenParagraphIndex = max(lastSpokenParagraphIndex, paragraphIndex)
-        spokenSegments.append(SpokenSegment(id: segmentID, text: trimmed, paragraphIndex: paragraphIndex))
+        appendSpokenSegment(SpokenSegment(id: segmentID, text: trimmed, paragraphIndex: paragraphIndex))
         if turnFirstSentenceAt == nil {
             turnFirstSentenceAt = Date()
         }
@@ -483,7 +487,7 @@ final class CoordinatorStore {
         modelSpeechEnqueuedForTurn = true
         let segmentID = spokenSegmentCounter
         spokenSegmentCounter += 1
-        spokenSegments.append(
+        appendSpokenSegment(
             SpokenSegment(id: segmentID, text: Self.dispatchAckText, paragraphIndex: lastSpokenParagraphIndex))
         enqueueSpeech(Self.dispatchAckText)
     }
@@ -1528,8 +1532,20 @@ final class CoordinatorStore {
             text: text,
             isUntrustedToolOutput: isUntrustedToolOutput)
         messages.append(message)
+        trimMessagesIfNeeded()
         persistConversation()
         return message.id
+    }
+
+    private func trimMessagesIfNeeded() {
+        guard messages.count > Self.maxMessages else { return }
+        messages = Array(messages.suffix(Self.maxMessages))
+    }
+
+    private func appendSpokenSegment(_ segment: SpokenSegment) {
+        spokenSegments.append(segment)
+        guard spokenSegments.count > Self.maxSpokenSegments else { return }
+        spokenSegments = Array(spokenSegments.suffix(Self.maxSpokenSegments))
     }
 
     private func persistConversation() {
@@ -1805,6 +1821,7 @@ final class CoordinatorStore {
         let syncedPairs = synced.map { ($0.role, $0.text) }
         guard !Self.pairsEqual(existingPairs, syncedPairs) else { return }
         messages = synced.map { ConversationMessage(role: $0.role, text: $0.text) }
+        trimMessagesIfNeeded()
         persistConversation()
     }
 
