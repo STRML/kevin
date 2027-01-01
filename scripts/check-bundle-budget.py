@@ -14,13 +14,13 @@ RUNTIME_EXPORT = "_heeler_overlay_install_runtime"
 MAX_RUNTIME_SYMBOLS = 5_000
 
 # Bytes: an unsigned Release archive plus 5%. Lower them when a build shrinks.
-APP_CEILING = 108_025_000
+APP_CEILING = 113_202_000
 # Compressed Payload/ only: Symbols/ depends on the export options.
-IPA_PAYLOAD_CEILING = 49_700_000
+IPA_PAYLOAD_CEILING = 54_852_000
 FILE_CEILINGS = {
     "Kevin": 64_317_000,
     RUNTIME: 29_925_000,
-    "Assets.car": 5_847_000,
+    "Assets.car": 11_021_000,
 }
 # Binary in the app, and its dSYM in the archive.
 DSYMS = {

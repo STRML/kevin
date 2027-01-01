@@ -202,8 +202,7 @@ targets:
         HEELER_SOURCE_REVISION: ""
         # The catalogs hold the app icon's pre-rendered 1024px images beside
         # the vector icons and Agent marks; space-optimized encoding stays
-        # lossless. Alternate icons ship per-size slots only (no 1024px), and
-        # icon sources are rounded to steps of 6 so they compress.
+        # lossless. Alternate icons ship per-size slots only (no 1024px).
         ASSETCATALOG_COMPILER_OPTIMIZATION: space
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
       configs:
