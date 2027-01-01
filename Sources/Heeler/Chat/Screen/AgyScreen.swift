@@ -271,8 +271,11 @@ struct AgyScreen: Sendable {
     ]
 
     /// Footer hints while a turn runs: `esc to cancel`, and `Press up to
-    /// edit queued messages` while a message sent during the turn waits.
-    static let workingHints: Set<String> = ["esc to cancel", "Press up to edit queued messages"]
+    /// edit queued messages` (`press ↑ to …` from 1.6.7) while a message sent
+    /// during the turn waits.
+    static let workingHints: Set<String> = [
+        "esc to cancel", "Press up to edit queued messages", "press ↑ to edit queued messages",
+    ]
 
     init(_ screen: ANSIScreen) {
         let rows = screen.rows
@@ -755,6 +758,8 @@ struct AgyScreen: Sendable {
             || text.contains("enter Submit")
             || text.contains("esc Close")
             || text.contains("esc Go Back")
+            || (runningTaskStripRow(inText: text, requireRunningSuffix: false) == nil
+                && hintItems(text).first.map(overlayHintItems.contains) == true)
         {
             return true
         }
@@ -951,6 +956,27 @@ struct AgyScreen: Sendable {
         "Allow this MCP tool?", "Allow this tool?", "Do you trust the contents of this",
     ]
 
+    /// agy 1.6.7 draws hint rows in lowercase (`↑/↓ navigate · enter select`)
+    /// where earlier releases capitalized the action (`↑/↓ Navigate`). Without
+    /// the capital, `enter submit` reads like prose, so a lowercase hint counts
+    /// only as a whole item between the row's ` · ` separators.
+    private static let overlayHintItems: Set<String> = [
+        "↑/↓ navigate", "enter select", "enter submit", "esc close", "esc go back",
+    ]
+
+    private static func hintItems(_ text: String) -> [String] {
+        text.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Whether a row's text is a dialog's hint row.
+    static func isDialogHint(_ text: String) -> Bool {
+        if text.contains("↑/↓ Navigate") || text.hasPrefix("enter Submit") || text.hasPrefix("f full diff") {
+            return true
+        }
+        let items = hintItems(text)
+        return items.contains("↑/↓ navigate") || items.first == "enter submit"
+    }
+
     /// A dialog's hint row near the bottom: `↑/↓ Navigate · …`,
     /// `enter Submit` in a command's Amend field, or `f full diff` on file
     /// diffs. The `/` and `@` popups draw the same hint row, under the box
@@ -958,10 +984,7 @@ struct AgyScreen: Sendable {
     private static func showsDialog(_ rows: [ScreenRow], from start: Int = 0) -> Bool {
         guard start < rows.count else { return false }
         let bottom = rows[start...].filter { !$0.isBlank }.suffix(dialogRows).map(\.trimmedText)
-        if bottom.suffix(6).contains(where: {
-            $0.hasPrefix("↑/↓ Navigate") || $0.contains("↑/↓ Navigate")
-                || $0.hasPrefix("enter Submit") || $0.hasPrefix("f full diff")
-        }) {
+        if bottom.suffix(6).contains(where: isDialogHint) {
             return true
         }
         return bottom.contains { text in

@@ -220,6 +220,19 @@ struct AgyInputBoxDetectorTests {
         "agy-202-tokyo-night-idle-draft-93x16": .draft,
         "agy-203-tokyo-night-idle-after-reply-93x16": .empty,
         "agy-204-tokyo-night-trust-prompt-93x13": .dialog,
+        "agy-205-167-perm-run-command-65x48": .dialog,
+        "agy-206-167-ask-question-single-65x48": .dialog,
+        "agy-207-167-perm-file-create-65x48": .dialog,
+        "agy-208-167-perm-file-access-65x48": .dialog,
+        "agy-209-167-perm-run-command-amend-65x48": .dialog,
+        "agy-210-167-ask-question-multiselect-65x48": .dialog,
+        "agy-211-167-ask-question-multiselect-writein-65x48": .dialog,
+        "agy-212-167-working-message-queued-65x48": .empty,
+        "agy-213-167-slash-popup-65x48": .below,
+        "agy-214-167-perm-run-command-blank-line-65x48": .dialog,
+        "agy-215-167-perm-run-command-blank-lines-hidden-65x48": .dialog,
+        "agy-216-167-tasks-panel-65x48": .below,
+        "agy-217-167-perm-run-command-blank-line-wrapped-65x48": .dialog,
     ]
 
     private static func reading(of state: InputBoxState) -> Reading? {
@@ -1177,6 +1190,37 @@ struct AgyInputBoxDetectorTests {
             cursor: ScreenCursor(row: 1, column: 1, visible: true))
         guard case .unknown = Self.detect(screen) else {
             Issue.record("cursor fallback accepted a cursor on the marker's blank")
+            return
+        }
+    }
+
+    @Test func taskRowContainingLowercaseHintTextDoesNotTriggerOverlay() throws {
+        let text = try ScreenFixture.text("agy-170-plain-idle-background-task-after-esc-120x40")
+        let mutated = text.replacingOccurrences(
+            of: "[02:54:02] sleep 40 running",
+            with: #"[02:54:02] echo "a · esc close · b" running"#)
+        let screen = ANSIScreenDecoder.decode(mutated)
+        let agy = AgyScreen(screen)
+        #expect(agy.composer != nil)
+        #expect(agy.below == nil)
+        guard case .empty = Self.detect(screen) else {
+            Issue.record("running task row with lowercase hint text was read as an overlay: \(Self.detect(screen))")
+            return
+        }
+    }
+
+    @Test func lowercaseOverlayHintUnderBoxTriggersOverlayAndProseDoesNot() {
+        let overlay = Self.box(footer: "↑/↓ navigate · enter select")
+        #expect(AgyScreen(overlay).below == "↑/↓ navigate · enter select")
+        guard case .overlay = Self.detect(overlay) else {
+            Issue.record("lowercase overlay hint was not read as an overlay")
+            return
+        }
+
+        let prose = Self.box(footer: "In the center select the option")
+        #expect(AgyScreen(prose).below == nil)
+        guard case .empty = Self.detect(prose) else {
+            Issue.record("prose containing select was read as an overlay")
             return
         }
     }

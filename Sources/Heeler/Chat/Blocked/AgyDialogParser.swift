@@ -150,18 +150,39 @@ enum AgyDialogParser {
         let headerRow = (content.lowerBound..<questionStart).first { isCommandHeader(rows[$0].trimmedText) }
         let bodyStart = headerRow.map { $0 + 1 } ?? content.lowerBound
         guard bodyStart < questionStart else { return nil }
-        let blocks = Array(bodyStart..<questionStart).split { rows[$0].isBlank }.filter { !$0.isEmpty }
-        guard let commandBlock = blocks.first else { return nil }
-        let command = commandBlock.map { rows[$0].trimmedText }.filter { !$0.isEmpty }.joined(separator: " ")
+        let written = (bodyStart..<questionStart).filter { !rows[$0].isBlank }
+        guard let firstRow = written.first else { return nil }
+        // A blank line inside a command draws as a blank row, so the command
+        // runs on where the row after it keeps the indent. A line too long for
+        // its row continues at column 0.
+        let commandRows = written.prefix { row in
+            row == firstRow || !rows[row - 1].isBlank || (rows[row].indent ?? 0) >= commandIndent
+        }
+        // Reject screens with unconsumed non-blank rows before the question
+        // (such as a space-wrapped payload or column-0 hidden mark after a blank
+        // row) so command text is never dropped silently with isRequestCut=false.
+        let trailingRows = written.dropFirst(commandRows.count)
+        guard trailingRows.isEmpty
+            || (trailingRows.count == 1
+                && rows[trailingRows[trailingRows.startIndex]].trimmedText == outsideSandboxNotice)
+        else { return nil }
+        var commandLines = commandRows.map { rows[$0].trimmedText }
+        // agy 1.6.7 ends a truncated command with `⋯ (N lines hidden)`.
+        var hiddenMark: String?
+        if let last = commandLines.last, last.wholeMatch(of: /⋯ \(\d+ lines? hidden\)/) != nil {
+            hiddenMark = last
+            commandLines.removeLast()
+        }
+        let command = commandLines.joined(separator: " ")
         guard !command.isEmpty else { return nil }
         var subject = DialogSubject()
         // A command too long for its rows ends in `…` or truncates mid-string.
         let endsWithEllipsis = command.hasSuffix("…")
-        subject.isRequestCut = endsWithEllipsis || command.contains("…")
+        subject.isRequestCut = hiddenMark != nil || endsWithEllipsis || command.contains("…")
         subject.command =
             endsWithEllipsis ? String(command.dropLast()).trimmingCharacters(in: .whitespaces) : command
         return dialog(
-            .agyCommand, title: asked, body: [command], progress: nil, options: options,
+            .agyCommand, title: asked, body: [hiddenMark.map { "\(command) \($0)" } ?? command], progress: nil, options: options,
             focus: sheet.focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
     }
 
@@ -217,6 +238,8 @@ enum AgyDialogParser {
     }
 
     private static let commandQuestion = "Run this command?"
+    private static let outsideSandboxNotice = "This command will run outside the sandbox."
+    private static let commandIndent = 3
 
     /// The file's path, cut at the screen's edge or with `…`, with agy's
     /// `+N -N` count beside it when it fits; the changed lines, `N  -  old`
@@ -443,7 +466,8 @@ enum AgyDialogParser {
             text += " " + rows[index].trimmedText
             index += 1
         }
-        guard let sheet = AgyOptionSheet(rows, in: index..<frame.hintRow, amendable: false, allowsScroll: true)
+        guard let sheet = AgyOptionSheet(
+            rows, in: index..<frame.hintRow, amendable: false, allowsScroll: true, allowsWriteIn: true)
         else { return nil }
         let totalRows = sheet.hiddenAbove + sheet.rows.count + sheet.hiddenBelow
         if sheet.hiddenBelow == 0 {
@@ -879,9 +903,7 @@ private struct AgyDialogFrame {
     /// A dialog's hint row: `↑/↓ Navigate · …`, `enter Submit` while one of
     /// its fields has the keyboard, or `f full diff` on file diffs.
     static func isHint(_ row: ScreenRow) -> Bool {
-        let text = row.trimmedText
-        return text.hasPrefix("↑/↓ Navigate") || text.contains("↑/↓ Navigate")
-            || text.hasPrefix("enter Submit") || text.hasPrefix("f full diff")
+        AgyScreen.isDialogHint(row.trimmedText)
     }
 }
 
@@ -905,7 +927,12 @@ private struct AgyOptionSheet {
     ///   note field.
     /// - Parameter allowsScroll: Question sheets can scroll long option lists
     ///   behind `↑ N more` / `↓ N more` indicators.
-    init?(_ screen: [ScreenRow], in range: Range<Int>, amendable: Bool, allowsScroll: Bool = false) {
+    /// - Parameter allowsWriteIn: Question sheets can open a `Your answer:`
+    ///   write-in field under the options.
+    init?(
+        _ screen: [ScreenRow], in range: Range<Int>, amendable: Bool,
+        allowsScroll: Bool = false, allowsWriteIn: Bool = false
+    ) {
         var rows: [Row] = []
         var labels: [String] = []
         var focused: Int?
@@ -957,7 +984,7 @@ private struct AgyOptionSheet {
             if amendable, field == nil, !rows.isEmpty, row.indent == 4, text.hasPrefix(">") {
                 // The note field under the row Tab turned into one.
                 field = (rows.count, [String(text.dropFirst()).trimmingCharacters(in: .whitespaces)])
-            } else if text == "Your answer:", !rows.isEmpty {
+            } else if allowsWriteIn, text == "Your answer:", !rows.isEmpty {
                 answerField = []
             } else if let open = field, open.ordinal == rows.count {
                 field?.text.append(text)
@@ -967,10 +994,13 @@ private struct AgyOptionSheet {
                 continue
             } else if !rows.isEmpty, hiddenBelow == 0, let indent = row.indent, indent >= 0,
                 !(indent == 4 && text.hasPrefix(">")),
-                text != "Your answer:",
-                screen[index - 1].isBlank == false
+                !(allowsWriteIn && text == "Your answer:"),
+                !screen[index - 1].isBlank
+                    || (amendable && Self.hasOption(numbered: rows.count + 1, in: screen[index..<range.upperBound]))
             {
                 // A label too long for its row continues at column 0 or indented.
+                // A command's `Yes, and always allow …` label quotes the command,
+                // blank lines included, so it runs on until the next option.
                 rows[rows.count - 1].screenRows.append(row.index)
                 labels[labels.count - 1] += " " + text
             } else {
@@ -1000,6 +1030,10 @@ private struct AgyOptionSheet {
         self.focus = focus
         self.hiddenAbove = hiddenAbove
         self.hiddenBelow = hiddenBelow
+    }
+
+    private static func hasOption(numbered number: Int, in rows: ArraySlice<ScreenRow>) -> Bool {
+        rows.contains { DialogRowScanner.numberedOption(in: $0, pointer: ">")?.number == number }
     }
 
     private static func scrollIndicator(_ text: String, arrow: Character) -> Int? {

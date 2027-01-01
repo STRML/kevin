@@ -65,6 +65,11 @@ enum AgyProjectPermissionRule {
         }
     }
 
+    /// Rejects horizontal (`…`) and midline (`⋯`, used by agy 1.6.7's `⋯ (N lines hidden)`) truncation marks.
+    private static func containsTruncationMark(_ text: String) -> Bool {
+        text.contains("…") || text.contains("⋯")
+    }
+
     /// Parses user-edited rule text into normalized, non-empty `agy` grant rules.
     /// Bare command strings (without a `kind(...)` wrapper) are wrapped in `defaultWrapper`.
     static func normalizeEditedRules(_ text: String, defaultWrapper: String = "command") -> [String] {
@@ -75,7 +80,7 @@ enum AgyProjectPermissionRule {
         var seen: Set<String> = []
         var result: [String] = []
         for line in lines {
-            guard !line.contains("…") else { continue }
+            guard !containsTruncationMark(line) else { continue }
             let normalized: String
             if isKnownRuleFormat(line) {
                 normalized = line
@@ -151,7 +156,7 @@ enum AgyProjectPermissionRule {
             }
             guard let agyPrefix = extractQuotedPrefix(from: option.label),
                   !agyPrefix.isEmpty,
-                  !agyPrefix.contains("…")
+                  !containsTruncationMark(agyPrefix)
             else {
                 continue
             }
@@ -272,7 +277,7 @@ enum AgyProjectPermissionRule {
         }
 
         // Offer the full single command as an exact alternative if it wasn't truncated and differs from primary.
-        if !trimmed.contains("…"), targetSegments.count == 1 {
+        if !containsTruncationMark(trimmed), targetSegments.count == 1 {
             let exactClean = stripLeadingEnvAndRedirections(targetSegments[0].tokens)
                 .map(\.raw)
                 .joined(separator: " ")
@@ -289,7 +294,7 @@ enum AgyProjectPermissionRule {
     }
 
     private static func inferSingleCommand(tokens: [ShellToken]) -> Inference? {
-        guard let first = tokens.first, !first.raw.isEmpty, !first.raw.contains("…") else { return nil }
+        guard let first = tokens.first, !first.raw.isEmpty, !containsTruncationMark(first.raw) else { return nil }
 
         let executable = first.unquoted
         let base = commandBasename(first)
@@ -391,7 +396,7 @@ enum AgyProjectPermissionRule {
             // `python3 -m <module> [subcmd]`
             if (base.hasPrefix("python")) && val == "-m", idx + 1 < tokens.count {
                 let module = tokens[idx + 1]
-                guard !module.raw.contains("…") else { return nil }
+                guard !containsTruncationMark(module.raw) else { return nil }
                 kept.append("-m")
                 kept.append(module.unquoted)
                 // Keep subcommand for module runners like `python3 -m pip install`.
@@ -428,7 +433,7 @@ enum AgyProjectPermissionRule {
             }
 
             // First non-flag token is the script path.
-            guard !tok.raw.contains("…") else { return nil }
+            guard !containsTruncationMark(tok.raw) else { return nil }
             kept.append(tok.unquoted)
             let prefix = kept.joined(separator: " ")
             var alts: [Suggestion] = []
@@ -454,7 +459,7 @@ enum AgyProjectPermissionRule {
             let tok = tokens[idx]
             let val = tok.unquoted
             if val == "-C" || val == "-f" || val == "--directory" || val == "--file" {
-                if idx + 1 < tokens.count, !tokens[idx + 1].raw.contains("…") {
+                if idx + 1 < tokens.count, !containsTruncationMark(tokens[idx + 1].raw) {
                     kept.append(val)
                     kept.append(tokens[idx + 1].raw)
                     idx += 2
@@ -474,7 +479,7 @@ enum AgyProjectPermissionRule {
                 // matching the literal prefix, so stop before `VAR=val` if it precedes the target!
                 break
             }
-            if !tok.raw.contains("…") {
+            if !containsTruncationMark(tok.raw) {
                 kept.append(val)
                 foundTarget = true
             }
@@ -499,7 +504,7 @@ enum AgyProjectPermissionRule {
             let tok = tokens[idx]
             let val = tok.unquoted
             if val == "-C" || val == "--git-dir" || val == "--work-tree" || val == "-c" {
-                if idx + 1 < tokens.count, !tokens[idx + 1].raw.contains("…") {
+                if idx + 1 < tokens.count, !containsTruncationMark(tokens[idx + 1].raw) {
                     kept.append(val)
                     kept.append(tokens[idx + 1].raw)
                     if val == "-C" {
@@ -516,7 +521,7 @@ enum AgyProjectPermissionRule {
                 continue
             }
             // First non-flag token is the git subcommand (`status`, `commit`, `worktree`, `push`, ...).
-            guard !tok.raw.contains("…") else { break }
+            guard !containsTruncationMark(tok.raw) else { break }
             kept.append(val)
             idx += 1
             // Two-level git subcommands (`git worktree add`, `git remote set-url`, `git stash pop`).
@@ -557,7 +562,7 @@ enum AgyProjectPermissionRule {
             let val = tok.unquoted
             if val == "--" {
                 idx += 1
-                if idx < tokens.count, !tokens[idx].raw.contains("…") {
+                if idx < tokens.count, !containsTruncationMark(tokens[idx].raw) {
                     kept.append(val)
                     kept.append(tokens[idx].raw)
                     hostToken = tokens[idx].unquoted
@@ -566,7 +571,7 @@ enum AgyProjectPermissionRule {
                 break
             }
             if valueFlags.contains(val), idx + 1 < tokens.count {
-                guard !tokens[idx + 1].raw.contains("…") else { break }
+                guard !containsTruncationMark(tokens[idx + 1].raw) else { break }
                 kept.append(val)
                 kept.append(tokens[idx + 1].raw)
                 idx += 2
@@ -577,7 +582,7 @@ enum AgyProjectPermissionRule {
                 idx += 1
                 continue
             }
-            guard !tok.raw.contains("…") else { break }
+            guard !containsTruncationMark(tok.raw) else { break }
             kept.append(tok.raw)
             hostToken = val
             idx += 1
@@ -598,7 +603,7 @@ enum AgyProjectPermissionRule {
             let remoteRaw = tokens[idx...].map(\.raw).joined(separator: " ")
             if let remoteScriptPrefix = inferSSHRemotePrefix(remoteRaw: remoteRaw) {
                 let narrowed = "\(hostPrefix) \(remoteScriptPrefix)"
-                if !narrowed.contains("…") {
+                if !containsTruncationMark(narrowed) {
                     alts.append(Suggestion(rules: ["command(\(narrowed))"], label: narrowed, isExactFallback: false))
                 }
             }
@@ -619,7 +624,7 @@ enum AgyProjectPermissionRule {
         let base = commandBasename(first)
         if Self.scriptInterpreters.contains(base), innerTokens.count >= 2 {
             let script = innerTokens[1].unquoted
-            guard !script.hasPrefix("-"), !script.contains("…") else { return nil }
+            guard !script.hasPrefix("-"), !containsTruncationMark(script) else { return nil }
             let prefix = "\(first.unquoted) \(script)"
             // Open quote without closing quote matches `agy` prefix-match rules in `local-llm.json`
             // (e.g. `command(ssh -n studio1 'bash ~/bench/queue-status.sh)`).
@@ -635,7 +640,7 @@ enum AgyProjectPermissionRule {
         }
         let sub = tokens[1].unquoted
         var kept = [executable, sub]
-        if sub == "run" || sub == "shell", tokens.count >= 3, !tokens[2].unquoted.hasPrefix("-"), !tokens[2].raw.contains("…") {
+        if sub == "run" || sub == "shell", tokens.count >= 3, !tokens[2].unquoted.hasPrefix("-"), !containsTruncationMark(tokens[2].raw) {
             kept.append(tokens[2].unquoted)
         } else if sub == "flake" || sub == "profile" || sub == "store" || sub == "registry",
             tokens.count >= 3, isPlainSubcommandToken(tokens[2])
@@ -664,7 +669,7 @@ enum AgyProjectPermissionRule {
         while idx < tokens.count {
             let val = tokens[idx].unquoted
             if (val == "--filter" || val == "-F" || val == "--workspace" || val == "-w" || val == "--prefix"),
-                idx + 1 < tokens.count, !tokens[idx + 1].raw.contains("…")
+                idx + 1 < tokens.count, !containsTruncationMark(tokens[idx + 1].raw)
             {
                 kept.append(val)
                 kept.append(tokens[idx + 1].raw)
@@ -679,7 +684,7 @@ enum AgyProjectPermissionRule {
             break
         }
 
-        guard idx < tokens.count, !tokens[idx].raw.contains("…") else {
+        guard idx < tokens.count, !containsTruncationMark(tokens[idx].raw) else {
             return Suggestion(rules: ["command(\(executable))"], label: executable, isExactFallback: false).asInference()
         }
 
@@ -689,7 +694,7 @@ enum AgyProjectPermissionRule {
 
         // `npm run <script>`, `pnpm run <script>`, `yarn run <script>`, `bun run <script>`, `npx <pkg>`
         if sub == "run" || sub == "exec" || sub == "dlx" || sub == "x" {
-            if idx < tokens.count, !tokens[idx].unquoted.hasPrefix("-"), !tokens[idx].raw.contains("…") {
+            if idx < tokens.count, !tokens[idx].unquoted.hasPrefix("-"), !containsTruncationMark(tokens[idx].raw) {
                 kept.append(tokens[idx].unquoted)
             }
         }
@@ -719,7 +724,7 @@ enum AgyProjectPermissionRule {
             let val = tokens[idx].unquoted
             kept.append(tokens[idx].raw)
             if (val == "--sdk" || val == "--toolchain" || val == "--directory" || val == "-C"),
-                idx + 1 < tokens.count, !tokens[idx + 1].raw.contains("…")
+                idx + 1 < tokens.count, !containsTruncationMark(tokens[idx + 1].raw)
             {
                 kept.append(tokens[idx + 1].raw)
                 idx += 2
@@ -740,7 +745,7 @@ enum AgyProjectPermissionRule {
             || (base == "bundle" && firstSub == "exec")
             || (base == "xcrun" && Self.twoLevelXcrunTools.contains(firstSub))
         {
-            if idx < tokens.count, !tokens[idx].unquoted.hasPrefix("-"), !tokens[idx].raw.contains("…") {
+            if idx < tokens.count, !tokens[idx].unquoted.hasPrefix("-"), !containsTruncationMark(tokens[idx].raw) {
                 kept.append(tokens[idx].unquoted)
             }
         }
@@ -768,7 +773,7 @@ enum AgyProjectPermissionRule {
         // Keep a single leading scoping flag if present (e.g. `swarm --room kevin post`).
         if let scopingFlags = Self.leadingScopingFlags[base] {
             while idx < tokens.count, scopingFlags.contains(tokens[idx].unquoted), idx + 1 < tokens.count {
-                guard !tokens[idx + 1].raw.contains("…") else { break }
+                guard !containsTruncationMark(tokens[idx + 1].raw) else { break }
                 kept.append(tokens[idx].raw)
                 kept.append(tokens[idx + 1].raw)
                 idx += 2
@@ -809,7 +814,7 @@ enum AgyProjectPermissionRule {
 
     private static func exactSuggestion(for tokens: [ShellToken]) -> Inference? {
         let joined = tokens.map(\.raw).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !joined.isEmpty, !joined.contains("…") else { return nil }
+        guard !joined.isEmpty, !containsTruncationMark(joined) else { return nil }
         let primary = Suggestion(rules: ["command(\(joined))"], label: joined, isExactFallback: true)
         return Inference(primary: primary, alternatives: [])
     }
@@ -818,7 +823,7 @@ enum AgyProjectPermissionRule {
 
     private static func inferMCP(_ rawSummary: String) -> Inference? {
         let trimmed = rawSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("…") else { return nil }
+        guard !trimmed.isEmpty, !containsTruncationMark(trimmed) else { return nil }
 
         // Typical formats: `server/tool`, `server / tool`, `server:tool`, or `server/tool (...)`.
         let candidate = trimmed
@@ -855,7 +860,7 @@ enum AgyProjectPermissionRule {
         _ rawPath: String, ruleKind: String, agentDirectory: String?, projectRoot: String?
     ) -> Inference? {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("…") else { return nil }
+        guard !trimmed.isEmpty, !containsTruncationMark(trimmed) else { return nil }
 
         let absolutePath: String
         if trimmed.hasPrefix("/") {
@@ -1242,7 +1247,7 @@ enum AgyProjectPermissionRule {
 
     private static func isPlainSubcommandToken(_ token: ShellToken) -> Bool {
         let val = token.unquoted
-        guard !val.isEmpty, !val.contains("…") else { return false }
+        guard !val.isEmpty, !containsTruncationMark(val) else { return false }
         guard !val.hasPrefix("-"), !val.contains("/"), !val.contains("="), !val.contains(".") else { return false }
         guard let first = val.first, first.isLetter else { return false }
         return val.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ":" }
