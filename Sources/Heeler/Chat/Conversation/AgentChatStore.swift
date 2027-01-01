@@ -1464,9 +1464,6 @@ final class AgentChatStore {
                     recordAbsolutePath(subtitle)
                 }
             case .assistant(let message):
-                for imagePath in message.imagePaths {
-                    recordAbsolutePath(imagePath)
-                }
                 for urlPath in extractFileURLPaths(from: message.text) {
                     recordAbsolutePath(urlPath)
                 }
