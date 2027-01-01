@@ -160,8 +160,20 @@ struct AgyProjectPermissionGrantTests {
         #expect(!inferred.alternatives.contains { $0.rules.contains { $0.contains("…") } })
 
         // Cut off mid-script path -> returns nil instead of writing a broken `…` rule.
-        let cutScript = AgyProjectPermissionRule.inferCommand("bash /Users/sam/git/oss/kevin/scripts/very-long-scr…")
+        let cutScript = AgyProjectPermissionRule.inferCommand("bash /var/empty/scripts/very-long-scr…")
         #expect(cutScript == nil)
+
+        // agy 1.6.7 hidden-lines notice (`⋯ (N lines hidden)`) must never leak into saved rules.
+        let hiddenInline = try AgyDialogParser.parse(try ScreenFixture.screen("agy-205-167-perm-run-command-65x48")).dialog
+        let cutDialog = try #require(hiddenInline)
+        #expect(AgyProjectPermissionRule.infer(for: cutDialog, request: nil) == nil)
+
+        let hiddenCompound = try #require(
+            AgyProjectPermissionRule.inferCommand("npm run build && ⋯ (2 lines hidden)"))
+        #expect(hiddenCompound.primary.rules == ["command(npm run build)"])
+        #expect(!hiddenCompound.primary.rules.contains { $0.contains("⋯") })
+        #expect(!hiddenCompound.alternatives.contains { $0.rules.contains { $0.contains("⋯") } })
+        #expect(AgyProjectPermissionRule.normalizeEditedRules("command(foo ⋯ (1 lines hidden))").isEmpty)
     }
 
     @Test func infersMCPAndFileWriteRules() throws {

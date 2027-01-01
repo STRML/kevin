@@ -758,7 +758,8 @@ struct AgyScreen: Sendable {
             || text.contains("enter Submit")
             || text.contains("esc Close")
             || text.contains("esc Go Back")
-            || hintItems(text).contains(where: overlayHintItems.contains)
+            || (runningTaskStripRow(inText: text, requireRunningSuffix: false) == nil
+                && hintItems(text).first.map(overlayHintItems.contains) == true)
         {
             return true
         }

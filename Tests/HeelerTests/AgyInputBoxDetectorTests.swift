@@ -1193,4 +1193,35 @@ struct AgyInputBoxDetectorTests {
             return
         }
     }
+
+    @Test func taskRowContainingLowercaseHintTextDoesNotTriggerOverlay() throws {
+        let text = try ScreenFixture.text("agy-170-plain-idle-background-task-after-esc-120x40")
+        let mutated = text.replacingOccurrences(
+            of: "[02:54:02] sleep 40 running",
+            with: #"[02:54:02] echo "a · esc close · b" running"#)
+        let screen = ANSIScreenDecoder.decode(mutated)
+        let agy = AgyScreen(screen)
+        #expect(agy.composer != nil)
+        #expect(agy.below == nil)
+        guard case .empty = Self.detect(screen) else {
+            Issue.record("running task row with lowercase hint text was read as an overlay: \(Self.detect(screen))")
+            return
+        }
+    }
+
+    @Test func lowercaseOverlayHintUnderBoxTriggersOverlayAndProseDoesNot() {
+        let overlay = Self.box(footer: "↑/↓ navigate · enter select")
+        #expect(AgyScreen(overlay).below == "↑/↓ navigate · enter select")
+        guard case .overlay = Self.detect(overlay) else {
+            Issue.record("lowercase overlay hint was not read as an overlay")
+            return
+        }
+
+        let prose = Self.box(footer: "In the center select the option")
+        #expect(AgyScreen(prose).below == nil)
+        guard case .empty = Self.detect(prose) else {
+            Issue.record("prose containing select was read as an overlay")
+            return
+        }
+    }
 }

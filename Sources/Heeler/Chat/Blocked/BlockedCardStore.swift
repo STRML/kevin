@@ -1249,7 +1249,7 @@ final class BlockedCardStore {
         }
         let cleanRules = rules
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.contains("…") }
+            .filter { !$0.isEmpty && !$0.contains("…") && !$0.contains("⋯") }
         guard !cleanRules.isEmpty else {
             notice = AgyProjectConfigError.noValidRules.localizedDescription
             return

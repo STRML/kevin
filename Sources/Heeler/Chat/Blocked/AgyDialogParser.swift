@@ -158,8 +158,16 @@ enum AgyDialogParser {
         let commandRows = written.prefix { row in
             row == firstRow || !rows[row - 1].isBlank || (rows[row].indent ?? 0) >= commandIndent
         }
+        // Reject screens with unconsumed non-blank rows before the question
+        // (such as a space-wrapped payload or column-0 hidden mark after a blank
+        // row) so command text is never dropped silently with isRequestCut=false.
+        let trailingRows = written.dropFirst(commandRows.count)
+        guard trailingRows.isEmpty
+            || (trailingRows.count == 1
+                && rows[trailingRows[trailingRows.startIndex]].trimmedText == outsideSandboxNotice)
+        else { return nil }
         var commandLines = commandRows.map { rows[$0].trimmedText }
-        // agy 1.6.7 ends a command it shows only in part with `⋯ (3 lines hidden)`.
+        // agy 1.6.7 ends a truncated command with `⋯ (N lines hidden)`.
         var hiddenMark: String?
         if let last = commandLines.last, last.wholeMatch(of: /⋯ \(\d+ lines? hidden\)/) != nil {
             hiddenMark = last
@@ -230,7 +238,7 @@ enum AgyDialogParser {
     }
 
     private static let commandQuestion = "Run this command?"
-    /// The cells agy indents a command's rows by.
+    private static let outsideSandboxNotice = "This command will run outside the sandbox."
     private static let commandIndent = 3
 
     /// The file's path, cut at the screen's edge or with `…`, with agy's
@@ -458,7 +466,8 @@ enum AgyDialogParser {
             text += " " + rows[index].trimmedText
             index += 1
         }
-        guard let sheet = AgyOptionSheet(rows, in: index..<frame.hintRow, amendable: false, allowsScroll: true)
+        guard let sheet = AgyOptionSheet(
+            rows, in: index..<frame.hintRow, amendable: false, allowsScroll: true, allowsWriteIn: true)
         else { return nil }
         let totalRows = sheet.hiddenAbove + sheet.rows.count + sheet.hiddenBelow
         if sheet.hiddenBelow == 0 {
@@ -918,7 +927,12 @@ private struct AgyOptionSheet {
     ///   note field.
     /// - Parameter allowsScroll: Question sheets can scroll long option lists
     ///   behind `↑ N more` / `↓ N more` indicators.
-    init?(_ screen: [ScreenRow], in range: Range<Int>, amendable: Bool, allowsScroll: Bool = false) {
+    /// - Parameter allowsWriteIn: Question sheets can open a `Your answer:`
+    ///   write-in field under the options.
+    init?(
+        _ screen: [ScreenRow], in range: Range<Int>, amendable: Bool,
+        allowsScroll: Bool = false, allowsWriteIn: Bool = false
+    ) {
         var rows: [Row] = []
         var labels: [String] = []
         var focused: Int?
@@ -970,7 +984,7 @@ private struct AgyOptionSheet {
             if amendable, field == nil, !rows.isEmpty, row.indent == 4, text.hasPrefix(">") {
                 // The note field under the row Tab turned into one.
                 field = (rows.count, [String(text.dropFirst()).trimmingCharacters(in: .whitespaces)])
-            } else if text == "Your answer:", !rows.isEmpty {
+            } else if allowsWriteIn, text == "Your answer:", !rows.isEmpty {
                 answerField = []
             } else if let open = field, open.ordinal == rows.count {
                 field?.text.append(text)
@@ -980,7 +994,7 @@ private struct AgyOptionSheet {
                 continue
             } else if !rows.isEmpty, hiddenBelow == 0, let indent = row.indent, indent >= 0,
                 !(indent == 4 && text.hasPrefix(">")),
-                text != "Your answer:",
+                !(allowsWriteIn && text == "Your answer:"),
                 !screen[index - 1].isBlank
                     || (amendable && Self.hasOption(numbered: rows.count + 1, in: screen[index..<range.upperBound]))
             {
