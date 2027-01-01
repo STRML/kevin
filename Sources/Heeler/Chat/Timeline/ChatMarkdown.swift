@@ -798,9 +798,6 @@ enum ChatMarkdown {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
-    /// Foundation's Markdown parser drops empty-label links like `[](https://...)`
-    /// completely. Rewrite them to autolinks `<https://...>` outside code spans
-    /// and fenced code blocks while preserving exact line breaks.
     /// Advances a CommonMark code-fence tracker for `line`. Returns `true`
     /// when `line` is part of (or opens/closes) a fenced block.
     static func advanceFenceState(
@@ -833,6 +830,9 @@ enum ChatMarkdown {
         return false
     }
 
+    /// Foundation's Markdown parser drops empty-label links like `[](https://...)`
+    /// completely. Rewrite them to autolinks `<https://...>` outside code spans
+    /// and fenced code blocks while preserving exact line breaks.
     private static func normalizingEmptyWebLinks(_ source: String) -> String {
         guard source.contains("](") else { return source }
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
@@ -1704,7 +1704,7 @@ struct ChatMathTable: Sendable {
     let closeSentinel: Character
     let entries: [Entry]
 
-    func placeholder(at index: Int) -> String {
+    static func placeholder(at index: Int, openSentinel: Character, closeSentinel: Character) -> String {
         "\(openSentinel)HM\(index)\(closeSentinel)"
     }
 
@@ -1834,7 +1834,7 @@ enum ChatMathPreprocessor {
         func register(raw: String, expression: String, isDisplay: Bool) -> String {
             let idx = entries.count
             entries.append(.init(raw: raw, expression: expression, isDisplay: isDisplay))
-            return ChatMathTable(openSentinel: openSentinel, closeSentinel: closeSentinel, entries: entries).placeholder(at: idx)
+            return ChatMathTable.placeholder(at: idx, openSentinel: openSentinel, closeSentinel: closeSentinel)
         }
 
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)

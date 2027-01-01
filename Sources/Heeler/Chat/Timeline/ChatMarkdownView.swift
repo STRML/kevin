@@ -388,7 +388,7 @@ struct ChatMarkdownView: View {
                 chatFonts: chatFonts,
                 themeColors: themeColors,
                 displayScale: displayScale,
-                indent: chatFonts.reading == .inherited ? standardIndent : standardIndent * 2 / 3,
+                indent: ChatMarkdownNativeTypography.indent(for: chatFonts.reading, standardIndent: standardIndent),
                 canOpenImages: imageOpener != nil,
                 canOpenFiles: fileOpener != nil,
                 isMuted: isMuted,
@@ -746,7 +746,7 @@ struct ChatMarkdownIndented<Content: View>: View {
 
     private var leadingIndent: CGFloat {
         guard listDepth > 0 else { return 0 }
-        let indent = chatFonts.reading == .inherited ? standardIndent : standardIndent * 2 / 3
+        let indent = ChatMarkdownNativeTypography.indent(for: chatFonts.reading, standardIndent: standardIndent)
         return CGFloat(isListItem ? listDepth - 1 : listDepth) * indent
     }
 
@@ -2212,8 +2212,12 @@ struct ChatMarkdownNativeTypography: Equatable, Sendable {
             canOpenFiles: canOpenFiles)
     }
 
-    var indent: CGFloat {
+    static func indent(for reading: ChatReadingStyle, standardIndent: CGFloat) -> CGFloat {
         reading == .inherited ? standardIndent : standardIndent * 2 / 3
+    }
+
+    var indent: CGFloat {
+        Self.indent(for: reading, standardIndent: standardIndent)
     }
 
     var gapFactor: CGFloat {

@@ -79,11 +79,11 @@ struct GitHubBodyView: View {
             ChatMarkdownView(blocks: blocks)
                 .textSelection(.enabled)
         case .media(let group, _):
-            ChatMarkdownIndented(listDepth: group.listDepth, quoteDepth: group.quoteDepth, isMuted: group.quoteDepth > 0) {
+            ChatMarkdownIndented(listDepth: group.listDepth, quoteDepth: group.quoteDepth) {
                 GitHubMediaFlow(items: group.items, actions: actions)
             }
         case .table(let table, _):
-            ChatMarkdownIndented(listDepth: table.listDepth, quoteDepth: table.quoteDepth, isMuted: table.quoteDepth > 0) {
+            ChatMarkdownIndented(listDepth: table.listDepth, quoteDepth: table.quoteDepth) {
                 GitHubMediaTableView(table: table, actions: actions)
             }
         }

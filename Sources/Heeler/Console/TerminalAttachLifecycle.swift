@@ -27,7 +27,7 @@ final class TerminalAttachLifecycle {
     @ObservationIgnored var transportGeneration: UInt64?
     @ObservationIgnored var lifecycleState = LifecycleState.active
     @ObservationIgnored var lifecycleTask: Task<Void, Never>?
-    @ObservationIgnored var lifecycleID: UInt64 = 0
+    @ObservationIgnored private var lifecycleID: UInt64 = 0
     @ObservationIgnored var activationRecovery = TerminalRecoveryGenerationLatch()
 
     init(
@@ -131,7 +131,7 @@ final class TerminalAttachLifecycle {
         replace(generation)
     }
 
-    func applyActivationRecovery(
+    private func applyActivationRecovery(
         _ decision: TerminalRecoveryGenerationLatch.Decision,
         replace: @MainActor (UInt64) -> Void
     ) {
@@ -146,7 +146,7 @@ final class TerminalAttachLifecycle {
         }
     }
 
-    func advanceTransportGeneration(to generation: UInt64) {
+    private func advanceTransportGeneration(to generation: UInt64) {
         guard transportGeneration.map({ generation > $0 }) ?? true else { return }
         transportGeneration = generation
     }
