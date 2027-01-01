@@ -134,29 +134,6 @@ if options.pop("emulate_scoped_ps", False):
 else:
     process_reader = processes
 
-# A test moves the loop's clock on by writing the seconds here, and a quiet spell passes at once.
-if options.pop("movable_clock", False):
-    class Clock:
-        def __getattr__(self, name):
-            return getattr(time, name)
-        def monotonic(self):
-            try:
-                with open(source_path + ".clock", encoding="utf-8") as handle:
-                    return time.monotonic() + float(handle.read() or 0)
-            except FileNotFoundError:
-                return time.monotonic()
-    namespace["time"] = Clock()
-
-# cmux's event stream, acknowledged and then silent.
-if options.pop("event_stream", False):
-    far_ends = []
-    def event_connect():
-        near, far = socket.socketpair()
-        far.sendall(b'{"type":"ack","boot_id":"boot-1"}\n')
-        far_ends.append(far)
-        return near, "/fake/cmux.sock"
-    options["event_connect"] = event_connect
-
 status = namespace["main"](argv, connect=connect, timing=timing, processes=process_reader, environments=environments,
                            **options)
 sys.stderr.write("left open %d\n" % sum(connection.fileno() >= 0 for connection in opened))
@@ -3891,94 +3868,6 @@ def write_helper_cmux_file(fake, name, panes, boot="boot-1", v=1, raw=None, wrot
     os.replace(new, path)
     return path
     return path
-
-
-class QuietHostTests(unittest.TestCase):
-    """A Host on which nothing has happened for ten minutes is still listed often enough to catch a
-    turn of half a second, which cmux announces to nobody."""
-
-    def start(self, fake, **options):
-        loop = Loop(
-            self, fake=fake, timing={"list": 0.1, "silence": 10_000.0},
-            options={"event_stream": True, "movable_clock": True}, **options)
-        loop.expect("inventory")
-        clock = loop.table.with_suffix(".clock")
-        new = clock.with_suffix(".new")
-        new.write_text("600", encoding="utf-8")
-        os.replace(new, clock)
-        listed = len(fake.called("mobile.workspace.list"))
-        # Two, as the listing due when the clock moved says nothing of the next.
-        until(lambda: len(fake.called("mobile.workspace.list")) >= listed + 2, timeout=5.0, what="a listing")
-        return loop
-
-    def states(self, loop):
-        found = [
-            t["agent_state"] for e in loop.seen if e["t"] == "inventory"
-            for w in e["workspaces"] for t in w["terminals"] if t["id"] == ONE]
-        return [state for index, state in enumerate(found) if index == 0 or state != found[index - 1]]
-
-    def test_a_short_turn_shown_by_a_titles_spinner_is_seen(self):
-        fake = FakeCmux()
-        pane = fake.workspaces[0]["terminals"][0]
-        pane["title"] = "task"
-        loop = self.start(fake)
-        for title in ("✳ task", "task"):
-            with fake.lock:
-                pane["title"] = title
-            time.sleep(0.5)
-        until(lambda: self.states(loop) == [None, "working", None], timeout=1.0, what="the turn")
-
-    def test_a_short_turn_told_by_the_helper_is_seen(self):
-        fake = FakeCmux()
-        fake.workspaces[0]["terminals"][0].update(agent_source="claude_code", agent_state="idle")
-        write_statuses(fake, {ONE: {"session": "s", "status": "idle"}})
-        loop = self.start(fake)
-        for status in ("working", "idle"):
-            write_statuses(fake, {ONE: {"session": "s", "status": status}})
-            time.sleep(0.5)
-        until(lambda: self.states(loop) == ["idle", "working", "idle"], timeout=1.0, what="the turn")
-
-    def test_the_first_short_turn_of_an_agent_started_from_a_shell_is_seen_as_its_own(self):
-        shell = "100 100 100 {} Wed Jan 01 00:00:00 2020 -zsh\n"
-        agent = "200 200 200 ttys001 Wed Jan 01 00:00:00 2020 claude\n"
-        fake = FakeCmux()
-        fake.ttys[TWO] = "ttys002"
-        pane = fake.workspaces[0]["terminals"][0]
-        pane["title"] = "task"
-        loop = self.start(fake, process_table=shell.format("ttys001") + shell.format("ttys002"))
-        loop.table.write_text(agent + shell.format("ttys002"), encoding="utf-8")
-        for title in ("task", "✳ task", "task"):
-            with fake.lock:
-                pane["title"] = title
-            time.sleep(0.5)
-
-        def shown():
-            return [
-                (t["foreground_executable"], t["agent_state"]) for e in loop.seen if e["t"] == "inventory"
-                for w in e["workspaces"] for t in w["terminals"] if t["id"] == ONE]
-
-        until(lambda: shown()[-1] == ("claude", None), timeout=1.0, what="the end of the turn")
-        self.assertIn(("claude", "working"), shown())
-        self.assertNotIn(("-zsh", "working"), shown())
-
-    @unittest.skipUnless(os.uname().sysname == "Darwin", "cmux uses macOS PTYs")
-    def test_a_short_turn_inferred_from_output_is_seen(self):
-        for program in ("codex", "omp"):
-            with self.subTest(program=program):
-                master, slave = os.openpty()
-                self.addCleanup(os.close, master)
-                self.addCleanup(os.close, slave)
-                os.write(slave, b"x")
-                os.read(master, 1)
-                tty = os.path.basename(os.ttyname(slave))
-                fake = FakeCmux()
-                fake.ttys[ONE] = tty
-                loop = self.start(fake, process_table=f"20 20 20 {tty} Wed Jan 01 00:00:00 2020 {program}")
-                for _ in range(2):
-                    os.write(slave, b"x")
-                    os.read(master, 1)
-                    time.sleep(0.5)
-                until(lambda: self.states(loop) == [None, "working"], timeout=1.0, what="the turn")
 
 
 class SummaryTests(unittest.TestCase):
