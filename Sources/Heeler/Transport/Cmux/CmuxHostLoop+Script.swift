@@ -26,6 +26,10 @@ _REAL_SUBPROCESS_RUN = subprocess.run
 TIMING = {
     "poll": 1.0 / 15,
     "list": 1.0,
+    # How often to list once nothing is open and nothing has changed or been asked for this long.
+    # cmux's own events still bring the next listing forward.
+    "idle_list": 2.0,
+    "idle_after": 30.0,
     "renew": 1.0,
     "heartbeat": 5.0,
     "silence": 30.0,
@@ -37,7 +41,8 @@ TIMING = {
     "environments": 5.0,
     # How long a launch file, which holds a terminal's environment, waits for that terminal's shell.
     "launch": 120.0,
-    # How often the Helper's summaries are looked at, and how often a change to them alone is sent.
+    # How often the Helper's summaries are looked at, and how often a change to them or to titles
+    # alone is sent.
     "summaries": 1.0,
     "summary_gap": 2.0,
     # How long to wait before asking cmux for its boot again, and how long it has to answer.
@@ -1109,14 +1114,15 @@ def summarized(inventory):
         if "summary" in terminal}
 
 
-WORKSPACE_SUMMARY_KEYS = ("last_activity_at", "preview", "preview_at", "has_unread", "unread_count")
+WORKSPACE_SUMMARY_KEYS = ("title", "last_activity_at", "preview", "preview_at", "has_unread", "unread_count")
+TERMINAL_SUMMARY_KEYS = ("title", "summary", "output_at_ms")
 
 
 def without_summaries(inventory):
     return dict(inventory, workspaces=[
         dict(
             {k: v for k, v in workspace.items() if k not in WORKSPACE_SUMMARY_KEYS},
-            terminals=[{k: v for k, v in terminal.items() if k not in ("summary", "output_at_ms")}
+            terminals=[{k: v for k, v in terminal.items() if k not in TERMINAL_SUMMARY_KEYS}
                        for terminal in workspace["terminals"]],
         )
         for workspace in inventory["workspaces"]])
@@ -2798,6 +2804,7 @@ class Loop:
         self.listed = {}
         self.inventory = None
         self.list_at = 0.0
+        self.active_at = time.monotonic()
         self.retry_at = 0.0
         self.failures = 0
         self.reported = None
@@ -3285,6 +3292,15 @@ class Loop:
     def is_omp_surface(self, surface):
         return isinstance(surface, str) and surface.upper() in self.omp_surfaces
 
+    def note_activity(self):
+        self.active_at = time.monotonic()
+        self.list_at = min(self.list_at, self.active_at + self.timing["list"])
+
+    def list_gap(self):
+        pushed = self.event_sock is not None or isinstance(self.cmux, CmuxNext)
+        idle = time.monotonic() >= self.active_at + self.timing["idle_after"]
+        return self.timing["idle_list" if pushed and idle and not self.attached else "list"]
+
     def publish(self, listing):
         inventory = inventory_of(listing)
         started = [t["id"] for w in inventory["workspaces"] for t in w["terminals"] if t["is_ready"]]
@@ -3391,14 +3407,16 @@ class Loop:
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
         now = time.monotonic()
-        self.list_at = now + self.timing["list"]
+        if inventory != self.inventory:
+            self.active_at = now
+        self.list_at = now + self.list_gap()
         self.fast_list_deadlines = [t for t in self.fast_list_deadlines if t > now]
         if self.fast_list_deadlines:
             self.list_at = min(self.list_at, self.fast_list_deadlines[0])
         self.omp_surfaces = omp_surfaces
         self.listed = surfaces_of(inventory)
         if inventory != self.inventory:
-            # A summary changing alone is not worth a screenful of rows more than once in a while.
+            # A summary or title changing alone is not worth a screenful of rows more than once in a while.
             only_summaries = self.inventory is not None and without_summaries(inventory) == without_summaries(
                 self.inventory)
             # What was gained or is no longer to be shown goes at once.
@@ -4644,6 +4662,7 @@ class Loop:
                 self.alive_at = time.monotonic() + self.timing["heartbeat"]
                 self.emit("alive", now=host_now())
             return
+        self.note_activity()
         try:
             self.admit(command)
             run = self.commands.get(name) if isinstance(name, str) else None
