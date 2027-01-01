@@ -301,6 +301,43 @@ struct HostFileMediaStreamTests {
     }
 
     @MainActor
+    @Test("Exporting an oversized video after fullscreen discard and openIfNeeded succeeds and keeps the file on disk")
+    func exportOversizedVideoSucceedsAfterFullscreenDiscardAndOpenIfNeeded() async throws {
+        let (cache, cleanup) = Self.makeCache(
+            policy: .init(totalBudget: 1024, lowWater: 512, maxAge: 3 * 86_400)
+        )
+        defer { cleanup() }
+        let wav = Self.makeSyntheticWAV()
+        let host = RealMediaHost(bytes: wav)
+        let preview = HostFilePreview(
+            path: "/var/empty/oversized.wav",
+            name: "oversized.wav",
+            size: UInt64(wav.count),
+            modified: nil,
+            files: host.files,
+            hostID: UUID(),
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+
+        preview.openIfNeeded()
+        try await Self.waitUntil {
+            if case .streamingMedia = preview.phase { return true }
+            return false
+        }
+
+        preview.discard()
+        preview.openIfNeeded()
+        preview.export(.share)
+
+        try await Self.waitUntil { preview.presentedExport != nil }
+        let exported = try #require(preview.presentedExport)
+        #expect(FileManager.default.fileExists(atPath: exported.url.path))
+        #expect(try Data(contentsOf: exported.url) == wav)
+    }
+
+    @MainActor
     @Test("Exhausted retries and changed-file errors drive preview to .failed without burning retries on non-transient errors")
     func terminalErrorsDrivePreviewToFailed() async throws {
         let (cache, cleanup) = Self.makeCache()

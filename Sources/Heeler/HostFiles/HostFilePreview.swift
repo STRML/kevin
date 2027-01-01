@@ -176,12 +176,14 @@ final class HostFilePreview: Identifiable {
     /// Opens the preview once on initial appearance, ignoring re-triggers from
     /// transient view lifecycle events such as exiting native fullscreen.
     func openIfNeeded() {
+        isDiscarded = false
         guard !hasOpened else { return }
         open()
     }
 
     /// The page showed, or Try Again was tapped.
     func open() {
+        isDiscarded = false
         hasOpened = true
         stopActiveStream()
         task?.cancel()
