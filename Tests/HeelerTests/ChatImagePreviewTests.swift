@@ -620,6 +620,46 @@ struct ChatImagePreviewTests {
             to: [entry(a, .ready(path: "/a")), entry(c, .ready(path: "/c"))]))
     }
 
+    @Test func fallbackHostPathCandidatesResolveSiblingRepoAndBareTranscriptFilenames() {
+        let cwd = "/var/empty/git/rush/rushautoworks"
+        let entries: [ChatEntry] = [
+            ChatEntry(
+                id: ChatEntryID(rawValue: "e1"),
+                sourceOffset: 1,
+                content: .tool(ChatToolActivity(
+                    kind: .fileWrite,
+                    name: "write_file",
+                    title: "/var/empty/git/rush/rush-sr-sim-baseline/docs/assets/wave7_telemetry_poster.png",
+                    status: .succeeded))),
+            ChatEntry(
+                id: ChatEntryID(rawValue: "e2"),
+                sourceOffset: 2,
+                content: .assistant(ChatAssistantMessage(
+                    text: "See [report](file:///var/empty/git/rush/rush-sr-sim-baseline/telemetry/multi_track_report.md#L56-L57)."))),
+        ]
+
+        let posterCandidates = AgentChatStore.fallbackHostPathCandidates(
+            for: "wave7_telemetry_poster.png",
+            primaryResolved: "\(cwd)/wave7_telemetry_poster.png",
+            cwd: cwd,
+            entries: entries)
+        #expect(posterCandidates.first == "/var/empty/git/rush/rush-sr-sim-baseline/docs/assets/wave7_telemetry_poster.png")
+
+        let readmeCandidates = AgentChatStore.fallbackHostPathCandidates(
+            for: "rush-sr-sim-baseline/README.md",
+            primaryResolved: "\(cwd)/rush-sr-sim-baseline/README.md",
+            cwd: cwd,
+            entries: entries)
+        #expect(readmeCandidates.contains("/var/empty/git/rush/rush-sr-sim-baseline/README.md"))
+
+        let traversalCandidates = AgentChatStore.fallbackHostPathCandidates(
+            for: "../etc/passwd",
+            primaryResolved: "/var/empty/git/rush/etc/passwd",
+            cwd: cwd,
+            entries: entries)
+        #expect(traversalCandidates.isEmpty)
+    }
+
     private static func png() -> Data {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 160), format: {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1; return format
