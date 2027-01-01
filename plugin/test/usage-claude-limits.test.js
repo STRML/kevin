@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync, existsSync, appendFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync, existsSync, appendFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cacheClaudeLimits, claudeLimitsEntries } from "../src/usage/claude-limits.js";
+import { cacheClaudeLimits, claudeLimitsEntries, headroomAccountName, readHeadroomClaudeLimits } from "../src/usage/claude-limits.js";
 
 const plugin = fileURLToPath(new URL("..", import.meta.url));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -409,4 +409,49 @@ test("limits.json keeps entries for counted Accounts only and drops a 0.7.x entr
   // "lastGood" is a valid Account id, so the old shape is told apart by its number.
   assert.deepEqual(claudeLimitsEntries({ ...entry, lastGood: { state: "ok" }, version: {} }, [...accounts, { id: "lastGood" }]), {});
   assert.deepEqual(claudeLimitsEntries(undefined, accounts), {});
+});
+
+test("readHeadroomClaudeLimits reads default and named account caches and merges donor resets_at", t => {
+  const home = mkdtempSync(join(tmpdir(), "heeler-headroom-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cacheDir = join(home, ".local", "state", "thebees", ".headroom", "claude");
+  mkdirSync(cacheDir, { recursive: true });
+
+  assert.equal(headroomAccountName({ env: { HOME: home } }), "claude");
+  assert.equal(headroomAccountName({ env: { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") } }), "claude");
+  assert.equal(headroomAccountName({ env: { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude-sigint") } }), "claude-sigint");
+  assert.equal(readHeadroomClaudeLimits({ env: { HOME: home } }), null);
+
+  const now = 1_798_840_000_000;
+  const futureReset = Math.floor((now + 3_600_000) / 1000);
+  const pastReset = Math.floor((now - 3_600_000) / 1000);
+  const sessionPath = join(cacheDir, "claude-rush.json");
+  const livePath = join(cacheDir, "claude-rush.live.json");
+  writeFileSync(sessionPath, JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 1, resets_at: pastReset },
+      seven_day: { used_percentage: 6, resets_at: futureReset },
+    },
+  }));
+  writeFileSync(livePath, JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 2, resets_at: pastReset },
+      seven_day: { used_percentage: 8, resets_at: null },
+      fable: { used_percentage: 0, resets_at: null },
+    },
+  }));
+  // Make live newer than session so live's percentage wins while session donates resets_at.
+  const older = new Date(now - 60_000);
+  const newer = new Date(now - 10_000);
+  utimesSync(sessionPath, older, older);
+  utimesSync(livePath, newer, newer);
+
+  const reading = readHeadroomClaudeLimits({ env: { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude-rush") } }, now);
+  assert.equal(reading.state, "ok");
+  assert.equal(reading.source, "lastSession");
+  assert.equal(reading.observedAt, newer.toISOString());
+  assert.deepEqual(reading.windows, [
+    { id: "fiveHour", durationMinutes: 300, usedPercent: 2, resetsAt: new Date(pastReset * 1000).toISOString(), expired: true },
+    { id: "sevenDay", durationMinutes: 10080, usedPercent: 8, resetsAt: new Date(futureReset * 1000).toISOString(), expired: false },
+  ]);
 });
