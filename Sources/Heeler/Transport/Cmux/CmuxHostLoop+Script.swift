@@ -27,7 +27,8 @@ TIMING = {
     "poll": 1.0 / 15,
     "list": 1.0,
     # How often to list once nothing is open and nothing has changed or been asked for this long.
-    # cmux's own events still bring the next listing forward.
+    # cmux's own events still bring the next listing forward. Without them, or with a terminal
+    # whose work is inferred from its output, `list` stands.
     "idle_list": 2.0,
     "idle_after": 30.0,
     "renew": 1.0,
@@ -1086,11 +1087,15 @@ AGENT_OUTPUT_PROGRAMS = frozenset({
 })
 
 
+def agent_program(terminal):
+    source = terminal.get("agent_source")
+    return source.lower() if isinstance(source, str) and source else os.path.basename(
+        terminal.get("foreground_executable") or "").lower()
+
+
 def pane_output_at(terminal, born):
     """A macOS PTY slave's mtime is its last output. Reading its input changes atime."""
-    source = terminal.get("agent_source")
-    program = source.lower() if isinstance(source, str) and source else os.path.basename(
-        terminal.get("foreground_executable") or "").lower()
+    program = agent_program(terminal)
     tty = terminal.get("tty")
     if (program not in AGENT_OUTPUT_PROGRAMS or not terminal["is_ready"]
             or not born or not tty or not re.fullmatch(r"ttys[0-9]+", tty)):
@@ -1554,8 +1559,9 @@ class CmuxNext:
             pass
         try:
             self._tui_call("subscribe", {"tree_events": "coarse"})
+            self.subscribed = True
         except Failure:
-            pass
+            self.subscribed = False
 
         self.surface_uuid_to_num = {}
         self.surface_num_to_uuid = {}
@@ -2776,6 +2782,9 @@ class Loop:
         self.program_statuses = {}
         self.program_status_occupants = {}
         self.omp_output_activity = {}
+        # Whether a listed terminal's work shows only as output in one listing after another: two
+        # writes seen by one listing count once, so these are never listed less often.
+        self.infers_from_output = False
         self.omp_surfaces = set()
         self.git_repos = {}
         self.summary_sent_at = -math.inf
@@ -3248,11 +3257,8 @@ class Loop:
         )
 
     def track_omp_output_working(self, terminal, output_at, recent_key, program_idle_at):
-        source = terminal.get("agent_source")
-        program = source.lower() if isinstance(source, str) and source else os.path.basename(
-            terminal.get("foreground_executable") or "").lower()
         key = terminal["id"].upper()
-        if program not in OUTPUT_ACTIVITY_PROGRAMS or output_at is None:
+        if agent_program(terminal) not in OUTPUT_ACTIVITY_PROGRAMS or output_at is None:
             self.omp_output_activity.pop(key, None)
             return False
         pid = terminal.get("foreground_pid")
@@ -3297,9 +3303,10 @@ class Loop:
         self.list_at = min(self.list_at, self.active_at + self.timing["list"])
 
     def list_gap(self):
-        pushed = self.event_sock is not None or isinstance(self.cmux, CmuxNext)
+        pushed = self.cmux.subscribed if isinstance(self.cmux, CmuxNext) else self.event_sock is not None
         idle = time.monotonic() >= self.active_at + self.timing["idle_after"]
-        return self.timing["idle_list" if pushed and idle and not self.attached else "list"]
+        relaxed = pushed and idle and not self.attached and not self.infers_from_output
+        return self.timing["idle_list" if relaxed else "list"]
 
     def publish(self, listing):
         inventory = inventory_of(listing)
@@ -3309,6 +3316,7 @@ class Loop:
             return
         self.refresh_summaries()
         omp_surfaces = set()
+        infers_from_output = False
         next_procs = self.cmux.process_info_by_surface if isinstance(self.cmux, CmuxNext) else {}
         for workspace in inventory["workspaces"]:
             workspace_dir = workspace.get("current_directory")
@@ -3325,6 +3333,8 @@ class Loop:
                     elif not command and isinstance(pinfo.get("command"), str) and pinfo["command"]:
                         command = pinfo["command"]
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command, foreground_start=born)
+                if tty and agent_program(terminal) in OUTPUT_ACTIVITY_PROGRAMS:
+                    infers_from_output = True
                 raw_title = terminal.get("title") or ""
                 src_low = (terminal.get("agent_source") or "").lower()
                 exe_low = os.path.basename(command or "").lower()
@@ -3406,6 +3416,7 @@ class Loop:
                       and not has_title_spinner and not omp_active_output
                       and is_cmux_working_state(terminal.get("agent_state"))):
                     terminal["agent_state"] = "idle"
+        self.infers_from_output = infers_from_output
         now = time.monotonic()
         if inventory != self.inventory:
             self.active_at = now

@@ -134,6 +134,16 @@ if options.pop("emulate_scoped_ps", False):
 else:
     process_reader = processes
 
+# cmux's event stream, acknowledged and then silent.
+if options.pop("event_stream", False):
+    far_ends = []
+    def event_connect():
+        near, far = socket.socketpair()
+        far.sendall(b'{"type":"ack","boot_id":"boot-1"}\n')
+        far_ends.append(far)
+        return near, "/fake/cmux.sock"
+    options["event_connect"] = event_connect
+
 status = namespace["main"](argv, connect=connect, timing=timing, processes=process_reader, environments=environments,
                            **options)
 sys.stderr.write("left open %d\n" % sum(connection.fileno() >= 0 for connection in opened))
@@ -3870,6 +3880,65 @@ def write_helper_cmux_file(fake, name, panes, boot="boot-1", v=1, raw=None, wrot
     return path
 
 
+class IdleListingTests(unittest.TestCase):
+    """How often an unwatched Host is listed once nothing on it has changed for a while."""
+
+    TIMING = {"list": 0.05, "idle_after": 0.2, "idle_list": 3.0}
+
+    def start(self, fake, event_stream=True, **options):
+        return Loop(
+            self, fake=fake, timing=self.TIMING, options={"event_stream": event_stream}, **options)
+
+    def listings_in(self, fake, seconds):
+        before = len(fake.called("mobile.workspace.list"))
+        time.sleep(seconds)
+        return len(fake.called("mobile.workspace.list")) - before
+
+    def test_a_quiet_host_is_listed_less_until_something_is_asked_of_it(self):
+        fake = FakeCmux()
+        loop = self.start(fake)
+        loop.expect("inventory")
+        time.sleep(0.6)
+        self.assertLessEqual(self.listings_in(fake, 1.0), 1)
+        before = len(fake.called("mobile.workspace.list"))
+        loop.send(id=1, gen=1, cmd="attach", surface_id=ONE)
+        loop.assert_ok(loop.result(1))
+        until(lambda: len(fake.called("mobile.workspace.list")) >= before + 10, timeout=2.5, what="brisk listing")
+
+    def test_a_host_without_an_event_stream_is_never_listed_less(self):
+        fake = FakeCmux()
+        self.start(fake, event_stream=False).expect("inventory")
+        time.sleep(0.6)
+        self.assertGreaterEqual(self.listings_in(fake, 1.0), 4)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "cmux uses macOS PTYs")
+    def test_two_writes_between_idle_listings_still_show_an_agent_working(self):
+        for program in ("codex", "omp"):
+            with self.subTest(program=program):
+                master, slave = os.openpty()
+                self.addCleanup(os.close, master)
+                self.addCleanup(os.close, slave)
+                os.write(slave, b"x")
+                os.read(master, 1)
+                tty = os.path.basename(os.ttyname(slave))
+                fake = FakeCmux()
+                fake.ttys[ONE] = tty
+                loop = self.start(fake, process_table=f"20 20 20 {tty} Wed Jan 01 00:00:00 2020 {program}")
+                first = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+                self.assertIsNone(first["agent_state"])
+                time.sleep(0.6)
+                # Right after a listing, so that both writes would fall before the next idle one.
+                before = len(fake.called("mobile.workspace.list"))
+                until(lambda: len(fake.called("mobile.workspace.list")) > before, timeout=4.0, what="a listing")
+                for _ in range(2):
+                    os.write(slave, b"x")
+                    os.read(master, 1)
+                    time.sleep(0.3)
+                until(lambda: any(
+                    t["agent_state"] == "working" for e in loop.seen if e["t"] == "inventory"
+                    for w in e["workspaces"] for t in w["terminals"]), timeout=3.5, what=f"{program} working")
+
+
 class SummaryTests(unittest.TestCase):
     """What the Helper writes about each pane, as the loop passes it on."""
 
@@ -4162,6 +4231,27 @@ class SummaryTests(unittest.TestCase):
         until(lambda: any(
             e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
             for e in loop.seen), timeout=1.5, what="the other change")
+
+    def test_titles_alone_are_held_and_a_state_change_takes_them_along(self):
+        fake = FakeCmux()
+        loop = self.start(fake, timing={"summary_gap": 30.0})
+        loop.expect("inventory")
+        pane = fake.workspaces[0]["terminals"][0]
+
+        def titles():
+            return [e["workspaces"][0]["terminals"][0]["title"] for e in loop.seen if e["t"] == "inventory"]
+
+        with fake.lock:
+            pane["title"] = "first"
+        until(lambda: titles()[-1] == "first", what="the first title")
+        for number in range(5):
+            with fake.lock:
+                pane["title"] = f"step {number}"
+            time.sleep(0.1)
+        self.assertEqual(titles(), ["one", "first"])
+        with fake.lock:
+            pane.update(title="asking", agent_state="blocked")
+        until(lambda: titles()[-1] == "asking", timeout=1.0, what="the blocked pane's title")
 
     def latest(self, loop):
         return self.summaries([e for e in loop.seen if e["t"] == "inventory"][-1])

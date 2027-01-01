@@ -5455,7 +5455,7 @@ final class ConsoleStore {
             if patch.row.agent.kind == ChatProgram.agy.rawValue { hasAgyAgents = true }
             let live = (terminalID: patch.row.agent.terminalID, status: patch.row.agent.status)
             liveFocusByAgent[patch.row.id] = live
-            agentFocusCells[patch.row.id].map { Self.update($0, to: live) }
+            if let cell = agentFocusCells[patch.row.id] { Self.update(cell, to: live) }
         }
         return true
     }
