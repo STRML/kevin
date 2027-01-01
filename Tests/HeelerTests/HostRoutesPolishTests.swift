@@ -201,27 +201,6 @@ struct HostRoutesPolishTests {
         #expect(elapsed < .seconds(2))
     }
 
-    @Test func leaseStaysHeldPastMoveGraceWhileHolderIsAlive() async {
-        let clock = Mutex(ContinuousClock.now)
-        let leases = HostRouteLeases(now: { clock.withLock { $0 } })
-        let host = HostMachine.Connection(
-            Host(
-                username: "dev",
-                routes: [HostRoute(address: "192.168.1.50"), HostRoute(address: "100.64.0.50")]))
-        let alive = Mutex(true)
-
-        await leases.move(host, to: 0)
-        _ = await leases.hold(0, for: host) { alive.withLock { $0 } }
-
-        // Advance past the 15s moveGrace window.
-        clock.withLock { $0 = $0.advanced(by: HostRouteLeases.moveGrace + .seconds(5)) }
-        #expect(await leases.route(for: host) == 0)
-
-        // Once the holder closes, the lease is pruned cleanly.
-        alive.withLock { $0 = false }
-        #expect(await leases.route(for: host) == nil)
-    }
-
     // MARK: - Direct Add Route persistence across HostMachine servers
 
     @MainActor

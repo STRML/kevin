@@ -286,9 +286,9 @@ actor CmuxFastTransport: CmuxTransport {
     /// - With a `preferredIndex`, starts the preferred route immediately and
     ///   staggers the rest by `secondaryStagger`.
     /// - Without a `preferredIndex`, when both direct (`overlay == nil`) and
-    ///   overlay (`overlay != nil`) candidates are present, starts direct
-    ///   candidates first and holds overlay candidates for `directFirstStagger`
-    ///   (releasing them immediately if every direct candidate fails).
+    ///   overlay (`overlay != nil`) candidates are present, delegates to
+    ///   `RouteRace.first` so direct candidates start first and overlays wait
+    ///   for `directFirstStagger` (or start immediately if all direct fail).
     static func raceCandidates<Channel: Sendable>(
         candidates: [(Int, SSHRoute)],
         preferredIndex: Int?,
@@ -302,58 +302,59 @@ actor CmuxFastTransport: CmuxTransport {
             return (only.0, only.1, channel)
         }
 
+        let hasDirect = candidates.contains { $0.1.overlay == nil }
+        let hasOverlay = candidates.contains { $0.1.overlay != nil }
+        if preferredIndex == nil, hasDirect, hasOverlay {
+            do {
+                let winner = try await RouteRace.first(
+                    count: candidates.count,
+                    isDeferred: { candidates[$0].1.overlay != nil },
+                    stagger: directFirstStagger,
+                    attempt: { index in
+                        try await dial(candidates[index].1)
+                    },
+                    discard: abandon)
+                let entry = candidates[winner.index]
+                return (entry.0, entry.1, winner.value)
+            } catch let failure as RouteRace.Failure {
+                throw failure.failures.last
+                    ?? TransportError.sshUnreachable(
+                        detail: String(localized: "Fast-edge routes unavailable."))
+            }
+        }
+
         let ordered: [(Int, SSHRoute)] = if let preferredIndex {
             candidates.filter { $0.0 == preferredIndex } + candidates.filter { $0.0 != preferredIndex }
         } else {
             candidates
         }
 
-        let directCount = ordered.count { $0.1.overlay == nil }
-        let hasOverlay = ordered.contains { $0.1.overlay != nil }
-        let staggerOverlays = preferredIndex == nil && directCount > 0 && hasOverlay
-        let directGate = staggerOverlays ? DirectWaveGate() : nil
-
-        return try await withThrowingTaskGroup(of: RaceOutcome<Channel>.self) { group in
+        return try await withThrowingTaskGroup(of: (Int, SSHRoute, Channel).self) { group in
             for (rank, entry) in ordered.enumerated() {
-                let isOverlay = entry.1.overlay != nil
-                let isStaggeredOverlay = staggerOverlays && isOverlay
                 let delay: Duration = (preferredIndex != nil && rank > 0) ? secondaryStagger : .zero
                 group.addTask {
-                    do {
-                        if isStaggeredOverlay, let directGate {
-                            try await directGate.wait(for: directFirstStagger)
-                        } else if delay > .zero {
-                            try await Task.sleep(for: delay)
-                        }
-                        let channel = try await dial(entry.1)
-                        return .won(entry.0, entry.1, channel)
-                    } catch {
-                        return .failed(isDirect: !isOverlay, error: error)
+                    if delay > .zero {
+                        try await Task.sleep(for: delay)
                     }
+                    let channel = try await dial(entry.1)
+                    return (entry.0, entry.1, channel)
                 }
             }
 
-            var remainingDirect = directCount
             var lastError: any Error = TransportError.sshUnreachable(
                 detail: String(localized: "Fast-edge routes unavailable."))
-            while let outcome = try await group.next() {
-                switch outcome {
-                case .won(let index, let route, let channel):
+            while let result = await group.nextResult() {
+                switch result {
+                case .success(let winner):
                     group.cancelAll()
-                    while let extra = try await group.next() {
-                        if case .won(_, _, let loser) = extra {
-                            await abandon(loser)
+                    while let extra = await group.nextResult() {
+                        if case .success(let loser) = extra {
+                            await abandon(loser.2)
                         }
                     }
-                    return (index, route, channel)
-                case .failed(let isDirect, let error):
+                    return winner
+                case .failure(let error):
                     lastError = error
-                    if staggerOverlays, isDirect, remainingDirect > 0 {
-                        remainingDirect -= 1
-                        if remainingDirect == 0 {
-                            await directGate?.release()
-                        }
-                    }
                 }
             }
             throw lastError
@@ -456,61 +457,5 @@ actor CmuxFastTransport: CmuxTransport {
     func probe(timeout: Duration) async -> Bool {
         guard !closed else { return false }
         return await session.probe(timeout: timeout)
-    }
-}
-
-private enum RaceOutcome<Channel: Sendable>: Sendable {
-    case won(Int, SSHRoute, Channel)
-    case failed(isDirect: Bool, error: any Error)
-}
-
-/// Holds staggered overlay dials for up to `duration`, releasing them at once
-/// if every direct candidate fails first or if the caller is cancelled.
-private actor DirectWaveGate {
-    private var released = false
-    private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
-
-    func wait(for duration: Duration) async throws {
-        if released { return }
-        try Task.checkCancellation()
-        let id = UUID()
-        var timer: Task<Void, Never>?
-        defer { timer?.cancel() }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                if released {
-                    continuation.resume()
-                } else if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                } else {
-                    waiters[id] = continuation
-                    timer = Task { [weak self] in
-                        do {
-                            try await Task.sleep(for: duration)
-                        } catch {
-                            return
-                        }
-                        await self?.resume(id: id, result: .success(()))
-                    }
-                }
-            }
-        } onCancel: {
-            Task { await self.resume(id: id, result: .failure(CancellationError())) }
-        }
-    }
-
-    func release() {
-        guard !released else { return }
-        released = true
-        let pending = waiters.values
-        waiters.removeAll()
-        for continuation in pending {
-            continuation.resume()
-        }
-    }
-
-    private func resume(id: UUID, result: Result<Void, any Error>) {
-        guard let continuation = waiters.removeValue(forKey: id) else { return }
-        continuation.resume(with: result)
     }
 }
