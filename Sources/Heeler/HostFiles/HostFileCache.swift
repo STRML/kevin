@@ -130,6 +130,11 @@ actor HostFileCache: DeviceCache {
     /// then still the caller's.
     func keep(_ download: URL, for key: Key, openedBy opener: String) -> URL? {
         guard isAllowed(key.hostID) else { return nil }
+        guard Int64(clamping: key.size) <= policy.lowWater,
+            Int64(clamping: key.size) <= policy.totalBudget
+        else {
+            return nil
+        }
         guard fileSizeMatches(download, expected: key.size) else {
             Self.log.info(
                 "Host file cache rejected download (expectedBytes=\(key.size, privacy: .public), reason=sizeMismatch)"
@@ -170,6 +175,9 @@ actor HostFileCache: DeviceCache {
             }
         } else {
             prune()
+        }
+        guard fileManager.fileExists(atPath: destination.path) else {
+            return nil
         }
         return destination
     }

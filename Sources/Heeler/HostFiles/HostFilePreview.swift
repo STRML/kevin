@@ -58,6 +58,7 @@ final class HostFilePreview: Identifiable {
         case text(TextDocument)
         case image(URL)
         case media(URL)
+        case streamingMedia(HostFileMediaStream)
         case document(URL)
         /// Not something Files shows; it can still be shared or saved.
         case noPreview
@@ -168,6 +169,7 @@ final class HostFilePreview: Identifiable {
 
     /// The page showed, or Try Again was tapped.
     func open() {
+        stopActiveStream()
         task?.cancel()
         phase = .loading
         task = Task { [weak self] in await self?.load() }
@@ -232,9 +234,16 @@ final class HostFilePreview: Identifiable {
     /// read stays on this device.
     func discard() {
         isDiscarded = true
+        stopActiveStream()
         task?.cancel()
         exportTask?.cancel()
         dropCopy()
+    }
+
+    private func stopActiveStream() {
+        if case .streamingMedia(let stream) = phase {
+            stream.stop()
+        }
     }
 
     private func dropCopy() {
@@ -303,7 +312,18 @@ final class HostFilePreview: Identifiable {
             case .image where size <= UInt64(ChatImagePreviewReader.maximumBytes):
                 phase = .image(try await copyForViewing(size: size))
             case .video, .audio:
-                phase = size <= Self.copyLimit ? .media(try await copyForViewing(size: size)) : .tooLarge
+                if let url = copyOnDevice() {
+                    phase = .media(url)
+                } else {
+                    let stream = HostFileMediaStream(
+                        path: path,
+                        fileName: name,
+                        kind: kind,
+                        size: size,
+                        files: files,
+                        pace: pace)
+                    phase = .streamingMedia(stream)
+                }
             case .document:
                 phase = size <= Self.copyLimit ? .document(try await copyForViewing(size: size)) : .tooLarge
             case .image:

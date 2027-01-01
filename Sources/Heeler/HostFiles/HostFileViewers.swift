@@ -142,22 +142,47 @@ struct HostFileDocumentView: UIViewControllerRepresentable {
     }
 }
 
-/// A video or sound copied from the Host, in the system's player.
+/// A video or sound copied or streamed from the Host, in the system's player.
 struct HostFileMediaView: View {
-    let url: URL
+    private enum Source {
+        case url(URL)
+        case stream(HostFileMediaStream)
+    }
+
+    private let source: Source
     @State private var player: AVPlayer?
+
+    init(url: URL) {
+        self.source = .url(url)
+    }
+
+    init(stream: HostFileMediaStream) {
+        self.source = .stream(stream)
+    }
 
     var body: some View {
         VideoPlayer(player: player)
             .ignoresSafeArea(edges: .bottom)
             .onAppear {
                 guard player == nil else { return }
-                let player = AVPlayer(url: url)
+                let player: AVPlayer
+                switch source {
+                case .url(let url):
+                    player = AVPlayer(url: url)
+                case .stream(let stream):
+                    player = AVPlayer(playerItem: AVPlayerItem(asset: stream.makeAsset()))
+                }
                 self.player = player
-                // The download was the wait: what was opened plays.
                 player.play()
             }
-            .onDisappear { player?.pause() }
+            .onDisappear {
+                player?.pause()
+                if case .stream(let stream) = source {
+                    stream.stop()
+                    player?.replaceCurrentItem(with: nil)
+                    player = nil
+                }
+            }
             .accessibilityIdentifier("host-files-player")
     }
 }

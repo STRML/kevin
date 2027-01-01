@@ -78,6 +78,8 @@ struct HostFilePreviewView: View {
                 .ignoresSafeArea(edges: .bottom)
         case .media(let url):
             HostFileMediaView(url: url)
+        case .streamingMedia(let stream):
+            HostFileMediaView(stream: stream)
         case .document(let url):
             HostFileDocumentView(url: url)
                 .ignoresSafeArea(edges: .bottom)
@@ -259,8 +261,8 @@ private struct HostFileCopyingState: View {
                 .accessibilityIdentifier("host-files-copy-cancel")
             Text(
                 kind == .video || kind == .audio
-                    ? "Plays when the download finishes. The copy stays on this device for up to 7 days, so it opens again without downloading."
-                    : "Opens when the download finishes. The copy stays on this device for up to 7 days, so it opens again without downloading.")
+                    ? "Plays when the download finishes. The copy stays on this device for up to 3 days, so it opens again without downloading."
+                    : "Opens when the download finishes. The copy stays on this device for up to 3 days, so it opens again without downloading.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

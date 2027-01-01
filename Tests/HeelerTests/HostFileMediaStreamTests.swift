@@ -1,0 +1,320 @@
+import AVFoundation
+import Foundation
+import Synchronization
+import Testing
+import UniformTypeIdentifiers
+
+@testable import Heeler
+
+@Suite("Host file media streaming")
+struct HostFileMediaStreamTests {
+    private static let movieSize: UInt64 = 700_000_000
+
+    /// Deterministic synthetic byte generator for arbitrary 64-bit offsets so a
+    /// 700 MB remote movie can be verified without allocating 700 MB of RAM.
+    private static func syntheticBytes(offset: UInt64, count: Int) -> Data {
+        var bytes = Data(count: count)
+        bytes.withUnsafeMutableBytes { raw in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for i in 0..<count {
+                let pos = offset &+ UInt64(i)
+                ptr[i] = UInt8(truncatingIfNeeded: (pos &* 31) ^ (pos >> 8) ^ (pos >> 16))
+            }
+        }
+        return bytes
+    }
+
+    private actor SyntheticMovieHost {
+        let size: UInt64
+        let delayPerRead: Duration
+        private(set) var readCalls = 0
+        private(set) var requestedOffsets: [UInt64] = []
+
+        init(size: UInt64 = HostFileMediaStreamTests.movieSize, delayPerRead: Duration = .zero) {
+            self.size = size
+            self.delayPerRead = delayPerRead
+        }
+
+        nonisolated var files: ChatHostFiles {
+            ChatHostFiles(
+                status: { [size] _ in
+                    RemoteFileStatus(kind: .regular, size: size, modificationTime: 1_700_000_000)
+                },
+                list: { _ in nil },
+                read: { try await self.read($0) },
+                home: { "/var/empty" }
+            )
+        }
+
+        func read(_ range: RemoteFileRange) async throws -> RemoteFileSlice {
+            if delayPerRead > .zero {
+                try await Task.sleep(for: delayPerRead)
+            }
+            readCalls += 1
+            requestedOffsets.append(range.offset)
+            let available = range.offset < size ? Int(min(UInt64(range.maxBytes), size - range.offset)) : 0
+            let data = HostFileMediaStreamTests.syntheticBytes(offset: range.offset, count: available)
+            return RemoteFileSlice(data: data, length: size)
+        }
+    }
+
+    private static func makeCache(policy: HostFileCache.Policy = .init()) -> (HostFileCache, cleanup: () -> Void) {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "HostFileMediaStreamTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        return (
+            HostFileCache(root: root, policy: policy),
+            { try? FileManager.default.removeItem(at: root) }
+        )
+    }
+
+    @MainActor
+    private static func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<400 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("Timed out waiting for condition")
+    }
+
+    @MainActor
+    @Test("Opening a 700 MB remote movie transitions to streamingMedia in <100ms with 0 full-file reads")
+    func opens700MBMovieAsStreamImmediately() async throws {
+        let (cache, cleanup) = Self.makeCache()
+        defer { cleanup() }
+        let host = SyntheticMovieHost(size: Self.movieSize)
+        let preview = HostFilePreview(
+            path: "/var/empty/genealogy.mp4",
+            name: "genealogy.mp4",
+            size: Self.movieSize,
+            modified: nil,
+            files: host.files,
+            hostID: UUID(),
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+
+        let started = ContinuousClock.now
+        preview.open()
+        try await Self.waitUntil {
+            if case .streamingMedia = preview.phase { return true }
+            return false
+        }
+        let elapsed = started.duration(to: .now)
+
+        #expect(elapsed < .milliseconds(100))
+        #expect(await host.readCalls == 0)
+
+        guard case .streamingMedia(let stream) = preview.phase else {
+            Issue.record("Expected streamingMedia phase")
+            return
+        }
+        #expect(stream.size == Self.movieSize)
+        #expect(stream.streamURL.scheme == HostFileMediaStream.urlScheme)
+        let asset = stream.makeAsset()
+        #expect(asset.url == stream.streamURL)
+
+        preview.discard()
+    }
+
+    @Test("Byte-range probes, 64-bit moov reads, overlapping cache hits, and bounded memory")
+    func byteRangeReadsAndBoundedLRUCache() async throws {
+        let host = SyntheticMovieHost(size: Self.movieSize)
+        let pace = await MainActor.run { HostFilePace() }
+        let stream = HostFileMediaStream(
+            path: "/var/empty/genealogy.mp4",
+            fileName: "genealogy.mp4",
+            kind: .video,
+            size: Self.movieSize,
+            files: host.files,
+            pace: pace
+        )
+
+        // 1. Initial 2-byte probe at offset 0.
+        let probeBytes = Mutex(Data())
+        try await stream.streamRange(offset: 0, length: 2, toEnd: false) { chunk in
+            probeBytes.withLock { $0.append(chunk) }
+        }
+        #expect(probeBytes.withLock { $0 } == Self.syntheticBytes(offset: 0, count: 2))
+        let readsAfterProbe = await host.readCalls
+        #expect(readsAfterProbe == 1)
+
+        // 2. Overlapping header read at offset 0..4096 hits the in-memory block cache (0 extra SFTP reads).
+        let headerBytes = Mutex(Data())
+        try await stream.streamRange(offset: 0, length: 4096, toEnd: false) { chunk in
+            headerBytes.withLock { $0.append(chunk) }
+        }
+        #expect(headerBytes.withLock { $0 } == Self.syntheticBytes(offset: 0, count: 4096))
+        #expect(await host.readCalls == readsAfterProbe)
+
+        // 3. moov atom read near the end of a 700 MB file (offset 699_900_000).
+        let moovOffset: UInt64 = 699_900_000
+        let moovLength: UInt64 = 100_000
+        let moovBytes = Mutex(Data())
+        try await stream.streamRange(offset: moovOffset, length: moovLength, toEnd: false) { chunk in
+            moovBytes.withLock { $0.append(chunk) }
+        }
+        #expect(moovBytes.withLock { $0 } == Self.syntheticBytes(offset: moovOffset, count: Int(moovLength)))
+
+        // 4. Sequential playback across > maxCachedBlocks stays strictly bounded in memory.
+        let playbackLength: UInt64 = UInt64(HostFileMediaStream.maxCachedBlocks + 4) * UInt64(HostFileMediaStream.maxBlockBytes)
+        let receivedCount = Mutex(UInt64(0))
+        try await stream.streamRange(offset: 1_000_000, length: playbackLength, toEnd: false) { chunk in
+            receivedCount.withLock { $0 += UInt64(chunk.count) }
+        }
+        #expect(receivedCount.withLock { $0 } == playbackLength)
+        #expect(stream.cachedBlockCount <= HostFileMediaStream.maxCachedBlocks)
+        #expect(stream.cachedByteCount <= HostFileMediaStream.maxCachedBlocks * HostFileMediaStream.maxBlockBytes)
+
+        stream.stop()
+        #expect(stream.cachedBlockCount == 0)
+    }
+
+    @Test("Cancelling or stopping an open-ended stream terminates promptly without hanging")
+    func cancelAndStopOpenEndedStreams() async throws {
+        let host = SyntheticMovieHost(size: Self.movieSize, delayPerRead: .milliseconds(5))
+        let pace = await MainActor.run { HostFilePace() }
+        let stream = HostFileMediaStream(
+            path: "/var/empty/genealogy.mp4",
+            fileName: "genealogy.mp4",
+            kind: .video,
+            size: Self.movieSize,
+            files: host.files,
+            pace: pace
+        )
+
+        // Test single-request cancellation (mirrors resourceLoader(_:didCancel:)).
+        let cancelled = Mutex(false)
+        let chunksBeforeCancel = Mutex(0)
+        let taskID = stream.startTrackedStream(
+            offset: 0,
+            length: 0,
+            toEnd: true,
+            onChunk: { _ in
+                chunksBeforeCancel.withLock { $0 += 1 }
+            },
+            onComplete: { error in
+                if error != nil {
+                    cancelled.withLock { $0 = true }
+                }
+            }
+        )
+
+        for _ in 0..<100 where chunksBeforeCancel.withLock({ $0 }) == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        stream.cancelTrackedStream(taskID)
+
+        for _ in 0..<100 where !cancelled.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(cancelled.withLock { $0 })
+
+        // Test stop() cancelling an active open-ended stream.
+        let stoppedError = Mutex(false)
+        _ = stream.startTrackedStream(
+            offset: 10_000_000,
+            length: 0,
+            toEnd: true,
+            onChunk: { _ in },
+            onComplete: { error in
+                if error != nil {
+                    stoppedError.withLock { $0 = true }
+                }
+            }
+        )
+        try await Task.sleep(for: .milliseconds(10))
+        stream.stop()
+
+        for _ in 0..<100 where !stoppedError.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(stoppedError.withLock { $0 })
+        #expect(stream.cachedBlockCount == 0)
+    }
+
+    @Test("HostFileCache.keep never returns a deleted URL when a file exceeds lowWater or totalBudget")
+    func cacheKeepOversizedFileNeverReturnsDeletedURL() async throws {
+        let (cache, cleanup) = Self.makeCache(
+            policy: .init(totalBudget: 1024, lowWater: 512, maxAge: 3 * 86_400)
+        )
+        defer { cleanup() }
+
+        let hostID = UUID()
+        let oversized = Data(repeating: 0xAB, count: 2048)
+        let key = try #require(
+            HostFileCache.Key(
+                hostID: hostID,
+                path: "/var/empty/big.mp4",
+                size: UInt64(oversized.count),
+                modificationTime: 100
+            )
+        )
+
+        let download = try await cache.newDownload(named: "big.mp4")
+        try oversized.write(to: download)
+
+        // File exceeds both lowWater (512) and totalBudget (1024): keep must return nil
+        // and leave the caller's download intact on disk instead of moving and deleting it.
+        let kept = await cache.keep(download, for: key, openedBy: "agent-1")
+        #expect(kept == nil)
+        #expect(FileManager.default.fileExists(atPath: download.path))
+        #expect(try Data(contentsOf: download) == oversized)
+
+        await cache.discard(download)
+    }
+
+    @MainActor
+    @Test("Already-cached local video still opens directly as .media(url) without streaming")
+    func cachedLocalVideoOpensDirectlyAsMedia() async throws {
+        let (cache, cleanup) = Self.makeCache()
+        defer { cleanup() }
+
+        let hostID = UUID()
+        let smallVideo = Data(repeating: 0x42, count: 1024)
+        let path = "/var/empty/clip.mp4"
+        let key = try #require(
+            HostFileCache.Key(
+                hostID: hostID,
+                path: path,
+                size: UInt64(smallVideo.count),
+                modificationTime: 1_700_000_000
+            )
+        )
+        let kept = try #require(await cache.keep(smallVideo, named: "clip.mp4", for: key, openedBy: "agent-1"))
+
+        let host = SyntheticMovieHost(size: UInt64(smallVideo.count))
+        let preview = HostFilePreview(
+            path: path,
+            name: "clip.mp4",
+            size: UInt64(smallVideo.count),
+            modified: nil,
+            files: host.files,
+            hostID: hostID,
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+        preview.open()
+        try await Self.waitUntil {
+            if case .media = preview.phase { return true }
+            return false
+        }
+
+        guard case .media(let url) = preview.phase else {
+            Issue.record("Expected local .media phase for cached video")
+            return
+        }
+        #expect(url == kept)
+        #expect(await host.readCalls == 0)
+    }
+
+    @Test("Content type UTI resolves known video/audio extensions and falls back cleanly")
+    func contentTypeResolution() {
+        #expect(HostFileMediaStream.contentTypeIdentifier(for: "movie.mp4", kind: .video) == UTType.mpeg4Movie.identifier)
+        #expect(HostFileMediaStream.contentTypeIdentifier(for: "clip.mov", kind: .video) == UTType.quickTimeMovie.identifier)
+        #expect(HostFileMediaStream.contentTypeIdentifier(for: "track.mp3", kind: .audio) == UTType.mp3.identifier)
+        #expect(HostFileMediaStream.contentTypeIdentifier(for: "noext", kind: .video) == UTType.mpeg4Movie.identifier)
+        #expect(HostFileMediaStream.contentTypeIdentifier(for: "noext", kind: .audio) == UTType.audio.identifier)
+    }
+}
