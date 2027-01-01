@@ -423,6 +423,7 @@ final class ConsoleStore {
     @ObservationIgnored private var rebuildCoalesceTask: Task<Void, Never>?
     @ObservationIgnored private var dirtyHostIDs: Set<Host.ID> = []
     @ObservationIgnored private var needsFullRebuild = false
+    @ObservationIgnored private var isRebuildUrgent = false
 
     private struct ProjectionRebuildSignature: Equatable {
         /// What the store publishes once per Host, whatever its Panes do.
@@ -484,6 +485,10 @@ final class ConsoleStore {
     @ObservationIgnored private var lastRebuildWasActive: Bool?
     @ObservationIgnored private var lastHostPlatformSyncEntries: [HostPlatformSyncEntry] = []
     @ObservationIgnored private var orderedPinsRevision: UInt64?
+    /// Where each Host's rows stand in `agents`, by Pane.
+    @ObservationIgnored private var agentRowIndexes: [Host.ID: [String: Int]] = [:]
+    @ObservationIgnored private var hasAgyAgents = false
+    @ObservationIgnored private var trackedAgyTitles = false
     @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = [:]
     @ObservationIgnored private var observedActivityAt: [ConsoleAgent.ID: Date] = [:]
     @ObservationIgnored private var lastActionQueueReconnectingHostIDs: Set<Host.ID> = []
@@ -2469,10 +2474,10 @@ final class ConsoleStore {
             }
         }
         if program.promotesBackgroundWorkToWorking {
-            let agentHostID = agent.hostID
+            // No Host says this, so a rebuild scoped to one finds nothing new.
             source.onRunningBackgroundWorkChanged = { [weak self] _ in
                 guard let self, !self.isRebuilding else { return }
-                self.scheduleRebuild(hostID: agentHostID)
+                self.scheduleRebuild()
             }
         }
         let previousRecordAnswer = source.screen.recordAnswer
@@ -2544,9 +2549,6 @@ final class ConsoleStore {
         chatStores[agent.id] = store
         if program == .agy {
             observeVisibleAgyDialog(for: agent.id, store: store)
-        }
-        if projections[hostID]?.usesProcessBoundChat == true {
-            lastRebuildSignatures[hostID] = nil
         }
         touchChatStore(agent.id)
         pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
@@ -2645,9 +2647,7 @@ final class ConsoleStore {
         visibleClaudeDialogs[id] = nil
         visibleAgyDialogs.remove(id)
         agyDialogObservationTokens[id] = nil
-        if projections[id.hostID]?.usesProcessBoundChat == true {
-            lastRebuildSignatures[id.hostID] = nil
-        }
+        if store.hasRunningBackgroundWork { scheduleRebuild() }
         chatStoreRecency[id] = nil
         chatSessionEventRevisions[id] = nil
         store.end()
@@ -4392,13 +4392,31 @@ final class ConsoleStore {
         } else {
             needsFullRebuild = true
         }
-        guard rebuildCoalesceTask == nil else { return }
+        let isUrgent = hostID.map(hasUnpublishedConnectionState) ?? false
+        guard rebuildCoalesceTask == nil || (isUrgent && !isRebuildUrgent) else { return }
+        rebuildCoalesceTask?.cancel()
+        isRebuildUrgent = isUrgent
         rebuildCoalesceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(80))
+            if isUrgent {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(80))
+            }
             guard let self, !Task.isCancelled else { return }
             self.rebuildCoalesceTask = nil
             self.rebuildFromScheduled()
         }
+    }
+
+    /// A link can drop and come back inside the wait that gathers row updates.
+    /// Its Host's other Servers, input and the list must each see that it did.
+    private func hasUnpublishedConnectionState(_ hostID: Host.ID) -> Bool {
+        guard let projection = projections[hostID] else { return false }
+        return hostStatuses[hostID] != (projection.status ?? .connecting)
+            || hostConnectionGenerations[hostID] != projection.transportGeneration
+            || hostsAwaitingSnapshot.contains(hostID) != projection.isAwaitingSnapshot
+            || hostsAwaitingFreshSnapshot.contains(hostID) != projection.isAwaitingFreshSnapshot
+            || hostsCheckingConnection.contains(hostID) != projection.isCheckingConnection
     }
 
     private func flushScheduledRebuild() {
@@ -4592,17 +4610,23 @@ final class ConsoleStore {
         }
         publishChatAgents(scopedHostIDs: scopedHostIDs, targetProjections: targetProjections)
         syncCachedChats(targetProjections)
-        if prior == nil || !patchAgentRows(on: targetProjections) {
-            rebuildAgentOrder()
-        } else {
+        let keptRows = prior != nil && patchAgentRows(on: targetProjections)
+        if keptRows {
             rebuildSwimlanes()
             rebuildChatDisplayAgents()
+        } else {
+            rebuildAgentOrder()
         }
         pruneComposerSessions(scopedHostIDs: scopedHostIDs)
         publishAgentStatuses(scopedHostIDs: scopedHostIDs)
         reconcileChatPrefetches(targetProjections)
-        reconcileAgyAnnotationTitles()
+        let tracksAgyTitles = hasAgyAgents
+            || departedAgents.contains { $0.agent.kind == ChatProgram.agy.rawValue }
+        // Once more after the last one goes, to drop what was kept for it.
+        if tracksAgyTitles || trackedAgyTitles { reconcileAgyAnnotationTitles() }
+        trackedAgyTitles = tracksAgyTitles
         reconcilePendingTitleRenames()
+        guard hostStateChanged || !keptRows else { return }
         let liveAgents = listedAgentIDs
         let awaiting = hostsAwaitingSnapshot
         rowChanges.retain { liveAgents.contains($0) || awaiting.contains($0.hostID) }
@@ -4774,6 +4798,7 @@ final class ConsoleStore {
 
     /// Terminals sort by Host first, so one Host's are a run of their own.
     private func replaceTerminals(of projection: any ConsoleHostProjection) {
+        guard !patchTerminals(of: projection) else { return }
         let hostID = projection.host.id
         let next = projection.terminalsByPane.values.sorted(by: Self.terminalPrecedes)
         guard !terminals.lazy.filter({ $0.hostID == hostID }).elementsEqual(next) else { return }
@@ -4783,6 +4808,25 @@ final class ConsoleStore {
             merged.insert(contentsOf: next, at: start)
         }
         terminals = merged
+    }
+
+    /// False, with nothing published, when a Terminal came, left or moved.
+    private func patchTerminals(of projection: any ConsoleHostProjection) -> Bool {
+        let hostID = projection.host.id
+        let live = projection.terminalsByPane
+        let shown = terminals
+        guard let start = shown.firstIndex(where: { $0.hostID == hostID }) else { return live.isEmpty }
+        let end = start + live.count
+        guard end <= shown.count, end == shown.count || shown[end].hostID != hostID else { return false }
+        var patches: [(index: Int, terminal: ConsoleTerminal)] = []
+        for index in start..<end {
+            guard let next = live[shown[index].paneID], !Self.terminalPrecedes(next, shown[index]),
+                !Self.terminalPrecedes(shown[index], next)
+            else { return false }
+            if next != shown[index] { patches.append((index, next)) }
+        }
+        for patch in patches { terminals[patch.index] = patch.terminal }
+        return true
     }
 
     private func pruneComposerSessions(scopedHostIDs: Set<Host.ID>?) {
@@ -4804,7 +4848,7 @@ final class ConsoleStore {
             guard hostStatuses[hostID] == .connected,
                 !hostsAwaitingSnapshot.contains(hostID)
             else { continue }
-            var keptPanes = Set(listedAgentIDs.filter { $0.hostID == hostID }.map(\.paneID))
+            var keptPanes = Set((agentRowIndexes[hostID] ?? [:]).keys)
             keptPanes.formUnion(panesAwaitingForeground.filter { $0.hostID == hostID }.map(\.paneID))
             for departed in departedAgents where departed.hostID == hostID && chatDeparture(of: departed.id) == .restarting {
                 keptPanes.insert(departed.agent.paneID)
@@ -5338,56 +5382,81 @@ final class ConsoleStore {
     }
 
     private func rebuildAgentOrder() {
-        let span = PerfTrace.begin("console.rebuild.order")
-        defer { PerfTrace.end(span) }
-        #if DEBUG
-        agentSortCountForTesting += 1
-        #endif
         orderedPinsRevision = pins.revision
-        let unsorted = projections.values.flatMap { $0.agentsByPane.values }
-            .map { applyingBackgroundWork(to: applyingClientTitles(to: $0)) }
-        let serverOrder = catalogServerOrder()
-        let pinRanks = Dictionary(uniqueKeysWithValues: unsorted.compactMap { agent in
-            pins.pinRank(hostID: agent.hostID, paneID: agent.agent.paneID)
-                .map { (agent.id, $0) }
-        })
-        let nextAgents = unsorted.consoleSorted(serverOrder: serverOrder) { pinRanks[$0.id] }
-        if agents != nextAgents {
-            agents = nextAgents
-            updateAgentFocusCells(for: nextAgents)
-        }
+        let unsorted = projections.values.flatMap { $0.agentsByPane.values }.map(presented)
+        publishSorted(unsorted)
         let listed = Set(unsorted.map(\.id))
         if listedAgentIDs != listed { listedAgentIDs = listed }
         rebuildSwimlanes()
         rebuildChatDisplayAgents()
     }
 
-    /// Replaces the rows these Hosts changed where they stand. False, with
-    /// nothing published, when one came, left or moved, which takes a sort.
+    private func presented(_ row: ConsoleAgent) -> ConsoleAgent {
+        applyingBackgroundWork(to: applyingClientTitles(to: row))
+    }
+
+    private func publishSorted(_ unsorted: [ConsoleAgent]) {
+        let span = PerfTrace.begin("console.rebuild.order")
+        defer { PerfTrace.end(span) }
+        #if DEBUG
+        agentSortCountForTesting += 1
+        #endif
+        let pinRanks = Dictionary(uniqueKeysWithValues: unsorted.compactMap { agent in
+            pins.pinRank(hostID: agent.hostID, paneID: agent.agent.paneID)
+                .map { (agent.id, $0) }
+        })
+        let nextAgents = unsorted.consoleSorted(serverOrder: catalogServerOrder()) {
+            pinRanks.isEmpty ? nil : pinRanks[$0.id]
+        }
+        guard agents != nextAgents else { return }
+        agents = nextAgents
+        agentRowIndexes = [:]
+        for (index, row) in nextAgents.enumerated() {
+            agentRowIndexes[row.hostID, default: [:]][row.agent.paneID] = index
+        }
+        hasAgyAgents = nextAgents.contains { $0.agent.kind == ChatProgram.agy.rawValue }
+        updateAgentFocusCells(for: nextAgents)
+    }
+
+    /// Replaces the rows these Hosts changed where they stand, sorting only
+    /// when one moved. False, with nothing published, when one came or left.
     private func patchAgentRows(on targets: [any ConsoleHostProjection]) -> Bool {
         guard orderedPinsRevision == pins.revision else { return false }
-        let hostIDs = Set(targets.map(\.host.id))
-        var unmatched = targets.reduce(0) { $0 + $1.agentsByPane.count }
+        let shown = agents
         var patches: [(index: Int, row: ConsoleAgent)] = []
-        for (index, shown) in agents.enumerated() {
-            let isTarget = hostIDs.contains(shown.hostID)
-            // A Chat's Background Work, also once its store is shed, and an
-            // agy Annotation's title change a row with no word from its Host.
-            guard isTarget || chatStores[shown.id] != nil || isWorkingInBackgroundOnly(shown.id, agent: shown)
-                || shown.agent.kind == ChatProgram.agy.rawValue
-            else { continue }
-            guard let live = projections[shown.hostID]?.agentsByPane[shown.agent.paneID] else { return false }
-            let next = applyingBackgroundWork(to: applyingClientTitles(to: live))
-            guard next.sortsAlike(shown) else { return false }
-            if isTarget { unmatched -= 1 }
-            if next != shown { patches.append((index, next)) }
+        func patch(_ live: ConsoleAgent, at index: Int) {
+            let next = presented(live)
+            if next != shown[index] { patches.append((index, next)) }
         }
-        guard unmatched == 0 else { return false }
-        guard !patches.isEmpty else { return true }
-        var nextAgents = agents
-        for patch in patches { nextAgents[patch.index] = patch.row }
-        agents = nextAgents
-        updateAgentFocusCells(for: nextAgents)
+        for projection in targets {
+            let indexes = agentRowIndexes[projection.host.id] ?? [:]
+            guard indexes.count == projection.agentsByPane.count else { return false }
+            for (paneID, live) in projection.agentsByPane {
+                guard let index = indexes[paneID] else { return false }
+                patch(live, at: index)
+            }
+        }
+        // A Chat's dialog can hide its Background Work with no word from its Host.
+        let targetIDs = Set(targets.map(\.host.id))
+        for id in chatStores.keys where !targetIDs.contains(id.hostID) {
+            guard let index = agentRowIndexes[id.hostID]?[id.paneID],
+                let live = projections[id.hostID]?.agentsByPane[id.paneID]
+            else { continue }
+            patch(live, at: index)
+        }
+        if patches.contains(where: { !$0.row.sortsAlike(shown[$0.index]) }) {
+            var nextAgents = shown
+            for patch in patches { nextAgents[patch.index] = patch.row }
+            publishSorted(nextAgents)
+            return true
+        }
+        for patch in patches {
+            agents[patch.index] = patch.row
+            if patch.row.agent.kind == ChatProgram.agy.rawValue { hasAgyAgents = true }
+            let live = (terminalID: patch.row.agent.terminalID, status: patch.row.agent.status)
+            liveFocusByAgent[patch.row.id] = live
+            agentFocusCells[patch.row.id].map { Self.update($0, to: live) }
+        }
         return true
     }
 
@@ -5425,21 +5494,18 @@ final class ConsoleStore {
         }
         liveFocusByAgent = nextLiveFocus
         guard !agentFocusCells.isEmpty else { return }
-        for (id, cell) in agentFocusCells {
-            if let live = nextLiveFocus[id] {
-                if cell.terminalID != live.terminalID { cell.terminalID = live.terminalID }
-                if cell.status != live.status { cell.status = live.status }
-            } else {
-                if cell.terminalID != nil { cell.terminalID = nil }
-                if cell.status != nil { cell.status = nil }
-            }
-        }
+        for (id, cell) in agentFocusCells { Self.update(cell, to: nextLiveFocus[id]) }
         if agentFocusCells.count > 128 {
             let shownIDs = Set(agentViewers.values.map(\.agent))
             agentFocusCells = agentFocusCells.filter { id, _ in
                 nextLiveFocus[id] != nil || shownIDs.contains(id)
             }
         }
+    }
+
+    private static func update(_ cell: AgentFocusCell, to live: (terminalID: String, status: AgentStatus)?) {
+        if cell.terminalID != live?.terminalID { cell.terminalID = live?.terminalID }
+        if cell.status != live?.status { cell.status = live?.status }
     }
 
     private func rebuildCapabilities() {

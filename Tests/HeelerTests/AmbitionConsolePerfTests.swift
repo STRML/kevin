@@ -108,7 +108,8 @@ struct AmbitionConsolePerfTests {
             await ConsoleActivityDriver(
                 activity: activity, console: fleet.store,
                 afterSuspend: { await calls.suspended() },
-                afterResume: { await calls.resumed() }
+                afterResume: { await calls.resumed() },
+                backgroundTimeRemaining: { 25 }
             ).run()
         }
         defer { driver.cancel() }

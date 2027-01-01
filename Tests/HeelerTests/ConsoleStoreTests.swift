@@ -1872,7 +1872,7 @@ struct ConsoleStoreTests {
             store.hostStatuses[host.id] == .connected && !store.hostsAwaitingSnapshot.contains(host.id)
         }
         #expect(store.detailAgent(for: agent.id) == nil)
-        #expect(composer.draft == "keep this unsent draft")
+        #expect(composer.draft.isEmpty, "a pane its Host no longer lists gives up its draft")
 
         store.setHosts([])
     }

@@ -163,7 +163,7 @@ import Testing
 
     @Test func foregroundByTtyPrefersLaunchedAgentOverLoginLeader() {
         #expect(CmuxHostLoop.program.contains(#"is_login = os.path.basename(command.strip()) == "login""#))
-        #expect(CmuxHostLoop.program.contains("candidate = (is_login, pid != group, int(pid), command,"))
+        #expect(CmuxHostLoop.program.contains("candidate = (is_login, pid != group, started_at(fields[4:9]), int(pid), command,"))
     }
 
     @Test func promoteMobileSizePolicyReassertsOnCarriedPriorityAndMissingParticipant() {
