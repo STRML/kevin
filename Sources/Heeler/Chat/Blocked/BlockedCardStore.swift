@@ -2550,18 +2550,30 @@ final class BlockedCardStore {
     }
 
     /// Reads until `isMet` holds or the window closes, with the last read.
+    /// Keeps `pollInterval` (60 ms) on successful reads so brief gaps between
+    /// back-to-back identical prompts are never skipped, while applying
+    /// adaptive exponential backoff (`base -> 2x -> 4x -> 8x`, defaulting to
+    /// `60ms -> 120ms -> 240ms -> 480ms`) on consecutive failed reads.
     private func poll(
         within window: Duration, until isMet: (DialogObservation) -> Bool
     ) async -> (isMet: Bool, last: DialogObservation?) {
         let deadline = clock.now() + window
+        let baseInterval = timing.pollInterval
+        let maxInterval = baseInterval * 8
+        var currentInterval = baseInterval
+        var hasReadOnce = false
         var last: DialogObservation?
         while true {
             if let observation = await observe() {
                 last = observation
                 if isMet(observation) { return (true, observation) }
+                currentInterval = baseInterval
+            } else if hasReadOnce {
+                currentInterval = min(maxInterval, max(baseInterval, currentInterval * 2))
             }
+            hasReadOnce = true
             if clock.now() >= deadline || Task.isCancelled { return (false, last) }
-            try? await clock.sleep(timing.pollInterval)
+            try? await clock.sleep(currentInterval)
         }
     }
 

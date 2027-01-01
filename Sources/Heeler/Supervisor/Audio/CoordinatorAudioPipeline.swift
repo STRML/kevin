@@ -141,6 +141,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
 
     static let failClosedMessage = String(
         localized: "Download the on-device speech model or set an STT model in Settings")
+    static let maxRecognizerPendingPCMBytes = 4 * 1024 * 1024
 
     var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)?
     private(set) var isListening = false
@@ -197,6 +198,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var activeRecognizerRouter: RecognizerCallbackRouter?
     private var activeSink: VoiceAudioSink?
     private var recognizerPendingPCM: [Data] = []
+    private var recognizerPendingPCMBytes = 0
     private var latestRecognizerText = ""
     private var latestRecognizerHasRevising = false
     private var utteranceEnded = false
@@ -209,6 +211,9 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
     private var prewarmedRouter: RecognizerCallbackRouter?
     private var prewarmedSink: VoiceAudioSink?
     private var utterancePCM = Data()
+
+    var utterancePCMByteCount: Int { utterancePCM.count }
+    var recognizerPendingPCMByteCount: Int { recognizerPendingPCMBytes }
 
     init(
         audioSession: AppAudioSessionCoordinator = .shared,
@@ -934,7 +939,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 activeRecognizer = warmRecognizer
                 activeRecognizerRouter = router
                 activeSink = warmSink
-                recognizerPendingPCM = []
+                clearRecognizerPendingPCM()
                 router?.handler = { [weak self] heard in
                     self?.handleRecognizerText(heard, generation: generation)
                 }
@@ -954,7 +959,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 activeRecognizer = inFlightRecognizer
                 activeRecognizerRouter = router
                 activeSink = nil
-                recognizerPendingPCM = prefix.isEmpty ? [] : [prefix]
+                setRecognizerPendingPCM(prefix)
                 router?.handler = { [weak self] heard in
                     self?.handleRecognizerText(heard, generation: generation)
                 }
@@ -974,7 +979,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             activeRecognizer = recognizer
             activeRecognizerRouter = router
             activeSink = nil
-            recognizerPendingPCM = prefix.isEmpty ? [] : [prefix]
+            setRecognizerPendingPCM(prefix)
             recognizerStartTask = Task { @MainActor [weak self] in
                 await self?.startRecognizer(recognizer, router: router, generation: generation)
             }
@@ -1030,7 +1035,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                 if self.activeRecognizer === recognizer {
                     self.activeSink = sink
                     let pending = self.recognizerPendingPCM
-                    self.recognizerPendingPCM.removeAll()
+                    self.clearRecognizerPendingPCM()
                     for chunk in pending {
                         if let buffer = Self.pcmBuffer(from: chunk) {
                             sink(buffer)
@@ -1086,11 +1091,70 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
                     sink(buffer)
                 }
             } else {
-                recognizerPendingPCM.append(chunk)
+                appendRecognizerPendingPCM(chunk)
             }
         case .studioWAV:
             utterancePCM.append(chunk)
         }
+    }
+
+    private static func alignedPCMByteLimit(_ limit: Int) -> Int {
+        limit & ~(MemoryLayout<Int16>.size - 1)
+    }
+
+    private static func evenSuffix(_ data: Data, maxBytes: Int) -> Data {
+        let keep = alignedPCMByteLimit(min(data.count, max(0, maxBytes)))
+        return keep > 0 ? Data(data.suffix(keep)) : Data()
+    }
+
+    private func setRecognizerPendingPCM(_ prefix: Data) {
+        clearRecognizerPendingPCM()
+        appendRecognizerPendingPCM(prefix)
+    }
+
+    private func appendRecognizerPendingPCM(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        let limit = Self.alignedPCMByteLimit(Self.maxRecognizerPendingPCMBytes)
+        let alignedChunk = chunk.count.isMultiple(of: MemoryLayout<Int16>.size)
+            ? chunk
+            : Self.evenSuffix(chunk, maxBytes: limit)
+        guard !alignedChunk.isEmpty else { return }
+        if alignedChunk.count >= limit {
+            let tail = Self.evenSuffix(alignedChunk, maxBytes: limit)
+            recognizerPendingPCM = [tail]
+            recognizerPendingPCMBytes = tail.count
+            return
+        }
+        recognizerPendingPCM.append(alignedChunk)
+        recognizerPendingPCMBytes += alignedChunk.count
+        if recognizerPendingPCMBytes <= limit { return }
+        var excess = recognizerPendingPCMBytes - limit
+        var dropCount = 0
+        while dropCount < recognizerPendingPCM.count, excess >= recognizerPendingPCM[dropCount].count {
+            excess -= recognizerPendingPCM[dropCount].count
+            recognizerPendingPCMBytes -= recognizerPendingPCM[dropCount].count
+            dropCount += 1
+        }
+        if dropCount > 0 {
+            recognizerPendingPCM = Array(recognizerPendingPCM.dropFirst(dropCount))
+        }
+        if excess > 0, let first = recognizerPendingPCM.first {
+            let alignedExcess = min(
+                first.count,
+                excess + (excess % MemoryLayout<Int16>.size))
+            let kept = Data(first.dropFirst(alignedExcess))
+            recognizerPendingPCMBytes -= alignedExcess
+            if kept.isEmpty {
+                recognizerPendingPCM.removeFirst()
+            } else {
+                recognizerPendingPCM[0] = kept
+            }
+        }
+    }
+
+    private func clearRecognizerPendingPCM() {
+        recognizerPendingPCM.removeAll(keepingCapacity: false)
+        recognizerPendingPCMBytes = 0
     }
 
     private func endUtterance(completePCM: Data?) {
@@ -1129,7 +1193,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
             }
             activeSink = sink
             let pending = recognizerPendingPCM
-            recognizerPendingPCM.removeAll()
+            clearRecognizerPendingPCM()
             for chunk in pending {
                 if let buffer = Self.pcmBuffer(from: chunk) {
                     sink(buffer)
@@ -1367,7 +1431,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         activeSink = nil
         latestRecognizerText = ""
         latestRecognizerHasRevising = false
-        recognizerPendingPCM.removeAll()
+        clearRecognizerPendingPCM()
         utteranceEnded = false
         recognizerFinishStarted = false
         recognizerFinishTask = nil

@@ -57,6 +57,9 @@ final class CoordinatorStore {
         }
     }
 
+    static let maxMessages = 200
+    static let maxSpokenSegments = 200
+
     private(set) var messages: [ConversationMessage] = []
     private(set) var voiceState: VoiceState = .idle {
         didSet {
@@ -102,6 +105,7 @@ final class CoordinatorStore {
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var activeTurnGeneration: UInt64?
     @ObservationIgnored private var activeAssistantMessageID: UUID?
+    @ObservationIgnored private var droppedUntrustedDepth = 0
     @ObservationIgnored private var spokenSegmentCounter = 0
     @ObservationIgnored private var speechSegmentOffset = 0
     @ObservationIgnored private var lastSpokenParagraphIndex = 0
@@ -185,6 +189,7 @@ final class CoordinatorStore {
                 guard let role = ConversationMessage.Role(rawValue: item.role) else { return nil }
                 return ConversationMessage(id: item.id, role: role, text: item.text)
             }
+            trimMessagesIfNeeded()
         }
         audio.onEvent = { [weak self] event in
             self?.handleAudioEvent(event)
@@ -419,7 +424,7 @@ final class CoordinatorStore {
             },
             fallback: lastSpokenParagraphIndex)
         lastSpokenParagraphIndex = max(lastSpokenParagraphIndex, paragraphIndex)
-        spokenSegments.append(SpokenSegment(id: segmentID, text: trimmed, paragraphIndex: paragraphIndex))
+        appendSpokenSegment(SpokenSegment(id: segmentID, text: trimmed, paragraphIndex: paragraphIndex))
         if turnFirstSentenceAt == nil {
             turnFirstSentenceAt = Date()
         }
@@ -483,7 +488,7 @@ final class CoordinatorStore {
         modelSpeechEnqueuedForTurn = true
         let segmentID = spokenSegmentCounter
         spokenSegmentCounter += 1
-        spokenSegments.append(
+        appendSpokenSegment(
             SpokenSegment(id: segmentID, text: Self.dispatchAckText, paragraphIndex: lastSpokenParagraphIndex))
         enqueueSpeech(Self.dispatchAckText)
     }
@@ -1250,6 +1255,7 @@ final class CoordinatorStore {
         activeAssistantMessageID = nil
         currentTurnSpeaks = false
         messages.removeAll()
+        droppedUntrustedDepth = 0
         memoryStore?.clearConversation()
         liveCaption = ""
         toolActivity = nil
@@ -1263,7 +1269,7 @@ final class CoordinatorStore {
     func renderRedactedMarkdown() -> String {
         guard !messages.isEmpty else { return "" }
         var lines: [String] = ["# Coordinator Conversation", ""]
-        var redactor = UntrustedExportRedactor()
+        var redactor = UntrustedExportRedactor(initialDepth: droppedUntrustedDepth)
         for message in messages {
             let body: String
             if message.isUntrustedToolOutput {
@@ -1287,7 +1293,11 @@ final class CoordinatorStore {
     @MainActor
     private struct UntrustedExportRedactor {
         private static let placeholder = CoordinatorSafetyGate.redactedUntrustedOutput
-        private var untrustedDepth = 0
+        private(set) var untrustedDepth = 0
+
+        init(initialDepth: Int = 0) {
+            untrustedDepth = max(0, initialDepth)
+        }
 
         mutating func redact(_ text: String) -> String {
             if untrustedDepth == 0, text.range(of: "untrusted_", options: .caseInsensitive) == nil {
@@ -1528,13 +1538,31 @@ final class CoordinatorStore {
             text: text,
             isUntrustedToolOutput: isUntrustedToolOutput)
         messages.append(message)
+        trimMessagesIfNeeded()
         persistConversation()
         return message.id
     }
 
+    private func trimMessagesIfNeeded() {
+        guard messages.count > Self.maxMessages else { return }
+        let dropCount = messages.count - Self.maxMessages
+        var redactor = UntrustedExportRedactor(initialDepth: droppedUntrustedDepth)
+        for message in messages[..<dropCount] where !message.isUntrustedToolOutput {
+            _ = redactor.redact(message.text)
+        }
+        droppedUntrustedDepth = redactor.untrustedDepth
+        messages = Array(messages.suffix(Self.maxMessages))
+    }
+
+    private func appendSpokenSegment(_ segment: SpokenSegment) {
+        spokenSegments.append(segment)
+        guard spokenSegments.count > Self.maxSpokenSegments else { return }
+        spokenSegments = Array(spokenSegments.suffix(Self.maxSpokenSegments))
+    }
+
     private func persistConversation() {
         guard let memoryStore else { return }
-        var redactor = UntrustedExportRedactor()
+        var redactor = UntrustedExportRedactor(initialDepth: droppedUntrustedDepth)
         let persisted: [CoordinatorPersistedMessage] = messages.compactMap { message in
             guard !message.isUntrustedToolOutput else { return nil }
             let clean = CoordinatorSecretRedactor.redact(redactor.redact(message.text))
@@ -1805,6 +1833,8 @@ final class CoordinatorStore {
         let syncedPairs = synced.map { ($0.role, $0.text) }
         guard !Self.pairsEqual(existingPairs, syncedPairs) else { return }
         messages = synced.map { ConversationMessage(role: $0.role, text: $0.text) }
+        droppedUntrustedDepth = 0
+        trimMessagesIfNeeded()
         persistConversation()
     }
 

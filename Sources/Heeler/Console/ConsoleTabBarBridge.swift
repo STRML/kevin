@@ -71,6 +71,14 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         private let request: Request
         private var hasSettledSafeArea = false
         private weak var styledController: UITabBarController?
+        private weak var lastVisibilityController: UITabBarController?
+        private weak var lastWindow: UIWindow?
+        private var lastAppliedHidden: Bool?
+        private var visibilityApplyScheduled = false
+        #if DEBUG
+        private(set) var visibilityMutationCount = 0
+        private(set) var deferredVisibilityScheduleCount = 0
+        #endif
 
         init(request: Request) {
             self.request = request
@@ -87,18 +95,18 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             // Leaving for Hosts or Settings, whose bar follows the app.
-            guard window != nil else { return resetChromeScheme() }
+            guard let window else {
+                lastWindow = nil
+                return resetChromeScheme()
+            }
+            let windowTransition = lastWindow !== window
+            lastWindow = window
             // A bar hidden after the first layout leaves its height in the
             // split view columns' top insets until the window resizes.
             // Hidden now, it never adds it.
-            applyVisibility()
+            applyVisibility(fromLayout: false, fromWindowMove: windowTransition)
             applyChromeScheme()
             attachTabReselectObserver()
-            if request.hidesBar {
-                // UIKit's tab bar controller can restore tabBar visibility on
-                // the next run-loop turn after a tab switch or fold transition.
-                DispatchQueue.main.async { [weak self] in self?.applyVisibility() }
-            }
             // The floating bar is regular width's; a compact bar sits at the
             // bottom, outside the safe area in question.
             guard !hasSettledSafeArea, traitCollection.horizontalSizeClass == .regular
@@ -110,30 +118,77 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         }
 
         func applyRequest() {
-            applyVisibility()
+            applyVisibility(fromLayout: false)
             applyChromeScheme()
             attachTabReselectObserver()
-            if request.hidesBar, window != nil {
-                DispatchQueue.main.async { [weak self] in self?.applyVisibility() }
-            }
         }
 
         /// Without animation either way: hidden at once for the reasons
-        /// above, and shown as SwiftUI shows it.
-        private func applyVisibility() {
+        /// above, and shown as SwiftUI shows it. Never mutates synchronously
+        /// from `layoutSubviews`; coalesces at most one deferred pass when
+        /// state genuinely changed or UIKit flipped visibility back.
+        private func applyVisibility(fromLayout: Bool, fromWindowMove: Bool = false) {
             guard window != nil, let controller = tabBarController else { return }
-            if controller.isTabBarHidden != request.hidesBar {
-                controller.setTabBarHidden(request.hidesBar, animated: false)
+            let desired = request.hidesBar
+            let stateChanged = lastVisibilityController !== controller || lastAppliedHidden != desired
+            let mismatch = controller.isTabBarHidden != desired || (desired && !controller.tabBar.isHidden)
+            guard stateChanged || mismatch else {
+                if fromWindowMove, desired {
+                    scheduleDeferredVisibilityApply()
+                }
+                return
             }
-            if request.hidesBar, !controller.tabBar.isHidden {
+            if fromLayout {
+                scheduleDeferredVisibilityApply()
+                return
+            }
+            mutateVisibility(controller: controller, desired: desired)
+            if desired {
+                // UIKit's tab bar controller can restore tabBar visibility on
+                // the next run-loop turn after a genuine hide transition.
+                scheduleDeferredVisibilityApply()
+            }
+        }
+
+        private func scheduleDeferredVisibilityApply() {
+            guard !visibilityApplyScheduled else { return }
+            visibilityApplyScheduled = true
+            #if DEBUG
+            deferredVisibilityScheduleCount += 1
+            #endif
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.visibilityApplyScheduled = false
+                self.applyDeferredVisibility()
+            }
+        }
+
+        private func applyDeferredVisibility() {
+            guard window != nil, let controller = tabBarController else { return }
+            mutateVisibility(controller: controller, desired: request.hidesBar)
+        }
+
+        private func mutateVisibility(controller: UITabBarController, desired: Bool) {
+            if controller.isTabBarHidden != desired {
+                controller.setTabBarHidden(desired, animated: false)
+                #if DEBUG
+                visibilityMutationCount += 1
+                #endif
+            }
+            if desired, !controller.tabBar.isHidden {
                 controller.tabBar.isHidden = true
+                #if DEBUG
+                visibilityMutationCount += 1
+                #endif
             }
+            lastVisibilityController = controller
+            lastAppliedHidden = desired
         }
 
         /// The bar's views can be rebuilt by a rotation, fold, or tab switch.
         override func layoutSubviews() {
             super.layoutSubviews()
-            applyVisibility()
+            applyVisibility(fromLayout: true)
             applyChromeScheme()
         }
 
@@ -177,7 +232,9 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         }
 
         private func resetChromeScheme() {
-            guard let controller = styledController,
+            let controller = styledController
+            styledController = nil
+            guard let controller,
                 Self.owners.object(forKey: controller) === self
             else { return }
             for chrome in controller.view.subviews
@@ -185,7 +242,6 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
                 chrome.overrideUserInterfaceStyle = .unspecified
             }
             Self.owners.removeObject(forKey: controller)
-            styledController = nil
         }
 
         private func attachTabReselectObserver() {
