@@ -20,6 +20,7 @@ budget = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(budget)
 
 EXPORTED, LOCAL, PRIVATE_EXTERN, UNDEFINED = 0x0F, 0x0E, 0x1F, 0x01
+CPU_TYPE_ARM64, MH_EXECUTE, LC_UUID = 0x0100000C, 2, 0x1B
 
 
 def mach_o(symbols: list[tuple[str, int]], uuid: bytes = b"u" * 16) -> bytes:
@@ -28,11 +29,11 @@ def mach_o(symbols: list[tuple[str, int]], uuid: bytes = b"u" * 16) -> bytes:
         entries += struct.pack("<IBBHQ", len(strings), kind, 1, 0, 0)
         strings += name.encode() + b"\0"
     symoff = 32 + 24 + 24
-    header = struct.pack("<8I", budget.MH_MAGIC_64, 0, 0, 6, 2, 48, 0, 0)
+    header = struct.pack("<8I", budget.MH_MAGIC_64, CPU_TYPE_ARM64, 0, MH_EXECUTE, 2, 48, 0, 0)
     symtab = struct.pack(
         "<6I", budget.LC_SYMTAB, 24, symoff, len(symbols), symoff + len(entries), len(strings)
     )
-    return header + symtab + struct.pack("<II", budget.LC_UUID, 24) + uuid + entries + strings
+    return header + symtab + struct.pack("<II", LC_UUID, 24) + uuid + entries + strings
 
 
 class BudgetTests(unittest.TestCase):
@@ -115,6 +116,13 @@ class BudgetTests(unittest.TestCase):
     def test_fails_on_a_dsym_from_another_build(self):
         self.write(self.archive / "dSYMs" / budget.DSYMS["Kevin"], mach_o([], uuid=b"v" * 16))
         self.assert_fails("dSYM for Kevin is from another build")
+
+    def test_fails_when_binary_and_dsym_are_cut_off_before_the_uuid(self):
+        cut = struct.pack("<8I", budget.MH_MAGIC_64, CPU_TYPE_ARM64, 0, MH_EXECUTE, 1, 24, 0, 0)
+        cut += struct.pack("<II", LC_UUID, 24)
+        self.write(self.app / "Kevin", cut)
+        self.write(self.archive / "dSYMs" / budget.DSYMS["Kevin"], cut)
+        self.assert_fails("dwarfdump")
 
     def test_fails_on_a_binary_it_cannot_read(self):
         self.write(self.app / budget.RUNTIME, b"not a Mach-O")

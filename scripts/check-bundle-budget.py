@@ -9,6 +9,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+from testflight import ReleaseError, macho_uuids
+
 RUNTIME = "Frameworks/HeelerOverlayRuntime.framework/HeelerOverlayRuntime"
 RUNTIME_EXPORT = "_heeler_overlay_install_runtime"
 MAX_RUNTIME_SYMBOLS = 5_000
@@ -30,7 +32,6 @@ DSYMS = {
 
 MH_MAGIC_64 = 0xFEEDFACF
 LC_SYMTAB = 0x2
-LC_UUID = 0x1B
 N_STAB, N_PEXT, N_TYPE, N_EXT = 0xE0, 0x10, 0x0E, 0x01
 
 
@@ -60,14 +61,6 @@ def symbols(path: Path) -> tuple[int, set[str]]:
             start = stroff + name
             exported.add(data[start : data.index(b"\0", start)].decode())
     return count, exported
-
-
-def uuid(path: Path) -> bytes:
-    data = path.read_bytes()
-    offset = load_commands(data, path).get(LC_UUID)
-    if offset is None:
-        raise ValueError(f"{path}: no LC_UUID")
-    return data[offset + 8 : offset + 24]
 
 
 def over(label: str, size: int, ceiling: int) -> list[str]:
@@ -101,7 +94,7 @@ def check_dsyms(app: Path, archive: Path) -> list[str]:
         path = archive / "dSYMs" / dsym
         if not path.is_file():
             failures.append(f"dSYM for {binary} is missing")
-        elif (app / binary).is_file() and uuid(path) != uuid(app / binary):
+        elif (app / binary).is_file() and macho_uuids(path) != macho_uuids(app / binary):
             failures.append(f"dSYM for {binary} is from another build")
     return failures
 
@@ -122,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
             failures += over("IPA Payload", size, IPA_PAYLOAD_CEILING)
         if args.archive:
             failures += check_dsyms(args.app, args.archive)
-    except (OSError, ValueError, struct.error, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, ReleaseError, struct.error, zipfile.BadZipFile) as error:
         failures = [str(error)]
     for failure in failures:
         print(f"error: {failure}", file=sys.stderr)
