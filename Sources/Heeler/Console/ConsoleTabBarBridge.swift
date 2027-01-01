@@ -76,8 +76,10 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         private var visibilityApplyScheduled = false
         private var lastChromeStyle: UIUserInterfaceStyle?
         private var lastChromeSubviewSignature = 0
+        #if DEBUG
         private(set) var visibilityMutationCount = 0
         private(set) var deferredVisibilityScheduleCount = 0
+        #endif
 
         init(request: Request) {
             self.request = request
@@ -131,16 +133,7 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
                 scheduleDeferredVisibilityApply()
                 return
             }
-            if controller.isTabBarHidden != desired {
-                controller.setTabBarHidden(desired, animated: false)
-                visibilityMutationCount += 1
-            }
-            if desired, !controller.tabBar.isHidden {
-                controller.tabBar.isHidden = true
-                visibilityMutationCount += 1
-            }
-            lastVisibilityController = controller
-            lastAppliedHidden = desired
+            mutateVisibility(controller: controller, desired: desired)
             if desired {
                 // UIKit's tab bar controller can restore tabBar visibility on
                 // the next run-loop turn after a genuine hide transition.
@@ -151,7 +144,9 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
         private func scheduleDeferredVisibilityApply() {
             guard !visibilityApplyScheduled else { return }
             visibilityApplyScheduled = true
+            #if DEBUG
             deferredVisibilityScheduleCount += 1
+            #endif
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.visibilityApplyScheduled = false
@@ -161,14 +156,21 @@ struct ConsoleTabBarBridge: UIViewRepresentable {
 
         private func applyDeferredVisibility() {
             guard window != nil, let controller = tabBarController else { return }
-            let desired = request.hidesBar
+            mutateVisibility(controller: controller, desired: request.hidesBar)
+        }
+
+        private func mutateVisibility(controller: UITabBarController, desired: Bool) {
             if controller.isTabBarHidden != desired {
                 controller.setTabBarHidden(desired, animated: false)
+                #if DEBUG
                 visibilityMutationCount += 1
+                #endif
             }
             if desired, !controller.tabBar.isHidden {
                 controller.tabBar.isHidden = true
+                #if DEBUG
                 visibilityMutationCount += 1
+                #endif
             }
             lastVisibilityController = controller
             lastAppliedHidden = desired

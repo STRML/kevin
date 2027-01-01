@@ -92,6 +92,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
     /// Test seam overriding the lock-state observer when non-nil.
     private let protectedDataAvailableOverride: (@Sendable () -> Bool)?
     private let protectedDataLocked = Mutex(false)
+    /// Test seam observing non-protected-data error logs when non-nil.
     private let onErrorLog: (@Sendable (String, NSError) -> Void)?
     /// Where the Host's trusted key is read, which names the machine a saved
     /// Agent directory belongs to.
@@ -182,7 +183,7 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
         protectedDataLocked.withLock { $0 = locked }
     }
 
-    nonisolated var canOpenProtectedFiles: Bool {
+    private nonisolated var canOpenProtectedFiles: Bool {
         if let override = protectedDataAvailableOverride { return override() }
         return !isProtectedDataLocked
     }

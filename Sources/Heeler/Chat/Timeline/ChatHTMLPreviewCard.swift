@@ -178,10 +178,6 @@ final class ChatInlineHTMLWebViewPool {
 
     private var available: [WKWebView] = []
     private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
-    private(set) var createdCount = 0
-    private(set) var reusedCount = 0
-    private(set) var recycledCount = 0
-    private(set) var droppedCount = 0
 
     var availableCount: Int { available.count }
 
@@ -211,10 +207,8 @@ final class ChatInlineHTMLWebViewPool {
         let targetStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         let view: WKWebView
         if let pooled = available.popLast() {
-            reusedCount += 1
             view = pooled
         } else {
-            createdCount += 1
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             config.userContentController = sharedContentController
@@ -235,16 +229,12 @@ final class ChatInlineHTMLWebViewPool {
     }
 
     func recycle(_ view: WKWebView) {
-        guard !available.contains(where: { $0 === view }) else { return }
         view.removeFromSuperview()
         view.navigationDelegate = nil
         view.stopLoading()
         if available.count < Self.maxPoolSize {
             view.loadHTMLString("", baseURL: nil)
             available.append(view)
-            recycledCount += 1
-        } else {
-            droppedCount += 1
         }
     }
 
@@ -254,13 +244,6 @@ final class ChatInlineHTMLWebViewPool {
             view.stopLoading()
         }
         available.removeAll()
-    }
-
-    func resetMetrics() {
-        createdCount = 0
-        reusedCount = 0
-        recycledCount = 0
-        droppedCount = 0
     }
 }
 

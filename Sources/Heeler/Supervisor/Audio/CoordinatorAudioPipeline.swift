@@ -1084,7 +1084,7 @@ final class CoordinatorAudioPipeline: CoordinatorAudioIO {
         prewarmedRecognizer = nil
     }
 
-    func appendUtterance(_ chunk: Data) {
+    private func appendUtterance(_ chunk: Data) {
         switch sttMode {
         case .onDevice:
             if let sink = activeSink {
