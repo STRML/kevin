@@ -236,10 +236,11 @@ final class HostFilePreview: Identifiable {
     }
 
     /// The preview closed: the cache keeps its copy, and nothing else it
-    /// read stays on this device.
+    /// read stays on this device. Active media streams are stopped in `deinit`
+    /// so transient `onDisappear` events (such as fullscreen presentation) do
+    /// not stall in-flight playback.
     func discard() {
         isDiscarded = true
-        activeStream?.cancelActiveRequests()
         task?.cancel()
         exportTask?.cancel()
         dropCopy()
@@ -335,7 +336,12 @@ final class HostFilePreview: Identifiable {
                         kind: kind,
                         size: size,
                         files: files,
-                        pace: pace)
+                        pace: pace
+                    ) { [weak self] error in
+                        Task { @MainActor [weak self] in
+                            self?.mediaPlaybackFailed(error)
+                        }
+                    }
                     activeStream = stream
                     phase = .streamingMedia(stream)
                 }

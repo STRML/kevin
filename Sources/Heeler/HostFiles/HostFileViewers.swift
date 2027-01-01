@@ -174,7 +174,11 @@ struct HostFileMediaView: View {
                 case .url(let url):
                     player = AVPlayer(url: url)
                 case .stream(let stream):
-                    let item = AVPlayerItem(asset: stream.makeAsset())
+                    guard let asset = stream.makeAsset() else {
+                        onFailure(HostFileCopy.Failure.missing)
+                        return
+                    }
+                    let item = AVPlayerItem(asset: asset)
                     statusObservation = item.observe(\.status, options: [.new]) { observedItem, _ in
                         guard observedItem.status == .failed else { return }
                         let error = observedItem.error

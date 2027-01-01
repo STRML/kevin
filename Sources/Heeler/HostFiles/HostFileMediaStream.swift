@@ -36,6 +36,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
     private let files: ChatHostFiles
     private let pace: HostFilePace
     private let retryDelay: Duration
+    private let onFatalError: (@Sendable (any Error) -> Void)?
     private let delegateQueue: DispatchQueue
     private let state = Mutex(State())
 
@@ -46,7 +47,8 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         size: UInt64,
         files: ChatHostFiles,
         pace: HostFilePace,
-        retryDelay: Duration = .milliseconds(150)
+        retryDelay: Duration = .milliseconds(150),
+        onFatalError: (@Sendable (any Error) -> Void)? = nil
     ) {
         self.path = path
         self.fileName = fileName
@@ -55,6 +57,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         self.files = files
         self.pace = pace
         self.retryDelay = retryDelay
+        self.onFatalError = onFatalError
         self.delegateQueue = DispatchQueue(label: "com.heeler.media-stream.\(id.uuidString)")
         super.init()
     }
@@ -64,9 +67,9 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
     }
 
     /// The custom-scheme URL handed to `AVURLAsset` so AVFoundation routes
-    /// all byte-range reads through this delegate. Fails closed to the custom
-    /// scheme rather than `file://`.
-    var streamURL: URL {
+    /// all byte-range reads through this delegate. Returns `nil` (fail-closed)
+    /// if a valid custom-scheme URL cannot be constructed.
+    var streamURL: URL? {
         var components = URLComponents()
         components.scheme = Self.urlScheme
         components.host = "media"
@@ -75,41 +78,21 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
             return url
         }
         components.path = "/\(id.uuidString)"
-        if let url = components.url {
-            return url
-        }
-        var fallback = URLComponents()
-        fallback.scheme = Self.urlScheme
-        fallback.host = "media"
-        return fallback.url ?? URL(filePath: "/dev/null")
+        return components.url
     }
 
     /// Creates an `AVURLAsset` wired to this resource loader delegate with all
     /// external media reference atoms (`rmra`/`rdrf`) forbidden.
-    func makeAsset() -> AVURLAsset {
+    func makeAsset() -> AVURLAsset? {
+        guard let url = streamURL else { return nil }
         let asset = AVURLAsset(
-            url: streamURL,
+            url: url,
             options: [
                 AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
             ]
         )
         asset.resourceLoader.setDelegate(self, queue: delegateQueue)
         return asset
-    }
-
-    /// Cancels in-flight loading tasks and clears the cache without permanently
-    /// poisoning the stream, so transient UI transitions (such as fullscreen
-    /// presentation) can resume playback cleanly.
-    func cancelActiveRequests() {
-        let tasksToCancel: [Task<Void, Never>] = state.withLock { state in
-            let all = Array(state.activeTasks.values)
-            state.activeTasks.removeAll()
-            state.blockCache.removeAll()
-            return all
-        }
-        for task in tasksToCancel {
-            task.cancel()
-        }
     }
 
     /// Permanently stops the stream, cancelling all active SFTP loading tasks
@@ -275,11 +258,14 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
             }
 
             let fetchLimit = min(UInt64(Self.maxBlockBytes), size - cursor)
-            let piece = try await readPieceWithRetry(at: cursor, limit: fetchLimit)
-            try Task.checkCancellation()
-            guard !piece.isEmpty else {
-                throw HostFileCopy.Failure.changed
+            let piece: Data
+            do {
+                piece = try await readPieceWithRetry(at: cursor, limit: fetchLimit)
+            } catch {
+                reportFatalErrorIfNeeded(error)
+                throw error
             }
+            try Task.checkCancellation()
 
             insertCachedBlock(offset: cursor, data: piece)
             let deliverCount = Int(min(UInt64(piece.count), remaining))
@@ -287,6 +273,16 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
             try await onChunk(chunk)
             cursor += UInt64(chunk.count)
         }
+    }
+
+    private func reportFatalErrorIfNeeded(_ error: any Error) {
+        guard !Task.isCancelled,
+            !HostFilesFailure.isCancellation(error),
+            !state.withLock({ $0.isStopped })
+        else {
+            return
+        }
+        onFatalError?(error)
     }
 
     private func readPieceWithRetry(at cursor: UInt64, limit: UInt64) async throws -> Data {

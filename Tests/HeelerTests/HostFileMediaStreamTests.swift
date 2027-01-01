@@ -28,7 +28,6 @@ struct HostFileMediaStreamTests {
         let size: UInt64
         let delayPerRead: Duration
         private(set) var readCalls = 0
-        private(set) var requestedOffsets: [UInt64] = []
 
         init(size: UInt64 = HostFileMediaStreamTests.movieSize, delayPerRead: Duration = .zero) {
             self.size = size
@@ -51,7 +50,6 @@ struct HostFileMediaStreamTests {
                 try await Task.sleep(for: delayPerRead)
             }
             readCalls += 1
-            requestedOffsets.append(range.offset)
             let available = range.offset < size ? Int(min(UInt64(range.maxBytes), size - range.offset)) : 0
             let data = HostFileMediaStreamTests.syntheticBytes(offset: range.offset, count: available)
             return RemoteFileSlice(data: data, length: size)
@@ -110,9 +108,10 @@ struct HostFileMediaStreamTests {
             return
         }
         #expect(stream.size == Self.movieSize)
-        #expect(stream.streamURL.scheme == HostFileMediaStream.urlScheme)
-        let asset = stream.makeAsset()
-        #expect(asset.url == stream.streamURL)
+        let streamURL = try #require(stream.streamURL)
+        #expect(streamURL.scheme == HostFileMediaStream.urlScheme)
+        let asset = try #require(stream.makeAsset())
+        #expect(asset.url == streamURL)
         #expect(asset.referenceRestrictions == .forbidAll)
 
         preview.discard()
@@ -130,7 +129,7 @@ struct HostFileMediaStreamTests {
             files: host.files,
             pace: pace
         )
-        let asset = stream.makeAsset()
+        let asset = try #require(stream.makeAsset())
         #expect(asset.referenceRestrictions == .forbidAll)
         #expect(asset.url.scheme == HostFileMediaStream.urlScheme)
 
@@ -148,15 +147,16 @@ struct HostFileMediaStreamTests {
     }
 
     @MainActor
-    @Test("Stream survives transient disappear/discard and surfaces playback failures")
-    func streamSurvivesTransientDisappearAndSurfacesFailure() async throws {
+    @Test("In-flight stream read survives preview.discard() for fullscreen and stops cleanly on stop()")
+    func streamSurvivesDiscardAndStopsCleanly() async throws {
         let (cache, cleanup) = Self.makeCache()
         defer { cleanup() }
-        let host = SyntheticMovieHost(size: Self.movieSize)
+        let wav = Self.makeSyntheticWAV()
+        let host = RealMediaHost(bytes: wav, delayPerRead: .milliseconds(20))
         let preview = HostFilePreview(
-            path: "/var/empty/genealogy.mp4",
-            name: "genealogy.mp4",
-            size: Self.movieSize,
+            path: "/var/empty/tone.wav",
+            name: "tone.wav",
+            size: UInt64(wav.count),
             modified: nil,
             files: host.files,
             hostID: UUID(),
@@ -174,18 +174,86 @@ struct HostFileMediaStreamTests {
             return
         }
 
+        let asset = try #require(stream.makeAsset())
+        let loadTask = Task { try await asset.load(.isPlayable) }
+        try await Task.sleep(for: .milliseconds(5))
         preview.discard()
-        let bytes = Mutex(Data())
-        try await stream.streamRange(offset: 0, length: 64, toEnd: false) { chunk in
-            bytes.withLock { $0.append(chunk) }
-        }
-        #expect(bytes.withLock { $0 } == Self.syntheticBytes(offset: 0, count: 64))
+        #expect(try await loadTask.value)
 
-        preview.mediaPlaybackFailed(HostFileCopy.Failure.changed)
-        if case .failed = preview.phase {
-        } else {
-            Issue.record("Expected .failed phase after mediaPlaybackFailed")
+        stream.stop()
+        await #expect(throws: CancellationError.self) {
+            try await stream.streamRange(offset: 0, length: 64, toEnd: false) { _ in }
         }
+    }
+
+    @MainActor
+    @Test("Exhausted retries and changed-file errors drive preview to .failed without burning retries on non-transient errors")
+    func terminalErrorsDrivePreviewToFailed() async throws {
+        let (cache, cleanup) = Self.makeCache()
+        defer { cleanup() }
+        let wav = Self.makeSyntheticWAV()
+
+        let changedHost = RealMediaHost(bytes: wav, reportedLengthOverride: UInt64(wav.count + 100))
+        let changedPreview = HostFilePreview(
+            path: "/var/empty/changed.wav",
+            name: "changed.wav",
+            size: UInt64(wav.count),
+            modified: nil,
+            files: changedHost.files,
+            hostID: UUID(),
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+        changedPreview.open()
+        try await Self.waitUntil {
+            if case .streamingMedia = changedPreview.phase { return true }
+            return false
+        }
+        guard case .streamingMedia(let changedStream) = changedPreview.phase else {
+            Issue.record("Expected streamingMedia phase")
+            return
+        }
+        await #expect(throws: HostFileCopy.Failure.changed) {
+            try await changedStream.streamRange(offset: 0, length: 64, toEnd: false) { _ in }
+        }
+        try await Self.waitUntil {
+            if case .failed = changedPreview.phase { return true }
+            return false
+        }
+        #expect(await changedHost.readCalls == 1)
+
+        let timeoutHost = RealMediaHost(bytes: wav, failFirstReads: 100)
+        let timeoutPreview = HostFilePreview(
+            path: "/var/empty/timeout.wav",
+            name: "timeout.wav",
+            size: UInt64(wav.count),
+            modified: nil,
+            files: timeoutHost.files,
+            hostID: UUID(),
+            openedBy: "agent-1",
+            cache: cache,
+            pace: HostFilePace()
+        )
+        timeoutPreview.open()
+        try await Self.waitUntil {
+            if case .streamingMedia = timeoutPreview.phase { return true }
+            return false
+        }
+        guard case .streamingMedia(let timeoutStream) = timeoutPreview.phase else {
+            Issue.record("Expected streamingMedia phase")
+            return
+        }
+        do {
+            try await timeoutStream.streamRange(offset: 0, length: 64, toEnd: false) { _ in }
+            Issue.record("Expected timeout error")
+        } catch {
+        }
+        try await Self.waitUntil {
+            if case .failed = timeoutPreview.phase { return true }
+            return false
+        }
+        #expect(await timeoutHost.readCalls == HostFileMediaStream.maxTransientRetries + 1)
     }
 
     @Test("Byte-range probes, 64-bit moov reads, overlapping cache hits, and bounded memory")
@@ -266,12 +334,21 @@ struct HostFileMediaStreamTests {
 
     private actor RealMediaHost {
         let bytes: Data
+        let delayPerRead: Duration
+        let reportedLengthOverride: UInt64?
         private var failuresRemaining: Int
         private(set) var readCalls = 0
 
-        init(bytes: Data, failFirstReads: Int = 0) {
+        init(
+            bytes: Data,
+            failFirstReads: Int = 0,
+            delayPerRead: Duration = .zero,
+            reportedLengthOverride: UInt64? = nil
+        ) {
             self.bytes = bytes
             self.failuresRemaining = failFirstReads
+            self.delayPerRead = delayPerRead
+            self.reportedLengthOverride = reportedLengthOverride
         }
 
         nonisolated var files: ChatHostFiles {
@@ -286,6 +363,9 @@ struct HostFileMediaStreamTests {
         }
 
         func read(_ range: RemoteFileRange) async throws -> RemoteFileSlice {
+            if delayPerRead > .zero {
+                try await Task.sleep(for: delayPerRead)
+            }
             readCalls += 1
             if failuresRemaining > 0 {
                 failuresRemaining -= 1
@@ -293,7 +373,10 @@ struct HostFileMediaStreamTests {
             }
             let start = min(bytes.count, Int(range.offset))
             let end = min(bytes.count, start + range.maxBytes)
-            return RemoteFileSlice(data: bytes[start..<end], length: UInt64(bytes.count))
+            return RemoteFileSlice(
+                data: bytes[start..<end],
+                length: reportedLengthOverride ?? UInt64(bytes.count)
+            )
         }
     }
 
@@ -359,7 +442,7 @@ struct HostFileMediaStreamTests {
             pace: pace,
             retryDelay: .milliseconds(5)
         )
-        let asset = stream.makeAsset()
+        let asset = try #require(stream.makeAsset())
         let isPlayable = try await asset.load(.isPlayable)
         let duration = try await asset.load(.duration)
         #expect(isPlayable)
@@ -367,7 +450,6 @@ struct HostFileMediaStreamTests {
         #expect(await flakyHost.readCalls >= 3)
         stream.stop()
 
-        // 2. Persistent failure exhausts retries and finishes loading with error without hanging.
         let failingHost = RealMediaHost(bytes: wav, failFirstReads: 100)
         let failingStream = HostFileMediaStream(
             path: "/var/empty/broken.wav",
@@ -378,7 +460,7 @@ struct HostFileMediaStreamTests {
             pace: pace,
             retryDelay: .milliseconds(1)
         )
-        let failingAsset = failingStream.makeAsset()
+        let failingAsset = try #require(failingStream.makeAsset())
         do {
             _ = try await failingAsset.load(.duration)
             Issue.record("Expected AVURLAsset load to fail when all SFTP reads fail")
