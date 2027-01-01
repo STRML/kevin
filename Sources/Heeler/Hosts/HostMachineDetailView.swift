@@ -43,6 +43,8 @@ struct HostMachineDetailView: View {
     @State private var switchFailure: String?
     @State private var isEditing = false
     @State private var isAddingByName = false
+    @State private var isAddingRoute = false
+    @State private var routeSaveError: String?
     @State private var isConfirmingHostKeyReplacement = false
     /// Updates, opened on the item whose failed row asked why.
     @State private var updatesRequest: HostUpdatesRequest?
@@ -164,8 +166,15 @@ struct HostMachineDetailView: View {
             HostMachineDetailSheets(
                 catalog: catalog, machine: machine, scan: scan, isEditing: $isEditing,
                 isAddingByName: $isAddingByName,
-                turnOn: { turnOn($0) }))
+                isAddingRoute: $isAddingRoute,
+                turnOn: { turnOn($0) },
+                onAddRoute: { saveAddedRoute($0, to: machine) }))
         .modifier(HostUpdatesSheet(store: updates, request: $updatesRequest))
+        .alert("Could not save the Host", isPresented: routeSaveErrorPresented) {
+            Button("OK", role: .cancel) { routeSaveError = nil }
+        } message: {
+            Text(routeSaveError ?? "")
+        }
         .alert("Trust this Host?", isPresented: fingerprintAlertPresented, presenting: scanner.pendingFingerprint) { _ in
             Button("Trust") { scanner.confirmFingerprint(trusted: true) }
             Button("Don't Trust", role: .cancel) { scanner.confirmFingerprint(trusted: false) }
@@ -195,6 +204,10 @@ struct HostMachineDetailView: View {
 
     private var switchFailurePresented: Binding<Bool> {
         Binding(get: { switchFailure != nil }, set: { if !$0 { switchFailure = nil } })
+    }
+
+    private var routeSaveErrorPresented: Binding<Bool> {
+        Binding(get: { routeSaveError != nil }, set: { if !$0 { routeSaveError = nil } })
     }
 
     // MARK: Servers
@@ -423,7 +436,44 @@ struct HostMachineDetailView: View {
             routes: machine.representative.routes,
             presentation: console.routes(of: machine),
             reconnect: action(console.reconnect, on: machine),
-            stopConnecting: action(console.stopConnecting, on: machine))
+            stopConnecting: action(console.stopConnecting, on: machine),
+            addRoute: { isAddingRoute = true })
+    }
+
+    private func saveAddedRoute(_ draft: HostDraft, to machine: HostMachine) {
+        do {
+            try Self.persistAddedRoute(draft, to: machine, in: catalog)
+        } catch {
+            routeSaveError = Self.saveFailureMessage(for: error)
+        }
+    }
+
+    private static func saveFailureMessage(for error: any Error) -> String {
+        switch error {
+        case HostStoreError.unknownHost:
+            return String(localized: "This Host is no longer in the catalog.")
+        case HostStoreError.catalogUnreadable:
+            return String(localized: "The Host catalog could not be read, so changes were not saved.")
+        case HostStoreError.sessionNameRefused(let reason):
+            return reason
+        default:
+            let description = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return description.isEmpty
+                ? String(localized: "The changes could not be saved.")
+                : description
+        }
+    }
+
+    /// Persists a `HostDraft` with an added route across every server record
+    /// belonging to `machine`.
+    static func persistAddedRoute(
+        _ draft: HostDraft,
+        to machine: HostMachine,
+        in catalog: HostStore
+    ) throws {
+        let editing = machine.formRecord
+        guard let updated = draft.makeHost(id: editing.id) else { return }
+        try catalog.updateHost(with: updated, password: nil)
     }
 
     /// One of the Console's Host actions as a button's, for this Host.
@@ -484,7 +534,13 @@ private struct HostMachineDetailSheets: ViewModifier {
     let scan: HostServerScan?
     @Binding var isEditing: Bool
     @Binding var isAddingByName: Bool
+    @Binding var isAddingRoute: Bool
     let turnOn: (HostServerKey) -> Void
+    let onAddRoute: (HostDraft) -> Void
+
+    private var otherHosts: [Host] {
+        catalog.hosts.filter { !machine.contains($0.id) }
+    }
 
     func body(content: Content) -> some View {
         content
@@ -494,6 +550,46 @@ private struct HostMachineDetailSheets: ViewModifier {
             .sheet(isPresented: $isAddingByName) {
                 HostServerNameSheet(machine: machine, scan: scan, onTurnOn: turnOn)
             }
+            .sheet(isPresented: $isAddingRoute) {
+                HostAddRouteSheet(
+                    machine: machine,
+                    otherHosts: otherHosts,
+                    onSave: onAddRoute)
+            }
+    }
+}
+
+/// Presents `NewHostRouteView` directly from Host detail so users can add an
+/// alternate route without opening Edit Host first.
+private struct HostAddRouteSheet: View {
+    let otherHosts: [Host]
+    let onSave: (HostDraft) -> Void
+
+    private let initialDraft: HostDraft
+    @State private var draft: HostDraft
+    @Environment(\.dismiss) private var dismiss
+
+    init(machine: HostMachine, otherHosts: [Host], onSave: @escaping (HostDraft) -> Void) {
+        self.otherHosts = otherHosts
+        self.onSave = onSave
+        let initial = HostDraft(host: machine.formRecord)
+        self.initialDraft = initial
+        _draft = State(initialValue: initial)
+    }
+
+    var body: some View {
+        NavigationStack {
+            NewHostRouteView(draft: $draft, otherHosts: otherHosts)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
+                }
+        }
+        .onChange(of: draft) { _, updated in
+            guard updated != initialDraft else { return }
+            onSave(updated)
+        }
     }
 }
 

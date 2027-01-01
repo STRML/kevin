@@ -199,6 +199,7 @@ actor CmuxFastTransport: CmuxTransport {
     private var closed = false
 
     static let fastConnectTimeout: Duration = .milliseconds(1500)
+    static let directFirstOverlayStagger: Duration = .milliseconds(400)
     private static let secondaryRouteStagger: Duration = .milliseconds(120)
 
     static func connect(
@@ -231,12 +232,7 @@ actor CmuxFastTransport: CmuxTransport {
             deviceKey: deviceKey,
             timeout: timeout)
 
-        if let lease = settings.routeLease {
-            await lease.leases.move(lease.host, to: winningIndex)
-        }
         let companion = LazySSHCompanion(settings: settings)
-        // Warm SSH silently in the background AFTER fast-edge is already live.
-        await companion.warmInBackground()
         let exec = CmuxFastEdgeExec(
             host: route.host,
             overlay: route.overlay,
@@ -245,11 +241,17 @@ actor CmuxFastTransport: CmuxTransport {
             deviceKey: deviceKey,
             initialChannel: channel,
             companionSSH: companion)
-        return CmuxFastTransport(
+        let transport = CmuxFastTransport(
             routeID: route.id,
             exec: exec,
             viewports: viewports,
             companionSSH: companion)
+        if let lease = settings.routeLease {
+            await transport.holdRouteLease(lease, routeIndex: winningIndex)
+        }
+        // Warm SSH silently in the background AFTER fast-edge holds the lease.
+        await companion.warmInBackground()
+        return transport
     }
 
     private static func raceRoutes(
@@ -260,16 +262,65 @@ actor CmuxFastTransport: CmuxTransport {
         deviceKey: NoiseIK.KeyPair,
         timeout: Duration
     ) async throws -> (Int, SSHRoute, CmuxFastEdgeChannel) {
+        try await raceCandidates(
+            candidates: candidates,
+            preferredIndex: preferredIndex,
+            directFirstStagger: directFirstOverlayStagger,
+            secondaryStagger: secondaryRouteStagger,
+            dial: { route in
+                try await CmuxFastEdgeChannel.connect(
+                    host: route.host,
+                    port: peer.port,
+                    overlay: route.overlay,
+                    peer: peer,
+                    client: client,
+                    deviceKey: deviceKey,
+                    timeout: timeout)
+            },
+            abandon: { channel in
+                await channel.abandon()
+            })
+    }
+
+    /// Races fast-edge route candidates:
+    /// - With a `preferredIndex`, starts the preferred route immediately and
+    ///   staggers the rest by `secondaryStagger`.
+    /// - Without a `preferredIndex`, when both direct (`overlay == nil`) and
+    ///   overlay (`overlay != nil`) candidates are present, delegates to
+    ///   `RouteRace.first` so direct candidates start first and overlays wait
+    ///   for `directFirstStagger` (or start immediately if all direct fail).
+    static func raceCandidates<Channel: Sendable>(
+        candidates: [(Int, SSHRoute)],
+        preferredIndex: Int?,
+        directFirstStagger: Duration = directFirstOverlayStagger,
+        secondaryStagger: Duration = secondaryRouteStagger,
+        dial: @escaping @Sendable (SSHRoute) async throws -> Channel,
+        abandon: @escaping @Sendable (Channel) async -> Void
+    ) async throws -> (Int, SSHRoute, Channel) {
         if candidates.count == 1, let only = candidates.first {
-            let channel = try await CmuxFastEdgeChannel.connect(
-                host: only.1.host,
-                port: peer.port,
-                overlay: only.1.overlay,
-                peer: peer,
-                client: client,
-                deviceKey: deviceKey,
-                timeout: timeout)
+            let channel = try await dial(only.1)
             return (only.0, only.1, channel)
+        }
+
+        let hasDirect = candidates.contains { $0.1.overlay == nil }
+        let hasOverlay = candidates.contains { $0.1.overlay != nil }
+        if preferredIndex == nil, hasDirect, hasOverlay {
+            do {
+                let winner = try await RouteRace.first(
+                    count: candidates.count,
+                    isDeferred: { candidates[$0].1.overlay != nil },
+                    stagger: directFirstStagger,
+                    attempt: { index in
+                        try await dial(candidates[index].1)
+                    },
+                    discard: abandon)
+                let entry = candidates[winner.index]
+                return (entry.0, entry.1, winner.value)
+            } catch let failure as RouteRace.Failure {
+                throw failure.failures.last
+                    ?? TransportError.sshUnreachable(
+                        detail: String(localized: "Fast-edge routes unavailable."))
+            }
         }
 
         let ordered: [(Int, SSHRoute)] = if let preferredIndex {
@@ -278,21 +329,14 @@ actor CmuxFastTransport: CmuxTransport {
             candidates
         }
 
-        return try await withThrowingTaskGroup(of: (Int, SSHRoute, CmuxFastEdgeChannel).self) { group in
+        return try await withThrowingTaskGroup(of: (Int, SSHRoute, Channel).self) { group in
             for (rank, entry) in ordered.enumerated() {
-                let delay: Duration = (preferredIndex != nil && rank > 0) ? secondaryRouteStagger : .zero
+                let delay: Duration = (preferredIndex != nil && rank > 0) ? secondaryStagger : .zero
                 group.addTask {
                     if delay > .zero {
                         try await Task.sleep(for: delay)
                     }
-                    let channel = try await CmuxFastEdgeChannel.connect(
-                        host: entry.1.host,
-                        port: peer.port,
-                        overlay: entry.1.overlay,
-                        peer: peer,
-                        client: client,
-                        deviceKey: deviceKey,
-                        timeout: timeout)
+                    let channel = try await dial(entry.1)
                     return (entry.0, entry.1, channel)
                 }
             }
@@ -305,7 +349,7 @@ actor CmuxFastTransport: CmuxTransport {
                     group.cancelAll()
                     while let extra = await group.nextResult() {
                         if case .success(let loser) = extra {
-                            await loser.2.abandon()
+                            await abandon(loser.2)
                         }
                     }
                     return winner
@@ -314,6 +358,25 @@ actor CmuxFastTransport: CmuxTransport {
                 }
             }
             throw lastError
+        }
+    }
+
+    func holdRouteLease(_ lease: HostRouteLease, routeIndex: Int) async {
+        await Self.registerRouteLease(lease, routeIndex: routeIndex) { [weak self] in
+            guard let self else { return false }
+            return await self.isConnected
+        }
+    }
+
+    static func registerRouteLease(
+        _ lease: HostRouteLease,
+        routeIndex: Int,
+        isAlive: @escaping HostRouteLeases.Liveness
+    ) async {
+        let settled = await lease.leases.hold(routeIndex, for: lease.host, while: isAlive)
+        if settled != routeIndex {
+            await lease.leases.move(lease.host, to: routeIndex)
+            _ = await lease.leases.hold(routeIndex, for: lease.host, while: isAlive)
         }
     }
 

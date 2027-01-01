@@ -1,16 +1,114 @@
+import Darwin
 import Foundation
 import OSLog
 
 /// Which routes are worth a look for a Host that settled on a slower one
 /// (ADR 0058).
 enum HostRouteUpgrade {
-    /// The Host's direct routes, as indices, when its connections hold a
-    /// route through an Overlay Network or a Jump Host. None otherwise: a
-    /// Host on a direct route has nothing faster to move to, and one that
-    /// holds no route races them all on its next dial anyway.
+    private static let localSuffixes = [
+        ".local",
+        ".lan",
+        ".home",
+        ".home.arpa",
+        ".internal",
+        ".localdomain",
+    ]
+
+    /// The Host's faster routes, as indices:
+    /// - When holding an Overlay Network or Jump Host route: all direct routes.
+    /// - When holding a direct system-VPN Tailscale route (`*.ts.net` or
+    ///   CGNAT `100.64.0.0/10`): direct local/LAN routes so arriving home
+    ///   upgrades seamlessly to LAN.
+    /// - Otherwise none, so a LAN route never ping-pongs to another route.
     static func candidates(among routes: [HostRoute], holding held: Int?) -> [Int] {
-        guard let held, routes.indices.contains(held), !routes[held].isDirect else { return [] }
-        return routes.indices.filter { routes[$0].isDirect }
+        guard let held, routes.indices.contains(held) else { return [] }
+        let current = routes[held]
+        if !current.isDirect {
+            return routes.indices.filter { routes[$0].isDirect }
+        }
+        if isTailscaleAddress(current.address) {
+            return routes.indices.filter { index in
+                index != held && routes[index].isDirect && isLocalAddress(routes[index].address)
+            }
+        }
+        return []
+    }
+
+    static func isTailscaleAddress(_ raw: String) -> Bool {
+        let host = normalizedHost(raw)
+        guard !host.isEmpty else { return false }
+        if host.hasSuffix(".ts.net"), host.count > ".ts.net".count {
+            return true
+        }
+        if let octets = parseIPv4(host) {
+            return octets.0 == 100 && (octets.1 & 0xC0) == 64
+        }
+        return isTailscaleIPv6(host)
+    }
+
+    static func isLocalAddress(_ raw: String) -> Bool {
+        let host = normalizedHost(raw)
+        guard !host.isEmpty else { return false }
+        for suffix in localSuffixes where host.hasSuffix(suffix) && host.count > suffix.count {
+            return true
+        }
+        if let octets = parseIPv4(host) {
+            return octets.0 == 10
+                || (octets.0 == 172 && (16...31).contains(octets.1))
+                || (octets.0 == 192 && octets.1 == 168)
+                || (octets.0 == 169 && octets.1 == 254)
+        }
+        return isIPv6ULA(host) && !isTailscaleIPv6(host)
+    }
+
+    private static func normalizedHost(_ raw: String) -> String {
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
+            host = String(host.dropFirst().dropLast())
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        return host
+    }
+
+    private static func parseIPv4(_ host: String) -> (UInt8, UInt8, UInt8, UInt8)? {
+        var addr = in_addr()
+        guard host.withCString({ inet_pton(AF_INET, $0, &addr) }) == 1 else { return nil }
+        let value = UInt32(bigEndian: addr.s_addr)
+        return (
+            UInt8((value >> 24) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8(value & 0xFF)
+        )
+    }
+
+    private static func parseIPv6(_ host: String) -> in6_addr? {
+        let withoutZone = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
+        var addr = in6_addr()
+        guard withoutZone.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return nil }
+        return addr
+    }
+
+    private static func isIPv6ULA(_ host: String) -> Bool {
+        guard let addr = parseIPv6(host) else { return false }
+        let firstByte = withUnsafeBytes(of: addr) { $0[0] }
+        return (firstByte & 0xFE) == 0xFC
+    }
+
+    /// Tailscale's ULA prefix `fd7a:115c:a1e0::/48` lives inside `fc00::/7`
+    /// but reaches the machine over Tailscale, not the local LAN.
+    private static func isTailscaleIPv6(_ host: String) -> Bool {
+        guard let addr = parseIPv6(host) else { return false }
+        return withUnsafeBytes(of: addr) { bytes in
+            bytes[0] == 0xFD
+                && bytes[1] == 0x7A
+                && bytes[2] == 0x11
+                && bytes[3] == 0x5C
+                && bytes[4] == 0xA1
+                && bytes[5] == 0xE0
+        }
     }
 }
 

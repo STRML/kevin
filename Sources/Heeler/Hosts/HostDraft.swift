@@ -1,5 +1,107 @@
 import Foundation
 
+/// Normalizes pasted SSH/TCP URLs and `host:port` / `[ipv6]:port` inputs for
+/// `HostRouteDraft` without breaking plain hostnames, IPv4, or bare IPv6.
+enum HostRouteAddressParser {
+    struct Parsed: Equatable, Sendable {
+        let address: String
+        let port: Int?
+    }
+
+    static func parse(address rawAddress: String, portText: String) -> Parsed {
+        let trimmedPort = portText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidate = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let lowered = candidate.lowercased()
+        if lowered.hasPrefix("ssh://") {
+            candidate = String(candidate.dropFirst("ssh://".count))
+        } else if lowered.hasPrefix("tcp://") {
+            candidate = String(candidate.dropFirst("tcp://".count))
+        } else if candidate.contains("://") {
+            return Parsed(address: "", port: nil)
+        }
+
+        if candidate.contains("://") {
+            return Parsed(address: "", port: nil)
+        }
+
+        if let delimiterIndex = candidate.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            candidate = String(candidate[..<delimiterIndex])
+        }
+
+        if let atIndex = candidate.lastIndex(of: "@") {
+            candidate = String(candidate[candidate.index(after: atIndex)...])
+        }
+
+        candidate = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let host: String
+        let embeddedPortText: String?
+
+        if candidate.hasPrefix("["), let closeBracket = candidate.firstIndex(of: "]") {
+            host = String(candidate[candidate.index(after: candidate.startIndex)..<closeBracket])
+            let remainder = candidate[candidate.index(after: closeBracket)...]
+            if remainder.isEmpty {
+                embeddedPortText = nil
+            } else if remainder.hasPrefix(":") {
+                let portPart = String(remainder.dropFirst())
+                embeddedPortText = portPart.isEmpty ? nil : portPart
+            } else {
+                return Parsed(address: "", port: nil)
+            }
+        } else {
+            let colonCount = candidate.reduce(into: 0) { count, ch in
+                if ch == ":" { count += 1 }
+            }
+            if colonCount == 1, let colonIndex = candidate.firstIndex(of: ":") {
+                host = String(candidate[..<colonIndex])
+                let portPart = String(candidate[candidate.index(after: colonIndex)...])
+                embeddedPortText = portPart.isEmpty ? nil : portPart
+            } else {
+                host = candidate
+                embeddedPortText = nil
+            }
+        }
+
+        guard !host.isEmpty, isCleanHost(host) else {
+            return Parsed(address: "", port: nil)
+        }
+
+        let resolvedPort: Int?
+        if let embeddedPortText {
+            guard let embeddedPort = validPort(embeddedPortText) else {
+                return Parsed(address: host, port: nil)
+            }
+            if trimmedPort.isEmpty || trimmedPort == "22" {
+                resolvedPort = embeddedPort
+            } else {
+                resolvedPort = validPort(trimmedPort)
+            }
+        } else {
+            resolvedPort = validPort(trimmedPort)
+        }
+
+        return Parsed(address: host, port: resolvedPort)
+    }
+
+    private static func isCleanHost(_ host: String) -> Bool {
+        !host.unicodeScalars.contains { scalar in
+            scalar == "\\"
+                || scalar.properties.isWhitespace
+                || scalar.properties.generalCategory == .control
+        }
+    }
+
+    private static func validPort(_ text: String) -> Int? {
+        guard !text.isEmpty,
+              text.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              let value = Int(text),
+              (1...65535).contains(value)
+        else { return nil }
+        return value
+    }
+}
+
 /// Editable state of one route in `HostFormView` (ADR 0022). Text-field
 /// friendly like `HostDraft`.
 struct HostRouteDraft: Identifiable, Equatable, Sendable {
@@ -28,9 +130,12 @@ struct HostRouteDraft: Identifiable, Equatable, Sendable {
         overlayNetworkID = route.overlayNetworkID
     }
 
+    private var parsedAddress: HostRouteAddressParser.Parsed {
+        HostRouteAddressParser.parse(address: address, portText: port)
+    }
+
     var portNumber: Int? {
-        guard let value = Int(port), (1...65535).contains(value) else { return nil }
-        return value
+        parsedAddress.port
     }
 
     var jumpPortNumber: Int? {
@@ -43,8 +148,8 @@ struct HostRouteDraft: Identifiable, Equatable, Sendable {
     }
 
     var isValid: Bool {
-        !address.trimmingCharacters(in: .whitespaces).isEmpty
-            && portNumber != nil
+        !parsedAddress.address.isEmpty
+            && parsedAddress.port != nil
             // A blank jump address disables the hop entirely, so its port only
             // has to parse when the hop is actually in use.
             && (!usesJumpHost || jumpPortNumber != nil)
@@ -52,10 +157,12 @@ struct HostRouteDraft: Identifiable, Equatable, Sendable {
 
     /// The route this draft describes, or nil while invalid.
     func makeRoute() -> HostRoute? {
-        guard isValid, let portNumber else { return nil }
+        let parsed = parsedAddress
+        guard !parsed.address.isEmpty, let portNumber = parsed.port,
+              !usesJumpHost || jumpPortNumber != nil else { return nil }
         return HostRoute(
             id: id,
-            address: address.trimmingCharacters(in: .whitespaces),
+            address: parsed.address,
             port: portNumber,
             jumpAddress: jumpAddress.trimmingCharacters(in: .whitespaces),
             jumpPort: jumpPortNumber ?? 22,
