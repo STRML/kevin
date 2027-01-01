@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import UIKit
 
 /// Drives the Console's Host connections from app activity: the one place
 /// that turns a suspension into a teardown and a foreground return into a
@@ -31,6 +32,13 @@ struct ConsoleActivityDriver {
     /// Looks for a faster route for the Hosts that came back still connected
     /// (ADR 0058). It probes the network, so it runs off this loop.
     var checkRoutes: (@MainActor @Sendable () async -> Void)? = nil
+    /// How long a suspension waits for the foreground return that makes its
+    /// teardown pointless.
+    var suspendGrace: Duration = .milliseconds(1_500)
+    /// The wait never spends the time the teardown itself needs.
+    var backgroundTimeRemaining: @MainActor @Sendable () -> TimeInterval = {
+        UIApplication.shared.backgroundTimeRemaining
+    }
 
     /// Consumes activity events until the app ends. Cancellation ends it.
     func run() async {
@@ -49,6 +57,10 @@ struct ConsoleActivityDriver {
                     overlay.enqueue { await afterResume() }
                 }
             case .suspended:
+                guard await staysSuspended() else {
+                    Self.log.notice("Kept the Console connected through a brief absence")
+                    continue
+                }
                 // The background assertion is held until overlay teardown
                 // also finishes, so the SSH and node teardown both complete
                 // before the process freezes. A later suspension's assertion
@@ -67,6 +79,20 @@ struct ConsoleActivityDriver {
                 }
             }
         }
+    }
+
+    /// False once the app is back in the foreground, whose `.activated` then
+    /// follows in the stream. True when the grace runs out or iOS leaves no
+    /// more time than the teardown needs, as it does on expiration.
+    private func staysSuspended() async -> Bool {
+        let deadline = ContinuousClock.now + suspendGrace
+        while activity.phase == .suspended {
+            guard ContinuousClock.now < deadline,
+                backgroundTimeRemaining() > AppActivityCoordinator.backgroundTeardownReserve
+            else { return true }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return true }
+        }
+        return false
     }
 }
 

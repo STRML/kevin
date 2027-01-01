@@ -16,6 +16,7 @@ struct AmbitionConsolePerfTests {
         defer { fleet.end() }
         #expect(fleet.store.agents.count == 100)
         let rebuildsBefore = fleet.store.rebuildCountForTesting
+        let sortsBefore = fleet.store.agentSortCountForTesting
 
         var rebuilding = Duration.zero
         for update in 0..<1_000 {
@@ -34,7 +35,38 @@ struct AmbitionConsolePerfTests {
         fleet.expectReferenceOrder()
         let rebuilds = fleet.store.rebuildCountForTesting - rebuildsBefore
         #expect((1_000...1_050).contains(rebuilds))
-        print("AMBITION fleet updates=1000 rebuilds=\(rebuilds) rebuildTotal=\(rebuilding) perRebuild=\(rebuilding / 1_000)")
+        // Only the 100 status changes can move a row.
+        let sorts = fleet.store.agentSortCountForTesting - sortsBefore
+        #expect((100...150).contains(sorts))
+        print("AMBITION fleet updates=1000 rebuilds=\(rebuilds) sorts=\(sorts) rebuildTotal=\(rebuilding) perRebuild=\(rebuilding / 1_000)")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func rowsThatComeLeaveOrArePinnedStillSort() async throws {
+        let fleet = try await ConsoleFleet(hosts: 3, workspaces: 2, panesPerWorkspace: 3)
+        defer { fleet.end() }
+        let gone = fleet.panes[1][4].id
+        fleet.panes[1][4] = .init(title: "arrived")
+        try fleet.publish(1)
+        _ = try await fleet.settle(1) { fleet.row(1, 4) != nil }
+        #expect(!fleet.store.listedAgentIDs.contains { $0.paneID == gone })
+        #expect(!fleet.store.terminals.contains { $0.paneID == gone })
+        #expect(fleet.store.terminals.map(\.hostID) == fleet.hosts.flatMap { Array(repeating: $0.id, count: 6) })
+        fleet.expectReferenceOrder()
+
+        let pinned = fleet.panes[2][5].id
+        fleet.store.togglePin(hostID: fleet.hosts[2].id, paneID: pinned)
+        #expect(fleet.store.agents.first?.agent.paneID == pinned)
+        fleet.panes[2][5].title = "pinned"
+        try fleet.publish(2)
+        _ = try await fleet.settle(2) { fleet.row(2, 5)?.agent.terminalTitleStripped == "pinned" }
+        #expect(fleet.store.agents.first?.agent.paneID == pinned)
+        fleet.store.togglePin(hostID: fleet.hosts[2].id, paneID: pinned)
+        fleet.expectReferenceOrder()
+
+        fleet.store.setHosts(Array(fleet.hosts.dropFirst()))
+        #expect(!fleet.store.agents.contains { $0.hostID == fleet.hosts[0].id })
+        #expect(!fleet.store.terminals.contains { $0.hostID == fleet.hosts[0].id })
+        #expect(fleet.store.agents.count == 12)
     }
 
     @Test(.timeLimit(.minutes(2))) func summaryTicksLeaveTheAgentsListAlone() async throws {
@@ -66,7 +98,7 @@ struct AmbitionConsolePerfTests {
         print("AMBITION summaries ticks=600 rebuilds=\(rebuilds) total=\(elapsed) perTick=\(elapsed / 600)")
     }
 
-    @Test(.timeLimit(.minutes(1))) func rapidForegroundFlapsAreCounted() async throws {
+    @Test(.timeLimit(.minutes(1))) func rapidForegroundFlapsKeepTheConnection() async throws {
         let fleet = try await ConsoleFleet(hosts: 1, workspaces: 1, panesPerWorkspace: 2)
         defer { fleet.end() }
         let dialsBefore = fleet.dials
@@ -89,7 +121,35 @@ struct AmbitionConsolePerfTests {
             try await Task.sleep(for: .milliseconds(90))
         }
         try await fleet.until { calls.resumes == 10 && fleet.store.hostStatuses[fleet.hosts[0].id] == .connected }
+        #expect(calls.suspends == 0)
+        #expect(fleet.dials == dialsBefore)
         print("AMBITION flaps=10 suspends=\(calls.suspends) resumes=\(calls.resumes) redials=\(fleet.dials - dialsBefore)")
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (grace: Duration.milliseconds(200), remaining: TimeInterval(25)),
+        (grace: Duration.seconds(600), remaining: TimeInterval(6)),
+    ])
+    func anAbsenceThatOutlastsItsGraceOrBackgroundTimeSuspends(
+        grace: Duration, remaining: TimeInterval
+    ) async throws {
+        let fleet = try await ConsoleFleet(hosts: 1, workspaces: 1, panesPerWorkspace: 2)
+        defer { fleet.end() }
+        let activity = AppActivityCoordinator(gracePeriod: .milliseconds(10), granter: AlwaysGranted())
+        let calls = ActivityCalls()
+        let driver = Task {
+            await ConsoleActivityDriver(
+                activity: activity, console: fleet.store,
+                afterSuspend: { await calls.suspended() },
+                suspendGrace: grace, backgroundTimeRemaining: { remaining }
+            ).run()
+        }
+        defer { driver.cancel() }
+        activity.didEnterBackground()
+        try await fleet.until { calls.suspends == 1 }
+        #expect(fleet.store.hostStatuses[fleet.hosts[0].id] == .suspended)
+        activity.didBecomeActive()
+        try await fleet.until { fleet.store.hostStatuses[fleet.hosts[0].id] == .connected }
     }
 }
 

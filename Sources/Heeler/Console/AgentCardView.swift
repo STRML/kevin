@@ -48,6 +48,14 @@ struct AgentCardView: View {
 
     var cardColumn = CardIconWidth()
 
+    @Environment(\.isSidebarListShown) private var isSidebarListShown
+    @State private var lastTotals = LastTotals()
+
+    /// What `showsTotals` last said while the list was on screen.
+    private final class LastTotals {
+        var shown: Bool?
+    }
+
     /// A list row's avatar and the gap after it.
     private static let rowAvatarDiameter: CGFloat = 34
     private static let rowLeadSpacing: CGFloat = 12
@@ -194,9 +202,13 @@ struct AgentCardView: View {
     }
 
     /// Whether the totals have anything to show; a line that would hold
-    /// only them appears only then.
+    /// only them appears only then. A covered list keeps its last answer: its
+    /// Checkouts are still read there, and each read would redraw the card.
     private var showsTotals: Bool {
-        totalsSource.map { ChangesRowTotals(source: $0).hasTotals } ?? false
+        if !isSidebarListShown, let last = lastTotals.shown { return last }
+        let shown = totalsSource.map { ChangesRowTotals(source: $0).hasTotals } ?? false
+        lastTotals.shown = shown
+        return shown
     }
 
     private func resolvedLines(for presentation: AgentCardPresentation) -> AgentCardLines {

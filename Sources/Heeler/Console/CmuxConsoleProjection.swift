@@ -544,18 +544,20 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 ? rows.terminalRows(agents: agents, liveChange: { _ in nil })
                 : nextTerminals
             let droppedSurfaces = surfaces.keys.filter { nextTerminalsByPane[$0] == nil && !isPendingLaunch($0) }
-            let sidebarChanged = terminalsByPane != nextTerminalsByPane
-                || agentsByPane != agents
-                || workspaces != nextWorkspaces
+            let terminalsChanged = terminalsByPane != nextTerminalsByPane
+            let agentsChanged = agentsByPane != agents
+            let workspacesChanged = workspaces != nextWorkspaces
+            let sidebarChanged = terminalsChanged || agentsChanged || workspacesChanged
                 || status != .connected
                 || !droppedSurfaces.isEmpty
-            terminalsByPane = nextTerminalsByPane
-            agentsByPane = agents
+            // Equal rows keep their storage, which the store then compares at no cost.
+            if terminalsChanged { terminalsByPane = nextTerminalsByPane }
+            if agentsChanged { agentsByPane = agents }
+            if workspacesChanged { workspaces = nextWorkspaces }
             let activityChanged = updateSummaryCells(inventory)
             updateClaudeRuns(inventory)
             updatePaneSessionRevisions(inventory, agents: agents)
-            lastKnownAgentsByPane = agents
-            workspaces = nextWorkspaces
+            lastKnownAgentsByPane = agentsByPane
             for id in droppedSurfaces { drop(id, reason: TerminalProgramEnd.finished) }
             status = .connected
             if sidebarChanged {
