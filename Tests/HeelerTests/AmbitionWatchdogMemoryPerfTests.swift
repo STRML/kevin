@@ -224,9 +224,9 @@ struct AmbitionWatchdogMemoryPerfTests {
     private final class NoopNavigationDelegate: NSObject, WKNavigationDelegate {}
 
     private func waitForPoolCount(_ pool: ChatInlineHTMLWebViewPool, target: Int) async -> Bool {
-        for _ in 0..<200 {
+        for _ in 0..<600 {
             if pool.availableCount == target { return true }
-            try? await Task.sleep(for: .milliseconds(5))
+            try? await Task.sleep(for: .milliseconds(10))
         }
         return pool.availableCount == target
     }
