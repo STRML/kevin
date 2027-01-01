@@ -200,10 +200,7 @@ targets:
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Kevin saves images opened from Chat or Terminal to your Photos library when you tap Save."
         HEELER_SOURCE_REVISION: ""
-        # Beside the vector icons and Agent marks, the catalogs hold the app
-        # icon's pre-rendered 1024px images; space-optimized encoding stays
-        # lossless and saves ~0.46 MB per device. Decoding is the system's,
-        # at icon render time.
+        # Alternate icons ship per-size slots only (no 1024px).
         ASSETCATALOG_COMPILER_OPTIMIZATION: space
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
       configs:
@@ -280,12 +277,16 @@ targets:
         Release:
           STRIP_INSTALLED_PRODUCT: YES
           STRIP_SWIFT_SYMBOLS: YES
+          # The default strip style here removes only debug symbols and keeps
+          # the native libraries' local symbols.
+          STRIP_STYLE: non-global
           DEPLOYMENT_POSTPROCESSING: YES
           DEAD_CODE_STRIPPING: YES
           EXPORTED_SYMBOLS_FILE: Sources/HeelerOverlayRuntime/exported_symbols.exp
         AppStore:
           STRIP_INSTALLED_PRODUCT: YES
           STRIP_SWIFT_SYMBOLS: YES
+          STRIP_STYLE: non-global
           DEPLOYMENT_POSTPROCESSING: YES
           DEAD_CODE_STRIPPING: YES
           EXPORTED_SYMBOLS_FILE: Sources/HeelerOverlayRuntime/exported_symbols.exp
