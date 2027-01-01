@@ -638,20 +638,6 @@ struct AmbitionWatchdogMemoryPerfTests {
             #expect(gapStore.progress == .ready, "Missed 100 ms gap at \(gapStartMs) ms")
         }
 
-        #expect(BlockedCardStore.screenContentMatches(prompt, prompt))
-        var frameScreen = prompt
-        frameScreen.cmuxFrame = CmuxAnswerFence(connection: UUID(), pane: "p", attachment: 1, sequence: 99)
-        #expect(!BlockedCardStore.screenContentMatches(prompt, frameScreen))
-        var runScreen = prompt
-        runScreen.claudeRun = UUID()
-        #expect(!BlockedCardStore.screenContentMatches(prompt, runScreen))
-        var dialogReadScreen = prompt
-        dialogReadScreen.cmuxDialogRead = CmuxDialogRead(
-            holder: .init(surfaceID: "p", connectionID: UUID(), pid: 1, program: .claude, start: "b"),
-            showsLiveRows: true,
-            localWrites: 1)
-        #expect(!BlockedCardStore.screenContentMatches(prompt, dialogReadScreen))
-
         print(
             "METRIC after.blockedPoll unchangedPollReads=\(unchangedPollReads) unchangedSleeps=\(unchangedClock.sleeps.count) errorPollReads=\(errorPollReads) errorSleeps=\(errorClock.sleeps.count) resetSequence=\(resetClock.sleeps.prefix(5))"
         )

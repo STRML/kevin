@@ -159,9 +159,6 @@ final class BlockedCardStore {
         var deliveryPollInterval: Duration = .milliseconds(50)
         /// Between reads while an action checks its steps and effect.
         var pollInterval: Duration = .milliseconds(60)
-        /// Upper bound for adaptive exponential backoff on unchanged/error polls.
-        /// Defaults to `pollInterval * 8` (480 ms for the default 60 ms base).
-        var maxPollInterval: Duration? = nil
         var expectationWindow: Duration = .milliseconds(1_500)
         var confirmationWindow: Duration = .seconds(3)
         /// How long a dialog must have shown before the first key: a key
@@ -2562,7 +2559,7 @@ final class BlockedCardStore {
     ) async -> (isMet: Bool, last: DialogObservation?) {
         let deadline = clock.now() + window
         let baseInterval = timing.pollInterval
-        let maxInterval = max(baseInterval, timing.maxPollInterval ?? baseInterval * 8)
+        let maxInterval = baseInterval * 8
         var currentInterval = baseInterval
         var hasReadOnce = false
         var last: DialogObservation?
@@ -2572,33 +2569,12 @@ final class BlockedCardStore {
                 if isMet(observation) { return (true, observation) }
                 currentInterval = baseInterval
             } else if hasReadOnce {
-                currentInterval = Self.nextPollInterval(
-                    current: currentInterval, base: baseInterval, max: maxInterval, changed: false)
+                currentInterval = min(maxInterval, max(baseInterval, currentInterval * 2))
             }
             hasReadOnce = true
             if clock.now() >= deadline || Task.isCancelled { return (false, last) }
             try? await clock.sleep(currentInterval)
         }
-    }
-
-    nonisolated static func screenContentMatches(_ lhs: ANSIScreen, _ rhs: ANSIScreen) -> Bool {
-        lhs.columns == rhs.columns
-            && lhs.reportedColumns == rhs.reportedColumns
-            && lhs.cursor == rhs.cursor
-            && lhs.cmuxDialogRead == rhs.cmuxDialogRead
-            && lhs.cmuxFrame == rhs.cmuxFrame
-            && lhs.claudeRun == rhs.claudeRun
-            && lhs.rows == rhs.rows
-    }
-
-    nonisolated static func nextPollInterval(
-        current: Duration,
-        base: Duration,
-        max maxInterval: Duration,
-        changed: Bool
-    ) -> Duration {
-        if changed { return base }
-        return min(maxInterval, max(base, current * 2))
     }
 
     /// The read an answer starts from, tried once more when it fails: on a core it is
