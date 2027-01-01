@@ -10,6 +10,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
     static let urlScheme = "heeler-sftp"
     static let maxCachedBlocks = 8
     static let maxBlockBytes = 256 << 10
+    static let maxTransientRetries = 3
 
     struct CachedBlock: Sendable {
         let offset: UInt64
@@ -22,7 +23,6 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
 
     private struct State {
         var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
-        var activeDirectTasks: [UUID: Task<Void, Never>] = [:]
         var blockCache: [CachedBlock] = []
         var isStopped = false
     }
@@ -35,6 +35,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
 
     private let files: ChatHostFiles
     private let pace: HostFilePace
+    private let retryDelay: Duration
     private let delegateQueue: DispatchQueue
     private let state = Mutex(State())
 
@@ -44,7 +45,8 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         kind: HostFileKind,
         size: UInt64,
         files: ChatHostFiles,
-        pace: HostFilePace
+        pace: HostFilePace,
+        retryDelay: Duration = .milliseconds(150)
     ) {
         self.path = path
         self.fileName = fileName
@@ -52,6 +54,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         self.size = size
         self.files = files
         self.pace = pace
+        self.retryDelay = retryDelay
         self.delegateQueue = DispatchQueue(label: "com.heeler.media-stream.\(id.uuidString)")
         super.init()
     }
@@ -99,9 +102,8 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
     /// presentation) can resume playback cleanly.
     func cancelActiveRequests() {
         let tasksToCancel: [Task<Void, Never>] = state.withLock { state in
-            let all = Array(state.activeTasks.values) + Array(state.activeDirectTasks.values)
+            let all = Array(state.activeTasks.values)
             state.activeTasks.removeAll()
-            state.activeDirectTasks.removeAll()
             state.blockCache.removeAll()
             return all
         }
@@ -115,9 +117,8 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
     func stop() {
         let tasksToCancel: [Task<Void, Never>] = state.withLock { state in
             state.isStopped = true
-            let all = Array(state.activeTasks.values) + Array(state.activeDirectTasks.values)
+            let all = Array(state.activeTasks.values)
             state.activeTasks.removeAll()
-            state.activeDirectTasks.removeAll()
             state.blockCache.removeAll()
             return all
         }
@@ -274,14 +275,7 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
             }
 
             let fetchLimit = min(UInt64(Self.maxBlockBytes), size - cursor)
-            let piece = try await HostFileCopy.piece(
-                of: path,
-                at: cursor,
-                upTo: fetchLimit,
-                size: size,
-                files: files,
-                pace: pace
-            )
+            let piece = try await readPieceWithRetry(at: cursor, limit: fetchLimit)
             try Task.checkCancellation()
             guard !piece.isEmpty else {
                 throw HostFileCopy.Failure.changed
@@ -295,43 +289,41 @@ final class HostFileMediaStream: NSObject, AVAssetResourceLoaderDelegate, Sendab
         }
     }
 
-    /// Starts a tracked streaming task (used by tests to verify cancellation).
-    func startTrackedStream(
-        offset: UInt64,
-        length: UInt64,
-        toEnd: Bool,
-        onChunk: @escaping @Sendable (Data) -> Void,
-        onComplete: @escaping @Sendable ((any Error)?) -> Void
-    ) -> UUID {
-        let taskID = UUID()
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                _ = self.state.withLock { $0.activeDirectTasks.removeValue(forKey: taskID) }
-            }
+    private func readPieceWithRetry(at cursor: UInt64, limit: UInt64) async throws -> Data {
+        for attempt in 0...Self.maxTransientRetries {
+            try Task.checkCancellation()
+            if state.withLock({ $0.isStopped }) { throw CancellationError() }
             do {
-                try await self.streamRange(offset: offset, length: length, toEnd: toEnd) { chunk in
-                    onChunk(chunk)
-                }
-                onComplete(nil)
+                return try await HostFileCopy.piece(
+                    of: path,
+                    at: cursor,
+                    upTo: limit,
+                    size: size,
+                    files: files,
+                    pace: pace
+                )
             } catch {
-                onComplete(error)
+                let canRetry = attempt < Self.maxTransientRetries
+                    && !Task.isCancelled
+                    && !state.withLock({ $0.isStopped })
+                    && Self.isTransientReadError(error)
+                guard canRetry else { throw error }
+                if retryDelay > .zero {
+                    try await Task.sleep(for: retryDelay * (attempt + 1))
+                }
             }
         }
-        state.withLock { state in
-            if state.isStopped {
-                task.cancel()
-            } else {
-                state.activeDirectTasks[taskID] = task
-            }
-        }
-        return taskID
+        throw CancellationError()
     }
 
-    /// Cancels a single tracked streaming task (mirrors `resourceLoader(_:didCancel:)`).
-    func cancelTrackedStream(_ taskID: UUID) {
-        let task = state.withLock { $0.activeDirectTasks.removeValue(forKey: taskID) }
-        task?.cancel()
+    private static func isTransientReadError(_ error: any Error) -> Bool {
+        if error is CancellationError || HostFilesFailure.isCancellation(error) {
+            return false
+        }
+        if error is HostFileCopy.Failure {
+            return false
+        }
+        return true
     }
 
     private func onDelegateQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {

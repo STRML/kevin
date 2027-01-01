@@ -174,8 +174,6 @@ struct HostFileMediaStreamTests {
             return
         }
 
-        // Transient discard (such as fullscreen presentation firing onDisappear)
-        // cancels in-flight reads without permanently killing the stream.
         preview.discard()
         let bytes = Mutex(Data())
         try await stream.streamRange(offset: 0, length: 64, toEnd: false) { chunk in
@@ -183,10 +181,8 @@ struct HostFileMediaStreamTests {
         }
         #expect(bytes.withLock { $0 } == Self.syntheticBytes(offset: 0, count: 64))
 
-        // Playback failure transitions the preview to .failed for Try Again.
         preview.mediaPlaybackFailed(HostFileCopy.Failure.changed)
         if case .failed = preview.phase {
-            // Expected.
         } else {
             Issue.record("Expected .failed phase after mediaPlaybackFailed")
         }
@@ -245,6 +241,62 @@ struct HostFileMediaStreamTests {
         #expect(stream.cachedBlockCount == 0)
     }
 
+    /// Builds a valid 16-bit mono 8 kHz PCM WAV file (0.1s) in memory for
+    /// real end-to-end `AVURLAsset` / `AVAssetResourceLoaderDelegate` tests.
+    private static func makeSyntheticWAV(sampleCount: Int = 800) -> Data {
+        let dataSize = UInt32(sampleCount * 2)
+        let riffSize = UInt32(36) + dataSize
+        var wav = Data()
+        wav.append(contentsOf: "RIFF".utf8)
+        withUnsafeBytes(of: riffSize.littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(contentsOf: "WAVE".utf8)
+        wav.append(contentsOf: "fmt ".utf8)
+        withUnsafeBytes(of: UInt32(16).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(8000).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(16000).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(2).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(16).littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(contentsOf: "data".utf8)
+        withUnsafeBytes(of: dataSize.littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(Data(count: Int(dataSize)))
+        return wav
+    }
+
+    private actor RealMediaHost {
+        let bytes: Data
+        private var failuresRemaining: Int
+        private(set) var readCalls = 0
+
+        init(bytes: Data, failFirstReads: Int = 0) {
+            self.bytes = bytes
+            self.failuresRemaining = failFirstReads
+        }
+
+        nonisolated var files: ChatHostFiles {
+            ChatHostFiles(
+                status: { [bytes] _ in
+                    RemoteFileStatus(kind: .regular, size: UInt64(bytes.count), modificationTime: 1_700_000_000)
+                },
+                list: { _ in nil },
+                read: { try await self.read($0) },
+                home: { "/var/empty" }
+            )
+        }
+
+        func read(_ range: RemoteFileRange) async throws -> RemoteFileSlice {
+            readCalls += 1
+            if failuresRemaining > 0 {
+                failuresRemaining -= 1
+                throw TransportError.hostFileTimedOut
+            }
+            let start = min(bytes.count, Int(range.offset))
+            let end = min(bytes.count, start + range.maxBytes)
+            return RemoteFileSlice(data: bytes[start..<end], length: UInt64(bytes.count))
+        }
+    }
+
     @Test("Cancelling or stopping an open-ended stream terminates promptly without hanging")
     func cancelAndStopOpenEndedStreams() async throws {
         let host = SyntheticMovieHost(size: Self.movieSize, delayPerRead: .milliseconds(5))
@@ -258,54 +310,83 @@ struct HostFileMediaStreamTests {
             pace: pace
         )
 
-        // Test single-request cancellation (mirrors resourceLoader(_:didCancel:)).
-        let cancelled = Mutex(false)
+        // Test single-request cancellation via Task cancellation.
         let chunksBeforeCancel = Mutex(0)
-        let taskID = stream.startTrackedStream(
-            offset: 0,
-            length: 0,
-            toEnd: true,
-            onChunk: { _ in
+        let streamTask = Task {
+            try await stream.streamRange(offset: 0, length: 0, toEnd: true) { _ in
                 chunksBeforeCancel.withLock { $0 += 1 }
-            },
-            onComplete: { error in
-                if error != nil {
-                    cancelled.withLock { $0 = true }
-                }
             }
-        )
-
+        }
         for _ in 0..<100 where chunksBeforeCancel.withLock({ $0 }) == 0 {
             try await Task.sleep(for: .milliseconds(5))
         }
-        stream.cancelTrackedStream(taskID)
-
-        for _ in 0..<100 where !cancelled.withLock({ $0 }) {
-            try await Task.sleep(for: .milliseconds(5))
+        streamTask.cancel()
+        do {
+            try await streamTask.value
+            Issue.record("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
         }
-        #expect(cancelled.withLock { $0 })
 
         // Test stop() cancelling an active open-ended stream.
-        let stoppedError = Mutex(false)
-        _ = stream.startTrackedStream(
-            offset: 10_000_000,
-            length: 0,
-            toEnd: true,
-            onChunk: { _ in },
-            onComplete: { error in
-                if error != nil {
-                    stoppedError.withLock { $0 = true }
-                }
-            }
-        )
+        let stopTask = Task {
+            try await stream.streamRange(offset: 10_000_000, length: 0, toEnd: true) { _ in }
+        }
         try await Task.sleep(for: .milliseconds(10))
         stream.stop()
-
-        for _ in 0..<100 where !stoppedError.withLock({ $0 }) {
-            try await Task.sleep(for: .milliseconds(5))
+        do {
+            try await stopTask.value
+            Issue.record("Expected CancellationError after stop()")
+        } catch is CancellationError {
+            // Expected.
         }
-        #expect(stoppedError.withLock { $0 })
         #expect(stream.cachedBlockCount == 0)
+    }
+
+    @Test("AVURLAsset loads real WAV end-to-end through resourceLoader, retries transient errors, and fails cleanly on persistent errors")
+    func avURLAssetEndToEndResourceLoaderAndRetry() async throws {
+        let wav = Self.makeSyntheticWAV()
+        let pace = await MainActor.run { HostFilePace() }
+
+        // 1. Happy path + transient timeout recovery (fails first 2 reads, succeeds on 3rd).
+        let flakyHost = RealMediaHost(bytes: wav, failFirstReads: 2)
+        let stream = HostFileMediaStream(
+            path: "/var/empty/tone.wav",
+            fileName: "tone.wav",
+            kind: .audio,
+            size: UInt64(wav.count),
+            files: flakyHost.files,
+            pace: pace,
+            retryDelay: .milliseconds(5)
+        )
+        let asset = stream.makeAsset()
+        let isPlayable = try await asset.load(.isPlayable)
+        let duration = try await asset.load(.duration)
+        #expect(isPlayable)
+        #expect(duration.seconds > 0)
+        #expect(await flakyHost.readCalls >= 3)
+        stream.stop()
+
+        // 2. Persistent failure exhausts retries and finishes loading with error without hanging.
+        let failingHost = RealMediaHost(bytes: wav, failFirstReads: 100)
+        let failingStream = HostFileMediaStream(
+            path: "/var/empty/broken.wav",
+            fileName: "broken.wav",
+            kind: .audio,
+            size: UInt64(wav.count),
+            files: failingHost.files,
+            pace: pace,
+            retryDelay: .milliseconds(1)
+        )
+        let failingAsset = failingStream.makeAsset()
+        do {
+            _ = try await failingAsset.load(.duration)
+            Issue.record("Expected AVURLAsset load to fail when all SFTP reads fail")
+        } catch {
+            // Expected: resourceLoader called finishLoading(with: error).
+        }
+        #expect(await failingHost.readCalls >= HostFileMediaStream.maxTransientRetries + 1)
+        failingStream.stop()
     }
 
     @Test("HostFileCache.keep never returns a deleted URL when a file exceeds lowWater or totalBudget")
