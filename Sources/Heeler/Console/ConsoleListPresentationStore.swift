@@ -765,6 +765,8 @@ final class ConsoleListPresentationStore {
         searchQuery: String = ""
     ) -> [ConsoleAgent] {
         _ = orderFreezeGeneration
+        var seenAgentIDs: Set<ConsoleAgent.ID> = []
+        let agents = agents.filter { seenAgentIDs.insert($0.id).inserted }
         let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedSearch != lastOrderSearchQuery {
             lastOrderSearchQuery = trimmedSearch
@@ -876,12 +878,7 @@ final class ConsoleListPresentationStore {
             let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
                 ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
                 : []
-            let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
-                ? [:]
-                : Dictionary(
-                    uniqueKeysWithValues: ordered.compactMap { row in
-                        console.recentActivityDate(for: row).map { (row.id, $0) }
-                    })
+            let activityDates = self.activityDates(for: ordered, in: console)
             let hostFiltered =
                 filteredHostIDs.isEmpty
                 ? ordered
@@ -1084,9 +1081,11 @@ final class ConsoleListPresentationStore {
         let agentsByHost = Dictionary(grouping: searched, by: \.hostID)
         let agentPositions = Dictionary(searched.enumerated().map { ($0.element.id, $0.offset) },
                                         uniquingKeysWith: { first, _ in first })
+        var seenHostIDs: Set<Host.ID> = []
         return groups.flatMap { group -> [ConsoleWorkspaceSection] in
             let serverTrees = group.servers.enumerated().flatMap { serverOffset, host
                 -> [(rank: Int, serverOffset: Int, treeOffset: Int, sections: [ConsoleWorkspaceSection])] in
+                guard seenHostIDs.insert(host.id).inserted else { return [] }
                 let hostAgents = agentsByHost[host.id] ?? []
                 let buckets = Dictionary(grouping: hostAgents, by: \.agent.workspaceID)
                 var order: [String] = []
@@ -1429,6 +1428,18 @@ final class ConsoleListPresentationStore {
         return true
     }
 
+    private func activityDates(
+        for agents: [ConsoleAgent],
+        in console: ConsoleStore
+    ) -> [ConsoleAgent.ID: Date] {
+        guard recentWindow != nil else { return [:] }
+        return Dictionary(
+            agents.compactMap { row in
+                console.recentActivityDate(for: row).map { (row.id, $0) }
+            },
+            uniquingKeysWith: { max($0, $1) })
+    }
+
     private(set) var mode: ConsoleListPresentationMode
     private var collapsedHostIDs: Set<Host.ID>
     private var collapsedHostsRevision: UInt64 = 0
@@ -1567,12 +1578,7 @@ final class ConsoleListPresentationStore {
             let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
                 ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
                 : []
-            let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
-                ? [:]
-                : Dictionary(
-                    uniqueKeysWithValues: ordered.compactMap { row in
-                        console.recentActivityDate(for: row).map { (row.id, $0) }
-                    })
+            let activityDates = self.activityDates(for: ordered, in: console)
             let issuesByHost = Dictionary(
                 issues.map { ($0.hostID, $0) },
                 uniquingKeysWith: { first, _ in first })
@@ -1606,12 +1612,7 @@ final class ConsoleListPresentationStore {
         let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
             ? Set(agents.lazy.map(\.id).filter { console.unread.isUnread($0) })
             : []
-        let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
-            ? [:]
-            : Dictionary(
-                uniqueKeysWithValues: agents.compactMap { row in
-                    console.recentActivityDate(for: row).map { (row.id, $0) }
-                })
+        let activityDates = self.activityDates(for: agents, in: console)
         return workspaceSections(
             hosts: hosts,
             agents: agents,
@@ -1669,12 +1670,7 @@ final class ConsoleListPresentationStore {
             let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
                 ? Set(ordered.lazy.map(\.id).filter { console.unread.isUnread($0) })
                 : []
-            let activityDates: [ConsoleAgent.ID: Date] = recentWindow == nil
-                ? [:]
-                : Dictionary(
-                    uniqueKeysWithValues: ordered.compactMap { row in
-                        console.recentActivityDate(for: row).map { (row.id, $0) }
-                    })
+            let activityDates = self.activityDates(for: ordered, in: console)
             let cards = ConsoleWorkspaceCard.cards(
                 workspaceSections(
                     hosts: hosts,

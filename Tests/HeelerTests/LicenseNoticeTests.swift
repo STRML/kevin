@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -54,7 +55,7 @@ struct LicenseNoticeInventoryTests {
     /// component id → notice file name.
     private static let overlayNotices: [String: String] = [
         "EasyTier": "EasyTier-LGPL-3.0.txt",
-        "EasyTier-Rust-crates": "EasyTier-Rust-crates.txt",
+        "EasyTier-Rust-crates": "EasyTier-Rust-crates.txt.gz",
         "heeler-easytier": "heeler-easytier-LGPL-3.0-or-later.txt",
         "Go": "Go-BSD-3-Clause.txt",
         "Tailscale": "Tailscale-BSD-3-Clause.txt",
@@ -84,7 +85,9 @@ struct LicenseNoticeInventoryTests {
         let ids = inventory.components.map(\.id)
 
         #expect(Set(ids) == Self.requiredComponentIDs)
-        #expect(ids.count == Self.requiredComponentIDs.count)
+        #expect(inventory.components.count == Self.requiredComponentIDs.count)
+        let easyTierCrates = try #require(inventory.components.first { $0.id == "EasyTier-Rust-crates" })
+        #expect(easyTierCrates.spdx == "0BSD AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MIT AND Unicode-3.0 AND Zlib")
     }
 
     @Test func everyInventoryEntryResolvesToBundledUTF8Notice() throws {
@@ -164,8 +167,9 @@ struct LicenseNoticeInventoryTests {
                     "\(id) should name heeler-overlay-natives as its source")
             }
             if compareWithNatives {
+                let upstreamName = fileName.hasSuffix(".gz") ? String(fileName.dropLast(3)) : fileName
                 let natives = try String(
-                    contentsOf: nativesNotices.appendingPathComponent(fileName), encoding: .utf8)
+                    contentsOf: nativesNotices.appendingPathComponent(upstreamName), encoding: .utf8)
                 #expect(natives == notice.text, "\(fileName) differs from heeler-overlay-natives' notices")
             }
         }
@@ -230,6 +234,92 @@ struct LicenseNoticeInventoryTests {
         #expect(crates.text.contains("LLVM Exceptions to the Apache 2.0 License"))
         // No MPL-2.0 crate is linked, so the notice no longer carries its text.
         #expect(!crates.text.contains("Mozilla Public License Version 2.0"))
+    }
+
+    @Test func easyTierRustCratesGzipDecompressesVerbatimAndStaysCompressed() throws {
+        let compressedURL = try #require(Bundle.main.url(
+            forResource: "EasyTier-Rust-crates.txt",
+            withExtension: "gz",
+            subdirectory: LicenseNoticeCatalog.noticesSubdirectory))
+        let compressedData = try Data(contentsOf: compressedURL)
+        // Bundle diet ratchet: original is 708,953 bytes; gzipped must remain under 80 KB.
+        #expect(compressedData.count < 80_000)
+
+        let notices = try LicenseNoticeCatalog.bundledNotices()
+        let crates = try #require(notices.first { $0.id == "EasyTier-Rust-crates" })
+        let decodedBytes = Data(crates.text.utf8)
+        #expect(decodedBytes.count == 708_953)
+        let digest = SHA256.hash(data: decodedBytes)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        #expect(digest == "c8c84e9fab1ad70266cf802f19cc77fb054e168ff591de7c5279ba0106921a3e")
+    }
+
+    @Test func corruptOrBadChecksumGzipNoticeFailsLoudly() throws {
+        let validURL = try #require(Bundle.main.url(
+            forResource: "EasyTier-Rust-crates.txt",
+            withExtension: "gz",
+            subdirectory: LicenseNoticeCatalog.noticesSubdirectory))
+        let validData = try Data(contentsOf: validURL)
+
+        let directory = try makeTemporaryBundleDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let noticesDir = directory.appendingPathComponent(
+            LicenseNoticeCatalog.noticesSubdirectory, isDirectory: true)
+        try FileManager.default.createDirectory(at: noticesDir, withIntermediateDirectories: true)
+        // Write all fixtures before constructing Bundle(url:) so CFBundle caches them all.
+        try Data([0x1F, 0x8B, 0x08]).write(to: noticesDir.appendingPathComponent("truncated.txt.gz"))
+
+        var badCRC = validData
+        badCRC[badCRC.count - 8] ^= 0xFF
+        try badCRC.write(to: noticesDir.appendingPathComponent("badcrc.txt.gz"))
+
+        var badSize = validData
+        badSize[badSize.count - 1] ^= 0x01
+        try badSize.write(to: noticesDir.appendingPathComponent("badsize.txt.gz"))
+
+        let bundle = try #require(Bundle(url: directory))
+
+        func makeEntry(_ name: String) -> LicenseInventory.Entry {
+            LicenseInventory.Entry(
+                id: "gzip-test",
+                displayName: "Gzip Test",
+                version: nil,
+                source: nil,
+                spdx: "MIT",
+                notice: name)
+        }
+
+        // 1. Truncated payload.
+        #expect(throws: LicenseNoticeCatalogError.self) {
+            _ = try LicenseNoticeCatalog.notice(for: makeEntry("truncated.txt.gz"), in: bundle)
+        }
+
+        // 2. Corrupted CRC-32 trailer.
+        do {
+            _ = try LicenseNoticeCatalog.notice(for: makeEntry("badcrc.txt.gz"), in: bundle)
+            Issue.record("Expected noticeCorrupt for bad CRC-32 trailer")
+        } catch let error as LicenseNoticeCatalogError {
+            guard case .noticeCorrupt(let componentID, let fileName, _) = error else {
+                Issue.record("Expected noticeCorrupt, got \(error)")
+                return
+            }
+            #expect(componentID == "gzip-test")
+            #expect(fileName == "badcrc.txt.gz")
+        }
+
+        // 3. Corrupted ISIZE trailer.
+        do {
+            _ = try LicenseNoticeCatalog.notice(for: makeEntry("badsize.txt.gz"), in: bundle)
+            Issue.record("Expected noticeCorrupt for bad ISIZE trailer")
+        } catch let error as LicenseNoticeCatalogError {
+            guard case .noticeCorrupt(let componentID, let fileName, _) = error else {
+                Issue.record("Expected noticeCorrupt, got \(error)")
+                return
+            }
+            #expect(componentID == "gzip-test")
+            #expect(fileName == "badsize.txt.gz")
+        }
     }
 
     @Test func ghosttyStackAndFontNoticesShipVerbatim() throws {

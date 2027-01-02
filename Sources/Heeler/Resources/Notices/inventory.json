@@ -39,9 +39,9 @@
       "id": "EasyTier-Rust-crates",
       "displayName": "EasyTier Rust dependencies",
       "version": "2.7.0",
-      "source": "Rust crates linked into CEasyTier, including the Rust 1.95.0 standard library; list and licences in EasyTier-Rust-crates.txt from https://github.com/ZingerLittleBee/heeler-overlay-natives",
+      "source": "Rust crates linked into CEasyTier, including the Rust 1.95.0 standard library; list and licences in EasyTier-Rust-crates.txt.gz from https://github.com/ZingerLittleBee/heeler-overlay-natives",
       "spdx": "0BSD AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MIT AND Unicode-3.0 AND Zlib",
-      "notice": "EasyTier-Rust-crates.txt"
+      "notice": "EasyTier-Rust-crates.txt.gz"
     },
     {
       "id": "Ghostty",

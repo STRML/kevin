@@ -2684,4 +2684,361 @@ struct TerminalNativeScrollTests {
         #expect(store.bodyRows[0].plainText == "hist-0")
         #expect(store.bodyRows[100].plainText == "spin-1")
     }
+
+    @MainActor
+    @Test("Long-press word selection, multi-row drag copy, and row-shift adjustment work in scrollback")
+    func historyScrollViewLongPressWordSelectionMultiRowCopyAndShiftTracking() {
+        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 64))
+        historyView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 40,
+            rows: 4,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+
+        let sb = [
+            "alpha beta_two gamma",
+            "second row delta",
+        ]
+        let live = [
+            "third row omega",
+            "fourth row end",
+            "fifth row",
+            "sixth row",
+        ]
+        historyView.ingest(Self.makeGrid(screen: .primary, columns: 40, rows: live, scrollback: sb, historyRows: 2))
+        historyView.isHidden = false
+        historyView.layoutIfNeeded()
+        historyView.scrollView.contentOffset = .zero
+
+        var copied: [String] = []
+        var menuRects: [CGRect] = []
+        historyView.copyText = { copied.append($0) }
+        historyView.onSelectionMenuRequested = { menuRects.append($0) }
+
+        #expect(historyView.beginSelection(at: CGPoint(x: 68, y: 8)))
+        #expect(historyView.selectedText == "beta_two")
+
+        historyView.updateSelection(at: CGPoint(x: 76, y: 24))
+        #expect(historyView.selectedText == "beta_two gamma\nsecond row")
+
+        historyView.endSelection()
+        #expect(menuRects.count == 1)
+        #expect(!menuRects[0].isEmpty)
+
+        #expect(historyView.copySelection() == "beta_two gamma\nsecond row")
+        #expect(copied == ["beta_two gamma\nsecond row"])
+        #expect(!historyView.hasSelection)
+
+        #expect(historyView.beginSelection(at: CGPoint(x: 12, y: 8)))
+        historyView.reset()
+        #expect(!historyView.hasSelection)
+
+        let altView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
+        altView.isDirectMode = true
+        altView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 40,
+            rows: 10,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+        let alt1 = (10..<20).map { "line \($0) word\($0)" }
+        let alt2 = (5..<15).map { "line \($0) word\($0)" }
+        altView.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: alt1, tracksMouse: true))
+        altView.layoutIfNeeded()
+        #expect(altView.beginSelection(at: CGPoint(x: 8 * 8 + 4, y: 2 * 16 + 8)))
+        #expect(altView.selectedText == "word12")
+        altView.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: alt2, tracksMouse: true))
+        #expect(altView.selectedText == "word12")
+    }
+
+    @MainActor
+    @Test("Selection survives pinned-band discovery, dock shrink, and snapToLiveBottom without crashing")
+    func selectionHandlesPinnedDiscoveryDockShrinkAndSnapSafely() async throws {
+        let discoverView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 384, height: 24 * 16))
+        discoverView.isDirectMode = true
+        discoverView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: 24,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+        let dock = ["────────────", "> prompt", "context 12%", "status idle bar"]
+        let frame1 = (0..<20).map { "transcript entry \($0)" } + dock
+        let frame2 = (1..<21).map { "transcript entry \($0)" } + dock
+        discoverView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: frame1, tracksMouse: true))
+        discoverView.layoutIfNeeded()
+        #expect(discoverView.beginSelection(at: CGPoint(x: 64, y: 23 * 16 + 8)))
+        discoverView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: frame2, tracksMouse: true))
+        discoverView.layoutIfNeeded()
+        #expect(discoverView.store.pinnedBottomRows.count == dock.count)
+
+        let shrinkView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 384, height: 24 * 16))
+        shrinkView.isDirectMode = true
+        shrinkView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: 24,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+        let tallDock = [
+            "────────────", "checklist 1", "checklist 2", "checklist 3",
+            "checklist 4", "────────────", "> prompt", "status bar",
+        ]
+        let shortDock = ["────────────", "> prompt", "context 12%", "status bar"]
+        let t1 = (0..<16).map { "msg \($0)" } + tallDock
+        let t2 = (1..<17).map { "msg \($0)" } + tallDock
+        let t3 = (2..<22).map { "msg \($0)" } + shortDock
+        shrinkView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: t1, tracksMouse: true))
+        shrinkView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: t2, tracksMouse: true))
+        shrinkView.layoutIfNeeded()
+        #expect(shrinkView.beginSelection(at: CGPoint(x: 40, y: 23 * 16 + 8)))
+        shrinkView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: t3, tracksMouse: true))
+        shrinkView.layoutIfNeeded()
+
+        let headerView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 384, height: 20 * 16))
+        headerView.isDirectMode = true
+        headerView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: 20,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+        let header = ["HEADER ONE", "HEADER TWO"]
+        let h1 = header + (0..<18).map { "transcript entry number \($0)" }
+        let h2 = header + (1..<19).map { "transcript entry number \($0)" }
+        headerView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: h1, tracksMouse: true))
+        headerView.layoutIfNeeded()
+        #expect(headerView.beginSelection(at: CGPoint(x: 17 * 8 + 4, y: 10 * 16 + 8)))
+        #expect(headerView.selectedText == "number")
+        headerView.updateSelection(at: CGPoint(x: 25 * 8 + 4, y: 10 * 16 + 8))
+        let beforePin = headerView.selectedText
+        headerView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: h2, tracksMouse: true))
+        headerView.layoutIfNeeded()
+        #expect(headerView.store.pinnedTopRows.count == 2)
+        #expect(headerView.selectedText == beforePin)
+
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let history = (0..<40).map { "transcript-\($0)" }
+        let snapView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        snapView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+        let liveAtBottom = Array(history[22..<40]) + footer
+        let scrolledBody = Array(history[10..<27]) + ["                  ↓ 12 lines"]
+        snapView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: liveAtBottom, tracksMouse: true))
+        snapView.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: scrolledBody + footer, tracksMouse: true))
+        snapView.isHidden = false
+        snapView.scrollView.contentOffset = CGPoint(x: 0, y: snapView.maxOffsetY)
+        snapView.layoutIfNeeded()
+        #expect(snapView.beginSelection(at: CGPoint(x: 40, y: 16 * 16 + 8)))
+        snapView.onRequestRemoteScroll = { _, _ in }
+        snapView.scrollViewWillBeginDragging(snapView.scrollView)
+        snapView.scrollView.contentOffset = CGPoint(x: 0, y: snapView.maxOffsetY)
+        snapView.scrollViewDidScroll(snapView.scrollView)
+        snapView.scrollViewDidEndDragging(snapView.scrollView, willDecelerate: false)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while (snapView.store.distanceFromLiveBottom > 0 || snapView.store.remoteScrollBackLines != nil),
+              ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(snapView.store.remoteScrollBackLines == nil)
+    }
+
+    @MainActor
+    @Test("In-scrollback Find searches case-insensitively, highlights, wraps next/prev, and survives prepends")
+    func historyScrollViewFindMatchesHighlightsAndJumpsAcrossScrollback() {
+        let historyView = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        historyView.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 40,
+            rows: 5,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+
+        var sb = (0..<40).map { "line \($0) ordinary" }
+        sb[3] = "early ERROR token"
+        sb[20] = "middle error and Error"
+        sb[38] = "late 漢 ERROR"
+        let live = (0..<5).map { "live \($0)" }
+        historyView.ingest(Self.makeGrid(screen: .primary, columns: 40, rows: live, scrollback: sb, historyRows: 40))
+
+        var stateEvents: [(Int?, Int)] = []
+        historyView.onFindStateChanged = { idx, total in stateEvents.append((idx, total)) }
+
+        let total = historyView.find("error", scrollToMatch: true, animated: false)
+        #expect(total == 4)
+        #expect(!historyView.isHidden)
+        #expect(historyView.findMatches.count == 4)
+        #expect(historyView.currentFindMatch?.row == 38)
+        #expect(historyView.currentFindMatch?.columnRange == 8..<13)
+
+        let wrapped = historyView.findNext(animated: false)
+        #expect(wrapped?.row == 3)
+        #expect(historyView.scrollView.contentOffset.y < 100)
+
+        #expect(historyView.findNext(animated: false)?.columnRange == 7..<12)
+        #expect(historyView.findNext(animated: false)?.columnRange == 17..<22)
+
+        #expect(historyView.findPrevious(animated: false)?.columnRange == 7..<12)
+
+        historyView.clearFind()
+        #expect(historyView.findMatches.isEmpty)
+        #expect(historyView.currentFindMatchIndex == nil)
+        #expect(stateEvents.last?.0 == nil && stateEvents.last?.1 == 0)
+
+        let altFind = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
+        altFind.isDirectMode = true
+        altFind.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 40,
+            rows: 10,
+            fontSize: 12,
+            fontFamily: nil,
+            theme: .default)
+        let altFrame1 = (10..<20).map { $0 == 14 ? "hit needle fourteen" : "plain row \($0)" }
+        let altFrame2 = (5..<15).map { $0 == 5 || $0 == 14 ? "hit needle \($0)" : "plain row \($0)" }
+        altFind.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: altFrame1, tracksMouse: true))
+        #expect(altFind.find("needle", scrollToMatch: false, animated: false) == 1)
+        #expect(altFind.currentFindMatch?.row == 4)
+        altFind.ingest(Self.makeGrid(screen: .alternate, columns: 40, rows: altFrame2, tracksMouse: true))
+        #expect(altFind.findMatches.count == 2)
+        #expect(altFind.currentFindMatch?.row == 9)
+        #expect(altFind.currentFindMatch?.columnRange == 4..<10)
+    }
+
+    @MainActor
+    @Test("HeelerTerminalView exposes Find via Cmd+F keyCommand and visible Find button")
+    func terminalViewOpensAndDismissesHistoryFindThroughRealEntryPoints() throws {
+        let terminalView = HeelerTerminalView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 600),
+            onSizeChanged: nil,
+            onViewportTextChanged: nil,
+            onSend: nil,
+            onScroll: nil,
+            onPaste: nil,
+            theme: .default,
+            fontSize: 13,
+            fontFamily: nil,
+            clipboard: .system)
+        #expect(terminalView.keyCommands?.contains {
+            $0.input == "f" && $0.modifierFlags == .command
+        } != true)
+
+        terminalView.historyScrollView.ingest(
+            Self.makeGrid(screen: .primary, columns: 40, rows: ["ready"], scrollback: ["history"], historyRows: 1))
+        let findCommand = try #require(terminalView.keyCommands?.first {
+            $0.input == "f" && $0.modifierFlags == .command
+        })
+        let findButton = try #require(terminalView.subviews.compactMap { $0 as? UIButton }.first {
+            $0.accessibilityIdentifier == "terminal.history.find.button"
+        })
+        #expect(findButton.isHidden)
+
+        terminalView.historyScrollView.isHidden = false
+        terminalView.layoutIfNeeded()
+        #expect(!findButton.isHidden)
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.addSubview(terminalView)
+        window.makeKeyAndVisible()
+        defer {
+            terminalView.removeFromSuperview()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
+        findButton.sendActions(for: .touchUpInside)
+        let barAfterButton = try #require(
+            terminalView.subviews.first { $0 is TerminalHistoryFindBar } as? TerminalHistoryFindBar)
+        #expect(!barAfterButton.isHidden)
+        #expect(findButton.isHidden)
+
+        let doneButton = try #require(
+            barAfterButton.subviews.flatMap(\.subviews).compactMap { $0 as? UIButton }.first {
+                $0.accessibilityIdentifier == "terminal.history.find.done"
+            })
+        doneButton.sendActions(for: .touchUpInside)
+        #expect(!terminalView.subviews.contains { $0 is TerminalHistoryFindBar })
+        #expect(!findButton.isHidden)
+
+        if let action = findCommand.action {
+            UIApplication.shared.sendAction(action, to: terminalView, from: findCommand, for: nil)
+        }
+        #expect(terminalView.subviews.contains { $0 is TerminalHistoryFindBar })
+        terminalView.dismissHistoryFind()
+    }
+
+    @MainActor
+    @Test("Stalled downward scroll with remoteScrollBackLines badge snaps cleanly back to live bottom")
+    func stalledDownwardScrollWithRemoteBadgeSnapsCleanlyToLiveBottom() async throws {
+        let viewportRows = 20
+        let footer = ["────────────", "> prompt"]
+        let history = (0..<40).map { "transcript-\($0)" }
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: viewportRows,
+            fontSize: 13,
+            fontFamily: nil,
+            theme: .default)
+
+        // Remote reports a live bottom, then scrolls up leaving a persistent `↓ 12 lines` badge.
+        let liveAtBottom = Array(history[22..<40]) + footer
+        let scrolledBody = Array(history[10..<27]) + ["                  ↓ 12 lines"]
+        host.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: liveAtBottom, tracksMouse: true))
+        host.ingest(Self.makeGrid(screen: .alternate, columns: 48, rows: scrolledBody + footer, tracksMouse: true))
+        #expect(host.store.remoteScrollBackLines == 12)
+        #expect(host.store.distanceFromLiveBottom > 0)
+
+        var requests: [(older: Bool, lines: Int)] = []
+        host.onRequestRemoteScroll = { older, lines in
+            requests.append((older, lines))
+        }
+
+        // User scrolls back to the bottom of the phone canvas, then the remote stops advancing
+        // while keeping the stale `↓ 12 lines` badge stuck on screen.
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: host.maxOffsetY)
+        host.scrollViewDidScroll(host.scrollView)
+        host.scrollViewDidEndDragging(host.scrollView, willDecelerate: false)
+
+        let deadline = ContinuousClock.now + .seconds(4)
+        while (host.store.distanceFromLiveBottom > 0 || host.store.remoteScrollBackLines != nil),
+              ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+
+        #expect(host.store.distanceFromLiveBottom == 0)
+        #expect(host.store.remoteScrollBackLines == nil)
+        #expect(host.isHidden)
+        #expect(!requests.isEmpty)
+        #expect(requests.allSatisfy { !$0.older })
+    }
 }

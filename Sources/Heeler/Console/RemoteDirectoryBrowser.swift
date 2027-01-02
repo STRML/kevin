@@ -193,14 +193,24 @@ extension RemoteDirectoryListing {
     /// Links one listing follows; past them it reads as truncated.
     static let maximumFollowedLinks = 100
 
-    /// One POSIX Host directory's subdirectories and the symbolic links in
-    /// it that resolve to a directory, sorted by name, over the Host file
-    /// reads. For a folder a program reads by the path it is given, such as
-    /// a Claude Code Account, a link is as good a choice as a directory. A
-    /// link that is broken or cannot be followed is left out.
-    static func followingLinks(at path: String, over transport: any HostServices) async throws -> Self {
+    private static func isSafeEntryName(_ name: String) -> Bool {
+        guard !name.isEmpty, name != ".", name != ".." else { return false }
+        if name.contains("/") || name.contains("\\") { return false }
+        return !name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+    }
+
+    /// One directory's subdirectories and symbolic links that resolve to a
+    /// directory, sorted by name, over injected listing/stat closures so both
+    /// `HostServices` callers and single-session SFTP callers reuse the exact
+    /// same 100-link cap and broken/cycle-link handling.
+    static func followingLinks(
+        at path: String,
+        listEntries: @Sendable (RemoteFileListingRequest) async throws -> RemoteFileListing?,
+        fileStatus: @Sendable (String) async throws -> RemoteFileStatus?,
+        isFatalLinkError: @Sendable (any Error) -> Bool = { $0 is CancellationError }
+    ) async throws -> Self {
         let request = RemoteFileListingRequest(directory: path, kinds: [.directory, .symlink])
-        guard let listing = try await transport.listFiles(request) else {
+        guard let listing = try await listEntries(request) else {
             throw TransportError.invalidDirectoryPath(path: path)
         }
         var directories: [String] = []
@@ -209,6 +219,7 @@ extension RemoteDirectoryListing {
         var followed = 0
         for entry in listing.entries {
             try Task.checkCancellation()
+            guard isSafeEntryName(entry.name) else { continue }
             switch entry.status.kind {
             case .directory:
                 directories.append(entry.name)
@@ -218,8 +229,15 @@ extension RemoteDirectoryListing {
                     continue
                 }
                 followed += 1
-                let target = try? await transport.fileStatus(
-                    atPath: RemoteHostPath.childPath(path, name: entry.name))
+                let child = RemoteHostPath.childPath(path, name: entry.name)
+                let target: RemoteFileStatus?
+                do {
+                    target = try await fileStatus(child)
+                } catch {
+                    try Task.checkCancellation()
+                    if isFatalLinkError(error) { throw error }
+                    continue
+                }
                 guard target?.kind == .directory else { continue }
                 directories.append(entry.name)
                 links.insert(entry.name)
@@ -228,5 +246,17 @@ extension RemoteDirectoryListing {
             }
         }
         return Self(directories: directories, truncated: truncated, symbolicLinks: links)
+    }
+
+    /// One POSIX Host directory's subdirectories and the symbolic links in
+    /// it that resolve to a directory, sorted by name, over the Host file
+    /// reads. For a folder a program reads by the path it is given, such as
+    /// a Claude Code Account, a link is as good a choice as a directory. A
+    /// link that is broken or cannot be followed is left out.
+    static func followingLinks(at path: String, over transport: any HostServices) async throws -> Self {
+        try await followingLinks(
+            at: path,
+            listEntries: { try await transport.listFiles($0) },
+            fileStatus: { try await transport.fileStatus(atPath: $0) })
     }
 }

@@ -48,6 +48,127 @@ struct TerminalStyledRow: Equatable, Sendable {
         }
         return output
     }
+
+    /// Extracts the plain text overlapping `columnRange`, respecting cell widths
+    /// of wide CJK/emoji characters and inserting spaces for gaps between runs.
+    func cellText(in columnRange: Range<Int>) -> String {
+        guard !columnRange.isEmpty else { return "" }
+        let lower = max(0, columnRange.lowerBound)
+        let upper = columnRange.upperBound
+        guard lower < upper, !runs.isEmpty else { return "" }
+
+        var output = ""
+        var edge = lower
+        for run in runs {
+            let runEnd = run.column + run.width
+            if runEnd <= lower { continue }
+            if run.column >= upper { break }
+            if run.column > edge {
+                output += String(repeating: " ", count: run.column - edge)
+                edge = run.column
+            }
+            var col = run.column
+            for ch in run.text {
+                let w = max(1, CmuxCellWidth.of(ch))
+                let chEnd = col + w
+                if chEnd > lower && col < upper {
+                    output.append(ch)
+                    edge = max(edge, chEnd)
+                }
+                col = chEnd
+                if col >= upper { break }
+            }
+        }
+        return output
+    }
+
+    /// Returns the contiguous cell-column range for the word token at `column`,
+    /// falling back to a punctuation run or a single cell on whitespace.
+    func wordColumnRange(at column: Int) -> Range<Int> {
+        let targetCol = max(0, column)
+        guard !runs.isEmpty else { return targetCol..<(targetCol + 1) }
+
+        enum TokenClass: Equatable {
+            case word
+            case punctuation
+            case space
+        }
+
+        func classify(_ ch: Character) -> TokenClass {
+            if ch.isWhitespace { return .space }
+            if ch.isLetter || ch.isNumber || ch == "_" { return .word }
+            return .punctuation
+        }
+
+        var cells: [(start: Int, end: Int, kind: TokenClass)] = []
+        var cursor = 0
+        for run in runs {
+            if run.column > cursor {
+                for gap in cursor..<run.column {
+                    cells.append((gap, gap + 1, .space))
+                }
+                cursor = run.column
+            }
+            var col = run.column
+            for ch in run.text {
+                let w = max(1, CmuxCellWidth.of(ch))
+                cells.append((col, col + w, classify(ch)))
+                col += w
+            }
+            cursor = max(cursor, col)
+        }
+
+        guard let hitIndex = cells.firstIndex(where: { $0.start <= targetCol && targetCol < $0.end }) else {
+            return targetCol..<(targetCol + 1)
+        }
+        let kind = cells[hitIndex].kind
+        guard kind != .space else {
+            return cells[hitIndex].start..<cells[hitIndex].end
+        }
+        var first = hitIndex
+        while first > 0, cells[first - 1].kind == kind {
+            first -= 1
+        }
+        var last = hitIndex
+        while last + 1 < cells.count, cells[last + 1].kind == kind {
+            last += 1
+        }
+        return cells[first].start..<cells[last].end
+    }
+}
+
+/// Which band of `TerminalHistoryScrollView` a cell coordinate or match belongs to.
+enum TerminalHistoryRegion: Equatable, Sendable {
+    case pinnedTop
+    case body
+    case pinnedBottom
+}
+
+/// 0-based cell position within one region of `TerminalRowStore`.
+struct TerminalHistoryCell: Equatable, Comparable, Sendable {
+    var row: Int
+    var column: Int
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.row != rhs.row ? lhs.row < rhs.row : lhs.column < rhs.column
+    }
+}
+
+/// Ordered selection span within one region of `TerminalRowStore`.
+struct TerminalHistorySelectionRange: Equatable, Sendable {
+    var region: TerminalHistoryRegion
+    var anchor: TerminalHistoryCell
+    var head: TerminalHistoryCell
+
+    var start: TerminalHistoryCell { min(anchor, head) }
+    var end: TerminalHistoryCell { max(anchor, head) }
+}
+
+/// One case-insensitive search match inside `TerminalRowStore`.
+struct TerminalSearchMatch: Equatable, Sendable {
+    var region: TerminalHistoryRegion
+    var row: Int
+    var columnRange: Range<Int>
 }
 
 /// Rows at the top and bottom of an alternate-screen TUI that remain fixed across a scroll
@@ -216,6 +337,166 @@ struct TerminalRowStore: Sendable {
         guard mode == .alternate else { return 0 }
         let bottomStart = max(0, bodyRows.count - visibleBodyRowCount)
         return max(0, bottomStart - liveWindowStart)
+    }
+
+    func rows(in region: TerminalHistoryRegion) -> [TerminalStyledRow] {
+        switch region {
+        case .pinnedTop: pinnedTopRows
+        case .body: bodyRows
+        case .pinnedBottom: pinnedBottomRows
+        }
+    }
+
+    /// Extracts plain text across `range`, trimming trailing spaces per line
+    /// and joining multi-row selections with `\n`.
+    func selectedText(in range: TerminalHistorySelectionRange) -> String {
+        let regionRows = rows(in: range.region)
+        guard !regionRows.isEmpty else { return "" }
+        let start = range.start
+        let end = range.end
+        guard start.row >= 0, start.row < regionRows.count else { return "" }
+        let clampedEndRow = min(regionRows.count - 1, max(start.row, end.row))
+        let maxCol = max(1, columns)
+
+        func trimTrailingSpaces(_ text: String) -> String {
+            var idx = text.endIndex
+            while idx > text.startIndex {
+                let prev = text.index(before: idx)
+                if text[prev] == " " {
+                    idx = prev
+                } else {
+                    break
+                }
+            }
+            return String(text[..<idx])
+        }
+
+        var lines: [String] = []
+        lines.reserveCapacity(clampedEndRow - start.row + 1)
+        for rowIdx in start.row...clampedEndRow {
+            let low = rowIdx == start.row ? max(0, min(maxCol, start.column)) : 0
+            let high = rowIdx == clampedEndRow ? max(low, min(maxCol, end.column + 1)) : maxCol
+            lines.append(trimTrailingSpaces(regionRows[rowIdx].cellText(in: low..<high)))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Case-insensitive search across pinned top, body, and pinned bottom rows
+    /// in document order, returning exact 0-based cell column ranges.
+    func search(query: String) -> [TerminalSearchMatch] {
+        guard !query.isEmpty else { return [] }
+        let queryBytes = Array(query.utf8)
+        let isASCIIQuery = queryBytes.allSatisfy { $0 < 0x80 }
+        let lowerQueryBytes: [UInt8] = isASCIIQuery ? queryBytes.map(Self.asciiLower) : []
+        var matches: [TerminalSearchMatch] = []
+
+        func scan(_ rows: [TerminalStyledRow], region: TerminalHistoryRegion) {
+            for (rowIdx, row) in rows.enumerated() {
+                let text = row.plainText
+                guard !text.isEmpty else { continue }
+                if isASCIIQuery, text.utf8.count >= lowerQueryBytes.count,
+                   text.utf8.allSatisfy({ $0 < 0x80 })
+                {
+                    Self.scanASCII(
+                        text: text, lowerQueryBytes: lowerQueryBytes,
+                        region: region, row: rowIdx, into: &matches)
+                    continue
+                }
+                Self.scanUnicode(
+                    text: text, query: query, region: region, row: rowIdx, into: &matches)
+            }
+        }
+
+        scan(pinnedTopRows, region: .pinnedTop)
+        scan(bodyRows, region: .body)
+        scan(pinnedBottomRows, region: .pinnedBottom)
+        return matches
+    }
+
+    @inline(__always)
+    private static func asciiLower(_ byte: UInt8) -> UInt8 {
+        (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 0x20) : byte
+    }
+
+    private static func scanASCII(
+        text: String,
+        lowerQueryBytes: [UInt8],
+        region: TerminalHistoryRegion,
+        row: Int,
+        into matches: inout [TerminalSearchMatch]
+    ) {
+        let qCount = lowerQueryBytes.count
+        let scanned = text.utf8.withContiguousStorageIfAvailable { buf -> Void in
+            scanASCIIBuffer(buf, lowerQueryBytes: lowerQueryBytes, qCount: qCount, region: region, row: row, into: &matches)
+        }
+        if scanned == nil {
+            let bytes = Array(text.utf8)
+            bytes.withUnsafeBufferPointer { buf in
+                scanASCIIBuffer(buf, lowerQueryBytes: lowerQueryBytes, qCount: qCount, region: region, row: row, into: &matches)
+            }
+        }
+    }
+
+    private static func scanASCIIBuffer(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        lowerQueryBytes: [UInt8],
+        qCount: Int,
+        region: TerminalHistoryRegion,
+        row: Int,
+        into matches: inout [TerminalSearchMatch]
+    ) {
+        guard let base = buf.baseAddress, buf.count >= qCount else { return }
+        let limit = buf.count - qCount
+        var i = 0
+        while i <= limit {
+            var matched = true
+            for j in 0..<qCount {
+                if asciiLower(base[i + j]) != lowerQueryBytes[j] {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                matches.append(TerminalSearchMatch(region: region, row: row, columnRange: i..<(i + qCount)))
+                i += qCount
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    private static func scanUnicode(
+        text: String,
+        query: String,
+        region: TerminalHistoryRegion,
+        row: Int,
+        into matches: inout [TerminalSearchMatch]
+    ) {
+        var searchStart = text.startIndex
+        var cursorIndex = text.startIndex
+        var cursorCol = 0
+        while searchStart < text.endIndex,
+              let found = text.range(of: query, options: .caseInsensitive, range: searchStart..<text.endIndex)
+        {
+            while cursorIndex < found.lowerBound {
+                cursorCol += max(1, CmuxCellWidth.of(text[cursorIndex]))
+                cursorIndex = text.index(after: cursorIndex)
+            }
+            let startCol = cursorCol
+            var endCol = startCol
+            var spanIdx = found.lowerBound
+            while spanIdx < found.upperBound {
+                endCol += max(1, CmuxCellWidth.of(text[spanIdx]))
+                spanIdx = text.index(after: spanIdx)
+            }
+            cursorIndex = found.upperBound
+            cursorCol = endCol
+            matches.append(TerminalSearchMatch(
+                region: region, row: row, columnRange: startCol..<endCol))
+            searchStart = found.upperBound > found.lowerBound
+                ? found.upperBound
+                : text.index(after: found.lowerBound)
+        }
     }
 
     /// Trims any stale rows below the live viewport and refreshes the live window

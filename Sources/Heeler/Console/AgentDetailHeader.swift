@@ -274,21 +274,41 @@ struct AgentDetailHeader: View {
                     .position(x: coverFrame.midX - proxy.frame(in: .global).minX, y: Self.controlSize / 2)
             }
             .frame(height: Self.controlSize)
+        } else if controlPlacement == .horizontalToolbar {
+            standardRow
+                .toolbar {
+                    if showsTitle, let title {
+                        ToolbarItem(placement: .principal) {
+                            HStack(spacing: Self.rowSpacing) {
+                                titlePill(title, expandsInRow: false)
+                                if showsUsageBadge, let usageSummary, let badgeText = usageSummary.badgeText {
+                                    AgentHeaderUsageBadge(
+                                        summary: usageSummary,
+                                        badgeText: badgeText,
+                                        palette: palette,
+                                        onRefresh: onRefreshUsage)
+                                }
+                            }
+                            .foregroundStyle(palette.foreground)
+                        }
+                    }
+                }
         } else {
             standardRow
         }
     }
 
     private var standardRow: some View {
-        HStack(alignment: .top, spacing: Self.rowSpacing) {
+        let usesPrincipalToolbarTitle = controlPlacement == .horizontalToolbar && coverFrame == nil
+        return HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
-            if showsTitle, let title {
+            if !usesPrincipalToolbarTitle, showsTitle, let title {
                 titlePill(title)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Spacer(minLength: 0)
             }
-            if showsUsageBadge, let usageSummary, let badgeText = usageSummary.badgeText {
+            if !usesPrincipalToolbarTitle, showsUsageBadge, let usageSummary, let badgeText = usageSummary.badgeText {
                 AgentHeaderUsageBadge(
                     summary: usageSummary,
                     badgeText: badgeText,
@@ -442,7 +462,7 @@ struct AgentDetailHeader: View {
     /// folder, model and effort, and where the Agent has them to switch, the
     /// model and effort menus.
     @ViewBuilder
-    private func titlePill(_ title: AgentDetailHeaderTitle) -> some View {
+    private func titlePill(_ title: AgentDetailHeaderTitle, expandsInRow: Bool = true) -> some View {
         let primary = connectionStatusTitle ?? title.title
         let lines = details
         let largeContentText = lines.isEmpty ? primary : "\(primary)\n\(lines.map(\.text).joined(separator: " · "))"
@@ -482,7 +502,7 @@ struct AgentDetailHeader: View {
         .accessibilityShowsLargeContentViewer {
             Text(verbatim: largeContentText)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: expandsInRow ? .infinity : nil)
     }
 
     private func titleLabel(_ primary: String) -> some View {

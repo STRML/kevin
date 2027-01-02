@@ -1,4 +1,5 @@
 import Foundation
+import HeelerSSH
 import SwiftUI
 import Testing
 import UIKit
@@ -417,5 +418,154 @@ struct RemoteDirectoryBrowserTests {
         #expect(store.newWorkspaceDirectory == "/home/you/src/app")
         #expect(store.launchTarget == .newWorkspace)
         #expect(starts.count == 0)
+    }
+
+    @Test func followingLinksHonorsOneHundredLinkCapAndReportsTruncated() async throws {
+        actor StatCounter {
+            var count = 0
+            func bump() { count += 1 }
+        }
+        var entries: [RemoteFileEntry] = [
+            RemoteFileEntry(name: "real-a", status: RemoteFileStatus(kind: .directory, size: nil)),
+            RemoteFileEntry(name: "real-b", status: RemoteFileStatus(kind: .directory, size: nil)),
+        ]
+        for idx in 0..<105 {
+            entries.append(RemoteFileEntry(
+                name: String(format: "link-%03d", idx),
+                status: RemoteFileStatus(kind: .symlink, size: nil)))
+        }
+        let snapshotEntries = entries
+        let counter = StatCounter()
+        let listing = try await RemoteDirectoryListing.followingLinks(
+            at: "/var/empty",
+            listEntries: { @Sendable _ in RemoteFileListing(entries: snapshotEntries) },
+            fileStatus: { @Sendable _ in
+                await counter.bump()
+                return RemoteFileStatus(kind: .directory, size: nil)
+            })
+
+        let statCalls = await counter.count
+        #expect(statCalls == RemoteDirectoryListing.maximumFollowedLinks)
+        #expect(listing.truncated)
+        #expect(listing.directories.contains("real-a"))
+        #expect(listing.directories.contains("real-b"))
+        #expect(listing.symbolicLinks.count == RemoteDirectoryListing.maximumFollowedLinks)
+        #expect(listing.directories.count == 2 + RemoteDirectoryListing.maximumFollowedLinks)
+    }
+
+    @Test func followingLinksSkipsCyclesAndUnfollowableErrorsWhilePropagatingFatalErrors() async throws {
+        enum FakeLinkError: Error, Equatable, Sendable {
+            case loop
+            case connectionDropped
+        }
+        let entries = [
+            RemoteFileEntry(name: "good-dir", status: RemoteFileStatus(kind: .directory, size: nil)),
+            RemoteFileEntry(name: "linked-dir", status: RemoteFileStatus(kind: .symlink, size: nil)),
+            RemoteFileEntry(name: "self-loop", status: RemoteFileStatus(kind: .symlink, size: nil)),
+            RemoteFileEntry(name: "broken", status: RemoteFileStatus(kind: .symlink, size: nil)),
+        ]
+        let listing = try await RemoteDirectoryListing.followingLinks(
+            at: "/var/empty",
+            listEntries: { @Sendable _ in RemoteFileListing(entries: entries) },
+            fileStatus: { @Sendable path in
+                if path.hasSuffix("/self-loop") { throw FakeLinkError.loop }
+                if path.hasSuffix("/broken") { return nil }
+                return RemoteFileStatus(kind: .directory, size: nil)
+            },
+            isFatalLinkError: { @Sendable error in (error as? FakeLinkError) == .connectionDropped })
+
+        #expect(listing.directories == ["good-dir", "linked-dir"])
+        #expect(listing.symbolicLinks == ["linked-dir"])
+        #expect(!listing.truncated)
+
+        await #expect(throws: FakeLinkError.connectionDropped) {
+            _ = try await RemoteDirectoryListing.followingLinks(
+                at: "/var/empty",
+                listEntries: { @Sendable _ in RemoteFileListing(entries: [entries[1]]) },
+                fileStatus: { @Sendable _ in throw FakeLinkError.connectionDropped },
+                isFatalLinkError: { @Sendable error in (error as? FakeLinkError) == .connectionDropped })
+        }
+    }
+
+    @Test func followingLinksSupportsWindowsSFTPDrivePath() async throws {
+        actor PathLog {
+            var paths: [String] = []
+            func append(_ path: String) { paths.append(path) }
+        }
+        let entries = [
+            RemoteFileEntry(name: "repo", status: RemoteFileStatus(kind: .directory, size: nil)),
+            RemoteFileEntry(name: "repo-link", status: RemoteFileStatus(kind: .symlink, size: nil)),
+        ]
+        let log = PathLog()
+        let resolved = RemoteFilePath.windowsForSFTP(#"C:\Work"#)
+        let listing = try await RemoteDirectoryListing.followingLinks(
+            at: resolved,
+            listEntries: { @Sendable _ in RemoteFileListing(entries: entries) },
+            fileStatus: { @Sendable path in
+                await log.append(path)
+                return RemoteFileStatus(kind: .directory, size: nil)
+            })
+
+        let queriedPaths = await log.paths
+        #expect(resolved == "/C:/Work")
+        #expect(queriedPaths == ["/C:/Work/repo-link"])
+        #expect(listing.directories == ["repo", "repo-link"])
+        #expect(listing.symbolicLinks == ["repo-link"])
+    }
+
+    @Test func productionFatalDirectoryLinkPredicateRetiresChannelErrorsAndSkipsFileErrors() async throws {
+        #expect(HeelerSSHTransport.isFatalDirectoryLinkError(SSHError.timedOut))
+        #expect(HeelerSSHTransport.isFatalDirectoryLinkError(AsyncDeadlineError.timedOut))
+        #expect(HeelerSSHTransport.isFatalDirectoryLinkError(SSHError.cancelled))
+        #expect(HeelerSSHTransport.isFatalDirectoryLinkError(SSHError.sftpUnavailable))
+        #expect(HeelerSSHTransport.isFatalDirectoryLinkError(SSHError.connectionInvalidated))
+        #expect(HeelerSSHTransport.isFatalDirectoryLinkError(CancellationError()))
+        for status: UInt64 in [4, 5, 6, 7, 9] {
+            #expect(HeelerSSHTransport.isFatalDirectoryLinkError(SSHError.sftpFailure(status: status)))
+        }
+        for status: UInt64 in [2, 3] {
+            #expect(!HeelerSSHTransport.isFatalDirectoryLinkError(SSHError.sftpFailure(status: status)))
+        }
+
+        let entries = [
+            RemoteFileEntry(name: "linked", status: RemoteFileStatus(kind: .symlink, size: nil)),
+        ]
+        for fatalError in [SSHError.timedOut, SSHError.sftpFailure(status: 5), SSHError.sftpFailure(status: 7)] {
+            await #expect(throws: fatalError) {
+                _ = try await RemoteDirectoryListing.followingLinks(
+                    at: "/var/empty",
+                    listEntries: { @Sendable _ in RemoteFileListing(entries: entries) },
+                    fileStatus: { @Sendable _ in throw fatalError },
+                    isFatalLinkError: HeelerSSHTransport.isFatalDirectoryLinkError)
+            }
+        }
+    }
+
+    @Test func followingLinksRejectsUnsafeEntryNames() async throws {
+        actor PathLog {
+            var paths: [String] = []
+            func append(_ path: String) { paths.append(path) }
+        }
+        let entries = [
+            RemoteFileEntry(name: "", status: RemoteFileStatus(kind: .directory, size: nil)),
+            RemoteFileEntry(name: ".", status: RemoteFileStatus(kind: .directory, size: nil)),
+            RemoteFileEntry(name: "..", status: RemoteFileStatus(kind: .directory, size: nil)),
+            RemoteFileEntry(name: "../escape", status: RemoteFileStatus(kind: .symlink, size: nil)),
+            RemoteFileEntry(name: "win\\escape", status: RemoteFileStatus(kind: .symlink, size: nil)),
+            RemoteFileEntry(name: "ctrl\nname", status: RemoteFileStatus(kind: .symlink, size: nil)),
+            RemoteFileEntry(name: "safe-link", status: RemoteFileStatus(kind: .symlink, size: nil)),
+        ]
+        let log = PathLog()
+        let listing = try await RemoteDirectoryListing.followingLinks(
+            at: "/var/empty",
+            listEntries: { @Sendable _ in RemoteFileListing(entries: entries) },
+            fileStatus: { @Sendable path in
+                await log.append(path)
+                return RemoteFileStatus(kind: .directory, size: nil)
+            })
+
+        #expect(listing.directories == ["safe-link"])
+        #expect(listing.symbolicLinks == ["safe-link"])
+        #expect(await log.paths == ["/var/empty/safe-link"])
     }
 }

@@ -2087,6 +2087,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     let historyScrollView = TerminalHistoryScrollView()
+    private let historyFindButton = UIButton(type: .system)
+    private var historyFindBar: TerminalHistoryFindBar?
+    private lazy var historyEditMenuDelegate = HistorySelectionEditMenuDelegate { [weak self] in
+        self?.historyScrollView.copySelection()
+    }
+    private lazy var historyEditMenuInteraction = UIEditMenuInteraction(delegate: historyEditMenuDelegate)
     private let cmuxSizeBadge = UIButton(type: .system)
     private var cmuxSizeBadgeTask: Task<Void, Never>?
     private var lastCmuxServerSize: (columns: Int, rows: Int)?
@@ -3380,6 +3386,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         historyScrollView.frame = bounds
         bringSubviewToFront(historyScrollView)
         layoutCmuxSizeBadge()
+        layoutHistoryFindButton()
+        if let historyFindBar {
+            bringSubviewToFront(historyFindBar)
+        }
         reloadInputViewsAfterWindowResize()
         settleSurfaceScaleAfterResize()
     }
@@ -3579,9 +3589,15 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
         if gestureRecognizer === linkTapGesture {
             guard !touchStoppedMomentum, !hasInlineSelection else { return false }
+            if historyScrollView.hasSelection { return true }
             let point = gestureRecognizer.location(in: self)
-            guard dialogInteraction?.handlesTap(at: point) != true else { return false }
+            if !historyScrollView.isViewingHistory, dialogInteraction?.handlesTap(at: point) == true {
+                return false
+            }
             return webURL(at: point) != nil || (onOpenHostMedia != nil && hostMediaPath(at: point) != nil)
+        }
+        if gestureRecognizer === historyScrollView.selectionLongPressGesture {
+            return !touchStoppedMomentum && !hasInlineSelection && !historyScrollView.isHidden
         }
         if gestureRecognizer === touchScrollGesture {
             guard !usesNativeHistoryScroll else { return false }
@@ -4475,15 +4491,46 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 self.onTouchScroll?(older)
             }
         }
-        historyScrollView.onCoverageChanged = { [weak self] in self?.syncGhosttyVisibility() }
+        historyScrollView.onCoverageChanged = { [weak self] in
+            self?.syncGhosttyVisibility()
+            self?.updateHistoryFindButtonVisibility()
+        }
+        historyScrollView.onSelectionChanged = { [weak self] active in
+            if !active {
+                self?.historyEditMenuInteraction.dismissMenu()
+            }
+        }
+        historyScrollView.onSelectionMenuRequested = { [weak self] rect in
+            guard let self, self.historyScrollView.hasSelection else { return }
+            let targetRect = self.historyScrollView.convert(rect, to: self)
+            let config = UIEditMenuConfiguration(
+                identifier: "terminal.history.selection",
+                sourcePoint: CGPoint(x: targetRect.midX, y: targetRect.minY))
+            self.historyEditMenuInteraction.presentEditMenu(with: config)
+        }
+        historyScrollView.onFindStateChanged = { [weak self] currentIndex, totalCount in
+            guard let self else { return }
+            self.historyFindBar?.updateCount(
+                currentIndex: currentIndex,
+                totalCount: totalCount,
+                hasQuery: !self.historyScrollView.findQuery.isEmpty)
+        }
         addSubview(historyScrollView)
+        addInteraction(historyEditMenuInteraction)
+        installHistoryFindButton()
+
+        let selectLongPress = historyScrollView.selectionLongPressGesture
+        selectLongPress.allowedTouchTypes = [directTouch]
+        selectLongPress.addTarget(self, action: #selector(handleHistorySelectionLongPress(_:)))
+        addGestureRecognizer(selectLongPress)
 
         let pan = historyScrollView.panGestureRecognizer
         pan.allowedTouchTypes = [directTouch]
         pan.maximumNumberOfTouches = 1
         pan.cancelsTouchesInView = false
         historyScrollView.scrollView.shouldBeginPan = { [weak self] gesture in
-            guard let self, self.usesNativeHistoryScroll, !self.hasInlineSelection else { return false }
+            guard let self, self.usesNativeHistoryScroll, !self.hasInlineSelection,
+                  !self.historyScrollView.hasSelection else { return false }
             // When UIScrollView is decelerating, UIKit invokes gestureRecognizerShouldBegin
             // immediately on touch-down (with velocity == .zero) to catch the glide and let
             // the same touch turn straight into a new drag/flick.
@@ -4758,11 +4805,9 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     private func viewportLinesAndCell(
         at point: CGPoint
     ) -> (lines: [String], row: Int, column: Int, gridColumns: Int)? {
-        if !historyScrollView.isHidden,
-           let historyHit = historyScrollView.visibleLinesAndCell(
-               at: convert(point, to: historyScrollView))
-        {
-            return historyHit
+        if !historyScrollView.isHidden {
+            return historyScrollView.visibleLinesAndCell(
+                at: convert(point, to: historyScrollView))
         }
         guard hasTerminalGridMetrics else { return nil }
         let mapper = gridPointMapper
@@ -4801,9 +4846,122 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
             gridColumns: hit.gridColumns)
     }
 
+    @objc private func handleHistorySelectionLongPress(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: historyScrollView)
+        switch gesture.state {
+        case .began:
+            _ = historyScrollView.beginSelection(at: point)
+        case .changed:
+            historyScrollView.updateSelection(at: point)
+        case .ended:
+            historyScrollView.endSelection()
+        case .cancelled, .failed:
+            historyScrollView.clearSelection()
+        default:
+            break
+        }
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard historyScrollView.hasContent else { return super.keyCommands }
+        let findCommand = UIKeyCommand(
+            title: String(localized: "Find in Scrollback"),
+            action: #selector(showHistoryFind),
+            input: "f",
+            modifierFlags: .command)
+        return (super.keyCommands ?? []) + [findCommand]
+    }
+
+    private func installHistoryFindButton() {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.86)
+        config.baseForegroundColor = UIColor.label
+        config.image = UIImage(
+            systemName: "magnifyingglass",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
+        historyFindButton.configuration = config
+        historyFindButton.layer.borderWidth = 0.5
+        historyFindButton.layer.borderColor = UIColor.separator.cgColor
+        historyFindButton.layer.cornerRadius = 17
+        historyFindButton.clipsToBounds = true
+        historyFindButton.accessibilityLabel = String(localized: "Find in Scrollback")
+        historyFindButton.accessibilityIdentifier = "terminal.history.find.button"
+        historyFindButton.isHidden = true
+        historyFindButton.addTarget(self, action: #selector(showHistoryFind), for: .touchUpInside)
+        addSubview(historyFindButton)
+    }
+
+    private func layoutHistoryFindButton() {
+        guard historyFindButton.superview != nil else { return }
+        let size: CGFloat = 34
+        let topInset = max(6, safeAreaInsets.top + 6)
+        let y = cmuxSizeBadge.isHidden ? topInset : max(topInset, cmuxSizeBadge.frame.maxY + 6)
+        let x = max(8, bounds.width - size - 8)
+        historyFindButton.frame = CGRect(x: x, y: y, width: size, height: size)
+        bringSubviewToFront(historyFindButton)
+    }
+
+    private func updateHistoryFindButtonVisibility() {
+        let shouldShow = !historyScrollView.isHidden && historyFindBar == nil
+        historyFindButton.isHidden = !shouldShow
+        if shouldShow {
+            layoutHistoryFindButton()
+        }
+    }
+
+    @objc func showHistoryFind() {
+        let bar: TerminalHistoryFindBar
+        if let existing = historyFindBar {
+            bar = existing
+        } else {
+            let created = TerminalHistoryFindBar()
+            created.translatesAutoresizingMaskIntoConstraints = false
+            created.onQueryChanged = { [weak self] query in
+                self?.historyScrollView.find(query, scrollToMatch: true, animated: true)
+            }
+            created.onPrevious = { [weak self] in
+                _ = self?.historyScrollView.findPrevious(animated: true)
+            }
+            created.onNext = { [weak self] in
+                _ = self?.historyScrollView.findNext(animated: true)
+            }
+            created.onDone = { [weak self] in
+                self?.dismissHistoryFind()
+            }
+            addSubview(created)
+            NSLayoutConstraint.activate([
+                created.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+                created.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                created.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 6),
+                created.heightAnchor.constraint(equalToConstant: 44),
+            ])
+            historyFindBar = created
+            bar = created
+        }
+        historyFindButton.isHidden = true
+        bringSubviewToFront(bar)
+        bar.focus()
+    }
+
+    func dismissHistoryFind() {
+        historyFindBar?.removeFromSuperview()
+        historyFindBar = nil
+        historyScrollView.clearFind()
+        updateHistoryFindButtonVisibility()
+    }
+
     @objc private func handleLinkTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        let point = gesture.location(in: self)
+        handleTapPoint(gesture.location(in: self))
+    }
+
+    func handleTapPoint(_ point: CGPoint) {
+        if !historyScrollView.isHidden, historyScrollView.hasSelection {
+            historyScrollView.clearSelection()
+            return
+        }
         if let url = webURL(at: point) {
             onOpenLink?(url)
         } else if let path = hostMediaPath(at: point) {
@@ -4865,6 +5023,31 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
 
     func terminalDidDetachSurface() {
         removeOrphanedSurfaceLayers()
+    }
+}
+
+private final class HistorySelectionEditMenuDelegate: NSObject, UIEditMenuInteractionDelegate {
+    private let onCopy: @MainActor () -> Void
+
+    init(onCopy: @escaping @MainActor () -> Void) {
+        self.onCopy = onCopy
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        menuFor configuration: UIEditMenuConfiguration,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        let onCopy = self.onCopy
+        let copyAction = UIAction(
+            title: String(localized: "Copy"),
+            image: UIImage(systemName: "doc.on.doc")
+        ) { _ in
+            Task { @MainActor in
+                onCopy()
+            }
+        }
+        return UIMenu(children: [copyAction])
     }
 }
 

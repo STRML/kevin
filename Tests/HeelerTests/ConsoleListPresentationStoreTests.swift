@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -2267,5 +2269,204 @@ struct AgentRowSecondaryLineTests {
     @Test func aLayoutWithTwoFilledDetailRowsKeepsBoth() {
         let layout = AgentRowLayout(rows: [[.init(.agent)], [.init(.workspace)], [.init(.directory)]])
         #expect(lines(layout).hasSeveralDetailRows)
+    }
+}
+
+@MainActor
+@Suite("Cross-host workspace transition safety")
+struct CrossHostWorkspaceTransitionTests {
+    @Test func crossHostWorkspacesWithSharedIDsDuplicateHostsAndFrozenScrollStayUnique() throws {
+        let suite = "cross-host-ws-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let hostA = Host(id: UUID(), name: "Alpha", address: "alpha.example.invalid", username: "dev")
+        let hostB = Host(id: UUID(), name: "Beta", address: "beta.example.invalid", username: "dev")
+        let agentA1 = ConsoleAgent(
+            hostID: hostA.id, hostName: hostA.name,
+            agent: Agent(
+                terminalID: "t-a1", kind: "claude", title: "A1", status: .working,
+                workspaceID: "shared-ws", tabID: "tab-1", paneID: "p-1", cwd: "/var/empty/a", revision: 1),
+            workspaceLabel: "Workspace", repositoryCheckout: nil)
+        let agentB1 = ConsoleAgent(
+            hostID: hostB.id, hostName: hostB.name,
+            agent: Agent(
+                terminalID: "t-b1", kind: "claude", title: "B1", status: .idle,
+                workspaceID: "shared-ws", tabID: "tab-1", paneID: "p-1", cwd: "/var/empty/b", revision: 1),
+            workspaceLabel: "Workspace", repositoryCheckout: nil)
+
+        let store = ConsoleListPresentationStore(defaults: defaults)
+        store.select(.byWorkspace)
+
+        // Include duplicate hostA entry and duplicate agentB1 entry to exercise dedup guards.
+        let sections = store.workspaceSections(
+            hosts: [hostA, hostA, hostB],
+            agents: [agentA1, agentB1, agentB1])
+        let sectionIDs = sections.map(\.id)
+        #expect(Set(sectionIDs).count == sectionIDs.count)
+        #expect(sectionIDs.count == 2)
+
+        // Toggle workspace on hostA, freeze scroll, then project hostB first.
+        store.toggleWorkspace(ConsoleWorkspaceSection.ID(hostID: hostA.id, workspaceID: "shared-ws"))
+        store.setScrollActive(true, userInitiated: true)
+        let cards = ConsoleWorkspaceCard.cards(sections)
+        #expect(Set(cards.map(\.id)).count == cards.count)
+        for card in cards {
+            let rowIDs = card.rows.map(\.id)
+            #expect(Set(rowIDs).count == rowIDs.count)
+            #expect(card.rows.filter(\.isLast).count == 1)
+            #expect(card.rows.last?.isLast == true)
+        }
+        let shifted = store.workspaceSections(hosts: [hostB, hostA], agents: [agentB1, agentA1])
+        #expect(Set(shifted.map(\.id)).count == 2)
+    }
+
+    @Test func duplicateAgentIDsDeduplicateAtEntryAndRecentWindowDoesNotCrash() throws {
+        let suite = "cross-host-dup-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let hostA = Host(id: UUID(), name: "Alpha", address: "alpha.example.invalid", username: "dev")
+        let agent = Agent(
+            terminalID: "t-1", kind: "claude", title: "Work", status: .done,
+            workspaceID: "ws-1", tabID: "tab-1", paneID: "p-1", cwd: "/var/empty", revision: 1)
+        let row = ConsoleAgent(
+            hostID: hostA.id, hostName: hostA.name, agent: agent,
+            workspaceLabel: "ws", repositoryCheckout: nil)
+        let console = ConsoleStore(switcherDefaults: defaults)
+        console.setHosts([hostA])
+        let store = ConsoleListPresentationStore(defaults: defaults)
+
+        let built = store.workspaceSections(hosts: [hostA, hostA], agents: [row, row])
+        let cards = ConsoleWorkspaceCard.cards(built)
+        #expect(cards.count == 1)
+        if let card = cards.first {
+            #expect(card.agents.count == 1)
+            #expect(card.rows.count == 1)
+            #expect(card.rows.filter(\.isLast).count == 1)
+        }
+        #expect(store.orderedAgents([row, row]).count == 1)
+
+        store.setRecentWindow(.minutes15)
+        let consoleSections = store.workspaceSections(hosts: [hostA, hostA], console: console)
+        #expect(Set(consoleSections.map(\.id)).count == consoleSections.count)
+    }
+}
+
+@MainActor
+@Suite("Agent detail header iPad toolbar menu")
+struct AgentDetailHeaderIPadToolbarMenuTests {
+    @Test func horizontalToolbarMovesTitleMenuIntoNavigationBarSoTapsAreNotSwallowed() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 768, height: 1024)
+
+        let title = AgentDetailHeaderTitle(
+            title: "Chat Session",
+            kind: "claude",
+            directory: "/var/empty/project")
+        let controls = AgentSessionControls(
+            isEnabled: true,
+            modelChoices: [(id: "sonnet", title: "Sonnet")],
+            effortChoices: ["low", "high"],
+            setModel: { _ in },
+            setEffort: { _ in })
+        let settings = AgentSessionSettings(model: "sonnet", effort: "high")
+
+        let root = NavigationStack {
+            Color.clear
+                .navigationTitle("")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.visible, for: .navigationBar)
+                .overlay(alignment: .top) {
+                    AgentDetailHeader(
+                        palette: .system,
+                        isExpanded: .constant(true),
+                        onBack: nil,
+                        title: title,
+                        sessionSettings: settings,
+                        sessionControls: controls,
+                        controlPlacement: .horizontalToolbar)
+                }
+        }
+        let host = UIHostingController(rootView: root)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        func findNavBar(in view: UIView) -> UINavigationBar? {
+            if let bar = view as? UINavigationBar { return bar }
+            for sub in view.subviews {
+                if let bar = findNavBar(in: sub) { return bar }
+            }
+            return nil
+        }
+
+        func findTitleElement(in object: NSObject) -> NSObject? {
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ node: NSObject) -> NSObject? {
+                guard visited.insert(ObjectIdentifier(node)).inserted else { return nil }
+                if let id = (node as? UIAccessibilityIdentification)?.accessibilityIdentifier,
+                   id == "agent-header-model"
+                {
+                    return node
+                }
+                if let elements = node.accessibilityElements {
+                    for case let child as NSObject in elements {
+                        if let hit = visit(child) { return hit }
+                    }
+                } else {
+                    let count = node.accessibilityElementCount()
+                    if count > 0, count != NSNotFound {
+                        for index in 0..<count {
+                            if let child = node.accessibilityElement(at: index) as? NSObject,
+                               let hit = visit(child)
+                            {
+                                return hit
+                            }
+                        }
+                    }
+                }
+                if let view = node as? UIView {
+                    for sub in view.subviews {
+                        if let hit = visit(sub) { return hit }
+                    }
+                }
+                return nil
+            }
+            return visit(object)
+        }
+
+        var navBar: UINavigationBar?
+        var titleView: UIView?
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (navBar == nil || titleView == nil), ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            navBar = findNavBar(in: window)
+            if let bar = navBar {
+                titleView = bar.topItem?.titleView
+                    ?? findTitleElement(in: bar) as? UIView
+            }
+            if navBar == nil || titleView == nil {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+
+        let bar = try #require(navBar, "expected UINavigationBar in horizontalToolbar layout")
+        let installedTitle = try #require(
+            titleView,
+            "expected principal title Menu to be installed in UINavigationBar.topItem.titleView, not obscured beneath it")
+        #expect(installedTitle.isDescendant(of: bar))
+        let globalRect = installedTitle.convert(installedTitle.bounds, to: window)
+        #expect(!globalRect.isEmpty)
+        let center = CGPoint(x: globalRect.midX, y: globalRect.midY)
+        let hitView = window.hitTest(center, with: nil)
+        #expect(hitView != nil)
+        #expect(hitView?.isDescendant(of: bar) == true)
     }
 }

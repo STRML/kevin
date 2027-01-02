@@ -74,6 +74,7 @@ enum LicenseNoticeCatalogError: Error, Equatable, LocalizedError {
     case noticeMissing(componentID: String, fileName: String)
     case noticeNotUTF8(componentID: String, fileName: String)
     case noticeEmpty(componentID: String, fileName: String)
+    case noticeCorrupt(componentID: String, fileName: String, detail: String)
 
     var errorDescription: String? {
         switch self {
@@ -89,6 +90,8 @@ enum LicenseNoticeCatalogError: Error, Equatable, LocalizedError {
             String(localized: "Notice for \(componentID) is not valid UTF-8: Notices/\(fileName)")
         case .noticeEmpty(let componentID, let fileName):
             String(localized: "Notice for \(componentID) is empty: Notices/\(fileName)")
+        case .noticeCorrupt(let componentID, let fileName, let detail):
+            String(localized: "Notice for \(componentID) could not be decompressed (Notices/\(fileName)): \(detail)")
         }
     }
 }
@@ -99,6 +102,7 @@ enum LicenseNoticeCatalog {
     static let noticesSubdirectory = "Notices"
     static let inventoryResourceName = "inventory"
     static let inventoryExtension = "json"
+    private static let maximumDecompressedBytes = 16 * 1024 * 1024
 
     /// Decode the audited inventory from `bundle`. Fails if the resource is
     /// missing, unreadable, or not a well-formed inventory document.
@@ -158,12 +162,26 @@ enum LicenseNoticeCatalog {
                 componentID: entry.id, fileName: fileName)
         }
 
-        let data: Data
+        let rawData: Data
         do {
-            data = try Data(contentsOf: url)
+            rawData = try Data(contentsOf: url)
         } catch {
             throw LicenseNoticeCatalogError.noticeMissing(
                 componentID: entry.id, fileName: fileName)
+        }
+
+        let data: Data
+        if ext.lowercased() == "gz" {
+            do {
+                data = try ProjectedGzipCodec.gunzip(rawData, maxBytes: maximumDecompressedBytes)
+            } catch {
+                throw LicenseNoticeCatalogError.noticeCorrupt(
+                    componentID: entry.id,
+                    fileName: fileName,
+                    detail: String(describing: error))
+            }
+        } else {
+            data = rawData
         }
 
         guard let text = String(data: data, encoding: .utf8) else {
