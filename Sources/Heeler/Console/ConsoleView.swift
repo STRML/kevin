@@ -78,6 +78,8 @@ struct ConsoleView: View {
     @State var isShowingHostIssues = false
     @State var isShowingActionQueueTriage = false
     @State var isShowingCrossTranscriptSearch = false
+    @State var isDuoInnerDisplay = false
+    @State private var duoWindow = WindowReference()
     @State private var crossTranscriptSearchService = CrossTranscriptSearchService(
         cacheRoot: FileChatTranscriptCache.defaultRoot)
     @State var actionQueueTriageDetent: PresentationDetent = .large
@@ -254,6 +256,19 @@ struct ConsoleView: View {
                 guard let agentID else { return }
                 console.pendingBlockedJumpAgentID = nil
                 openAgentFromQueue(agentID)
+            }
+            .background {
+                WindowReader(
+                    onWindow: { window in
+                        duoWindow.attach(window)
+                        let inner = window.isDuoInnerDisplay
+                        if isDuoInnerDisplay != inner { isDuoInnerDisplay = inner }
+                    },
+                    onLayout: {
+                        guard let window = duoWindow.window else { return }
+                        let inner = window.isDuoInnerDisplay
+                        if isDuoInnerDisplay != inner { isDuoInnerDisplay = inner }
+                    })
             }
     }
 

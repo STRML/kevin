@@ -72,6 +72,13 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
     /// Reads recent user/assistant messages from the linked Host session so turns
     /// typed on desktop stay visible in Kev's mobile Chat view.
     func syncMessagesFromLinkedSession(limit: Int = 30) async -> [(role: CoordinatorStore.ConversationMessage.Role, text: String)]? {
+        await syncMessagesWithSessionKey(limit: limit)?.messages
+    }
+
+    func syncMessagesWithSessionKey(limit: Int = 30) async -> (
+        sessionKey: String,
+        messages: [(role: CoordinatorStore.ConversationMessage.Role, text: String)]
+    )? {
         guard let session = linkedLiveSession() else { return nil }
         guard let page = await bridge.loadSessionTranscript(
             for: session.id,
@@ -94,7 +101,7 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
                 synced.append((.assistant, trimmed))
             }
         }
-        return synced
+        return (CoordinatorStore.hostSessionKey(for: session.id), synced)
     }
 
     func resetConversation() {
@@ -418,8 +425,11 @@ final class HarnessCoordinatorBackend: CoordinatorBackend {
                 raw = untrustedRedactor.redact(message.text).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             guard !raw.isEmpty else { return nil }
+            let escaped = CoordinatorSecretRedactor.redact(raw)
+                .replacingOccurrences(of: preambleEndTag, with: "[/Kevin Coordinator Context (quoted)]")
+                .replacingOccurrences(of: preambleStartTag, with: "[Kevin Coordinator Context (quoted)]")
             let roleLabel = message.role == .user ? "User" : "Coordinator"
-            return "\(roleLabel): \(CoordinatorSecretRedactor.redact(raw))"
+            return "\(roleLabel): \(escaped)"
         }
         guard !rendered.isEmpty else { return nil }
         // Keep the newest turns that fit within `maxBytes`.

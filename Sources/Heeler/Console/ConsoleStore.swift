@@ -8264,15 +8264,26 @@ extension ConsoleStore {
             startIndex = max(0, total - clampedLimit)
         }
         let window = Array(filteredEntries[startIndex..<min(total, startIndex + clampedLimit)])
+        let newestFirst = offset == nil
         let snippets = Self.extractTranscriptSnippets(
             from: window,
             maxBytes: maxBytes,
             includeTools: includeTools,
-            includeReasoning: includeReasoning)
+            includeReasoning: includeReasoning,
+            newestFirst: newestFirst)
+        let pageStart: Int
+        let pageEnd: Int
+        if newestFirst {
+            pageEnd = startIndex + window.count
+            pageStart = max(startIndex, pageEnd - snippets.count)
+        } else {
+            pageStart = startIndex
+            pageEnd = startIndex + snippets.count
+        }
         return CoordinatorTranscriptPage(
             totalEntries: total,
-            startIndex: startIndex,
-            endIndex: startIndex + snippets.count,
+            startIndex: pageStart,
+            endIndex: pageEnd,
             hasEarlierOnDisk: chat.conversation.older == .available,
             sourceNote: sourceNote,
             entries: snippets)
@@ -8329,11 +8340,13 @@ extension ConsoleStore {
         from entries: [ChatEntry],
         maxBytes: Int,
         includeTools: Bool,
-        includeReasoning: Bool
+        includeReasoning: Bool,
+        newestFirst: Bool = false
     ) -> [CoordinatorTranscriptSnippet] {
         var snippets: [CoordinatorTranscriptSnippet] = []
         var usedBytes = 0
-        for entry in entries.reversed() {
+        let orderedEntries = newestFirst ? Array(entries.reversed()) : entries
+        for entry in orderedEntries {
             let (role, raw): (String, String)
             switch entry.content {
             case .user(let msg):
@@ -8368,7 +8381,7 @@ extension ConsoleStore {
             snippets.append(CoordinatorTranscriptSnippet(role: role, text: clipped))
             usedBytes += clipped.utf8.count
         }
-        return snippets.reversed()
+        return newestFirst ? snippets.reversed() : snippets
     }
 
     /// Convenience factory for the Report Bug sheet's store.

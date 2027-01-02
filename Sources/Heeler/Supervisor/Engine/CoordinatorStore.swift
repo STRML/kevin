@@ -26,17 +26,23 @@ final class CoordinatorStore {
         let role: Role
         var text: String
         var isUntrustedToolOutput: Bool
+        /// Identifies the dedicated Host session (`"<hostUUID>:<paneID>"`) that owns
+        /// this message when created in `.hostSession` mode, or `nil` for Direct Model
+        /// turns so Host transcript syncs replace only their own session's block.
+        var hostSessionID: String?
 
         init(
             id: UUID = UUID(),
             role: Role,
             text: String,
-            isUntrustedToolOutput: Bool = false
+            isUntrustedToolOutput: Bool = false,
+            hostSessionID: String? = nil
         ) {
             self.id = id
             self.role = role
             self.text = text
             self.isUntrustedToolOutput = isUntrustedToolOutput
+            self.hostSessionID = hostSessionID
         }
     }
 
@@ -191,7 +197,8 @@ final class CoordinatorStore {
         if let persisted = memoryStore?.loadConversation(), !persisted.isEmpty {
             self.messages = persisted.compactMap { item in
                 guard let role = ConversationMessage.Role(rawValue: item.role) else { return nil }
-                return ConversationMessage(id: item.id, role: role, text: item.text)
+                return ConversationMessage(
+                    id: item.id, role: role, text: item.text, hostSessionID: item.hostSessionID)
             }
             trimMessagesIfNeeded()
         }
@@ -229,7 +236,10 @@ final class CoordinatorStore {
         // never stalls while cancelling any previous turn or audio playback.
         activeAssistantMessageID = nil
         let displayText = Self.formatDisplayedUserMessage(text: trimmed, attachments: attachments)
-        appendMessage(role: .user, text: displayText)
+        let activeHostKey = currentHostSessionKey
+        let submittedUserMessageID = appendMessage(
+            role: .user, text: displayText, hostSessionID: activeHostKey)
+        activeTurnUserMessageID = submittedUserMessageID
         liveCaption = ""
         errorMessage = nil
         toolActivity = nil
@@ -353,6 +363,7 @@ final class CoordinatorStore {
         switch result {
         case .completed:
             toolActivity = nil
+            backfillHostSessionTagForActiveTurn()
             persistConversation()
             if currentTurnSpeaks {
                 await drainSpeech()
@@ -398,7 +409,8 @@ final class CoordinatorStore {
             needsParagraphBreakBeforeNextDelta = false
             let cleaned = delta.drop(while: { $0 == "\n" || $0 == "\r" })
             guard !cleaned.isEmpty else { return }
-            activeAssistantMessageID = appendMessage(role: .assistant, text: String(cleaned))
+            activeAssistantMessageID = appendMessage(
+                role: .assistant, text: String(cleaned), hostSessionID: currentHostSessionKey)
         }
         gate.clearConfirmationPromptRecency()
     }
@@ -1549,16 +1561,47 @@ final class CoordinatorStore {
         return text.isEmpty ? header : "\(header)\n\(text)"
     }
 
+    @ObservationIgnored private var activeTurnUserMessageID: UUID?
+
+    static func hostSessionKey(for id: ConsoleAgent.ID) -> String {
+        "\(id.hostID.uuidString):\(id.paneID)"
+    }
+
+    private var currentHostSessionKey: String? {
+        guard settings.snapshot.backendMode == .hostSession,
+            let linked = harnessBackend?.linkedLiveSession()
+        else { return nil }
+        return Self.hostSessionKey(for: linked.id)
+    }
+
+    private func backfillHostSessionTagForActiveTurn() {
+        guard let key = currentHostSessionKey else { return }
+        if let userID = activeTurnUserMessageID,
+            let idx = messages.lastIndex(where: { $0.id == userID }),
+            messages[idx].hostSessionID == nil
+        {
+            messages[idx].hostSessionID = key
+        }
+        if let assistantID = activeAssistantMessageID,
+            let idx = messages.lastIndex(where: { $0.id == assistantID }),
+            messages[idx].hostSessionID == nil
+        {
+            messages[idx].hostSessionID = key
+        }
+    }
+
     @discardableResult
     private func appendMessage(
         role: ConversationMessage.Role,
         text: String,
-        isUntrustedToolOutput: Bool = false
+        isUntrustedToolOutput: Bool = false,
+        hostSessionID: String? = nil
     ) -> UUID {
         let message = ConversationMessage(
             role: role,
             text: text,
-            isUntrustedToolOutput: isUntrustedToolOutput)
+            isUntrustedToolOutput: isUntrustedToolOutput,
+            hostSessionID: hostSessionID)
         messages.append(message)
         trimMessagesIfNeeded()
         persistConversation()
@@ -1593,7 +1636,8 @@ final class CoordinatorStore {
             return CoordinatorPersistedMessage(
                 id: message.id,
                 role: message.role.rawValue,
-                text: clean)
+                text: clean,
+                hostSessionID: message.hostSessionID)
         }
         memoryStore.saveConversation(persisted)
     }
@@ -1849,80 +1893,46 @@ final class CoordinatorStore {
     }
 
     /// Pulls recent turns from the linked Host Coordinator session so messages typed on
-    /// desktop appear in Kev's mobile Chat view when returning to the screen, while
-    /// preserving any pre-switch in-app conversation history that preceded the Host session.
+    /// desktop appear in Kev's mobile Chat view when returning to the screen, replacing
+    /// only messages owned by that Host session so pre-switch Direct turns, earlier Host
+    /// sessions, and interleaved Direct turns stay intact with zero duplication.
     func syncFromHostSessionIfNeeded() async {
         guard settings.snapshot.backendMode == .hostSession,
             activeTurnTask == nil,
             let harnessBackend,
-            let synced = await harnessBackend.syncMessagesFromLinkedSession(),
-            !synced.isEmpty
+            let result = await harnessBackend.syncMessagesWithSessionKey(),
+            !result.messages.isEmpty
         else { return }
-        let existingPairs = messages.map { ($0.role, $0.text) }
-        let syncedPairs = synced.map { ($0.role, $0.text) }
-        let mergedPairs = Self.mergedHostSessionPairs(existing: existingPairs, synced: syncedPairs)
-        guard !Self.pairsEqual(existingPairs, mergedPairs) else { return }
-        messages = mergedPairs.map { ConversationMessage(role: $0.0, text: $0.1) }
-        droppedUntrustedDepth = 0
+        let updated = Self.replacingHostSessionMessages(
+            in: messages, for: result.sessionKey, with: result.messages)
+        let existingPairs = messages.map { ($0.role, $0.text, $0.hostSessionID) }
+        let updatedPairs = updated.map { ($0.role, $0.text, $0.hostSessionID) }
+        guard existingPairs.count != updatedPairs.count
+            || zip(existingPairs, updatedPairs).contains(where: { $0 != $1 })
+        else { return }
+        messages = updated
         trimMessagesIfNeeded()
         persistConversation()
     }
 
-    /// Merges synced turns from a linked Host session onto existing visual history
-    /// without discarding pre-switch turns, duplicating repeated messages on re-sync,
-    /// or losing local Direct Model turns interleaved between Host runs.
-    static func mergedHostSessionPairs(
-        existing: [(ConversationMessage.Role, String)],
-        synced: [(ConversationMessage.Role, String)]
-    ) -> [(ConversationMessage.Role, String)] {
-        guard !existing.isEmpty else { return synced }
+    /// Replaces only the contiguous/tagged messages owned by `sessionKey` with `synced`,
+    /// preserving all pre-switch Direct turns, prior Host sessions, and interleaved Direct
+    /// turns without relying on fragile text matching.
+    static func replacingHostSessionMessages(
+        in existing: [ConversationMessage],
+        for sessionKey: String,
+        with synced: [(role: ConversationMessage.Role, text: String)]
+    ) -> [ConversationMessage] {
         guard !synced.isEmpty else { return existing }
-        if containsContiguous(existing, subsequence: synced) { return existing }
-
-        // 1. Longest suffix of `existing` matching a prefix of `synced`.
-        let maxOverlap = min(existing.count, synced.count)
-        for overlap in stride(from: maxOverlap, through: 1, by: -1) {
-            let existingTail = Array(existing.suffix(overlap))
-            let syncedHead = Array(synced.prefix(overlap))
-            if pairsEqual(existingTail, syncedHead) {
-                return existing + synced.dropFirst(overlap)
-            }
+        let replacement = synced.map {
+            ConversationMessage(role: $0.role, text: $0.text, hostSessionID: sessionKey)
         }
-
-        // 2. Host -> Direct -> Host where `synced` starts with an earlier block
-        //    already present in `existing` and then adds newer Host turns: keep
-        //    all local turns in `existing` and append only the unseen suffix.
-        for prefixLen in stride(from: maxOverlap, through: 1, by: -1) {
-            let syncedHead = Array(synced.prefix(prefixLen))
-            if containsContiguous(existing, subsequence: syncedHead) {
-                return existing + synced.dropFirst(prefixLen)
-            }
+        if let firstOwned = existing.firstIndex(where: { $0.hostSessionID == sessionKey }) {
+            let before = existing[..<firstOwned].filter { $0.hostSessionID != sessionKey }
+            let after = existing[firstOwned...].filter { $0.hostSessionID != sessionKey }
+            return Array(before) + replacement + Array(after)
         }
-
-        // 3. Brand-new Host session whose first turns were typed on desktop:
-        //    keep the pre-switch conversation intact and append the new turns.
-        return existing + synced
-    }
-
-    private static func containsContiguous(
-        _ haystack: [(ConversationMessage.Role, String)],
-        subsequence needle: [(ConversationMessage.Role, String)]
-    ) -> Bool {
-        guard !needle.isEmpty, needle.count <= haystack.count else { return false }
-        let limit = haystack.count - needle.count
-        for start in 0...limit {
-            var matched = true
-            for offset in 0..<needle.count {
-                if haystack[start + offset].0 != needle[offset].0
-                    || haystack[start + offset].1 != needle[offset].1
-                {
-                    matched = false
-                    break
-                }
-            }
-            if matched { return true }
-        }
-        return false
+        return existing + replacement
     }
 
     private static func pairsEqual(

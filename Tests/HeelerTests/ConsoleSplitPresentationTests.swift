@@ -19,7 +19,27 @@ struct ConsoleSplitPresentationTests {
     @Test func regularPortraitShowsDetail() {
         #expect(portrait.defaultVisibility == .detailOnly)
         #expect(portrait.usesRegularColumns)
+        #expect(!portrait.isDuoInnerPortrait)
         #expect(portrait.sidebarWidth == .init(minimum: 320, ideal: 380, maximum: 600))
+    }
+
+    @Test func duoInnerPortraitWidensOverlaySidebar() {
+        let duoPortrait = ConsoleSplitPresentation(
+            horizontalSizeClass: .regular,
+            size: CGSize(width: 669, height: 951),
+            isDuoInnerDisplay: true)
+        #expect(duoPortrait.defaultVisibility == .detailOnly)
+        #expect(duoPortrait.usesRegularColumns)
+        #expect(duoPortrait.isDuoInnerPortrait)
+        #expect(duoPortrait.sidebarWidth == .init(minimum: 440, ideal: 520, maximum: 600))
+
+        let duoLandscape = ConsoleSplitPresentation(
+            horizontalSizeClass: .regular,
+            size: CGSize(width: 951, height: 669),
+            isDuoInnerDisplay: true)
+        #expect(duoLandscape.defaultVisibility == .all)
+        #expect(!duoLandscape.isDuoInnerPortrait)
+        #expect(duoLandscape.sidebarWidth == .init(minimum: 320, ideal: 380, maximum: 600))
     }
 
     @Test func sidebarIsUserResizableAboveItsIdeal() {

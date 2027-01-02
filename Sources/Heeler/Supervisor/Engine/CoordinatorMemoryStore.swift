@@ -47,6 +47,14 @@ struct CoordinatorPersistedMessage: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     let role: String
     let text: String
+    var hostSessionID: String?
+
+    init(id: UUID, role: String, text: String, hostSessionID: String? = nil) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.hostSessionID = hostSessionID
+    }
 }
 
 /// Kind of item produced by Auto-Dream.

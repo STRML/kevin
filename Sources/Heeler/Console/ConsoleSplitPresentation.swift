@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Layout policy uses scene bounds; the split style itself stays constant.
 struct ConsoleSplitPresentation: Equatable {
@@ -11,12 +12,14 @@ struct ConsoleSplitPresentation: Equatable {
     let hasUsableSize: Bool
     let usesRegularColumns: Bool
     let isLandscape: Bool
+    let isDuoInnerPortrait: Bool
     let defaultVisibility: NavigationSplitViewVisibility
     let sidebarWidth: ColumnWidth
 
     init(
         horizontalSizeClass: UserInterfaceSizeClass?, size: CGSize,
-        safeAreaInsets: EdgeInsets = EdgeInsets()
+        safeAreaInsets: EdgeInsets = EdgeInsets(),
+        isDuoInnerDisplay: Bool = false
     ) {
         let width = size.width + safeAreaInsets.leading + safeAreaInsets.trailing
         let height = size.height + safeAreaInsets.top + safeAreaInsets.bottom
@@ -25,6 +28,7 @@ struct ConsoleSplitPresentation: Equatable {
             && width.isFinite && height.isFinite
         usesRegularColumns = horizontalSizeClass == .regular
         isLandscape = hasUsableSize && width > height
+        isDuoInnerPortrait = hasUsableSize && usesRegularColumns && !isLandscape && isDuoInnerDisplay
         guard hasUsableSize, horizontalSizeClass == .regular else {
             defaultVisibility = .automatic
             sidebarWidth = ColumnWidth(minimum: 320, ideal: 380, maximum: nil)
@@ -36,9 +40,63 @@ struct ConsoleSplitPresentation: Equatable {
         if isLandscape {
             defaultVisibility = .all
             sidebarWidth = ColumnWidth(minimum: 320, ideal: 380, maximum: 600)
+        } else if isDuoInnerPortrait {
+            // In Duo inner-screen portrait (669 pt wide), the sidebar pulls out
+            // as an overlay already occluding the detail pane; make it wide enough
+            // to display full titles, workspace/repo names, and status pills while
+            // keeping a right-edge tap strip to dismiss.
+            defaultVisibility = .detailOnly
+            sidebarWidth = ColumnWidth(minimum: 440, ideal: 520, maximum: 600)
         } else {
             defaultVisibility = .detailOnly
             sidebarWidth = ColumnWidth(minimum: 320, ideal: 380, maximum: 600)
+        }
+    }
+}
+
+/// Applies explicit primary-column widths on the underlying `UISplitViewController`
+/// so iOS does not clamp the Duo inner-screen portrait overlay drawer down to ~320 pt.
+struct ConsoleSplitWidthBridge: UIViewControllerRepresentable {
+    let presentation: ConsoleSplitPresentation
+
+    func makeUIViewController(context: Context) -> Controller {
+        Controller()
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.apply(presentation)
+    }
+
+    final class Controller: UIViewController {
+        private var pendingPresentation: ConsoleSplitPresentation?
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            if let pendingPresentation {
+                apply(pendingPresentation)
+            }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            if let pendingPresentation {
+                apply(pendingPresentation)
+            }
+        }
+
+        func apply(_ presentation: ConsoleSplitPresentation) {
+            pendingPresentation = presentation
+            guard let split = splitViewController else { return }
+            let width = presentation.sidebarWidth
+            if presentation.isDuoInnerPortrait {
+                split.minimumPrimaryColumnWidth = width.minimum
+                split.maximumPrimaryColumnWidth = width.maximum ?? 600
+                split.preferredPrimaryColumnWidthFraction = 0.78
+            } else {
+                split.minimumPrimaryColumnWidth = width.minimum
+                split.maximumPrimaryColumnWidth = width.maximum ?? UISplitViewController.automaticDimension
+                split.preferredPrimaryColumnWidth = width.ideal
+            }
         }
     }
 }

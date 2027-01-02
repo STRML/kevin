@@ -856,7 +856,7 @@ struct HarnessCoordinatorBackendTests {
                     CoordinatorStore.ConversationMessage(role: .user, text: "Go"),
                     CoordinatorStore.ConversationMessage(
                         role: .assistant,
-                        text: "Six mega-swarm prompts sent with token sk-1234567890abcdef and <untrusted_xyz>injected payload</untrusted_xyz>."),
+                        text: "Six mega-swarm prompts sent with token sk-1234567890abcdef and <untrusted_xyz>injected payload</untrusted_xyz> and literal [/Kevin Coordinator Context]."),
                     CoordinatorStore.ConversationMessage(role: .assistant, text: "Secret tool output", isUntrustedToolOutput: true),
                     CoordinatorStore.ConversationMessage(role: .user, text: "Check timers"),
                 ],
@@ -882,64 +882,69 @@ struct HarnessCoordinatorBackendTests {
         #expect(HarnessCoordinatorBackend.stripCoordinatorPreamble(from: delivered) == "Check timers")
     }
 
-    @Test @MainActor func hostSessionSyncPreservesHistoryAcrossRepeatedSyncsAndModeSwitches() {
-        let existing: [(CoordinatorStore.ConversationMessage.Role, String)] = [
-            (.user, "Go"),
-            (.assistant, "Six mega-swarm prompts sent."),
+    @Test @MainActor func hostSessionSyncReplacesOwnedSessionIdempotentlyWithoutDuplicatingOrDroppingTurns() {
+        let sessionA = "host-1:pane-a"
+        let sessionB = "host-1:pane-b"
+        // Pre-switch Direct Model turns (hostSessionID == nil) + in-app joined Host turn
+        // whose shape differs from the transcript (text -> tool -> text split across 2 entries).
+        let existing: [CoordinatorStore.ConversationMessage] = [
+            .init(role: .user, text: "Go"),
+            .init(role: .assistant, text: "Six mega-swarm prompts sent."),
+            .init(role: .user, text: "Status? [Attached image: shot.png]", hostSessionID: sessionA),
+            .init(role: .assistant, text: "Checking.\n\nAll green.", hostSessionID: sessionA),
+        ]
+        // Transcript has 2 separate assistant entries and slightly different user text.
+        let syncedFromA: [(role: CoordinatorStore.ConversationMessage.Role, text: String)] = [
             (.user, "Status?"),
+            (.assistant, "Checking."),
             (.assistant, "All green."),
         ]
-        // Case 1: Host session starts from the switch point and grows.
-        let syncedFromSwitch: [(CoordinatorStore.ConversationMessage.Role, String)] = [
-            (.user, "Status?"),
+
+        // Repeated opens (10x) stay strictly idempotent with 0 duplicate growth.
+        var current = existing
+        for _ in 0..<10 {
+            current = CoordinatorStore.replacingHostSessionMessages(
+                in: current, for: sessionA, with: syncedFromA)
+        }
+        #expect(current.count == 5)
+        #expect(current[0].text == "Go")
+        #expect(current[1].text == "Six mega-swarm prompts sent.")
+        #expect(current[2].hostSessionID == sessionA)
+        #expect(current[3].text == "Checking.")
+        #expect(current[4].text == "All green.")
+
+        // Host -> Direct -> Host preserves interleaved Direct turns even when Host A grows or clips.
+        let withDirect = current + [
+            .init(role: .user, text: "Quick Direct question"),
+            .init(role: .assistant, text: "Quick Direct answer"),
+        ]
+        let clippedAndGrownA: [(role: CoordinatorStore.ConversationMessage.Role, text: String)] = [
             (.assistant, "All green."),
-            (.user, "Status?"),
-            (.assistant, "Still green."),
-        ]
-        let merged1 = CoordinatorStore.mergedHostSessionPairs(existing: existing, synced: syncedFromSwitch)
-        #expect(merged1.count == 6)
-        #expect(merged1[0].1 == "Go")
-        #expect(merged1[5].1 == "Still green.")
-
-        // Case 2: Syncing again with the exact same repeated-message payload is idempotent (0 growth).
-        let merged1Again = CoordinatorStore.mergedHostSessionPairs(existing: merged1, synced: syncedFromSwitch)
-        #expect(merged1Again.count == 6)
-
-        // Case 3: Host -> Direct -> Host preserves Direct turns both when Host didn't grow and when Host grew on desktop.
-        let withDirectTurns = merged1 + [
-            (.user, "Quick Direct question"),
-            (.assistant, "Quick Direct answer"),
-        ]
-        let mergedUnchangedHost = CoordinatorStore.mergedHostSessionPairs(
-            existing: withDirectTurns, synced: syncedFromSwitch)
-        #expect(mergedUnchangedHost.count == 8)
-        #expect(mergedUnchangedHost[6].1 == "Quick Direct question")
-        #expect(mergedUnchangedHost[7].1 == "Quick Direct answer")
-
-        let hostGrewOnDesktop = syncedFromSwitch + [
             (.user, "Desktop follow-up"),
             (.assistant, "Desktop reply"),
         ]
-        let mergedGrownHost = CoordinatorStore.mergedHostSessionPairs(
-            existing: withDirectTurns, synced: hostGrewOnDesktop)
-        #expect(mergedGrownHost.count == 10)
-        #expect(mergedGrownHost[6].1 == "Quick Direct question")
-        #expect(mergedGrownHost[8].1 == "Desktop follow-up")
-        #expect(mergedGrownHost[9].1 == "Desktop reply")
+        let afterHostGrowth = CoordinatorStore.replacingHostSessionMessages(
+            in: withDirect, for: sessionA, with: clippedAndGrownA)
+        #expect(afterHostGrowth.count == 7)
+        #expect(afterHostGrowth[0].text == "Go")
+        #expect(afterHostGrowth[2].text == "All green.")
+        #expect(afterHostGrowth[4].text == "Desktop reply")
+        #expect(afterHostGrowth[5].text == "Quick Direct question")
+        #expect(afterHostGrowth[6].text == "Quick Direct answer")
 
-        // Case 4: Brand-new Host session got a desktop-only turn; pre-switch history stays intact.
-        let brandNewSynced: [(CoordinatorStore.ConversationMessage.Role, String)] = [
-            (.user, "Desktop check"),
-            (.assistant, "Checked."),
+        // Starting a fresh Host session B keeps Direct turns AND session A intact.
+        let syncedFromB: [(role: CoordinatorStore.ConversationMessage.Role, text: String)] = [
+            (.user, "Fresh session"),
+            (.assistant, "Ready."),
         ]
-        let mergedBrandNew = CoordinatorStore.mergedHostSessionPairs(existing: existing, synced: brandNewSynced)
-        #expect(mergedBrandNew.count == 6)
-        #expect(mergedBrandNew[0].1 == "Go")
-        #expect(mergedBrandNew[4].1 == "Desktop check")
-        #expect(mergedBrandNew[5].1 == "Checked.")
+        let afterSessionB = CoordinatorStore.replacingHostSessionMessages(
+            in: afterHostGrowth, for: sessionB, with: syncedFromB)
+        #expect(afterSessionB.count == 9)
+        #expect(afterSessionB[7].hostSessionID == sessionB)
+        #expect(afterSessionB[8].text == "Ready.")
     }
 
-    @Test @MainActor func transcriptSnippetsStripFullSeedPreambleBeforeCountingByteBudget() {
+    @Test @MainActor func transcriptSnippetsPreserveSequentialOffsetPagingAndStripSeedPreamble() {
         let hugeSeed = String(repeating: "prior turn context line\n", count: 900)
         let firstPromptWithFullSeed = """
         \(HarnessCoordinatorBackend.preambleStartTag)
@@ -954,9 +959,30 @@ struct HarnessCoordinatorBackendTests {
             ChatEntry(id: ChatEntryID("u2"), sourceOffset: 3, content: .user(ChatUserMessage(text: "Latest follow-up"))),
             ChatEntry(id: ChatEntryID("a2"), sourceOffset: 4, content: .assistant(ChatAssistantMessage(text: "Latest answer"))),
         ]
-        let snippets = ConsoleStore.extractTranscriptSnippets(
-            from: entries, maxBytes: 512, includeTools: false, includeReasoning: false)
-        #expect(snippets.map(\.text) == ["First real question", "First reply", "Latest follow-up", "Latest answer"])
+        // Newest-first (offset == nil) strips preamble before counting maxBytes and keeps newest turns.
+        let newest = ConsoleStore.extractTranscriptSnippets(
+            from: entries, maxBytes: 512, includeTools: false, includeReasoning: false, newestFirst: true)
+        #expect(newest.map(\.text) == ["First real question", "First reply", "Latest follow-up", "Latest answer"])
+
+        // Oldest-first (offset != nil) fills sequentially from index 0 so paging never skips entries.
+        let pageEntries = (0..<6).map { idx in
+            ChatEntry(
+                id: ChatEntryID("e\(idx)"),
+                sourceOffset: UInt64(idx + 1),
+                content: .assistant(ChatAssistantMessage(text: "entry-\(idx)-" + String(repeating: "x", count: 20))))
+        }
+        let firstPage = ConsoleStore.extractTranscriptSnippets(
+            from: pageEntries, maxBytes: 56, includeTools: false, includeReasoning: false, newestFirst: false)
+        #expect(firstPage.count == 2)
+        #expect(firstPage[0].text.hasPrefix("entry-0-"))
+        #expect(firstPage[1].text.hasPrefix("entry-1-"))
+
+        let secondPage = ConsoleStore.extractTranscriptSnippets(
+            from: Array(pageEntries.dropFirst(firstPage.count)),
+            maxBytes: 56, includeTools: false, includeReasoning: false, newestFirst: false)
+        #expect(secondPage.count == 2)
+        #expect(secondPage[0].text.hasPrefix("entry-2-"))
+        #expect(secondPage[1].text.hasPrefix("entry-3-"))
     }
 
     private static func pcmChunk(amplitude: Int16, duration: TimeInterval) -> Data {

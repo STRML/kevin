@@ -84,10 +84,14 @@ struct ComposerHardwareReturnTests {
         view.text = "Hello world"
         view.selectedRange = NSRange(location: 5, length: 0)
         var pasteCount = 0
+        var directMediaCount = 0
         view.onPasteImage = { pasteCount += 1 }
+        view.onPasteMedia = { _ in directMediaCount += 1 }
 
         let textProvider = NSItemProvider(object: " extra" as NSString)
+        #expect(view.canPaste([textProvider]))
         view.paste(itemProviders: [textProvider])
         #expect(pasteCount == 0)
+        #expect(directMediaCount == 0)
     }
 }

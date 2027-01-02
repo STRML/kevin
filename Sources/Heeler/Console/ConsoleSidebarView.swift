@@ -262,11 +262,13 @@ extension ConsoleView {
                 let presentation = ConsoleSplitPresentation(
                     horizontalSizeClass: horizontalSizeClass,
                     size: geometry.size,
-                    safeAreaInsets: geometry.safeAreaInsets)
+                    safeAreaInsets: geometry.safeAreaInsets,
+                    isDuoInnerDisplay: isDuoInnerDisplay)
                 NavigationSplitView(
                     columnVisibility: splitVisibilityBinding(for: .coordinator, presentation: presentation)
                 ) {
                     sidebarLists(showing: .agents, splitTab: .coordinator)
+                        .background { ConsoleSplitWidthBridge(presentation: presentation) }
                         .environment(\.isSidebarColumn, presentation.usesRegularColumns)
                         .environment(\.consoleListShowsDisclosure, !presentation.usesRegularColumns)
                         .navigationTitle(ConsoleTab.agents.title)
@@ -350,13 +352,15 @@ extension ConsoleView {
             let presentation = ConsoleSplitPresentation(
                 horizontalSizeClass: horizontalSizeClass,
                 size: geometry.size,
-                safeAreaInsets: geometry.safeAreaInsets)
+                safeAreaInsets: geometry.safeAreaInsets,
+                isDuoInnerDisplay: isDuoInnerDisplay)
             let measuresDetailBar = horizontalSizeClass == .regular || movesTabsForTyping
             NavigationSplitView(
                 columnVisibility: splitVisibilityBinding(for: tab, presentation: presentation),
                 preferredCompactColumn: compactColumn(for: tab)
             ) {
                 sidebarLists(showing: tab)
+                    .background { ConsoleSplitWidthBridge(presentation: presentation) }
                     .environment(\.isSidebarColumn, presentation.usesRegularColumns)
                     .environment(\.consoleListShowsDisclosure, !presentation.usesRegularColumns)
                     .navigationTitle(tab.title)
