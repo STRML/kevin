@@ -145,6 +145,13 @@ struct HostHelperLayout: Sendable, Equatable {
 
     func file(named name: String) -> String { "\(directory)/\(name)" }
 
+    func service(uid: String) -> HostHelperScript.Service {
+        switch manager {
+        case .systemd: .systemd(unit: unit)
+        case .launchd: .launchd(uid: uid, propertyList: launchAgent)
+        }
+    }
+
     /// Every folder down to the deepest ones the install needs, parents first.
     func folderChain(reaching extensionFolders: [String]) -> [String] {
         let serviceFolder = manager == .systemd ? unitWantsDirectory : launchAgentDirectory
@@ -339,7 +346,9 @@ struct HostHelperReading: Sendable, Equatable {
     }
 
     /// Why nothing of the Helper's may be stopped, loaded, tidied or removed.
-    var refusal: HostHelperError? { sharedDirectoryError ?? recordError }
+    var refusal: HostHelperError? {
+        sharedDirectoryError ?? recordError ?? (probe?.updateFinishing == true ? .updateFinishing : nil)
+    }
 
     var unsupportedPlatform: HostHelperUnsupportedPlatform? {
         guard let probe else { return .nativeWindows }
@@ -447,7 +456,9 @@ struct HostHelperReading: Sendable, Equatable {
     /// What the install sheet offers. Nothing on a Host that cannot run it, or
     /// that has nothing to fix.
     var installAction: HostHelperInstallAction? {
-        guard unsupportedPlatform == nil, nodePath != nil, sharedDirectoryError == nil else { return nil }
+        guard unsupportedPlatform == nil, nodePath != nil, sharedDirectoryError == nil,
+            probe?.updateFinishing != true
+        else { return nil }
         switch integrity {
         case .absent: return .install
         case .damaged: return .repair
@@ -468,10 +479,11 @@ struct HostHelperReading: Sendable, Equatable {
         probe?.extensionFolders?.contains { !$0.installed } ?? false
     }
 
-    /// What an install that stopped partway leaves: a staging folder or half-written
-    /// file in the Helper directory, or a record with no Helper beside it.
+    /// What an install that stopped partway leaves: a staging folder, half-written
+    /// file or replaced Helper in the Helper directory, or a record with no Helper
+    /// beside it. One that may still be running has left nothing yet.
     var leftInterruptedInstall: Bool {
-        guard unsupportedPlatform == nil, let probe else { return false }
+        guard unsupportedPlatform == nil, let probe, !probe.updateFinishing else { return false }
         return probe.leftovers || (probe.hasRecord && !probe.appPresent)
     }
 
@@ -729,6 +741,7 @@ enum HostHelperError: Error, Equatable {
     case sharedDirectory(directory: String)
     case stagingForeign(path: String)
     case stagingUnreadable
+    case updateFinishing
 
     var message: String {
         switch self {
@@ -762,6 +775,8 @@ enum HostHelperError: Error, Equatable {
             String(localized: "The folder this install stages the Host Helper in holds \(path), which is not one of its files. Delete the staging folder on the Host, then install again.")
         case .stagingUnreadable:
             String(localized: "Kevin could not read the whole of the folder this install stages the Host Helper in, so it trusts none of it. Delete the staging folder on the Host, then install again.")
+        case .updateFinishing:
+            String(localized: "An update of the Host Helper is still finishing on this Host. Check again in a minute.")
         case .sharedDirectory(let directory):
             String(localized: "The Host Helper folder \(directory) leads somewhere else, through a link or because stock Heeler's Helper uses the same folder, so Kevin changes nothing there. Give Kevin a folder of its own on the Host, then check again.")
         }

@@ -21,8 +21,10 @@ struct HostHelperScript: Sendable, Equatable {
         /// Clears a previous `app` an install replaced, then makes a private
         /// staging directory and its subfolders, or finds the one a stopped install
         /// left. Other staging folders stay: one of them may be the one this
-        /// install resumes. A staging folder that is a link is refused.
-        case prepareStaging(directory: String, staging: String, folders: [String])
+        /// install resumes. A staging folder that is a link is refused. First puts
+        /// back what a `promote` that never finished replaced, and says `busy`,
+        /// touching nothing, while one may still be running.
+        case prepareStaging(directory: String, staging: String, folders: [String], service: Service)
         /// Each regular file's SHA-256 under `root`, but its `manifest.json`. For an
         /// install of the staging folder, its `manifest.json` too, a `foreign` line
         /// for each entry that is no plain file or folder, is another user's or is
@@ -39,8 +41,13 @@ struct HostHelperScript: Sendable, Equatable {
         case stageFiles(staging: String, app: String, files: [StagedFile])
         /// Removes every staging folder in the Helper directory.
         case removeStaging(directory: String)
-        /// Moves `staging` to `app`, replacing whatever was there.
-        case promote(staging: String, app: String)
+        /// Stops the service, moves `staging` to `app`, writes the service's file as
+        /// `serviceFile` and starts it, all in one exec that a lost connection does
+        /// not stop. Where an `app` was there, the new one also has to stay up, and
+        /// anything that fails puts back that `app` and its service file and starts
+        /// them. Ends by saying `at <phase>`, the `PromotePhase` it got to, and
+        /// `rolled-back` or `rollback-failed` if it came to that.
+        case promote(staging: String, app: String, service: Service, serviceFile: String)
         case systemctl([String])
         case launchctl([String])
         /// A LaunchAgent's own fields from `launchctl print`, and its exit status.
@@ -59,8 +66,10 @@ struct HostHelperScript: Sendable, Equatable {
         /// file it names on the Host and nothing else in the directory, the record
         /// goes too, with each of its folders that is then empty. With `quietMinutes`,
         /// anything of those written more recently may be an install still running,
-        /// and the step leaves everything as it is.
-        case tidyInterruptedInstall(directory: String, record: RecordedPaths?, quietMinutes: Int?)
+        /// and the step leaves everything as it is. A `promote` that never finished
+        /// is taken back first, as `prepareStaging` does.
+        case tidyInterruptedInstall(
+            directory: String, record: RecordedPaths?, quietMinutes: Int?, service: Service)
         /// Runs the Helper's own Usage query for a session, whose folder it makes
         /// so the Helper comes to follow that session's core. The whole answer
         /// is framed and capped, so a cut-off report can never read as complete.
@@ -79,6 +88,28 @@ struct HostHelperScript: Sendable, Equatable {
             timeZone: String, claudeLimits: Bool, codexLimits: Bool = true,
             agyLimits: Bool = true, socketPath: String? = nil, force: Bool = false)
         case refreshRexSocket(socketPath: String)
+    }
+
+    /// What registers the Helper, as a script stops and starts it.
+    enum Service: Sendable, Equatable {
+        /// The user unit's file.
+        case systemd(unit: String)
+        case launchd(uid: String, propertyList: String)
+
+        var file: String {
+            switch self {
+            case .systemd(let unit): unit
+            case .launchd(_, let propertyList): propertyList
+            }
+        }
+    }
+
+    /// How far a `promote` got, in order.
+    enum PromotePhase: String, Sendable {
+        case stop
+        case swap
+        case start
+        case health
     }
 
     /// One file for `stageFiles`.
@@ -135,6 +166,16 @@ struct HostHelperScript: Sendable, Equatable {
     static let resumableStagingPattern = stagingPrefix + String(repeating: "[0-9a-f]", count: 64)
     /// What `stageFiles` names a file until its hash has matched.
     static let partSuffix = ".part-"
+    /// Where a `promote` keeps the `app` and service file it replaces, until the
+    /// new ones have stayed up. While it is there, `app` is not settled.
+    static let rollbackFolderName = "rollback"
+    /// How long an untouched rollback folder may still be a running `promote`'s. Its
+    /// exec ends within 30 seconds, and BSD `find` rounds an age up to whole minutes.
+    static let rollbackMinutes = 2
+    static let rolledBackLine = "rolled-back"
+    static let rollbackFailedLine = "rollback-failed"
+    /// What the probe says while a `promote` may still be running.
+    static let updateFinishingLine = "update-finishing"
     /// What a file sent over SFTP is named until `stageFiles` has checked it.
     static let uploadSuffix = ".upload"
     /// How many scans a `.hashTree` of an install runs, each ending in `scan-end`.
@@ -202,11 +243,12 @@ struct HostHelperScript: Sendable, Equatable {
                 }
                 // Paths are absolute, and BSD chmod takes no `--`.
                 + ["chmod 700 \(quote(privateFolder)) || return 1", "}", "__h_make"]
-        case .prepareStaging(let directory, let staging, let folders):
+        case .prepareStaging(let directory, let staging, let folders, let service):
             let dir = quote(directory)
             let folder = quote(staging)
-            lines = [
-                "umask 077",
+            lines = ["LC_ALL=C; export LC_ALL", "umask 077"]
+                + rollback(directory: directory, service: service, nonce: nonce) + [
+                "if ! __h_recover; then printf '\(busyLine)\\n'; else",
                 "rm -rf -- \(dir)/\(appFolderName).old-*",
                 "if [ -h \(folder) ] || { [ -e \(folder) ] && [ ! -d \(folder) ]; }; then "
                     + "printf '%s\\n' 'The staging folder is not a plain folder.' >&2; exit 1; fi",
@@ -215,6 +257,7 @@ struct HostHelperScript: Sendable, Equatable {
                 pickHashTool,
                 "if [ -z \"$__h_sum\" ]; then printf 'hash-tool-missing\\n'; "
                     + "elif [ \"$__h_fresh\" = 1 ]; then printf '\(stagingFreshLine)\\n'; fi",
+                "fi",
             ]
         case .hashTree(let root, let forInstall):
             lines = hashes(under: quote(root), forInstall: forInstall)
@@ -222,15 +265,8 @@ struct HostHelperScript: Sendable, Equatable {
             lines = stageFiles(staging: staging, app: app, files: files, nonce: nonce)
         case .removeStaging(let directory):
             lines = ["rm -rf -- \(quote(directory))/\(stagingPrefix)*"]
-        case .promote(let staging, let app):
-            let old = quote("\(app).old-\(nonce)")
-            let parent = quote((staging as NSString).deletingLastPathComponent)
-            lines = [
-                "if [ -e \(quote(app)) ]; then mv -- \(quote(app)) \(old) || exit 1; fi",
-                "if ! mv -- \(quote(staging)) \(quote(app)); then "
-                    + "[ ! -e \(old) ] || mv -- \(old) \(quote(app)); exit 1; fi",
-                "rm -rf -- \(old) \(parent)/\(stagingPrefix)*",
-            ]
+        case .promote(let staging, let app, let service, let serviceFile):
+            lines = promote(staging: staging, app: app, service: service, serviceFile: serviceFile, nonce: nonce)
         case .systemctl(let arguments):
             lines = ["LC_ALL=C; export LC_ALL", systemctlCommand(arguments)]
         case .launchctl(let arguments):
@@ -274,8 +310,9 @@ struct HostHelperScript: Sendable, Equatable {
                     "fi",
                 ]
             }
-        case .tidyInterruptedInstall(let directory, let record, let quietMinutes):
-            lines = tidy(directory: directory, record: record, quietMinutes: quietMinutes)
+        case .tidyInterruptedInstall(let directory, let record, let quietMinutes, let service):
+            lines = ["LC_ALL=C; export LC_ALL"] + rollback(directory: directory, service: service, nonce: nonce)
+                + tidy(directory: directory, record: record, quietMinutes: quietMinutes)
         case .usageQuery(let timeZone, let claudeLimits, let codexLimits, let agyLimits, let session, let force):
             lines = usageQuery(
                 timeZone: timeZone, claudeLimits: claudeLimits, codexLimits: codexLimits,
@@ -522,6 +559,180 @@ struct HostHelperScript: Sendable, Equatable {
     static let busyLine = "busy"
     static let recordRemovedLine = "record-removed"
 
+    /// The phases of `Step.promote`. Nothing it replaces is deleted before the new
+    /// Helper has stayed up, and `__h_retire` is the one point where that settles.
+    private static func promote(
+        staging: String, app: String, service: Service, serviceFile: String, nonce: String
+    ) -> [String] {
+        let directory = (app as NSString).deletingLastPathComponent
+        let at = { (phase: PromotePhase) in "  __h_at=\(phase.rawValue)" }
+        let delimiter = "__HEELER_SERVICE_\(nonce)"
+        return ["LC_ALL=C; export LC_ALL", "umask 077", "trap '' HUP PIPE"]
+            + rollback(directory: directory, service: service, nonce: nonce) + [
+            "__h_staging=\(quote(staging))",
+            "__h_keep() {",
+            "  mkdir -- \"$__h_back\" && printf '' > \"$__h_back/owner-\(nonce)\" || return",
+            "  [ ! -f \"$__h_file\" ] || { cp -- \"$__h_file\" \"$__h_back/service.part\" "
+                + "&& mv -- \"$__h_back/service.part\" \"$__h_back/service\"; }",
+            "}",
+            "__h_swap() {",
+            "  [ -z \"$__h_kept\" ] || mv -- \"$__h_app\" \"$__h_back/app\" || return",
+            "  mv -- \"$__h_staging\" \"$__h_app\" || return",
+            "  cat > \"$__h_file\(temporarySuffix)\(nonce)\" <<'\(delimiter)' || return",
+            serviceFile + (serviceFile.hasSuffix("\n") ? "" : "\n") + delimiter,
+            "  mv -f -- \"$__h_file\(temporarySuffix)\(nonce)\" \"$__h_file\"",
+            "}",
+            // Reads a second apart. A Helper that dies at start never shows one
+            // process id in five of them.
+            "__h_stays_up() {",
+            "  __h_seen=; __h_held=0",
+            "  for __h_read in 1 2 3 4 5 6 7 8 9 10 11 12; do",
+            "    sleep 1",
+            "    __h_now=$(__h_pid)",
+            "    case \"$__h_now\" in '' | 0 | *[!0-9]*) __h_seen=; continue ;; esac",
+            "    if [ \"$__h_now\" = \"$__h_seen\" ]; then __h_held=$((__h_held + 1)); "
+                + "else __h_seen=$__h_now; __h_held=1; fi",
+            "    [ \"$__h_held\" -lt 5 ] || return 0",
+            "  done",
+            "  return 1",
+            "}",
+            "__h_replace() {",
+            at(.swap),
+            "  __h_said=",
+            "  __h_swap || return",
+            at(.start),
+            "  __h_start || return",
+            "  [ -n \"$__h_kept\" ] || return 0",
+            at(.health),
+            "  __h_stays_up",
+            "}",
+            "__h_promote() {",
+            at(.stop),
+            "  __h_kept=; __h_said=; __h_end=",
+            "  [ -d \"$__h_staging\" ] || { __h_said='The staging folder has gone.'; return 1; }",
+            "  if [ -e \"$__h_app\" ] || [ -h \"$__h_app\" ]; then __h_keep || { __h_drop; return 1; }; __h_kept=1; fi",
+            "  __h_stop || { __h_failed=$?; __h_drop; return \"$__h_failed\"; }",
+            "  __h_replace; __h_failed=$?",
+            "  if [ \"$__h_failed\" = 0 ]; then",
+            "    [ -z \"$__h_kept\" ] || __h_retire || return",
+            "    rm -rf -- \"$__h_dir\"/\(stagingPrefix)*",
+            "    return",
+            "  fi",
+            "  [ -n \"$__h_kept\" ] || return \"$__h_failed\"",
+            "  __h_why=$__h_said",
+            "  if __h_undo; then __h_end=\(rolledBackLine); else __h_end=\(rollbackFailedLine); fi",
+            "  __h_said=$__h_why",
+            "  return \"$__h_failed\"",
+            "}",
+            // bash 3.2 keeps what it could not write to a connection that has gone,
+            // and puts it into the next file or `$(...)`. So nothing is written
+            // before all of it has settled.
+            "__h_promote; __h_failed=$?",
+            "printf 'at %s\\n' \"$__h_at\"",
+            "[ -z \"$__h_end\" ] || printf '%s\\n' \"$__h_end\"",
+            "[ -z \"$__h_said\" ] || printf '%s\\n' \"$__h_said\" >&2",
+            "(exit \"$__h_failed\")",
+        ]
+    }
+
+    /// What `promote` and whatever finds its remains share: `__h_undo` puts back all
+    /// that `rollback/` holds from wherever a `promote`, or an earlier undo, stopped,
+    /// and `__h_recover` runs it for one that can no longer be running. An undo
+    /// that could not finish leaves the folder for the next one.
+    private static func rollback(directory: String, service: Service, nonce: String) -> [String] {
+        let owner = "\"$__h_back/owner-\(nonce)\""
+        let retired = "\"$__h_dir/\(appFolderName).old-\(nonce)\""
+        return [
+            "__h_dir=\(quote(directory))",
+            "__h_app=\"$__h_dir/\(appFolderName)\"",
+            "__h_back=\"$__h_dir/\(rollbackFolderName)\"",
+            "__h_file=\(quote(service.file))",
+        ] + serviceFunctions(service) + [
+            updateFinishingFunction,
+            // One rename settles it: an old `app` is anyone's to clear.
+            "__h_retire() { mv -- \"$__h_back\" \(retired) && rm -rf -- \(retired); }",
+            // Of a backup this exec made and has moved nothing into yet.
+            "__h_drop() { [ ! -e \(owner) ] || __h_retire; }",
+            "__h_undo() {",
+            "  __h_stop || return",
+            "  if [ -e \"$__h_back/app\" ] || [ -h \"$__h_back/app\" ]; then",
+            "    rm -rf -- \"$__h_app\" && mv -- \"$__h_back/app\" \"$__h_app\" || return",
+            "  fi",
+            "  if [ -f \"$__h_back/service\" ]; then",
+            "    cp -- \"$__h_back/service\" \"$__h_file\(temporarySuffix)\(nonce)\" "
+                + "&& mv -f -- \"$__h_file\(temporarySuffix)\(nonce)\" \"$__h_file\" || return",
+            "  fi",
+            "  __h_start; __h_started=$?",
+            "  __h_retire && return \"$__h_started\"",
+            "}",
+            // The owner is named before its age is read, so of two that find the
+            // same remains only one renames it.
+            "__h_recover() {",
+            "  [ -e \"$__h_back\" ] || return 0",
+            "  for __h_owner in \"$__h_back\"/owner-*; do :; done",
+            "  __h_update_finishing && return 1",
+            "  rmdir -- \"$__h_back\" 2>/dev/null && return 0",
+            "  mv -- \"$__h_owner\" \(owner) 2>/dev/null || return 1",
+            "  __h_undo",
+            "  [ ! -e \"$__h_back\" ]",
+            "}",
+        ]
+    }
+
+    /// True while a rollback folder is recent enough to be a running `promote`'s.
+    /// A failed `find` counts as one.
+    private static let updateFinishingFunction =
+        "__h_update_finishing() { [ -e \"$__h_dir/\(rollbackFolderName)\" ] || return 1; "
+        + "__h_recent=$(find \"$__h_dir/\(rollbackFolderName)\" -maxdepth 0 -mmin -\(rollbackMinutes) -print) || return 0; "
+        + "[ -n \"$__h_recent\" ]; }"
+
+    /// `__h_stop` and `__h_start`, which leave what they were told in `__h_said`, and
+    /// `__h_pid`, which prints the running process's id.
+    private static func serviceFunctions(_ service: Service) -> [String] {
+        let hearing = { (command: String) in "  __h_said=$(\(command) 2>&1) || return" }
+        switch service {
+        case .systemd(let unit):
+            let systemctl = { (verb: String) in systemctlCommand([verb, unitName]) }
+            return [
+                "__h_stop() {",
+                "  [ -e \(quote(unit)) ] || return 0",
+                hearing(systemctl("stop")),
+                "}",
+                "__h_start() {",
+                hearing(systemctlCommand(["daemon-reload"])),
+                // A unit that failed for good refuses to start until this clears it.
+                "  \(systemctl("reset-failed")) >/dev/null 2>&1",
+                hearing(systemctl("enable")),
+                hearing(systemctl("restart")),
+                "}",
+                "__h_pid() { \(systemctlCommand(["show", unitName, "-p", "MainPID"])) 2>/dev/null | sed -n 's/^MainPID=//p'; }",
+            ]
+        case .launchd(let uid, let propertyList):
+            let name = quote(HostHelperLaunchAgent.service(uid: uid))
+            let done = HostHelperLaunchAgent.bootoutDone.map(String.init).joined(separator: "|")
+            return [
+                "__h_stop() {",
+                "  __h_said=$(launchctl bootout \(name) 2>&1); __h_code=$?",
+                "  case \"$__h_code\" in \(done)) return 0 ;; esac",
+                "  launchctl print \(name) >/dev/null 2>&1 && return \"$__h_code\"",
+                "  return 0",
+                "}",
+                // launchd can refuse for a moment after a `bootout`. Never
+                // `kickstart`, which blocked for minutes in the VM (ADR 0033).
+                "__h_start() {",
+                "  for __h_wait in 1 1 0; do",
+                "    __h_said=$(launchctl bootstrap \(quote(HostHelperLaunchAgent.domain(uid: uid))) "
+                    + "\(quote(propertyList)) 2>&1) && return 0",
+                "    __h_code=$?",
+                "    sleep \"$__h_wait\"",
+                "  done",
+                "  return \"$__h_code\"",
+                "}",
+                "__h_pid() { launchctl print \(name) 2>/dev/null | sed -n 's/^\tpid = //p'; }",
+            ]
+        }
+    }
+
     /// A failed `find` reads as busy, so a Host that cannot say what is recent
     /// loses nothing. A function, so that stopping early still ends the frame and
     /// the app reads `busy`.
@@ -539,6 +750,7 @@ struct HostHelperScript: Sendable, Equatable {
         var lines = [
             "umask 077", "if \(leadsElsewhere(directory: directory)); then return 0; fi",
             "cd \(quote(directory)) 2>/dev/null || return 0",
+            "if [ -e \"$__h_back\" ]; then __h_recover || \(busy); printf '\(rolledBackLine)\\n'; fi",
         ]
         if let quietMinutes {
             let recent = "-mmin -\(quietMinutes) -print"
@@ -893,7 +1105,9 @@ struct HostHelperScript: Sendable, Equatable {
             + "elif [ -e \"$__h_dir/\(recordFileName)\" ] || [ -h \"$__h_dir/\(recordFileName)\" ]; then printf 'record \\n'; fi",
         "if \(leadsElsewhere(parent: helperParentWord, root: "\"$__h_dir\"", stock: stockDirectoryWord)); then "
             + "printf '\(sharedDirectoryLine)\\n'; fi",
-        "for __h_left in \"$__h_dir\"/\(stagingPrefix)* \"$__h_dir\"/\(appFolderName).old-* "
+        updateFinishingFunction,
+        "if __h_update_finishing; then printf '\(updateFinishingLine)\\n'; fi",
+        "for __h_left in \"$__h_dir\"/\(rollbackFolderName) \"$__h_dir\"/\(stagingPrefix)* \"$__h_dir\"/\(appFolderName).old-* "
             + "\"$__h_dir\"/\(recordFileName)\(temporarySuffix)*; do "
             + "case \"$__h_left\" in \"$__h_dir\"/\(resumableStagingPattern)) continue;; esac; "
             + "if [ -e \"$__h_left\" ] || [ -h \"$__h_left\" ]; then printf '\(leftoverLine)\\n'; break; fi; done",
@@ -1021,6 +1235,8 @@ struct HostHelperProbe: Sendable, Equatable {
     var helperDirectoryShared = false
     /// Something only an install stopped partway leaves is in the Helper directory.
     var leftovers = false
+    /// Another exec may still be replacing the Helper, so none of this is settled.
+    var updateFinishing = false
     var hashToolMissing = false
     var hashes: [String: String] = [:]
     /// Nil when nothing asked, or the Host could not say.
@@ -1114,6 +1330,7 @@ struct HostHelperProbe: Sendable, Equatable {
                 record = Self.bytes(hex: value)
             case HostHelperScript.sharedDirectoryLine: helperDirectoryShared = true
             case HostHelperScript.leftoverLine: leftovers = true
+            case HostHelperScript.updateFinishingLine: updateFinishing = true
             case "hash-tool-missing": hashToolMissing = true
             case "hash":
                 let pair = value.split(separator: " ", maxSplits: 1)

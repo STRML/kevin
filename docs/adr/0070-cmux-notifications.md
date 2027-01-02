@@ -4,6 +4,9 @@ status: proposed
 
 # cmux notifications come from cmux's unread notices
 
+Amended 2027-01-01 (see [Update 2027-01-01: Live Activities](#update-2027-01-01-live-activities)):
+the Helper also drives Live Activities for cmux panes.
+
 Agents running in cmux panes need Blocked, Error and Done pushes while no phone
 is connected. The Host Helper already sends those for herdr-core, tmux and Rex
 (ADRs 0033, 0046 and 0054). cmux reports in two ways on its control socket: an
@@ -87,7 +90,9 @@ carries no subagent marker.
   it had input in the last two minutes. A finished turn seen that way pushes
   nothing. A prompt seen that way waits, and pushes if it still stands after the
   user leaves. An unreadable screen,
-  idle time or focus counts as away.
+  idle time or focus counts as away. (Amended 2027-01-01: the Helper no longer
+  reads focus. A user active at the unlocked Mac has seen every pane, and a
+  prompt seen that way does not push later.)
 - **Which processes count.** Hooks and sidebar reports name a process. It pushes
   nothing when it has no terminal, was started by another agent (a script that
   launches a binary of the same name is one agent), runs a one-shot command
@@ -241,7 +246,8 @@ JSON text, and its `plan` is what is shown), else from the agent's
   nothing.
 - The Helper now runs `/usr/sbin/ioreg`, and reads other processes with
   `/bin/ps` for cmux panes.
-- cmux has no Live Activity and writes no seen marks in the app.
+- The app writes no seen marks for cmux panes. (Amended 2027-01-01: cmux panes have
+  a Live Activity; see the update below.)
 - A pane with no hook or sidebar report in cmux's retained events cannot be
   checked against the process rules, and pushes.
 - A one-shot run of Codex, Oh My Pi or Antigravity that exits before the first
@@ -263,3 +269,32 @@ the sample holds `working` and `clear` reports only, and the Sept-24 source has
 no OSC 7501 handling. Tests run against a fake socket. A live cmux 0.65.2, the
 real `ps` titles of Claude Code and Antigravity, `HIDIdleTime` as read by a
 launchd service, and an end-to-end push have not been exercised.
+
+## Update 2027-01-01: Live Activities
+
+From Host Helper 0.5.46 (`HostHelperCompatibility.firstWithCmuxLiveActivities`)
+the Helper updates a device's Live Activity from cmux panes, through the updater
+that core, tmux and Rex Hosts use. An older Helper still sends cmux
+notifications. The updater listens to the same follower, so it asks cmux for
+nothing more, and both read one snapshot.
+
+- **Which panes.** Those with a known Agent that the process rules above do not
+  exclude. A pane whose process could not be judged yet is left out until it is.
+- **Status.** A pane shows what its turns say, else what its records last said,
+  as the app's Agents list does. Blocked and Error count as waiting for the user.
+- **When Done clears.** cmux writes no seen marks, and neither does the app for a
+  cmux pane. Opening the pane on a phone therefore does not clear Done, and every
+  device sees the same. A pane stops being Done when the first of these happens:
+  1. its `Completed` notification is read or cleared in cmux;
+  2. the user is active at the unlocked Mac, whichever pane is focused, so a turn
+     that ends while they are there never shows as Done;
+  3. a new prompt or other work starts the next turn;
+  4. the pane closes.
+- **Contents.** The pane's own name follows the rule for an alert's title: it is
+  sent only inside the sealed state, and with `include_text` off the Agent's label
+  takes its place. Workspace titles are not sent.
+- **Memory.** `cmux/activity.json` holds what each device was last sent. A new
+  cmux process, known by its `boot_id`, starts it again.
+
+Tests run against a fake socket and a fake relay. A Live Activity on a phone fed
+by a live cmux has not been tried.

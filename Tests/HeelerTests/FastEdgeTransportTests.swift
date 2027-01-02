@@ -35,7 +35,7 @@ struct FastEdgeTransportTests {
             timeout: .seconds(10))
     }
 
-    private static func eventually(_ what: Comment, _ condition: () async -> Bool) async throws {
+    private static func eventually(_ what: Comment, _ condition: @Sendable () async -> Bool) async throws {
         for _ in 0..<500 {
             if await condition() { return }
             try await Task.sleep(for: .milliseconds(10))
