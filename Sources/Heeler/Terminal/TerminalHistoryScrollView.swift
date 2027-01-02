@@ -3161,8 +3161,6 @@ final class TerminalHistoryFindBar: UIView, UITextFieldDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    var isSearchFieldFocused: Bool { textField.isFirstResponder }
-
     func focus() {
         textField.becomeFirstResponder()
     }

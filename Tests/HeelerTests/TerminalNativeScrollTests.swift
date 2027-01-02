@@ -2959,12 +2959,29 @@ struct TerminalNativeScrollTests {
         terminalView.layoutIfNeeded()
         #expect(!findButton.isHidden)
 
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.addSubview(terminalView)
+        window.makeKeyAndVisible()
+        defer {
+            terminalView.removeFromSuperview()
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
         findButton.sendActions(for: .touchUpInside)
-        let barAfterButton = try #require(terminalView.subviews.first { $0 is TerminalHistoryFindBar })
+        let barAfterButton = try #require(
+            terminalView.subviews.first { $0 is TerminalHistoryFindBar } as? TerminalHistoryFindBar)
         #expect(!barAfterButton.isHidden)
         #expect(findButton.isHidden)
 
-        terminalView.dismissHistoryFind()
+        let doneButton = try #require(
+            barAfterButton.subviews.flatMap(\.subviews).compactMap { $0 as? UIButton }.first {
+                $0.accessibilityIdentifier == "terminal.history.find.done"
+            })
+        doneButton.sendActions(for: .touchUpInside)
         #expect(!terminalView.subviews.contains { $0 is TerminalHistoryFindBar })
         #expect(!findButton.isHidden)
 

@@ -4946,14 +4946,10 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     }
 
     func dismissHistoryFind() {
-        let restoreFocus = (historyFindBar?.isSearchFieldFocused == true) && window != nil
         historyFindBar?.removeFromSuperview()
         historyFindBar = nil
         historyScrollView.clearFind()
         updateHistoryFindButtonVisibility()
-        if restoreFocus {
-            becomeFirstResponder()
-        }
     }
 
     @objc private func handleLinkTap(_ gesture: UITapGestureRecognizer) {
