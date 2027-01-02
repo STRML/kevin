@@ -421,6 +421,8 @@ struct QuestionFormTests {
         #expect(await tui.keys.isEmpty)
         #expect(store.notice == BlockedCardStore.changedMessage)
         #expect(store.formDraft(for: try Self.shownCard(store)) == nil)
+        // Nothing was sent, so the second page is not Kevin's to go on from.
+        #expect(store.formDraft(for: try Self.card("claude-11-c4-q2", Self.claudeRequest)) == nil)
         await tui.draw(question: 0, as: "Which colors?")
         await store.refresh()
         let again = try Self.shownCard(store)
@@ -430,15 +432,19 @@ struct QuestionFormTests {
         #expect(await tui.state == .submitted)
     }
 
-    /// The same questions from another call start empty.
+    /// The same questions from another call start empty, on a card of their own.
     @Test func answersStayWithTheirCall() async throws {
         let tui = FakeQuestionTUI(.claude, Self.claudeQuestions)
         let store = try await Self.store(tui, request: Self.claudeRequest)
         let card = try Self.shownCard(store)
         store.keep(Self.filled(try #require(store.formDraft(for: card))), for: card)
+        let generation = store.dialogGeneration
+        await store.refresh()
+        #expect(store.dialogGeneration == generation)
         store.update(transcript: Self.askedAgain)
         await store.refresh()
 
+        #expect(store.dialogGeneration != generation)
         #expect(store.formDraft(for: try Self.shownCard(store))?.answers == nil)
     }
 
@@ -451,11 +457,16 @@ struct QuestionFormTests {
         let draft = Self.filled(try #require(store.formDraft(for: card)))
         store.update(transcript: Self.askedAgain)
         if storeHasReadIt { await store.refresh() }
+        let shown = try Self.shownCard(store)
+        var begun = try #require(store.formDraft(for: shown))
+        begun.toggle(1)
+        store.keep(begun, for: shown)
 
         await store.submit(draft, shownCard: card)
 
         #expect(await tui.keys.isEmpty)
         #expect(store.notice == BlockedCardStore.changedMessage)
+        if storeHasReadIt { #expect(store.formDraft(for: shown) == begun) }
     }
 
     /// `claudeRequest` answered, and a call with the same questions open.

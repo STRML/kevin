@@ -7,7 +7,6 @@ import SwiftUI
 /// page the card shows and goes out with the answers, since Esc in the
 /// terminal would skip the question on screen, the first.
 struct QuestionFormCard: View {
-    @Environment(\.chatFonts) private var chatFonts
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
     let card: BlockedCard
@@ -72,7 +71,7 @@ struct QuestionFormCard: View {
             }
             BlockedScrollingContent(maxHeight: scrollingMaxHeight, edgeFadeHeight: edgeFadeHeight) {
                 VStack(alignment: .leading, spacing: stackSpacing) {
-                    prompt
+                    BlockedQuestionPrompt(question: question)
                     options
                     if let preview {
                         BlockedOptionPreview(text: preview)
@@ -114,20 +113,6 @@ struct QuestionFormCard: View {
                     stop: stop,
                     asideTitle: chat?.label, aside: chatInstead)
             }
-        }
-    }
-
-    private var prompt: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let header = question.header, !header.isEmpty {
-                Text(verbatim: header)
-                    .font(chatFonts.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            Text(verbatim: question.text)
-                .font(chatFonts.body.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .copiesQuestion(question)
         }
     }
 

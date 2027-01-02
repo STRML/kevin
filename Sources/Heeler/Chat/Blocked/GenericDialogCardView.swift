@@ -124,12 +124,11 @@ struct GenericDialogCard: View {
 
 /// herdr says Blocked, and the screen shows nothing Heeler recognizes. The
 /// calls the conversation still has open show here to read, without a button
-/// that answers them: only a dialog on screen can be answered. Without one,
-/// the key pad goes over the screen, or where the program's prompt would act
-/// on its keys, the store's note says why it is Blocked in their place.
+/// that answers them: only a dialog on screen can be answered.
 struct UnreadableDialogCard: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
+    @Environment(\.chatFonts) private var chatFonts
     let store: BlockedCardStore
     let maxHeight: CGFloat
     let openTerminal: () -> Void
@@ -146,15 +145,20 @@ struct UnreadableDialogCard: View {
             BlockedCardHeader(
                 title: String(localized: "Waiting for Input"), detail: nil, isActing: store.progress == .acting,
                 collapse: { store.isCollapsed = true })
-            if !requests.isEmpty {
-                conversation(requests)
-            } else if let note = store.unreadableNote {
-                BlockedCardText(note)
-            } else {
+            if requests.isEmpty {
                 BlockedCardText(
-                    String(localized: "The Agent is waiting on something Kevin can't read. Answer with these keys or in the terminal."))
-                BlockedKeyPad(store: store, isCompact: isCompactLayout)
+                    store.unreadableNote
+                        ?? String(localized: "The Agent is waiting on something Kevin can't read."))
+            } else {
+                conversation(requests)
             }
+            Button {
+                store.readNow()
+            } label: {
+                Label("Check Again", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
+            .accessibilityIdentifier("chat.blocked.check-again")
             BlockedCardFooter(notice: store.notice, isReady: store.takesAnswers, openTerminal: openTerminal)
         }
     }
@@ -163,11 +167,11 @@ struct UnreadableDialogCard: View {
     private func conversation(_ requests: [ChatPendingRequest]) -> some View {
         VStack(alignment: .leading, spacing: spacing) {
             Label("Read only, from the conversation", systemImage: "eye")
-                .font(.footnote.weight(.medium))
+                .font(chatFonts.footnote.weight(.medium))
                 .foregroundStyle(.secondary)
             BlockedCardText(
                 store.unreadableNote
-                    ?? String(localized: "Kevin can't read the Agent's prompt right now. It may be waiting on one of these. Check again, or answer in the terminal."))
+                    ?? String(localized: "Kevin can't read the Agent's prompt right now. It may be waiting on one of these."))
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { chromeHeight = $0 }
         BlockedScrollingContent(maxHeight: max(96, maxHeight - chromeHeight - Self.controlsHeight)) {
@@ -180,13 +184,6 @@ struct UnreadableDialogCard: View {
             }
         }
         .accessibilityIdentifier("chat.blocked.unread-requests")
-        Button {
-            store.readNow()
-        } label: {
-            Label("Check Again", systemImage: "arrow.clockwise")
-        }
-        .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
-        .accessibilityIdentifier("chat.blocked.check-again")
     }
 
     /// The header, Check Again and the footer, around the calls.
@@ -235,15 +232,7 @@ private struct BlockedRequestSummary: View {
 
     private func asked(_ question: ChatQuestion) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let header = question.header, !header.isEmpty {
-                Text(verbatim: header)
-                    .font(chatFonts.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            Text(verbatim: question.text)
-                .font(chatFonts.body.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .copiesQuestion(question)
+            BlockedQuestionPrompt(question: question)
             ForEach(Array(question.options.enumerated()), id: \.offset) { @Sendable _, option in
                 MainActorContent {
                     BlockedCardText("• " + [option.label, option.detail].compactMap { $0 }.joined(separator: ": "))

@@ -240,11 +240,11 @@ enum BlockedRequestMatch {
     }
 
     /// The changed lines an Antigravity CLI file card shows: the screen's,
-    /// unless it shows none or cut one at its edge and the matched call records
+    /// unless the screen cut one at its edge and the matched call records
     /// the change, whose rows then stand in (`agyChangeRows`).
     static func agyChanges(on dialog: BlockedDialog, call: ChatPendingRequest?) -> [String] {
         let shown = Array(dialog.body.dropFirst())
-        guard shown.isEmpty || dialog.subject.changesAreCut, let changes = call?.fileChanges else { return shown }
+        guard dialog.subject.changesAreCut, let changes = call?.fileChanges else { return shown }
         let rows = agyChangeRows(changes)
         return rows.isEmpty ? shown : rows
     }

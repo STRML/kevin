@@ -2522,12 +2522,10 @@ struct BlockedCardText: View {
     }
 }
 
-private struct BlockedQuestionCopyMenu: ViewModifier {
-    let question: ChatQuestion
-
-    func body(content: Content) -> some View {
-        content
-            .contentShape(.rect)
+extension View {
+    /// A long press copies the question, or the whole of it with its options.
+    func copiesQuestion(_ question: ChatQuestion) -> some View {
+        contentShape(.rect)
             .contextMenu {
                 Button(String(localized: "Copy"), systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = question.text
@@ -2539,10 +2537,22 @@ private struct BlockedQuestionCopyMenu: ViewModifier {
     }
 }
 
-extension View {
-    /// A long press copies the question, or the whole of it with its options.
-    func copiesQuestion(_ question: ChatQuestion) -> some View {
-        modifier(BlockedQuestionCopyMenu(question: question))
+struct BlockedQuestionPrompt: View {
+    @Environment(\.chatFonts) private var chatFonts
+    let question: ChatQuestion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let header = question.header, !header.isEmpty {
+                Text(verbatim: header)
+                    .font(chatFonts.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: question.text)
+                .font(chatFonts.body.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .copiesQuestion(question)
+        }
     }
 }
 
