@@ -735,6 +735,39 @@ struct SwarmTabStoreTests {
         #expect(first?.bellCount == 0)
     }
 
+    @Test func chaosTerminalBoardStateClearsOnMissingCLIAndPrefersNativeHiveAndFailingMakeSession() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+
+        store.open(.live(room: "alpha"), on: one)
+        store.setPrefersNativeHive(false, on: one)
+        #expect(store.canOpenTerminalBoard(for: one), "terminal hive is not the terminal board")
+        store.openTerminalBoardFromAnyMode(on: one)
+        #expect(store.isTerminalBoardOpenedFromBoard(for: one))
+
+        store.setPrefersNativeHive(false, on: one)
+        #expect(!store.isTerminalBoardOpenedFromBoard(for: one), "switching hive mode clears terminalBoards")
+
+        store.openTerminalBoardFromAnyMode(on: one)
+        probe.answer(one, .success(false))
+        store.update([connection(one, "a", generation: 2)])
+        await store.waitForProbes()
+        #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.openRoom(for: one) == nil)
+
+        let noSessionStore = SwarmTabStore(
+            probe: { _ in true },
+            defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        noSessionStore.update([connection(one, "a", generation: 1)])
+        await noSessionStore.waitForProbes()
+        noSessionStore.open(.live(room: "alpha"), on: one)
+        noSessionStore.openTerminalBoardFromAnyMode(on: one)
+        #expect(!noSessionStore.isTerminalBoardOpenedFromBoard(for: one), "failed startSession must not stick terminalBoards")
+    }
+
     @Test func visibleHostsDefaultsToAllMachinesAndSupportsSingleHostFilter() async {
         let probe = Probe()
         probe.answer(one, .success(true))

@@ -98,6 +98,7 @@ extension SwarmPost {
         let bytes = Array(body.utf8)
         let count = bytes.count
         var results: [String] = []
+        var seen: Set<String> = []
         var i = 0
         while i < count, results.count < limit {
             guard bytes[i] >= 0x30, bytes[i] <= 0x39 else {
@@ -116,7 +117,10 @@ extension SwarmPost {
             let prevIsWord = start > 0 && Self.isWordByte(bytes[start - 1])
             let nextIsWord = i < count && Self.isWordByte(bytes[i])
             guard !prevIsWord, !nextIsWord else { continue }
-            results.append(String(decoding: bytes[start..<i], as: UTF8.self))
+            let candidate = String(decoding: bytes[start..<i], as: UTF8.self)
+            if seen.insert(candidate).inserted {
+                results.append(candidate)
+            }
         }
         return results
     }

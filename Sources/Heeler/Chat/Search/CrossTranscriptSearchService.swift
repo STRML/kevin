@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Jump target returned by `CrossTranscriptSearchService` referencing one
 /// cached conversation hit: `(hostID, terminalID, entryOffset)`.
@@ -50,39 +53,63 @@ actor CrossTranscriptSearchService {
     private static let versionDirectory = "v1"
     private static let deltaSuffix = ".delta.ndjson"
 
-    private struct SearchDeltaRecord: Decodable, Sendable {
-        let formatVersion: Int
-        let key: ChatCacheKey
-        let baseEntryCount: Int
-        let baseLastEntryID: ChatEntryID?
-        let baseCoverageEnd: UInt64
-        let baseSavedAt: Date
-        let dropLastCount: Int
-        let appendedEntries: [ChatEntry]
-        let coverageEnd: UInt64
-        let savedAt: Date
-        let title: String?
+    private struct DirectoryEntry: Decodable, Sendable {
+        let host: DirectoryHost?
+        let agents: [DirectoryAgent]
     }
 
-    private struct DirectoryEntry: Decodable, Sendable {
-        let agents: [DirectoryAgent]
+    private struct DirectoryHost: Decodable, Sendable {
+        let sessionName: String
+        let herdrSocketPath: String?
     }
 
     private struct DirectoryAgent: Decodable, Sendable {
         let terminalID: String
         let paneID: String
+        let kind: String?
+        let coreScope: String?
         let agentSession: AgentSessionInfo?
     }
 
+    private struct DirectoryKey: Hashable, Sendable {
+        let program: String
+        let herdrSession: String
+        let conversationID: String
+    }
+
+    private struct CandidateFile: Sendable {
+        let hostID: UUID
+        let hostDir: URL
+        let stem: String
+        let baseURL: URL
+        let deltaURL: URL?
+        let modifiedAt: Date
+    }
+
+    private enum ReadOutcome: Sendable {
+        case data(Data)
+        case locked
+        case unavailable
+    }
+
     private let cacheRoot: URL
-    private let protectedDataAvailable: @Sendable () -> Bool
+    private let protectedDataAvailable: (@Sendable () -> Bool)?
 
     init(
         cacheRoot: URL = FileChatTranscriptCache.defaultRoot,
-        protectedDataAvailable: @escaping @Sendable () -> Bool = { true }
+        protectedDataAvailable: (@Sendable () -> Bool)? = nil
     ) {
         self.cacheRoot = cacheRoot
         self.protectedDataAvailable = protectedDataAvailable
+    }
+
+    private func isProtectedDataAvailable() async -> Bool {
+        if let protectedDataAvailable { return protectedDataAvailable() }
+        #if canImport(UIKit)
+        return await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
+        #else
+        return true
+        #endif
     }
 
     /// Scans cached conversations under `cacheRoot` for `query`. Respects task
@@ -101,7 +128,7 @@ actor CrossTranscriptSearchService {
                 query: trimmed, hits: [], scannedFiles: 0, prefilteredOutFiles: 0,
                 skippedFiles: 0, isTruncated: false, wasCancelled: false)
         }
-        guard protectedDataAvailable() else {
+        guard await isProtectedDataAvailable() else {
             return CrossTranscriptSearchResult(
                 query: trimmed, hits: [], scannedFiles: 0, prefilteredOutFiles: 0,
                 skippedFiles: 0, isTruncated: false, wasCancelled: false)
@@ -122,6 +149,7 @@ actor CrossTranscriptSearchService {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
 
+        var candidates: [CandidateFile] = []
         for hostDir in hostDirs {
             if Task.isCancelled {
                 return Self.finish(
@@ -133,136 +161,183 @@ actor CrossTranscriptSearchService {
                 (try? hostDir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             else { continue }
 
-            let directoryMap = Self.loadTerminalIDMap(hostDir: hostDir, decoder: decoder)
             let files = (try? fm.contentsOfDirectory(
                 at: hostDir,
                 includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey])) ?? []
 
-            var baseFiles: [String: URL] = [:]
-            var deltaFiles: [String: URL] = [:]
+            var baseFiles: [String: (url: URL, modifiedAt: Date)] = [:]
+            var deltaFiles: [String: (url: URL, modifiedAt: Date)] = [:]
             for file in files {
-                guard (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }
+                guard let values = try? file.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey]),
+                    values.isDirectory != true
+                else { continue }
                 let name = file.lastPathComponent
                 if name == "agents.json" { continue }
+                let modifiedAt = values.contentModificationDate ?? .distantPast
                 if file.pathExtension == "json" {
-                    baseFiles[file.deletingPathExtension().lastPathComponent] = file
+                    baseFiles[file.deletingPathExtension().lastPathComponent] = (file, modifiedAt)
                 } else if name.hasSuffix(Self.deltaSuffix) {
                     let stem = String(name.dropLast(Self.deltaSuffix.count))
-                    if !stem.isEmpty { deltaFiles[stem] = file }
+                    if !stem.isEmpty { deltaFiles[stem] = (file, modifiedAt) }
                 }
             }
 
-            // Sort stems by file modification date descending so newest conversations match first.
-            let orderedStems = baseFiles.keys.sorted { lhs, rhs in
-                let ld = (try? baseFiles[lhs]?.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let rd = (try? baseFiles[rhs]?.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return (ld, lhs) > (rd, rhs)
+            for (stem, base) in baseFiles {
+                let delta = deltaFiles[stem]
+                let modifiedAt = max(base.modifiedAt, delta?.modifiedAt ?? .distantPast)
+                candidates.append(
+                    CandidateFile(
+                        hostID: hostID,
+                        hostDir: hostDir,
+                        stem: stem,
+                        baseURL: base.url,
+                        deltaURL: delta?.url,
+                        modifiedAt: modifiedAt))
+            }
+        }
+
+        candidates.sort { lhs, rhs in
+            (lhs.modifiedAt, lhs.hostID.uuidString, lhs.stem) > (rhs.modifiedAt, rhs.hostID.uuidString, rhs.stem)
+        }
+
+        var directoryMaps: [UUID: [DirectoryKey: String]] = [:]
+        for candidate in candidates {
+            if Task.isCancelled {
+                return Self.finish(
+                    query: trimmed, hits: hits, scanned: scannedFiles, prefiltered: prefilteredOutFiles,
+                    skipped: skippedFiles, truncated: isTruncated, cancelled: true, maxHits: maxHits)
+            }
+            scannedFiles += 1
+
+            let baseData: Data
+            switch Self.readDataSafely(candidate.baseURL) {
+            case .data(let data):
+                baseData = data
+            case .locked:
+                return CrossTranscriptSearchResult(
+                    query: trimmed, hits: [], scannedFiles: 0, prefilteredOutFiles: 0,
+                    skippedFiles: 0, isTruncated: false, wasCancelled: false)
+            case .unavailable:
+                skippedFiles += 1
+                continue
             }
 
-            for stem in orderedStems {
-                if Task.isCancelled {
-                    return Self.finish(
-                        query: trimmed, hits: hits, scanned: scannedFiles, prefiltered: prefilteredOutFiles,
-                        skipped: skippedFiles, truncated: isTruncated, cancelled: true, maxHits: maxHits)
+            let deltaData: Data?
+            if let deltaURL = candidate.deltaURL {
+                switch Self.readDataSafely(deltaURL) {
+                case .data(let data):
+                    deltaData = data
+                case .locked:
+                    return CrossTranscriptSearchResult(
+                        query: trimmed, hits: [], scannedFiles: 0, prefilteredOutFiles: 0,
+                        skippedFiles: 0, isTruncated: false, wasCancelled: false)
+                case .unavailable:
+                    deltaData = nil
                 }
-                guard let baseURL = baseFiles[stem] else { continue }
-                scannedFiles += 1
-
-                guard let baseData = Self.readDataSafely(baseURL) else {
-                    skippedFiles += 1
-                    continue
-                }
-                let deltaData = deltaFiles[stem].flatMap(Self.readDataSafely)
-
-                // Raw-byte ASCII prefilter avoids decoding JSON documents that cannot match.
-                let baseMayMatch = ChatFindEngine.mayContainASCII(query: trimmed, in: baseData)
-                let deltaMayMatch = deltaData.map { ChatFindEngine.mayContainASCII(query: trimmed, in: $0) } ?? false
-                guard baseMayMatch || deltaMayMatch else {
-                    prefilteredOutFiles += 1
-                    continue
-                }
-
-                guard var document = try? decoder.decode(ChatCacheDocument.self, from: baseData),
-                    document.formatVersion == ChatCacheDocument.currentFormatVersion
-                else {
-                    skippedFiles += 1
-                    continue
-                }
-
-                if let deltaData, !deltaData.isEmpty {
-                    Self.applyDeltaLines(deltaData, to: &document, decoder: decoder)
-                }
-
-                // Scan newest entries first so long conversations return their newest hits.
-                let found = ChatFindEngine.search(
-                    query: trimmed,
-                    in: Array(document.entries.reversed()),
-                    maxMatches: maxHitsPerConversation)
-                if found.isTruncated {
-                    isTruncated = true
-                }
-
-                var convHits = 0
-                let resolvedTerminalID =
-                    terminalIDResolver?(document.key)
-                    ?? directoryMap[document.key.conversationID.lowercased()]
-                    ?? document.key.conversationID
-                let hostName = hostNames[document.key.hostID]
-                let offsetByEntryID = Dictionary(
-                    document.entries.map { ($0.id, $0.sourceOffset) },
-                    uniquingKeysWith: { first, _ in first })
-
-                for match in found.matches {
-                    guard convHits < maxHitsPerConversation else { break }
-                    let entryID = match.entryID ?? ChatEntryID("")
-                    let offset = match.entryID.flatMap { offsetByEntryID[$0] } ?? 0
-                    hits.append(
-                        CrossTranscriptSearchHit(
-                            id: "\(document.key.hostID.uuidString):\(document.key.conversationID):\(entryID.rawValue):\(offset):\(match.matchIndex)",
-                            hostID: document.key.hostID,
-                            hostName: hostName,
-                            herdrSession: document.key.herdrSession,
-                            program: document.key.program,
-                            conversationID: document.key.conversationID,
-                            terminalID: resolvedTerminalID,
-                            title: document.title,
-                            entryID: entryID,
-                            entryOffset: offset,
-                            field: match.field,
-                            snippet: match.snippet,
-                            snippetHighlight: match.snippetHighlight,
-                            savedAt: document.savedAt))
-                    convHits += 1
-                }
-
-                if convHits == 0, let title = document.title,
-                    let titleRange = title.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive])
-                {
-                    let (snippet, highlight) = ChatFindEngine.makeSnippet(in: title, matchRange: titleRange)
-                    hits.append(
-                        CrossTranscriptSearchHit(
-                            id: "\(document.key.hostID.uuidString):\(document.key.conversationID):title",
-                            hostID: document.key.hostID,
-                            hostName: hostName,
-                            herdrSession: document.key.herdrSession,
-                            program: document.key.program,
-                            conversationID: document.key.conversationID,
-                            terminalID: resolvedTerminalID,
-                            title: title,
-                            entryID: ChatEntryID(""),
-                            entryOffset: 0,
-                            field: .message,
-                            snippet: snippet,
-                            snippetHighlight: highlight,
-                            savedAt: document.savedAt))
-                }
-
-                if hits.count >= maxHits * 4 {
-                    isTruncated = true
-                    break
-                }
+            } else {
+                deltaData = nil
             }
-            if isTruncated && hits.count >= maxHits * 4 {
+
+            let baseMayMatch = ChatFindEngine.mayContainASCII(query: trimmed, in: baseData)
+            let deltaMayMatch = deltaData.map { ChatFindEngine.mayContainASCII(query: trimmed, in: $0) } ?? false
+            guard baseMayMatch || deltaMayMatch else {
+                prefilteredOutFiles += 1
+                continue
+            }
+
+            guard var document = try? decoder.decode(ChatCacheDocument.self, from: baseData),
+                document.formatVersion == ChatCacheDocument.currentFormatVersion
+            else {
+                skippedFiles += 1
+                continue
+            }
+
+            if let deltaData, !deltaData.isEmpty,
+                let merged = FileChatTranscriptCache.replayDeltaLines(deltaData, onto: document)
+            {
+                document = merged
+            }
+
+            let found = ChatFindEngine.search(
+                query: trimmed,
+                in: Array(document.entries.reversed()),
+                maxMatches: maxHitsPerConversation)
+            if found.isTruncated {
+                isTruncated = true
+            }
+
+            let resolvedTerminalID: String
+            if let overrideID = terminalIDResolver?(document.key) {
+                resolvedTerminalID = overrideID
+            } else {
+                let map: [DirectoryKey: String]
+                if let cached = directoryMaps[candidate.hostID] {
+                    map = cached
+                } else {
+                    let loaded = Self.loadTerminalIDMap(hostDir: candidate.hostDir, decoder: decoder)
+                    directoryMaps[candidate.hostID] = loaded
+                    map = loaded
+                }
+                let lookupKey = DirectoryKey(
+                    program: document.key.program.rawValue.lowercased(),
+                    herdrSession: document.key.herdrSession,
+                    conversationID: document.key.conversationID.lowercased())
+                resolvedTerminalID = map[lookupKey] ?? document.key.conversationID
+            }
+            let hostName = hostNames[document.key.hostID]
+            let offsetByEntryID = Dictionary(
+                document.entries.map { ($0.id, $0.sourceOffset) },
+                uniquingKeysWith: { first, _ in first })
+            let hitPrefix = "\(document.key.hostID.uuidString):\(document.key.herdrSession):\(document.key.program.rawValue):\(document.key.conversationID)"
+
+            var convHits = 0
+            for match in found.matches {
+                guard convHits < maxHitsPerConversation else { break }
+                let entryID = match.entryID ?? ChatEntryID("")
+                let offset = match.entryID.flatMap { offsetByEntryID[$0] } ?? 0
+                hits.append(
+                    CrossTranscriptSearchHit(
+                        id: "\(hitPrefix):\(entryID.rawValue):\(offset):\(match.matchIndex)",
+                        hostID: document.key.hostID,
+                        hostName: hostName,
+                        herdrSession: document.key.herdrSession,
+                        program: document.key.program,
+                        conversationID: document.key.conversationID,
+                        terminalID: resolvedTerminalID,
+                        title: document.title,
+                        entryID: entryID,
+                        entryOffset: offset,
+                        field: match.field,
+                        snippet: match.snippet,
+                        snippetHighlight: match.snippetHighlight,
+                        savedAt: document.savedAt))
+                convHits += 1
+            }
+
+            if convHits == 0, let title = document.title,
+                let titleRange = title.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive])
+            {
+                let (snippet, highlight) = ChatFindEngine.makeSnippet(in: title, matchRange: titleRange)
+                hits.append(
+                    CrossTranscriptSearchHit(
+                        id: "\(hitPrefix):title",
+                        hostID: document.key.hostID,
+                        hostName: hostName,
+                        herdrSession: document.key.herdrSession,
+                        program: document.key.program,
+                        conversationID: document.key.conversationID,
+                        terminalID: resolvedTerminalID,
+                        title: title,
+                        entryID: ChatEntryID(""),
+                        entryOffset: 0,
+                        field: .message,
+                        snippet: snippet,
+                        snippetHighlight: highlight,
+                        savedAt: document.savedAt))
+            }
+
+            if hits.count >= maxHits * 4 {
+                isTruncated = true
                 break
             }
         }
@@ -296,49 +371,43 @@ actor CrossTranscriptSearchService {
             wasCancelled: cancelled)
     }
 
-    private static func readDataSafely(_ url: URL) -> Data? {
+    private static func readDataSafely(_ url: URL) -> ReadOutcome {
         do {
-            return try Data(contentsOf: url, options: .mappedIfSafe)
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            return .data(try handle.readToEnd() ?? Data())
         } catch {
-            return nil
+            if FileChatTranscriptCache.isProtectedDataError(error) {
+                return .locked
+            }
+            return .unavailable
         }
     }
 
-    private static func applyDeltaLines(_ data: Data, to document: inout ChatCacheDocument, decoder: JSONDecoder) {
-        var candidate = document
-        for line in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
-            guard let record = try? decoder.decode(SearchDeltaRecord.self, from: Data(line)),
-                record.formatVersion == candidate.formatVersion,
-                record.key == candidate.key,
-                record.baseEntryCount == candidate.entries.count,
-                record.baseLastEntryID == candidate.entries.last?.id,
-                record.baseCoverageEnd == candidate.coverageEnd,
-                abs(record.baseSavedAt.timeIntervalSince(candidate.savedAt)) <= 0.001,
-                record.dropLastCount >= 0,
-                record.dropLastCount <= candidate.entries.count
-            else { return }
-            if record.dropLastCount > 0 {
-                candidate.entries.removeLast(record.dropLastCount)
-            }
-            if !record.appendedEntries.isEmpty {
-                candidate.entries.append(contentsOf: record.appendedEntries)
-            }
-            candidate.coverageEnd = record.coverageEnd
-            candidate.savedAt = record.savedAt
-            candidate.title = record.title
-        }
-        document = candidate
-    }
-
-    private static func loadTerminalIDMap(hostDir: URL, decoder: JSONDecoder) -> [String: String] {
+    private static func loadTerminalIDMap(hostDir: URL, decoder: JSONDecoder) -> [DirectoryKey: String] {
         let url = hostDir.appending(path: "agents.json", directoryHint: .notDirectory)
-        guard let data = readDataSafely(url),
+        guard case .data(let data) = readDataSafely(url),
             let directory = try? decoder.decode(DirectoryEntry.self, from: data)
         else { return [:] }
-        var map: [String: String] = [:]
+        let defaultScope: String = {
+            if let socketPath = directory.host?.herdrSocketPath, !socketPath.isEmpty {
+                return "path:\(socketPath)"
+            }
+            if let sessionName = directory.host?.sessionName, !sessionName.isEmpty {
+                return "name:\(sessionName)"
+            }
+            return ""
+        }()
+        var map: [DirectoryKey: String] = [:]
         for agent in directory.agents {
-            guard let value = agent.agentSession?.value, !value.isEmpty else { continue }
-            map[value.lowercased()] = agent.terminalID.isEmpty ? agent.paneID : agent.terminalID
+            guard let value = agent.agentSession?.value, !value.isEmpty,
+                let programRaw = agent.kind ?? agent.agentSession?.agent, !programRaw.isEmpty
+            else { continue }
+            let key = DirectoryKey(
+                program: programRaw.lowercased(),
+                herdrSession: agent.coreScope ?? defaultScope,
+                conversationID: value.lowercased())
+            map[key] = agent.terminalID.isEmpty ? agent.paneID : agent.terminalID
         }
         return map
     }

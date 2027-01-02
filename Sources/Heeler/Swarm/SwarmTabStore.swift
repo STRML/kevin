@@ -136,15 +136,18 @@ final class SwarmTabStore {
     /// Whether Open in terminal has somewhere to go: an open room not currently showing the terminal board.
     func canOpenTerminalBoard(for hostID: UUID) -> Bool {
         guard opened[hostID] != nil else { return false }
-        return !hasTerminalBoard(on: hostID) && sessions[hostID] == nil
+        return !hasTerminalBoard(on: hostID)
     }
 
     /// Open in terminal from whatever the room shows: opens the PTY board for this room while keeping
     /// Back returning to the native view.
     func openTerminalBoardFromAnyMode(on hostID: UUID) {
         guard let source = opened[hostID] else { return }
+        let previous = terminalBoards[hostID]
         terminalBoards[hostID] = source
-        show(source, on: hostID)
+        if show(source, on: hostID) == nil {
+            terminalBoards[hostID] = previous
+        }
     }
 
     /// True when the interactive terminal board was launched from the native Board/Members/Hive view,
@@ -195,8 +198,12 @@ final class SwarmTabStore {
 
     /// Open in terminal: the CLI's board in place of the app's own Board.
     func openTerminalBoard(on hostID: UUID) {
-        terminalBoards[hostID] = opened[hostID]
-        if let source = opened[hostID] { show(source, on: hostID) }
+        guard let source = opened[hostID] else { return }
+        let previous = terminalBoards[hostID]
+        terminalBoards[hostID] = source
+        if show(source, on: hostID) == nil {
+            terminalBoards[hostID] = previous
+        }
     }
 
     /// Back from the terminal board to the app's own Board.
@@ -231,6 +238,7 @@ final class SwarmTabStore {
 
     /// The CLI's terminal hive in place of the app's own, or back.
     func setPrefersNativeHive(_ prefers: Bool, on hostID: UUID) {
+        terminalBoards[hostID] = nil
         prefersNativeHive = prefers
         defaults.set(prefers, forKey: Self.nativeHiveKey)
         if let source = opened[hostID] { show(source, on: hostID) }
@@ -357,7 +365,9 @@ final class SwarmTabStore {
                 answers[id] = present
                 if !present {
                     sessions.removeValue(forKey: id)?.stop()
+                    terminalBoards[id] = nil
                     opened[id] = nil
+                    for key in Array(hives.keys) where key.hostID == id { hives[key] = nil }
                 }
                 return
             } catch {

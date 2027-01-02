@@ -373,46 +373,49 @@ enum ChatFindEngine {
         return true
     }
 
-    /// Extracts a single-line excerpt around `matchRange` snapped to Unicode
-    /// scalar boundaries so surrogate pairs and grapheme clusters are never split.
+    /// Extracts a single-line excerpt around `matchRange` snapped to grapheme
+    /// cluster (`Character`) boundaries so emoji sequences and combining marks are never split.
     static func makeSnippet(
         in text: String,
         matchRange: Range<String.Index>,
         radius: Int = defaultSnippetRadius
     ) -> (snippet: String, highlight: Range<Int>) {
         let clampedRadius = max(4, radius)
-        let scalars = text.unicodeScalars
-        let matchStart = matchRange.lowerBound.samePosition(in: scalars) ?? scalars.startIndex
-        let matchEnd = matchRange.upperBound.samePosition(in: scalars) ?? scalars.endIndex
+        let matchStart = matchRange.lowerBound
+        let matchEnd = matchRange.upperBound
+        let anchorStart = matchStart.samePosition(in: text)
+            ?? (matchStart < text.endIndex ? text.rangeOfComposedCharacterSequence(at: matchStart).lowerBound : text.endIndex)
+        let anchorEnd = matchEnd.samePosition(in: text)
+            ?? (matchEnd < text.endIndex ? text.rangeOfComposedCharacterSequence(at: matchEnd).upperBound : text.endIndex)
 
-        let windowStart = scalars.index(matchStart, offsetBy: -clampedRadius, limitedBy: scalars.startIndex)
-            ?? scalars.startIndex
-        let windowEnd = scalars.index(matchEnd, offsetBy: clampedRadius, limitedBy: scalars.endIndex)
-            ?? scalars.endIndex
+        let windowStart = text.index(anchorStart, offsetBy: -clampedRadius, limitedBy: text.startIndex)
+            ?? text.startIndex
+        let windowEnd = text.index(anchorEnd, offsetBy: clampedRadius, limitedBy: text.endIndex)
+            ?? text.endIndex
 
-        func normalize(_ slice: Substring.UnicodeScalarView) -> String {
-            var out = String.UnicodeScalarView()
-            out.reserveCapacity(slice.count)
+        func normalize(_ slice: Substring) -> String {
+            var out = ""
+            out.reserveCapacity(slice.utf8.count)
             var lastWasSpace = false
-            for scalar in slice {
-                if scalar.properties.isWhitespace {
+            for character in slice {
+                if character.isWhitespace {
                     if !lastWasSpace {
                         out.append(" ")
                         lastWasSpace = true
                     }
                 } else {
-                    out.append(scalar)
+                    out.append(character)
                     lastWasSpace = false
                 }
             }
-            return String(out)
+            return out
         }
 
-        let hasLeadingEllipsis = windowStart > scalars.startIndex
-        let hasTrailingEllipsis = windowEnd < scalars.endIndex
-        let prefixRaw = normalize(scalars[windowStart..<matchStart])
-        let matchedRaw = normalize(scalars[matchStart..<matchEnd])
-        let suffixRaw = normalize(scalars[matchEnd..<windowEnd])
+        let hasLeadingEllipsis = windowStart > text.startIndex
+        let hasTrailingEllipsis = windowEnd < text.endIndex
+        let prefixRaw = normalize(text[windowStart..<matchStart])
+        let matchedRaw = normalize(text[matchStart..<matchEnd])
+        let suffixRaw = normalize(text[matchEnd..<windowEnd])
 
         let prefix = (hasLeadingEllipsis ? "…" : "") + (hasLeadingEllipsis ? prefixRaw : trimLeadingSpaces(prefixRaw))
         let suffix = (hasTrailingEllipsis ? suffixRaw : trimTrailingSpaces(suffixRaw)) + (hasTrailingEllipsis ? "…" : "")
@@ -452,12 +455,13 @@ enum ChatFindEngine {
                     case .code: .code
                     default: .message
                     }
-                if !visit(field, block.text) { return false }
                 if let table = block.table {
                     for tableRow in table.rows {
                         let line = tableRow.map { String($0.characters) }.joined(separator: " | ")
                         if !visit(.message, line) { return false }
                     }
+                } else if !visit(field, block.text) {
+                    return false
                 }
             }
             return true
@@ -534,6 +538,19 @@ enum ChatFindEngine {
             let line = text[cursor..<lineEnd]
             let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
             if trimmed.hasPrefix("```") {
+                if !inCodeFence,
+                    let afterOpen = trimmed.index(trimmed.startIndex, offsetBy: 3, limitedBy: trimmed.endIndex),
+                    trimmed[afterOpen...].contains("```")
+                {
+                    if segmentStart < cursor {
+                        if !visit(.message, String(text[segmentStart..<cursor])) { return false }
+                    }
+                    if !scanInlineCodeFenceLine(line, visit: visit) { return false }
+                    let nextLine = lineEnd < text.endIndex ? text.index(after: lineEnd) : text.endIndex
+                    segmentStart = nextLine
+                    cursor = nextLine
+                    continue
+                }
                 if segmentStart < cursor {
                     let slice = String(text[segmentStart..<cursor])
                     if !visit(inCodeFence ? .code : .message, slice) { return false }
@@ -544,10 +561,43 @@ enum ChatFindEngine {
                 cursor = nextLine
                 continue
             }
+            if !inCodeFence, line.contains("```") {
+                if segmentStart < cursor {
+                    if !visit(.message, String(text[segmentStart..<cursor])) { return false }
+                }
+                if !scanInlineCodeFenceLine(line, visit: visit) { return false }
+                let nextLine = lineEnd < text.endIndex ? text.index(after: lineEnd) : text.endIndex
+                segmentStart = nextLine
+                cursor = nextLine
+                continue
+            }
             cursor = lineEnd < text.endIndex ? text.index(after: lineEnd) : text.endIndex
         }
         if segmentStart < text.endIndex {
             return visit(inCodeFence ? .code : .message, String(text[segmentStart...]))
+        }
+        return true
+    }
+
+    private static func scanInlineCodeFenceLine(
+        _ line: Substring,
+        visit: (ChatFindMatch.Field, String) -> Bool
+    ) -> Bool {
+        var pos = line.startIndex
+        while pos < line.endIndex {
+            guard let open = line[pos...].range(of: "```") else {
+                return visit(.message, String(line[pos...]))
+            }
+            if pos < open.lowerBound {
+                if !visit(.message, String(line[pos..<open.lowerBound])) { return false }
+            }
+            guard let close = line[open.upperBound...].range(of: "```") else {
+                return visit(.message, String(line[open.lowerBound...]))
+            }
+            if open.upperBound < close.lowerBound {
+                if !visit(.code, String(line[open.upperBound..<close.lowerBound])) { return false }
+            }
+            pos = close.upperBound
         }
         return true
     }

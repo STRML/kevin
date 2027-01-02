@@ -166,32 +166,30 @@ final class SwarmHiveStore {
     @discardableResult
     func loadOlderPosts() async -> Int {
         guard canLoadOlderPosts else { return 0 }
-        let previousLimit = tailLimit
         let baseLimit = max(tailLimit, board.posts.count)
-        let nextLimit = min(baseLimit + Self.tailExpansionStep, Self.maxTailLimit)
+        let requestedTailLimit = min(baseLimit + Self.tailExpansionStep, Self.maxTailLimit)
         isLoadingOlderPosts = true
-        tailLimit = nextLimit
         defer { isLoadingOlderPosts = false }
         let countBefore = board.posts.count
         boardTicket += 1
         let ticket = boardTicket
         switch await readTail(
-            count: nextLimit,
+            count: requestedTailLimit,
             previousStdout: nil,
             isCurrent: { ticket == self.boardTicket }
         ) {
         case .failedOrOvertaken:
-            tailLimit = previousLimit
             return 0
         case .unchanged:
-            mayHaveMoreOlderPosts = false
+            mayHaveMoreOlderPosts = board.posts.count >= requestedTailLimit && requestedTailLimit < Self.maxTailLimit
             return 0
         case .updated(let posts, let stdout):
+            tailLimit = max(tailLimit, requestedTailLimit)
             lastBoardTailStdout = stdout
             _ = mergeIntoBoard(posts)
             if !hasLoadedPosts { hasLoadedPosts = true }
             let added = max(0, board.posts.count - countBefore)
-            mayHaveMoreOlderPosts = posts.count >= nextLimit && nextLimit < Self.maxTailLimit
+            mayHaveMoreOlderPosts = posts.count >= requestedTailLimit && requestedTailLimit < Self.maxTailLimit
             return added
         }
     }

@@ -402,6 +402,142 @@ struct ChatSearchTests {
         #expect(result.hits.isEmpty)
     }
 
+    @Test func inlineCodeFencesDoNotSwallowLinesOrFlipFollowingProseToCode() {
+        let md = """
+        ```inline needle```
+        Before ```mid needle``` after
+        Final prose needle.
+        ```swift
+        let block = "block needle"
+        ```
+        Trailing needle.
+        """
+        let entries = [makeEntry("e1", offset: 0, .assistant(ChatAssistantMessage(text: md)))]
+        let result = ChatFindEngine.search(query: "needle", in: entries)
+        #expect(result.matches.map(\.field) == [.code, .code, .message, .code, .message])
+    }
+
+    @Test func makeSnippetPreservesGraphemeClustersAndTableSearchDoesNotDoubleCount() throws {
+        let text = String(repeating: "a", count: 40) + "👨‍👩‍👧‍👦🇺🇸" + " needle " + "🇺🇸👨‍👩‍👧‍👦" + String(repeating: "b", count: 40)
+        let matchRange = try #require(text.range(of: "needle"))
+        let (snippet, highlight) = ChatFindEngine.makeSnippet(in: text, matchRange: matchRange, radius: 3)
+        #expect(!snippet.unicodeScalars.contains("\u{FFFD}"))
+        #expect(snippet.contains("👨‍👩‍👧‍👦🇺🇸"))
+        #expect(snippet.contains("🇺🇸👨‍👩‍👧‍👦"))
+        #expect(highlight.upperBound <= snippet.utf16.count)
+
+        let table = ChatMarkdownBlock.Table(
+            columns: [.left, .left],
+            rows: [
+                [AttributedString("Header"), AttributedString("Value")],
+                [AttributedString("TableNeedle"), AttributedString("42")],
+            ])
+        let block = ChatMarkdownBlock(
+            kind: .table,
+            content: AttributedString("Header | Value\nTableNeedle | 42"),
+            text: "Header | Value\nTableNeedle | 42",
+            table: table)
+        let row = makeRow("t1", .assistant(source: "", blocks: [block]))
+        let result = ChatFindEngine.search(query: "tableneedle", in: [row])
+        #expect(result.matches.count == 1)
+    }
+
+    @Test func crossTranscriptSearchDifferentialOracleAndCrossHostDeltaOrderingAndSessionIDs() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "heeler-search-oracle-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let hostA = UUID()
+        let hostB = UUID()
+        let cache = FileChatTranscriptCache(root: root, knownHosts: InMemoryKnownHostsStore())
+        let sharedConv = "00000000-0000-4000-8000-000000000099"
+
+        let keyAClaude = ChatCacheKey(hostID: hostA, herdrSession: "core:s1:c1", program: .claude, conversationID: sharedConv)
+        let keyACodex = ChatCacheKey(hostID: hostA, herdrSession: "core:s2:c2", program: .codex, conversationID: sharedConv)
+        let keyB = ChatCacheKey(hostID: hostB, herdrSession: "", program: .claude, conversationID: "00000000-0000-4000-8000-000000000088")
+
+        let docs: [ChatCacheDocument] = [
+            ChatCacheDocument(
+                key: keyAClaude, adapterRevision: 1, transcriptPath: "/var/empty/a1.jsonl", head: Data("1".utf8),
+                coverageStart: 0, coverageEnd: 50, reachedStart: true, title: "Core One",
+                entries: [makeEntry("1", offset: 10, .assistant(ChatAssistantMessage(text: "oracle café ```inline oracle```")))],
+                savedAt: Date(timeIntervalSince1970: 1_700_000_010)),
+            ChatCacheDocument(
+                key: keyACodex, adapterRevision: 1, transcriptPath: "/var/empty/a2.jsonl", head: Data("2".utf8),
+                coverageStart: 0, coverageEnd: 50, reachedStart: true, title: "Core Two",
+                entries: [makeEntry("2", offset: 20, .assistant(ChatAssistantMessage(text: "oracle second session")))],
+                savedAt: Date(timeIntervalSince1970: 1_700_000_020)),
+            ChatCacheDocument(
+                key: keyB, adapterRevision: 1, transcriptPath: "/var/empty/b.jsonl", head: Data("3".utf8),
+                coverageStart: 0, coverageEnd: 50, reachedStart: true, title: "Host B",
+                entries: [makeEntry("3", offset: 30, .user(ChatUserMessage(text: "base b")))],
+                savedAt: Date(timeIntervalSince1970: 1_700_000_005)),
+        ]
+        for doc in docs { await cache.save(doc) }
+
+        var docBUpdated = docs[2]
+        docBUpdated.entries.append(makeEntry("4", offset: 40, .assistant(ChatAssistantMessage(text: "oracle delta newest"))))
+        docBUpdated.coverageEnd = 100
+        docBUpdated.savedAt = Date(timeIntervalSince1970: 1_700_000_500)
+        await cache.save(docBUpdated)
+
+        let fm = FileManager.default
+        let hostADir = root.appending(path: "v1/\(hostA.uuidString.lowercased())", directoryHint: .isDirectory)
+        let hostBDir = root.appending(path: "v1/\(hostB.uuidString.lowercased())", directoryHint: .isDirectory)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_100)], ofItemAtPath: hostADir.appending(path: "\(keyAClaude.storageName).json").path)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_100)], ofItemAtPath: hostADir.appending(path: "\(keyACodex.storageName).json").path)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_005)], ofItemAtPath: hostBDir.appending(path: "\(keyB.storageName).json").path)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_900)], ofItemAtPath: hostBDir.appending(path: "\(keyB.storageName).delta.ndjson").path)
+
+        let hostObjA = Host(id: hostA, address: "192.0.2.11", username: "dev")
+        let agent1 = ChatCachedAgent(
+            ConsoleAgent(
+                hostID: hostA, hostName: "A",
+                agent: Agent(
+                    terminalID: "term-c1", kind: ChatProgram.claude.rawValue, title: "C1",
+                    status: .idle, workspaceID: "w1", tabID: "t1", paneID: "p1", cwd: "/var/empty", revision: 1,
+                    agentSession: AgentSessionInfo(
+                        agent: ChatProgram.claude.sessionNaming.agent, kind: .id,
+                        source: ChatProgram.claude.sessionNaming.source, value: sharedConv)),
+                workspaceLabel: nil, repositoryCheckout: nil, backend: hostObjA.serverKind.agentBackend,
+                hostUsername: "dev", tabLabel: nil, tabPosition: nil, workspaceTabCount: 1,
+                snapshotOrder: 0, paneLabel: nil),
+            coreScope: "core:s1:c1")
+        let agent2 = ChatCachedAgent(
+            ConsoleAgent(
+                hostID: hostA, hostName: "A",
+                agent: Agent(
+                    terminalID: "term-c2", kind: ChatProgram.codex.rawValue, title: "C2",
+                    status: .idle, workspaceID: "w2", tabID: "t2", paneID: "p2", cwd: "/var/empty", revision: 1,
+                    agentSession: AgentSessionInfo(
+                        agent: ChatProgram.codex.sessionNaming.agent, kind: .id,
+                        source: ChatProgram.codex.sessionNaming.source, value: sharedConv)),
+                workspaceLabel: nil, repositoryCheckout: nil, backend: hostObjA.serverKind.agentBackend,
+                hostUsername: "dev", tabLabel: nil, tabPosition: nil, workspaceTabCount: 1,
+                snapshotOrder: 1, paneLabel: nil),
+            coreScope: "core:s2:c2")
+        await cache.saveAgentDirectory(.init(agents: [agent1, agent2]), for: hostObjA)
+
+        let service = CrossTranscriptSearchService(cacheRoot: root, protectedDataAvailable: { true })
+        let full = await service.search(query: "oracle")
+        #expect(Set(full.hits.map(\.id)).count == full.hits.count, "hit IDs must be unique across sessions/programs")
+        #expect(full.hits.first { $0.herdrSession == "core:s1:c1" }?.terminalID == "term-c1")
+        #expect(full.hits.first { $0.herdrSession == "core:s2:c2" }?.terminalID == "term-c2")
+        #expect(full.hits.first?.hostID == hostB, "newer delta mtime on host B must sort first across hosts")
+
+        // Differential oracle: CrossTranscriptSearchService hits must match naive ChatFindEngine.search per doc.
+        let expectedDocs = [docs[0], docs[1], docBUpdated]
+        var oracleTriples: Set<String> = []
+        for doc in expectedDocs {
+            let found = ChatFindEngine.search(query: "oracle", in: Array(doc.entries.reversed()), maxMatches: 5)
+            for match in found.matches {
+                oracleTriples.insert("\(doc.key.hostID.uuidString):\(doc.key.herdrSession):\(doc.key.program.rawValue):\(match.entryID?.rawValue ?? ""):\(match.matchIndex)")
+            }
+        }
+        let actualTriples = Set(full.hits.map { "\($0.hostID.uuidString):\($0.herdrSession):\($0.program.rawValue):\($0.entryID.rawValue):\($0.id.split(separator: ":").last ?? "")" })
+        #expect(actualTriples == oracleTriples)
+    }
+
     private static func relativeFiles(under root: URL) throws -> Set<String> {
         guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else {
             return []

@@ -200,6 +200,12 @@ struct SwarmsTabView<TabMenu: View>: View {
         .onChange(of: store.hosts) {
             if let hostID = store.selectedHostID { store.resumeSession(for: hostID) }
         }
+        .onChange(of: store.selectedHostID) {
+            boardNavigationPath.removeAll()
+        }
+        .onChange(of: store.selectedHostID.flatMap { store.openRoom(for: $0) }) {
+            boardNavigationPath.removeAll()
+        }
         .onChange(of: isSelected, initial: true) { clearBellsWhileShown() }
         .onChange(of: store.unseenBells) { clearBellsWhileShown() }
     }

@@ -301,24 +301,14 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
                 return .hit(baseDocument)
             }
 
-            var merged = baseDocument
-            var valid = true
-            for line in deltaData.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
-                guard let record = try? decoder.decode(DeltaRecord.self, from: Data(line)),
-                    Self.apply(record, to: &merged)
-                else {
-                    valid = false
-                    break
-                }
+            guard let merged = Self.replayDeltaLines(deltaData, onto: baseDocument) else {
+                await removeCorruptDelta(
+                    key: key, baseURL: baseURL, baseIdentity: baseIdentity,
+                    deltaURL: sidecarURL, matching: deltaData)
+                return .hit(baseDocument)
             }
-            if valid {
-                Self.touch(descriptor: deltaFile.fileDescriptor, at: touchDate)
-                return .hit(merged)
-            }
-            await removeCorruptDelta(
-                key: key, baseURL: baseURL, baseIdentity: baseIdentity,
-                deltaURL: sidecarURL, matching: deltaData)
-            return .hit(baseDocument)
+            Self.touch(descriptor: deltaFile.fileDescriptor, at: touchDate)
+            return .hit(merged)
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             return .miss
         } catch {
@@ -843,6 +833,19 @@ actor FileChatTranscriptCache: ChatTranscriptCache {
             return .tail(dropLast: dropLast, appended: appendCount > 0 ? Array(new[firstDiff...]) : [])
         }
         return .replace(new)
+    }
+
+    /// Replays `.delta.ndjson` sidecar lines onto `document` atomically.
+    /// Returns `nil` without mutating `document` if any line is invalid or stale.
+    nonisolated static func replayDeltaLines(_ data: Data, onto document: ChatCacheDocument) -> ChatCacheDocument? {
+        let decoder = Self.decoder
+        var merged = document
+        for line in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
+            guard let record = try? decoder.decode(DeltaRecord.self, from: Data(line)),
+                apply(record, to: &merged)
+            else { return nil }
+        }
+        return merged
     }
 
     private nonisolated static func apply(_ record: DeltaRecord, to document: inout ChatCacheDocument) -> Bool {

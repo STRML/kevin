@@ -258,6 +258,13 @@ struct SwarmRoomBoardTests {
         #expect(store.availableRecipients == ["all", "coordinator", "worker"])
     }
 
+    @Test func streamCitationsDeduplicateBeforeApplyingLimit() {
+        let repeated = Array(repeating: "1798848300000-0", count: 15).joined(separator: " ")
+        let extra = "1798848301000-0"
+        let cited = SwarmPost.extractStreamCitations(from: "\(repeated) \(extra)", limit: 12)
+        #expect(cited == ["1798848300000-0", extra])
+    }
+
     private final class LiveHistoryRig: Sendable {
         let all: [SwarmRoomMessage]
         private struct State: Sendable {
