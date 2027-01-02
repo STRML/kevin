@@ -127,7 +127,12 @@ final class ChangesStore {
 
     let fileDiff: FileDiffPresenter
 
+    var reviewDraft = ChangesReviewDraft()
+    /// The comment being written, which its editor's sheet follows.
+    var composingReviewComment: ChangesReviewComment?
+
     @ObservationIgnored var insertReference: (@MainActor (String) -> Void)?
+    @ObservationIgnored var insertReview: (@MainActor (String) -> Void)?
     @ObservationIgnored var copyToPasteboard: (@MainActor (String) -> Void)?
     @ObservationIgnored var referencesFollowAgentDirectory = true
 

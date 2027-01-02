@@ -22,6 +22,8 @@ final class AgentUsageWidgetPublisher {
     nonisolated static let staleInterval: TimeInterval = 15 * 60
 
     private let store: UsageWidgetSnapshotStore
+    /// Cleared with the widgets' figures when Usage is turned off.
+    var reportCache = AgentUsageReportCache.standard
     private let reloadTimelines: @MainActor () -> Void
     private let installedKinds: @MainActor () async -> Set<String>
     private lazy var published: UsageWidgetSnapshot? = store.read()
@@ -80,8 +82,16 @@ final class AgentUsageWidgetPublisher {
         }))
     }
 
-    /// Usage is off: every Host `records` reach loses its figures and names why.
+    /// Usage is off: every Host `records` reach loses its figures and names
+    /// why, and the app keeps no cached report of any Host.
     func publishUsageOff(hosts records: [Host]) {
+        do {
+            try reportCache.removeAll()
+        } catch {
+            AppLog.event(
+                .warn, .app, "Usage cache not cleared",
+                fields: ["error": String(describing: type(of: error)), "code": "\((error as NSError).code)"])
+        }
         commit(UsageWidgetSnapshot(hosts: AgentUsageHost.grouped(records).map { host in
             UsageWidgetSnapshot.Host(id: host.id, name: host.name, excludedReason: .usageOff)
         }))

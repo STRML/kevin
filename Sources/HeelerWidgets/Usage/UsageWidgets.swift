@@ -51,7 +51,7 @@ private struct UsageWidgetFamilyReader<Content: View>: View {
 
 extension View {
     /// The card on the Home Screen; the Lock Screen draws its own.
-    fileprivate func usageWidgetBackground() -> some View {
+    func usageWidgetBackground() -> some View {
         modifier(UsageWidgetBackground())
     }
 }

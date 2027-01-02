@@ -22,6 +22,10 @@ struct ChangesView: View {
             .navigationDestination(item: diffRoute) { route in
                 FileDiffView(store: route.store)
                     .environment(\.changesReferenceActions, ChangesReferenceActions(store: store))
+                    .modifier(ChangesReviewPill(store: store))
+                    .sheet(item: composingReviewComment) { comment in
+                        ChangesReviewEditor(comment: comment) { store.reviewDraft.add($0) }
+                    }
                     .navigationTitle(route.store.file.displayPath)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -39,6 +43,7 @@ struct ChangesView: View {
             .task { await store.appear() }
             .task { await store.followAgentStatus() }
             .onDisappear { retry?.cancel() }
+            .modifier(ChangesReviewPill(store: store))
             .modifier(ChangesScreenAppearance(presence: presence))
             .navigationTitle("Changes")
             .navigationBarTitleDisplayMode(.inline)
@@ -58,6 +63,10 @@ struct ChangesView: View {
         Binding(
             get: { store.fileDiff.current.map(ChangesRoute.init) },
             set: { if $0 == nil { store.closeDiff() } })
+    }
+
+    private var composingReviewComment: Binding<ChangesReviewComment?> {
+        Binding(get: { store.composingReviewComment }, set: { store.composingReviewComment = $0 })
     }
 
     private var list: some View {

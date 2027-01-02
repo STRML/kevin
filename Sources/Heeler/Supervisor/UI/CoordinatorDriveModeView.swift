@@ -186,6 +186,10 @@ struct CoordinatorDriveModeView: View {
                 Task { await controller.store.stopHandsFreeAndSilence() }
             }
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await CoordinatorTrackSkip.receive { await showBlockedAgent($0) }
+        }
         .onChange(of: controller.settings.isEnabled) { _, enabled in
             if !enabled {
                 UIApplication.shared.isIdleTimerDisabled = false
@@ -200,6 +204,17 @@ struct CoordinatorDriveModeView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+    }
+
+    private func showBlockedAgent(_ skip: CoordinatorTrackSkip) async {
+        let blocked = controller.carouselAgents.filter { $0.agent.status == .blocked }.map(\.id)
+        guard let target = await controller.store.skip(
+            skip, from: focusedAgentID, scope: scope?.id, among: blocked)
+        else { return }
+        userPausedAutoCycle = true
+        isShowingCarousel = true
+        focusedAgentID = target
+        if scope != nil { onClearScope() }
     }
 
     // MARK: - Swipe Exit Helpers
@@ -308,7 +323,7 @@ struct CoordinatorDriveModeView: View {
                     controller: controller,
                     store: store,
                     reduceMotion: reduceMotion,
-                    initialFocusID: scope?.id,
+                    initialFocusID: focusedAgentID ?? scope?.id,
                     autoCycleEnabled: scope == nil
                         && !userPausedAutoCycle
                         && (store.voiceState == .idle || store.voiceState == .listening),

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct AgentUsageLimitsChoice: Hashable, Sendable {
+struct AgentUsageLimitsChoice: Hashable, Codable, Sendable {
     var claude = false
     var codex = true
     var agy = true

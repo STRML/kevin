@@ -3,7 +3,7 @@ import Foundation
 extension ChangesStore {
     func pathReference(for file: ChangedFile) -> String? {
         guard let checkout else { return nil }
-        return referencePath(file: file, checkout: checkout)
+        return referencePath(file: file.path, checkout: checkout)
     }
 
     func insertionText(for file: ChangedFile) -> String? {
@@ -18,7 +18,7 @@ extension ChangesStore {
     func insertionText(forLine lineID: DiffLine.ID) -> String? {
         guard let diff = fileDiff.current,
             let (line, hunk) = lineAndHunk(lineID),
-            let path = referencePath(file: diff.file, checkout: diff.checkout),
+            let path = referencePath(file: diff.file.path, checkout: diff.checkout),
             let number = ChangesReference.lineNumber(of: line, in: hunk)
         else { return nil }
         return ChangesReference.insertion("\(path):\(number)")
@@ -37,7 +37,7 @@ extension ChangesStore {
     /// Diff sections in an edited rename all refer to the opened status path.
     var diffPathReference: String? {
         guard let diff = fileDiff.current else { return nil }
-        return referencePath(file: diff.file, checkout: diff.checkout)
+        return referencePath(file: diff.file.path, checkout: diff.checkout)
     }
 
     var diffPathInsertionText: String? {
@@ -60,9 +60,7 @@ extension ChangesStore {
     }
 
     func copyHunk(_ hunkID: DiffHunk.ID) {
-        guard let diff = fileDiff.current, case .loaded(let patch) = diff.phase,
-            let hunk = patch.files.lazy.flatMap(\.hunks).first(where: { $0.id == hunkID })
-        else { return }
+        guard let hunk = hunk(hunkID) else { return }
         copyToPasteboard?(ChangesReference.hunkText(hunk))
     }
 
@@ -71,7 +69,12 @@ extension ChangesStore {
         copyToPasteboard?(ChangesReference.hunkText(hunk))
     }
 
-    private func lineAndHunk(_ lineID: DiffLine.ID) -> (DiffLine, DiffHunk)? {
+    func hunk(_ hunkID: DiffHunk.ID) -> DiffHunk? {
+        guard let diff = fileDiff.current, case .loaded(let patch) = diff.phase else { return nil }
+        return patch.files.lazy.flatMap(\.hunks).first { $0.id == hunkID }
+    }
+
+    func lineAndHunk(_ lineID: DiffLine.ID) -> (DiffLine, DiffHunk)? {
         guard let diff = fileDiff.current, case .loaded(let patch) = diff.phase else { return nil }
         for file in patch.files {
             for hunk in file.hunks {
@@ -83,12 +86,12 @@ extension ChangesStore {
         return nil
     }
 
-    private func referencePath(file: ChangedFile, checkout location: CheckoutLocation) -> String? {
+    func referencePath(file: Data, checkout location: CheckoutLocation) -> String? {
         // A failed refresh may leave an open diff but no trustworthy prefix.
         // A fixed Worktree directory is not the Agent's directory either.
         let prefix = referencesFollowAgentDirectory && checkout?.topLevel == location.topLevel
             ? directoryPrefix : nil
         return ChangesReference.path(
-            file: file.path, topLevel: location.topLevel, directoryPrefix: prefix)
+            file: file, topLevel: location.topLevel, directoryPrefix: prefix)
     }
 }

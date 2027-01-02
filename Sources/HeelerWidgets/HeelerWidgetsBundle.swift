@@ -7,5 +7,9 @@ struct HeelerWidgetsBundle: WidgetBundle {
         AgentLiveActivityWidget()
         UsageWidget()
         UsageLimitsWidget()
+        ActionQueueWidget()
+        StartDriveModeControl()
+        TriageNextBlockedControl()
+        OpenUsageControl()
     }
 }

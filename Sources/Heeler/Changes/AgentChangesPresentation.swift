@@ -17,6 +17,10 @@ final class AgentChangesPresentation {
     /// push follows it, and the system's Back closes it.
     private(set) var store: ChangesStore?
     @ObservationIgnored private var pendingInsertion: String?
+    @ObservationIgnored private var pendingReviewPrompt: String?
+    /// Review comments not yet handed on, which outlast the Changes they were
+    /// written in: Back must not lose them.
+    @ObservationIgnored private var reviewDraft = ChangesReviewDraft()
     /// Whether the row's store currently counts the open Changes as reading
     /// in its place.
     @ObservationIgnored private var isStandingInForRow = false
@@ -47,14 +51,21 @@ final class AgentChangesPresentation {
     func open(directory: String? = nil) {
         guard store == nil else { return }
         pendingInsertion = nil
+        pendingReviewPrompt = nil
         let store = makeStoreIn(directory)
         store.referencesFollowAgentDirectory = directory == nil
+        store.reviewDraft = reviewDraft
         if store.copyToPasteboard == nil {
             store.copyToPasteboard = { UIPasteboard.general.string = $0 }
         }
         store.insertReference = { [weak self, weak store] text in
             guard let self, let store, self.store === store else { return }
             self.pendingInsertion = text
+            self.leaveShown()
+        }
+        store.insertReview = { [weak self, weak store] prompt in
+            guard let self, let store, self.store === store else { return }
+            self.pendingReviewPrompt = prompt
             self.leaveShown()
         }
         self.store = store
@@ -68,6 +79,7 @@ final class AgentChangesPresentation {
     /// has taken any newer read from it.
     func close() {
         pendingInsertion = nil
+        pendingReviewPrompt = nil
         leaveShown()
     }
 
@@ -75,6 +87,16 @@ final class AgentChangesPresentation {
     func takePendingInsertion() -> String? {
         defer { pendingInsertion = nil }
         return pendingInsertion
+    }
+
+    /// Agent detail puts this in the Composer's draft alone, never in a
+    /// terminal. The comments are done once it does; until then they return
+    /// with the next open.
+    func takePendingReviewPrompt() -> String? {
+        guard let prompt = pendingReviewPrompt else { return nil }
+        pendingReviewPrompt = nil
+        reviewDraft = ChangesReviewDraft()
+        return prompt
     }
 
     /// One of Changes' screens appeared. True when it is the first, so
@@ -108,6 +130,7 @@ final class AgentChangesPresentation {
 
     private func leaveShown() {
         guard let shown = store else { return }
+        reviewDraft = shown.reviewDraft
         store = nil
         handBack(shown)
     }

@@ -2502,4 +2502,254 @@ struct CoordinatorAudioTests {
         transcriberB.releaseFinish()
         await harness.pipeline.cancelAllAudio()
     }
+
+    // MARK: - Track skip
+
+    private final class SkipBridge: CoordinatorConsoleBridge {
+        var hosts: [Host] = []
+        var connectedHostIDs: Set<Host.ID> = []
+        var agents: [ConsoleAgent] = []
+        var savedAgentIDs: Set<ConsoleAgent.ID> = []
+        var workspacesByHost: [Host.ID: [ConsoleWorkspace]] = [:]
+        var actionQueueItems: [ActionQueueItem] = []
+        private(set) var prompted: [ConsoleAgent.ID] = []
+        private(set) var otherActions = 0
+
+        func capabilities(for _: Host.ID) -> HostCapabilities { HostCapabilities(serverKind: .herdrTUI) }
+        func offersPortPreview(for _: Host.ID) -> Bool { false }
+        func portPreviewLink(for _: Host.ID) -> PortPreviewLink? { nil }
+        func refreshActionQueue() {}
+        func enrichActionQueue(agentID _: ConsoleAgent.ID, force _: Bool) async {}
+        func isActionQueueHostReady(for _: Host.ID) -> Bool { true }
+        func canAnswerInline(agent _: ConsoleAgent) -> Bool { true }
+        func isLocallyDismissedInActionQueue(_: ConsoleAgent.ID) -> Bool { false }
+        func recentChatTail(
+            for _: ConsoleAgent.ID, maxEntries _: Int, maxBytes _: Int
+        ) -> [CoordinatorTranscriptSnippet]? { nil }
+        func readAgentScreen(for _: ConsoleAgent) async throws -> ANSIScreen { ANSIScreen(rows: []) }
+
+        func deliverAgentPrompt(_: String, to agentID: ConsoleAgent.ID) async -> AgentDeliveryOutcome {
+            prompted.append(agentID)
+            return .sent(agentID)
+        }
+        func performActionQueueChoice(agentID _: ConsoleAgent.ID, choice _: ActionQueueChoice) async -> Bool {
+            otherActions += 1
+            return true
+        }
+        func launchAgentSession(
+            on hostID: Host.ID, workspace _: ConsoleWorkspace, kind _: SupportedAgentKind, suppressAutoTrust _: Bool
+        ) async throws -> ConsoleAgent.ID {
+            otherActions += 1
+            return ConsoleAgent.ID(hostID: hostID, paneID: "launched")
+        }
+        func stopAgent(_: ConsoleAgent.ID) async -> AgentStopOutcome {
+            otherActions += 1
+            return .stopped
+        }
+        func focusAgent(_: ConsoleAgent.ID, surface _: AgentDetailSurface?) {}
+    }
+
+    private final class SkipSettings: CoordinatorSettingsReading {
+        var snapshot = CoordinatorSettingsSnapshot.default
+        func apiKey(for _: String) -> String? { nil }
+        func hasConsent(for _: String) -> Bool { true }
+    }
+
+    private final class SkipAudio: CoordinatorAudioIO {
+        var onEvent: (@MainActor (CoordinatorAudioEvent) -> Void)?
+        var isListening = false
+        var isSpeaking = false
+        var onCancelAllAudio: @MainActor () -> Void = {}
+        func requestPermission() async -> Bool { true }
+        func startListening(settings _: CoordinatorSettingsSnapshot) async throws { isListening = true }
+        func stopListening() async { isListening = false }
+        func enqueueSpeechSentence(_: String, wavData _: Data?) async {}
+        func finishSpeechQueue() async {}
+        func playEarcon(_: CoordinatorEarconKind) {}
+        func cancelAllAudio() async {
+            isListening = false
+            onCancelAllAudio()
+            isSpeaking = false
+        }
+        func teardownForBackground() async { isListening = false }
+    }
+
+    private actor SkipTransport: StudioTransport {
+        func listModels() async throws -> [StudioModelInfo] { [] }
+        func streamChat(
+            messages _: [StudioChatMessage], tools _: [StudioToolDefinition], model _: String,
+            disableReasoning _: Bool, onEvent _: @escaping @Sendable (StudioChatStreamEvent) async -> Void
+        ) async throws {}
+        func transcribeAudio(wavData _: Data, model _: String, prompt _: String?) async throws -> String { "" }
+        func synthesizeSpeech(text _: String, model _: String, voice _: String, speed _: Double) async throws -> Data {
+            Data()
+        }
+        func cancelInFlightRequests() async {}
+    }
+
+    private final class SkipTurns: CoordinatorBackend {
+        var onRun: @MainActor () async -> CoordinatorTurnResult = { .completed(assistantText: "") }
+        func resetConversation() {}
+        func runTurn(
+            userText _: String, onSentence _: @escaping @MainActor (String) -> Void,
+            onToolActivity _: @escaping @MainActor (String) -> Void
+        ) async -> CoordinatorTurnResult { await onRun() }
+        func cancelCurrentTurn() async {}
+    }
+
+    @Test(arguments: [
+        (CoordinatorTrackSkip.next, "b", "c"), (.next, "c", "a"), (.next, "gone", "a"), (.next, nil, "a"),
+        (.previous, "b", "a"), (.previous, "a", "c"), (.previous, "gone", "c"), (.previous, nil, "c"),
+    ] as [(CoordinatorTrackSkip, String?, String)])
+    func aTrackSkipWrapsAroundTheBlockedAgents(skip: CoordinatorTrackSkip, from: String?, to: String) {
+        #expect(skip.target(from: from, among: ["a", "b", "c"]) == to)
+        #expect(skip.target(from: from, among: []) == nil)
+        #expect(skip.target(from: from, among: ["a"]) == "a")
+    }
+
+    @Test func trackSkipsRunInOrderOneAtATimeUntilCancelled() async {
+        let backend = FakeRemoteBackend()
+        var running = 0
+        var handled: [CoordinatorTrackSkip] = []
+        let task = Task {
+            await CoordinatorTrackSkip.receive(from: backend) { skip in
+                running += 1
+                #expect(running == 1)
+                await settle()
+                handled.append(skip)
+                running -= 1
+            }
+        }
+        #expect(await waitUntil { backend.registeredCommands == [.nextTrack, .previousTrack] })
+        for command in [CoordinatorRemoteCommand.nextTrack, .nextTrack, .previousTrack] {
+            backend.handlers[command]?(command)
+        }
+        #expect(await waitUntil { handled == [.next, .next, .previous] })
+
+        task.cancel()
+        await task.value
+        #expect(backend.registeredCommands.isEmpty)
+    }
+
+    /// Two blocked Agents, and a store and gate that wait for the first's prompt.
+    @MainActor
+    private final class SkipHarness {
+        let agents: [ConsoleAgent]
+        let bridge = SkipBridge()
+        let turns = SkipTurns()
+        let audio = SkipAudio()
+        let gate: CoordinatorSafetyGate
+        let store: CoordinatorStore
+        private let clock: Clock
+
+        @MainActor
+        private final class Clock { var now = Date(timeIntervalSince1970: 1_800_000_000) }
+
+        init() {
+            let host = Host(name: "Studio", address: "studio.local", username: "dev")
+            agents = ["p1", "p2"].map { pane in
+                ConsoleAgent(
+                    hostID: host.id, hostName: host.displayName,
+                    agent: Agent(
+                        terminalID: pane, kind: "claude", title: pane, status: .blocked, workspaceID: "", tabID: "t",
+                        paneID: pane, cwd: "/var/empty", revision: 1),
+                    workspaceLabel: nil, repositoryCheckout: nil)
+            }
+            bridge.hosts = [host]
+            bridge.connectedHostIDs = [host.id]
+            bridge.agents = agents
+            let clock = Clock()
+            self.clock = clock
+            gate = CoordinatorSafetyGate(bridge: bridge, now: { clock.now })
+            store = CoordinatorStore(
+                bridge: bridge, settings: SkipSettings(), audio: audio, transport: SkipTransport(), gate: gate,
+                backend: turns)
+        }
+
+        func stage() {
+            gate.stageTaintedWrite(
+                agentID: agents[0].id, agentSession: nil, writeSpec: .sendPrompt(prompt: "deploy"))
+        }
+
+        /// Says the words that approve what waits, and returns who was sent a prompt.
+        func approve() async -> [ConsoleAgent.ID] {
+            turns.onRun = { .completed(assistantText: "") }
+            gate.noteConfirmationPromptFinished()
+            clock.now += 1
+            await store.handleSettledUtterance("yes, send it")
+            #expect(bridge.otherActions == 0)
+            return bridge.prompted
+        }
+    }
+
+    /// The control without a skip proves the same words do approve. A turn
+    /// stages at the gate before the store shows it, so both are covered.
+    @Test(arguments: [nil, CoordinatorTrackSkip.next, .previous], [true, false])
+    func aSkipCancelsWhatWaitsForApprovalBeforeItMoves(skip: CoordinatorTrackSkip?, storeShowsIt: Bool) async throws {
+        let harness = SkipHarness()
+        let (store, gate, audio, agents) = (harness.store, harness.gate, harness.audio, harness.agents)
+        if storeShowsIt {
+            harness.turns.onRun = {
+                harness.stage()
+                return .pendingUserConfirmation
+            }
+            await store.sendUserText("deploy it", fromVoice: false)
+        } else {
+            harness.stage()
+        }
+        #expect(gate.pendingAction != nil)
+        #expect((store.pendingAction != nil) == storeShowsIt)
+
+        if let skip {
+            audio.isSpeaking = true
+            var armedWhileStoppingSpeech: [Bool] = []
+            audio.onCancelAllAudio = { armedWhileStoppingSpeech.append(gate.pendingAction != nil) }
+            // The approval card hides the carousel, so no Agent is focused
+            // and only the scope names the one on screen.
+            let target = await store.skip(
+                skip, from: storeShowsIt ? nil : agents[0].id, scope: storeShowsIt ? agents[0].id : nil,
+                among: agents.map(\.id))
+            #expect(target == agents[1].id)
+            #expect(store.carouselCommand?.action == .focusAgent(agents[1].id))
+            #expect(armedWhileStoppingSpeech == [false])
+            #expect(gate.pendingAction == nil)
+            #expect(store.pendingAction == nil)
+        }
+        #expect(await harness.approve() == (skip == nil ? [agents[0].id] : []))
+    }
+
+    @Test func aSkipWithNoBlockedAgentStillCancels() async {
+        let harness = SkipHarness()
+        harness.stage()
+        #expect(await harness.store.skip(.next, from: nil, scope: nil, among: []) == nil)
+        #expect(harness.gate.pendingAction == nil)
+        #expect(harness.store.carouselCommand == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func aSkipEndsTheTurnUnderWayAndDropsWhatItStages(stagesBeforeTheSkip: Bool) async throws {
+        let harness = SkipHarness()
+        var isRunning = false
+        harness.turns.onRun = {
+            if stagesBeforeTheSkip { harness.stage() }
+            isRunning = true
+            // Until the skip cancels the turn.
+            try? await Task.sleep(for: .seconds(60))
+            if !stagesBeforeTheSkip { harness.stage() }
+            return .pendingUserConfirmation
+        }
+        let turn = Task { await harness.store.sendUserText("deploy it", fromVoice: false) }
+        #expect(await waitUntil { isRunning })
+        #expect(harness.store.pendingAction == nil)
+
+        let target = await harness.store.skip(
+            .next, from: harness.agents[0].id, scope: nil, among: harness.agents.map(\.id))
+        #expect(target == harness.agents[1].id)
+        #expect(harness.gate.pendingAction == nil)
+        await turn.value
+        #expect(harness.gate.pendingAction == nil)
+        #expect(harness.store.pendingAction == nil)
+        #expect(!harness.store.hasActiveTurn)
+        #expect(await harness.approve().isEmpty)
+    }
 }

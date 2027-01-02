@@ -564,6 +564,316 @@ struct ClaudeAccountsReportTests {
     }
 }
 
+/// What Usage keeps on the device and works out from a report.
+@MainActor
+@Suite("Agent usage cache, alerts and sessions")
+struct AgentUsageTests {
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    // MARK: Cache
+
+    @Test func everyReportSurvivesTheCache() throws {
+        for report in [
+            try AgentUsageFixture.report(), try AgentUsageFixture.antigravityReport(),
+            try AgentUsageFixture.noDataReport(), try ClaudeUsageFixture.report(),
+            try AgentUsageFixture.costReport(cost: nil, unpriced: 5),
+        ] {
+            #expect(try AgentUsageReport.decode(JSONEncoder().encode(report)) == report)
+        }
+    }
+
+    @Test func aNewStoreShowsTheLastReadingBeforeAnyRead() async throws {
+        try await Self.withCache { cache in
+            let hostID = UUID()
+            let report = try Self.settledReport()
+            let first = Self.store(hostID, cache) { .available(report) }
+            #expect(first.state == .idle)
+            await first.refresh()
+            let readAt = try #require(first.readAt)
+
+            var reads = 0
+            let relaunched = Self.store(hostID, cache) {
+                reads += 1
+                throw TransportError.sshUnreachable(detail: "offline")
+            }
+            // Refreshing, as the Host has not answered this launch.
+            let shown = try AgentUsageStore.State.available(Self.refreshing(Self.shownReport(first)))
+            #expect(relaunched.state == shown)
+            #expect(abs(try #require(relaunched.readAt).timeIntervalSince(readAt)) < 0.001)
+            #expect(reads == 0)
+            #expect(Self.store(UUID(), cache) { .idle }.state == .idle)
+
+            // A failed read keeps the cached figures, here and for later.
+            await relaunched.pullToRefresh()
+            #expect(reads == 1)
+            #expect(relaunched.state == shown)
+            #expect(relaunched.refreshFailure != nil)
+            #expect(Self.store(hostID, cache) { .idle }.state == shown)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aServerThatAnsweredStandsBeforeACachedOne(cachedServerFails: Bool) async throws {
+        try await Self.withCache { cache in
+            let report = try Self.settledReport()
+            let servers = [UUID(), UUID()]
+            for id in servers { await Self.store(id, cache) { .available(report) }.refresh() }
+
+            let stores = servers.map { id in
+                Self.store(id, cache) {
+                    if id == servers[0] { throw TransportError.sshUnreachable(detail: "offline") }
+                    return .available(report)
+                }
+            }
+            @MainActor func chosen() -> Int { AgentUsageHost.chosen(among: stores.map { ($0.state, true) }) }
+            #expect(chosen() == 0)
+            if cachedServerFails { await stores[0].pullToRefresh() }
+            await stores[1].pullToRefresh()
+            #expect(chosen() == 1)
+        }
+    }
+
+    @Test func aCachedReportStillHidesLimitsTurnedOff() async throws {
+        try await Self.withCache { cache in
+            let hostID = UUID()
+            let report = try Self.settledReport()
+            var limits = AgentUsageLimitsChoice()
+            limits.claude = true
+            await Self.store(hostID, cache, limits: limits) { .available(report) }.refresh()
+            limits.claude = false
+            guard case .available(let shown) = Self.store(hostID, cache, limits: limits, read: { .idle }).state
+            else { Issue.record("Nothing cached"); return }
+            #expect(shown.claudeProgram?.usageLimits.state == "disabled")
+            #expect(try cache.reading(for: hostID)?.limits.claude == true)
+        }
+    }
+
+    @Test(arguments: [AgentUsageStore.State.runtimeMissing, .unsupportedPlatform, .hostHelper(.notInstalled)])
+    func anAnswerWithNoReportClearsTheCache(answer: AgentUsageStore.State) async throws {
+        try await Self.withCache { cache in
+            let hostID = UUID()
+            let report = try Self.settledReport()
+            await Self.store(hostID, cache) { .available(report) }.refresh()
+            await Self.store(hostID, cache) { answer }.refresh()
+            #expect(try cache.reading(for: hostID) == nil)
+        }
+    }
+
+    @Test func invalidatingAndTurningUsageOffLeaveNoReport() async throws {
+        try await Self.withCache { cache in
+            let report = try Self.settledReport()
+            let ids = [UUID(), UUID()]
+            for id in ids { await Self.store(id, cache) { .available(report) }.refresh() }
+            Self.store(ids[0], cache) { .idle }.invalidate()
+            #expect(try cache.reading(for: ids[0]) == nil)
+            #expect(try cache.reading(for: ids[1]) != nil)
+
+            // No store was made for the second Host since the relaunch.
+            let publisher = AgentUsageWidgetPublisher(
+                store: UsageWidgetSnapshotStore(containerURL: nil), reloadTimelines: {})
+            publisher.reportCache = cache
+            publisher.publishUsageOff(hosts: [])
+            publisher.publishUsageOff(hosts: [])
+            #expect(!FileManager.default.fileExists(atPath: cache.directory.path))
+        }
+    }
+
+    @Test func oldForeignAndDamagedReadingsAreNotShown() async throws {
+        try await Self.withCache { cache in
+            let report = try Self.settledReport()
+            func reading(at date: Date) -> AgentUsageReportCache.Reading {
+                .init(report: report, readAt: date, limits: AgentUsageLimitsChoice())
+            }
+            let hostID = UUID()
+            try cache.save(reading(at: Self.now), for: hostID)
+            let end = Self.now + AgentUsageReportCache.maximumAge
+            #expect(try cache.reading(for: hostID, now: end - 1) != nil)
+            #expect(try cache.reading(for: hostID, now: end) == nil)
+            #expect(try cache.reading(for: hostID, now: Self.now - 1) == nil)
+
+            let file = cache.directory.appendingPathComponent("\(hostID.uuidString).json")
+            try Data(#"{"version":99,"reading":"another shape"}"#.utf8).write(to: file)
+            #expect(try cache.reading(for: hostID, now: Self.now) == nil)
+            try Data("{".utf8).write(to: file)
+            #expect(throws: DecodingError.self) { try cache.reading(for: hostID, now: Self.now) }
+            #expect(Self.store(hostID, cache) { .idle }.state == .idle)
+        }
+    }
+
+    @Test func savingRemovesReadingsNoOneHasWrittenInAWeek() async throws {
+        try await Self.withCache { cache in
+            let reading = AgentUsageReportCache.Reading(
+                report: try Self.settledReport(), readAt: .now, limits: AgentUsageLimitsChoice())
+            let removed = UUID()
+            try cache.save(reading, for: removed)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date.now - AgentUsageReportCache.maximumAge - 1],
+                ofItemAtPath: cache.directory.appendingPathComponent("\(removed.uuidString).json").path)
+            try cache.save(reading, for: UUID())
+            #expect(try FileManager.default.contentsOfDirectory(atPath: cache.directory.path).count == 1)
+        }
+    }
+
+    @Test func aRefreshingReportDoesNotReplaceTheSettledOne() async throws {
+        try await Self.withCache { cache in
+            let hostID = UUID()
+            let settled = try Self.settledReport()
+            await Self.store(hostID, cache) { .available(settled) }.refresh()
+            await Self.store(hostID, cache) { .available(Self.refreshing(settled)) }.pullToRefresh()
+            #expect(try cache.reading(for: hostID)?.report == settled)
+        }
+    }
+
+    // MARK: Threshold alerts
+
+    @Test func onlyFiveHourAndWeeklyWindowsPastTheThresholdAlert() throws {
+        try Self.withDefaults { defaults in
+            let alerts = AgentUsageThresholdAlerts(defaults: defaults)
+            let host = try Self.host(windows: [
+                Self.window("fiveHour", 300, 80, resets: 60), Self.window("weekly", 10_080, 99.5, resets: 600),
+                Self.window("below", 300, 79.9, resets: 60), Self.window("daily", 1_440, 100, resets: 60),
+                Self.window("reset", 300, 100, resets: 0), Self.window("expired", 300, 100, resets: 60, expired: true),
+                Self.window("unread", 300, nil, resets: 60),
+            ])
+            #expect(alerts.alerts(in: [host], now: Self.now).map(\.usedPercent) == [99.5, 80])
+            alerts.threshold = 90
+            #expect(alerts.alerts(in: [host], now: Self.now).map(\.usedPercent) == [99.5])
+            alerts.threshold = nil
+            #expect(alerts.alerts(in: [host], now: Self.now).isEmpty)
+            #expect(AgentUsageThresholdAlerts(defaults: defaults).threshold == nil)
+            defaults.set(7, forKey: "usage.limitAlerts.threshold")
+            #expect(AgentUsageThresholdAlerts(defaults: defaults).threshold == 80)
+        }
+    }
+
+    @Test func aDismissedAlertReturnsWithTheNextWindow() throws {
+        try Self.withDefaults { defaults in
+            @MainActor func host(resets: TimeInterval) throws -> AgentUsageScope.IncludedHost {
+                try Self.host(windows: [Self.window("fiveHour", 300, 85, resets: resets)])
+            }
+            let alerts = AgentUsageThresholdAlerts(defaults: defaults)
+            let shown = try #require(alerts.alerts(in: [host(resets: 3_600)], now: Self.now).first)
+            alerts.dismiss(shown, now: Self.now)
+            #expect(alerts.alerts(in: [try host(resets: 3_600)], now: Self.now).isEmpty)
+            // The same window, its reset recomputed a little later.
+            let relaunched = AgentUsageThresholdAlerts(defaults: defaults)
+            #expect(relaunched.alerts(in: [try host(resets: 3_630)], now: Self.now).isEmpty)
+            #expect(relaunched.alerts(in: [try host(resets: 3_600 + 18_000)], now: Self.now + 3_601).count == 1)
+            relaunched.threshold = 70
+            #expect(relaunched.alerts(in: [try host(resets: 3_600)], now: Self.now).count == 1)
+        }
+    }
+
+    @Test func aWindowWithoutAResetStaysDismissedForItsLength() throws {
+        try Self.withDefaults { defaults in
+            let alerts = AgentUsageThresholdAlerts(defaults: defaults)
+            let host = try Self.host(windows: [Self.window("fiveHour", 300, 85, resets: nil)])
+            alerts.dismiss(try #require(alerts.alerts(in: [host], now: Self.now).first), now: Self.now)
+            #expect(alerts.alerts(in: [host], now: Self.now + 17_999).isEmpty)
+            #expect(alerts.alerts(in: [host], now: Self.now + 18_000).count == 1)
+        }
+    }
+
+    // MARK: Active sessions
+
+    @Test func openAgentsAreGroupedByFolderWithItsRecordedFigures() throws {
+        let host = try Self.host(windows: [])
+        let server = UUID()
+        let folder = try #require(host.report.claudeProgram?.tokenUsage.directories?.first)
+        let agents = [
+            Self.agent(on: server, "claude", folder.path), Self.agent(on: server, "claude", folder.path + "/"),
+            Self.agent(on: server, "claude", "/var/empty", foreground: folder.path),
+            Self.agent(on: server, "claude", "/var/empty/new"), Self.agent(on: server, "gemini", folder.path),
+            Self.agent(on: UUID(), "claude", folder.path), Self.agent(on: server, "claude", ""),
+        ]
+        let rows = AgentUsageActiveSessions.rows(
+            agents: agents, hosts: [host], records: [host.id: [server]], metric: .tokens)
+        #expect(rows.map(\.path) == [folder.path, "/var/empty/new"])
+        #expect(rows.map(\.count) == [3, 1])
+        #expect(rows.map(\.last30Days) == [folder.summary, nil])
+        #expect(AgentUsageActiveSessions.rows(agents: agents, hosts: [host], records: [:], metric: .cost).isEmpty)
+    }
+
+    // MARK: Fixtures
+
+    private static func settledReport() throws -> AgentUsageReport {
+        var object = try #require(JSONSerialization.jsonObject(with: AgentUsageFixture.data()) as? [String: Any])
+        object["refreshing"] = false
+        return try AgentUsageReport.decode(JSONSerialization.data(withJSONObject: object))
+    }
+
+    private static func refreshing(_ report: AgentUsageReport) -> AgentUsageReport {
+        var report = report
+        report.refreshing = true
+        return report
+    }
+
+    private static func shownReport(_ store: AgentUsageStore) throws -> AgentUsageReport {
+        guard case .available(let report) = store.state else { throw CocoaError(.coderValueNotFound) }
+        return report
+    }
+
+    private static func store(
+        _ hostID: Host.ID, _ cache: AgentUsageReportCache, limits: AgentUsageLimitsChoice = AgentUsageLimitsChoice(),
+        read: @escaping @MainActor () async throws -> AgentUsageStore.State
+    ) -> AgentUsageStore {
+        AgentUsageStore(
+            hostID: hostID,
+            reader: .init { (_: String, _: Bool) in .init(state: try await read(), pluginVersion: nil) },
+            limits: limits, cache: cache)
+    }
+
+    private static func host(windows: [[String: Any]]) throws -> AgentUsageScope.IncludedHost {
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(settledReport())) as? [String: Any])
+        var programs = try #require(object["programs"] as? [[String: Any]]).filter {
+            $0["program"] as? String == "claude"
+        }
+        programs[0]["accounts"] = nil
+        programs[0]["usageLimits"] = ["state": "ok", "windows": windows] as [String: Any]
+        object["programs"] = programs
+        let report = try AgentUsageReport.decode(JSONSerialization.data(withJSONObject: object))
+        let scope = AgentUsageScope(readings: [.init(id: hostID, name: "Studio", state: .available(report))])
+        return try #require(scope.included.first)
+    }
+
+    private static let hostID = UUID()
+
+    private static func window(
+        _ id: String, _ minutes: Int, _ used: Double?, resets: TimeInterval?, expired: Bool = false
+    ) -> [String: Any] {
+        var window: [String: Any] = ["id": id, "durationMinutes": minutes, "expired": expired]
+        window["usedPercent"] = used
+        window["resetsAt"] = resets.map { (now + $0).formatted(.iso8601) }
+        return window
+    }
+
+    private static func agent(
+        on hostID: Host.ID, _ kind: String, _ cwd: String, foreground: String? = nil
+    ) -> ConsoleAgent {
+        let pane = UUID().uuidString
+        return ConsoleAgent(
+            hostID: hostID, hostName: "Studio",
+            agent: Agent(
+                terminalID: pane, kind: kind, title: pane, status: .working, workspaceID: "w", tabID: "t",
+                paneID: pane, cwd: cwd, revision: 1, foregroundCwd: foreground),
+            workspaceLabel: nil, repositoryCheckout: nil)
+    }
+
+    private static func withCache(_ body: (AgentUsageReportCache) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await body(AgentUsageReportCache(directory: directory))
+    }
+
+    private static func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
+        let suite = "agent-usage-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try body(defaults)
+    }
+}
+
 enum AgentUsageFixture {
     private final class BundleLocator {}
 
