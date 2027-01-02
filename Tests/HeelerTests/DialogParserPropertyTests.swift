@@ -18,8 +18,8 @@ struct DialogParserPropertyTests {
             rule = (0..<rng.nextInt(in: 1...8)).map { _ in rng.pick(from: PropertyAlphabet.words) }
         }
 
-        func render(_ rng: inout SeededSplitMix64) -> ANSIScreen {
-            let width = rng.nextInt(in: 40...120)
+        func render(_ rng: inout SeededSplitMix64, width narrowed: ClosedRange<Int> = 40...120) -> ANSIScreen {
+            let width = rng.nextInt(in: narrowed)
             let ink = rng.nextBool() ? SGR.fg(rng.nextInt(in: 1...255), 200, 90) : ""
             let focused = rng.nextInt(in: 1...3)
             let hasNoteField = focused != 2 && rng.nextBool(probability: 0.3)
@@ -84,12 +84,17 @@ struct DialogParserPropertyTests {
         }
     }
 
+    /// Cells on screen: an East Asian character takes two.
+    private static func columns(_ text: some StringProtocol) -> Int {
+        text.unicodeScalars.reduce(0) { $0 + ($1.value >= 0x2E80 ? 2 : 1) }
+    }
+
     private static func wrap(_ text: String, width: Int) -> [String] {
         text.split(separator: " ").reduce(into: [""]) { rows, word in
             let row = rows[rows.count - 1]
             if row.isEmpty {
                 rows[rows.count - 1] = String(word)
-            } else if row.count + 1 + word.count <= width {
+            } else if columns(row) + 1 + columns(word) <= width {
                 rows[rows.count - 1] = row + " " + word
             } else {
                 rows.append(String(word))
@@ -261,6 +266,170 @@ struct DialogParserPropertyTests {
             let dialog = try #require(AgyDialogParser.parse(changed.render(&rng)).dialog, "seed=\(seed)")
             try run.require(!dialog.fingerprint.matches(first.fingerprint), "\(changed) reads as \(prompt)")
         }
+    }
+
+    private static let wideWords = ["削除", "テスト", "構成", "日本語", "빌드", "漢字。"]
+
+    @Test("A command in any script reads the same on a narrow terminal", arguments: UInt64(1)...60)
+    func narrowTerminalsKeepWideCommands(seed: UInt64) throws {
+        var rng = SeededSplitMix64(seed: seed)
+        let run = PropertyRun(seed: seed)
+        var prompt = AgyCommandPrompt(&rng)
+        prompt.command = (0..<rng.nextInt(in: 2...10)).map { _ in
+            rng.pick(from: PropertyAlphabet.words + Self.wideWords)
+        }
+        let narrow = try #require(AgyDialogParser.parse(prompt.render(&rng, width: 30...44)).dialog, "seed=\(seed)")
+        let wide = try #require(AgyDialogParser.parse(prompt.render(&rng, width: 90...120)).dialog, "seed=\(seed)")
+        try run.require(narrow.fingerprint == wide.fingerprint, "width changed \(prompt)")
+        for dialog in [narrow, wide] {
+            try run.require(
+                DialogRowScanner.comparable(dialog.subject.command ?? "")
+                    == DialogRowScanner.comparable(prompt.command.joined(separator: " ")),
+                "read \(dialog.subject.command ?? "nothing") for \(prompt.command)")
+        }
+    }
+
+    // MARK: Answers
+
+    private actor Pane {
+        private var screen: ANSIScreen
+        private(set) var keys: [[String]] = []
+
+        init(_ screen: ANSIScreen) { self.screen = screen }
+
+        func show(_ screen: ANSIScreen) { self.screen = screen }
+        func read() -> ANSIScreen { screen }
+        func send(_ keys: [String]) { self.keys.append(keys) }
+    }
+
+    @Test("A call in the conversation never answers another dialog on screen", arguments: UInt64(1)...60)
+    @MainActor
+    func aTapNeverReachesAnotherDialog(seed: UInt64) async throws {
+        var rng = SeededSplitMix64(seed: seed)
+        let run = PropertyRun(seed: seed)
+        let prompt = AgyCommandPrompt(&rng)
+        let pane = Pane(prompt.render(&rng))
+        let store = BlockedCardStore(
+            program: .agy,
+            io: BlockedScreenIO(
+                readScreen: { await pane.read() }, sendKeys: { await pane.send($0) },
+                paste: { await pane.send([$0]) }),
+            clock: ManualClock().clock)
+        let call = ChatPendingRequest(
+            entryID: ChatEntryID("call"), callID: "call", kind: .command, toolName: "run_command",
+            summary: prompt.command.joined(separator: " "))
+        store.update(transcript: ChatTranscript(entries: [], pendingRequests: [call]))
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .card(let tapped) = store.content else {
+            try run.require(false, "no card for \(prompt): \(store.content)")
+            return
+        }
+        try run.require(tapped.request == call, "no call for \(prompt)")
+
+        var other = prompt
+        other.command[rng.nextInt(in: 0...(prompt.command.count - 1))] = "zulu"
+        await pane.show(rng.nextBool(probability: 0.8) ? other.render(&rng) : Self.fuzzedScreen(&rng))
+        if rng.nextBool() { await store.refresh() }
+        let action: DialogAction = rng.pick(
+            from: [.choose(ordinal: 1), .choose(ordinal: 2), .choose(ordinal: 3), .amend(ordinal: 1, note: "alpha"), .dismiss])
+        await store.perform(action, shownCard: tapped)
+        let keys = await pane.keys
+        try run.require(keys.isEmpty, "\(action) on \(prompt) sent \(keys)")
+        try run.require(store.progress == .ready, "left the card \(store.progress)")
+    }
+
+    private static func questions(
+        for program: ChatProgram, _ rng: inout SeededSplitMix64
+    ) -> [FakeQuestionTUI.Question] {
+        (1...rng.nextInt(in: 2...4)).map { number in
+            let labels = (1...rng.nextInt(in: 2...4)).map { "\(rng.pick(from: PropertyAlphabet.words + wideWords)) \($0)" }
+            return FakeQuestionTUI.Question(
+                header: "Tab\(number)", text: "\(rng.words(1...4)) \(rng.pick(from: wideWords)) \(number)?",
+                options: labels, isMultiSelect: program == .claude && rng.nextBool())
+        }
+    }
+
+    private static func filled(_ draft: QuestionFormDraft, _ rng: inout SeededSplitMix64) -> QuestionFormDraft {
+        var draft = draft
+        for (index, question) in draft.form.questions.enumerated() {
+            draft.go(to: index)
+            let option = rng.nextInt(in: 0...(question.options.count - 1))
+            if question.isMultiSelect {
+                for other in question.options.indices where other == option || rng.nextBool(probability: 0.3) {
+                    draft.toggle(other)
+                }
+            } else if rng.nextBool(probability: 0.3) {
+                draft.type(rng.words(1...3))
+            } else {
+                draft.choose(option)
+            }
+        }
+        return draft
+    }
+
+    /// The drawn program is the model: whatever page it shows something else
+    /// on, it gets no answer past that page, and the same answers finish it.
+    @Test("A form gives its answers whole, also after stopping on any page", arguments: UInt64(1)...60)
+    @MainActor
+    func formsAnswerWhatWasFilledIn(seed: UInt64) async throws {
+        var rng = SeededSplitMix64(seed: seed)
+        let run = PropertyRun(seed: seed)
+        let program = rng.pick(from: [ChatProgram.claude, .codex])
+        let questions = Self.questions(for: program, &rng)
+        let tui = FakeQuestionTUI(program, questions)
+        let store = BlockedCardStore(
+            program: program,
+            io: BlockedScreenIO(
+                readScreen: { await tui.read() }, sendKeys: { await tui.send($0) }, paste: { await tui.paste($0) }),
+            clock: ManualClock().clock)
+        let call = ChatPendingRequest(
+            entryID: ChatEntryID("ask"), callID: "ask", kind: .question,
+            toolName: program == .claude ? "AskUserQuestion" : "request_user_input", summary: "",
+            questions: questions.map { question in
+                ChatQuestion(
+                    header: question.header, text: question.text, options: question.options.map { .init(label: $0) },
+                    isMultiSelect: question.isMultiSelect)
+            })
+        store.update(transcript: ChatTranscript(entries: [], pendingRequests: [call]))
+        store.update(activity: .blocked)
+        await store.refresh()
+        func form() throws -> (card: BlockedCard, draft: QuestionFormDraft) {
+            guard case .card(let card) = store.content, let draft = store.formDraft(for: card) else {
+                try run.require(false, "no form for \(questions): \(store.content)")
+                throw CancellationError()
+            }
+            return (card, draft)
+        }
+
+        var (card, draft) = try form()
+        draft = Self.filled(draft, &rng)
+        if rng.nextBool() {
+            let page = rng.nextInt(in: 0...(questions.count - 1))
+            await tui.draw(question: page, as: "Something else?")
+            await store.submit(draft, shownCard: card)
+            let given = await tui.answers
+            try run.require(given[page...].allSatisfy { $0 == nil }, "answered past page \(page): \(given)")
+            try run.require(given[..<page].allSatisfy { $0 != nil }, "stopped before page \(page): \(given)")
+            await tui.draw(question: page, as: questions[page].text)
+            await store.refresh()
+            let resumed = try form()
+            try run.require(resumed.draft.answers == draft.answers, "lost answers on page \(page)")
+            try run.require(resumed.draft.firstPage == page, "resumes on \(resumed.draft.firstPage), not \(page)")
+            (card, draft) = resumed
+        }
+        await store.submit(draft, shownCard: card)
+
+        let state = await tui.state
+        try run.require(state == .submitted, "\(program) reads \(state): \(store.notice ?? "")")
+        let answers = try #require(draft.answers)
+        let expected = zip(answers, draft.form.questions).map { answer, question in
+            let text = draft.form.text(of: answer, for: question)
+            if program == .codex, case .text = answer { return "None of the above: \(text)" }
+            return text
+        }
+        let given = await tui.answers.compactMap(\.self)
+        try run.require(given == expected, "gave \(given) for \(expected)")
     }
 
     @Test("An Oh My Pi approval keeps its fingerprint across redraws and loses it with its content", arguments: UInt64(1)...80)

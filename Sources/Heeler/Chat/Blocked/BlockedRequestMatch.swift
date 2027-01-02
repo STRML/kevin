@@ -67,7 +67,8 @@ enum BlockedRequestMatch {
         case .claudePlan:
             return request.toolName == "ExitPlanMode"
         case .claudeQuestion:
-            return request.toolName == "AskUserQuestion" && asks(request, subject.question ?? dialog.title)
+            return request.toolName == "AskUserQuestion"
+                && (asks(request, subject.question ?? dialog.title) || clippedQuestion(on: dialog, in: request) != nil)
         case .claudeQuestionReview:
             return request.toolName == "AskUserQuestion"
         case .codexExec:
@@ -463,10 +464,70 @@ enum BlockedRequestMatch {
         return call == screen || call.hasSuffix("/" + screen)
     }
 
+    /// The question `dialog` asks as `request` spells it out.
+    static func question(on dialog: BlockedDialog, in request: ChatPendingRequest) -> ChatQuestion? {
+        let shown = DialogRowScanner.comparable(dialog.subject.question ?? dialog.title)
+        return request.questions.first { DialogRowScanner.comparable($0.text) == shown }
+            ?? clippedQuestion(on: dialog, in: request)
+    }
+
+    /// The one question a phone-height Claude screen shows a part of: the
+    /// part, and every option, must be that question's.
+    private static func clippedQuestion(on dialog: BlockedDialog, in request: ChatPendingRequest) -> ChatQuestion? {
+        guard dialog.subject.clippedQuestionIndicator != nil else { return nil }
+        var part = DialogRowScanner.comparable(dialog.subject.question ?? dialog.title)
+        if part.hasSuffix("…") { part.removeLast() }
+        let labels = dialog.options.filter { $0.role == .answer }.map { DialogRowScanner.comparable($0.label) }
+        guard part.count >= minimumClippedPart, !labels.isEmpty else { return nil }
+        let asked = request.questions.filter { question in
+            DialogRowScanner.comparable(question.text).contains(part)
+                && question.options.map { DialogRowScanner.comparable($0.label) } == labels
+        }
+        return asked.count == 1 ? asked.first : nil
+    }
+
+    private static let minimumClippedPart = 24
+
     private static func asks(_ request: ChatPendingRequest, _ question: String) -> Bool {
         let shown = DialogRowScanner.comparable(question)
         guard !shown.isEmpty else { return false }
         let asked = request.questions.map(\.text) + [request.summary]
         return asked.contains { DialogRowScanner.comparable($0) == shown }
+    }
+}
+
+extension BlockedCard {
+    /// The question on screen as the call spells it out, where the
+    /// transcript has the call while its dialog is open (Claude Code 2.1.330
+    /// writes it only once answered). The screen can cut the question and a
+    /// preview short, and beside a preview leaves out each option's
+    /// description.
+    var askedQuestion: ChatQuestion? {
+        request.flatMap { BlockedRequestMatch.question(on: dialog, in: $0) }
+    }
+
+    func asked(_ option: DialogOption) -> ChatQuestion.Option? {
+        let label = DialogRowScanner.comparable(option.label)
+        return askedQuestion?.options.first { DialogRowScanner.comparable($0.label) == label }
+    }
+
+    /// The question with the options the screen offers, in the call's words
+    /// where it has them.
+    var fullQuestion: ChatQuestion {
+        askedQuestion
+            ?? ChatQuestion(
+                text: dialog.subject.question ?? dialog.title,
+                options: dialog.options.filter { $0.role == .answer }.map { .init(label: $0.label, detail: $0.detail) })
+    }
+}
+
+extension ChatQuestion {
+    /// The whole question as Copy Message puts it on the pasteboard.
+    var copiedMessage: String {
+        let asked = [header, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        let listed = options.map { option in
+            "- " + [option.label, option.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
+        }
+        return ([asked] + (listed.isEmpty ? [] : [listed.joined(separator: "\n")])).joined(separator: "\n\n")
     }
 }

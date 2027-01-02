@@ -149,8 +149,13 @@ struct BlockedCardView: View {
         userDetent ?? drawerSizing.defaultDetent
     }
 
+    /// The receipt that stands in the card's place.
+    private var shownDelivery: AnswerDelivery? {
+        store.delivery.flatMap { $0.replacesCard ? $0 : nil }
+    }
+
     private var showsResizeGrabber: Bool {
-        store.delivery == nil
+        shownDelivery == nil
             && !store.isCollapsed
             && store.content != nil
             && drawerSizing.isResizable
@@ -256,7 +261,7 @@ struct BlockedCardView: View {
                 resizeGrabber
             }
             Group {
-                if let delivery = store.delivery, let card = delivery.request.card {
+                if let delivery = shownDelivery, let card = delivery.request.card {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(verbatim: card.dialog.subject.question ?? card.dialog.title)
                             .font(.headline).lineLimit(3)
@@ -270,8 +275,8 @@ struct BlockedCardView: View {
                     switch store.content {
                     case .card(let card):
                         Group {
-                            if let form = QuestionForm(card: card) {
-                                QuestionFormCard(card: card, form: form, store: store, maxHeight: contentMaxHeight)
+                            if let draft = store.formDraft(for: card) {
+                                QuestionFormCard(card: card, draft: draft, store: store, maxHeight: contentMaxHeight)
                             } else {
                                 BlockedDialogCard(card: card, store: store, maxHeight: contentMaxHeight)
                             }
@@ -280,7 +285,7 @@ struct BlockedCardView: View {
                     case .generic(let excerpt):
                         GenericDialogCard(excerpt: excerpt, store: store, maxHeight: contentMaxHeight, openTerminal: openTerminal)
                     case .unreadable:
-                        UnreadableDialogCard(store: store, openTerminal: openTerminal)
+                        UnreadableDialogCard(store: store, maxHeight: contentMaxHeight, openTerminal: openTerminal)
                     case .none:
                         BlockedReadingCard()
                     }
@@ -349,7 +354,7 @@ struct AnswerDeliveryRow: View {
             if delivery.phase == .notDelivered {
                 Button("Retry") { Task { await store.retryDelivery(delivery) } }
                     .buttonStyle(.bordered)
-                    .disabled(delivery.awaitingReconnect)
+                    .disabled(delivery.awaitingReconnect || store.isDisarmed)
                     .accessibilityIdentifier("chat.answer.retry")
             }
         }
@@ -406,7 +411,7 @@ private struct BlockedDialogCard: View {
         isVeryCompactHeight ? 16 : (isCompactLayout ? 20 : 24)
     }
     private var isReady: Bool {
-        store.progress == .ready && (!dialog.program.pinsComposerToSession || (card.target != nil
+        store.takesAnswers && (!dialog.program.pinsComposerToSession || (card.target != nil
             && ([.devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind) || card.request?.callID != nil)))
     }
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -599,6 +604,7 @@ private struct BlockedDialogCard: View {
             }
         case .devinQuestion, .droidQuestion, .droidQuestionReview:
             BlockedCardText(dialog.body.joined(separator: "\n"))
+                .copiesQuestion(card.fullQuestion)
         case .devinPlan, .droidSpec, .droidSpecAutonomy, .droidSpecFeedback:
             BlockedPlanBox(text: card.request?.summary ?? dialog.body.joined(separator: "\n"))
         case .claudeBash:
@@ -645,7 +651,7 @@ private struct BlockedDialogCard: View {
                         .font(chatFonts.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                if subject.clippedQuestionIndicator != nil {
+                if subject.clippedQuestionIndicator != nil, card.askedQuestion == nil {
                     Text("Only part of this question fits on the terminal screen.")
                         .font(chatFonts.footnote)
                         .foregroundStyle(.secondary)
@@ -658,9 +664,10 @@ private struct BlockedDialogCard: View {
                             .padding(.bottom, 2)
                     }
                 }
-                Text(verbatim: subject.question ?? dialog.title)
+                Text(verbatim: card.fullQuestion.text)
                     .font(chatFonts.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                    .copiesQuestion(card.fullQuestion)
                 if case .text(_, _, _, let rangeHint?, _) = subject.ompFieldKind {
                     Text(verbatim: rangeHint)
                         .font(chatFonts.footnote)
@@ -881,20 +888,6 @@ private struct BlockedDialogCard: View {
         .disabled((selection.isEmpty && text == nil) || dialog.answersHeld)
     }
 
-    /// The question this page asks as the call spells it out, where the
-    /// transcript has the call while its dialog is open (Claude Code
-    /// 2.1.330 writes it only once answered): beside a preview the screen
-    /// leaves out each option's description, and cuts a long preview short.
-    private var askedQuestion: ChatQuestion? {
-        let shown = DialogRowScanner.comparable(dialog.subject.question ?? dialog.title)
-        return card.request?.questions.first { DialogRowScanner.comparable($0.text) == shown }
-    }
-
-    private func asked(_ option: DialogOption) -> ChatQuestion.Option? {
-        let label = DialogRowScanner.comparable(option.label)
-        return askedQuestion?.options.first { DialogRowScanner.comparable($0.label) == label }
-    }
-
     /// The answer the terminal has the focus on, which Enter gives. None
     /// while `Chat about this` has it.
     private var focusedAnswer: Int? {
@@ -908,7 +901,7 @@ private struct BlockedDialogCard: View {
     /// without a matching call the lines the box shows, which are those of
     /// the answer the terminal is on.
     private var shownPreview: String? {
-        if askedQuestion != nil { return chosenAnswer.flatMap(dialog.option).flatMap(asked)?.preview }
+        if card.askedQuestion != nil { return chosenAnswer.flatMap(dialog.option).flatMap(card.asked)?.preview }
         let lines = dialog.subject.previewLines
         guard focusedAnswer != nil, !lines.isEmpty else { return nil }
         return lines.joined(separator: "\n")
@@ -916,7 +909,7 @@ private struct BlockedDialogCard: View {
 
     /// What the box says it left out of the preview shown from the screen.
     private var previewCutNote: String? {
-        askedQuestion == nil ? dialog.subject.previewCutNote : nil
+        card.askedQuestion == nil ? dialog.subject.previewCutNote : nil
     }
 
     /// A question with previews: its answers as one list where one is
@@ -926,7 +919,7 @@ private struct BlockedDialogCard: View {
     @ViewBuilder
     private var previewChoices: some View {
         optionRows(dialog.options.filter { $0.role == .answer }) { option in
-            let asked = asked(option)
+            let asked = card.asked(option)
             return BlockedOptionRow(
                 label: asked?.label ?? option.label, detail: asked?.detail,
                 mark: .choice(option.ordinal == chosenAnswer),
@@ -938,7 +931,7 @@ private struct BlockedDialogCard: View {
         if let shownPreview {
             BlockedOptionPreview(text: shownPreview)
                 // The box still shows the last answer's until the focus moves.
-                .opacity(previewChoice == nil || askedQuestion != nil ? 1 : 0.4)
+                .opacity(previewChoice == nil || card.askedQuestion != nil ? 1 : 0.4)
             if let previewCutNote {
                 Text("Claude Code's terminal cuts this preview: \(previewCutNote)")
                     .font(chatFonts.footnote)
@@ -973,7 +966,8 @@ private struct BlockedDialogCard: View {
         } else if isMultiSelect {
             optionRows(dialog.options.filter { $0.role == .answer }) { option in
                 BlockedOptionRow(
-                    label: option.label, detail: option.detail, mark: .check(selection.contains(option.ordinal)),
+                    label: option.label, detail: card.asked(option)?.detail ?? option.detail,
+                    mark: .check(selection.contains(option.ordinal)),
                     accessory: noteAccessory(option),
                     isCompact: isCompactLayout
                 ) {
@@ -1096,7 +1090,7 @@ private struct BlockedDialogCard: View {
     @ViewBuilder
     private func ompSelectChoices(currentLabel: String, total: Int) -> some View {
         let currentIndex = ompSelectCurrentIndex(total: total)
-        if let asked = askedQuestion, asked.options.count == total,
+        if let asked = card.askedQuestion, asked.options.count == total,
             Self.selectOptionMatches(asked.options[currentIndex - 1].label, shown: currentLabel)
         {
             BlockedOptionGroup {
@@ -1273,7 +1267,7 @@ private struct BlockedDialogCard: View {
 
     private func answerRow(_ option: DialogOption) -> BlockedOptionRow {
         BlockedOptionRow(
-            label: option.label, detail: option.detail, emphasis: emphasis(of: option),
+            label: option.label, detail: card.asked(option)?.detail ?? option.detail, emphasis: emphasis(of: option),
             accessory: noteAccessory(option),
             isCompact: isCompactLayout
         ) {
@@ -2528,6 +2522,40 @@ struct BlockedCardText: View {
     }
 }
 
+extension View {
+    /// A long press copies the question, or the whole of it with its options.
+    func copiesQuestion(_ question: ChatQuestion) -> some View {
+        contentShape(.rect)
+            .contextMenu {
+                Button(String(localized: "Copy"), systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = question.text
+                }
+                Button(String(localized: "Copy Message"), systemImage: "text.bubble") {
+                    UIPasteboard.general.string = question.copiedMessage
+                }
+            }
+    }
+}
+
+struct BlockedQuestionPrompt: View {
+    @Environment(\.chatFonts) private var chatFonts
+    let question: ChatQuestion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let header = question.header, !header.isEmpty {
+                Text(verbatim: header)
+                    .font(chatFonts.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: question.text)
+                .font(chatFonts.body.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .copiesQuestion(question)
+        }
+    }
+}
+
 /// What a card quotes from the terminal: a command behind the shell's `$`,
 /// or a path, an address or a folder as it is.
 struct BlockedCodeBox: View {
@@ -2575,7 +2603,7 @@ struct BlockedOptionPreview: View {
 
 /// A file dialog's content: an edit's lines tinted by their `+` or `-`
 /// mark, which follows the line number.
-private struct BlockedChangeBox: View {
+struct BlockedChangeBox: View {
     let lines: [String]
     let marksChanges: Bool
     var isCompact = false
@@ -2585,7 +2613,7 @@ private struct BlockedChangeBox: View {
     }
 }
 
-private struct BlockedPlanBox: View {
+struct BlockedPlanBox: View {
     @Environment(\.chatFonts) private var chatFonts
     let text: String
     @State private var blocks: [ChatMarkdownBlock] = []

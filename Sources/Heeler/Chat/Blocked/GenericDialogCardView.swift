@@ -14,7 +14,7 @@ struct GenericDialogCard: View {
     @State private var bottomChromeHeight: CGFloat = 0
 
     private var numbers: [Int] { excerpt.numbered.keys.sorted() }
-    private var isReady: Bool { store.progress == .ready }
+    private var isReady: Bool { store.takesAnswers }
     private var isCompactLayout: Bool {
         verticalSizeClass == .compact || fitsAgentDetailToWindow || maxHeight <= 360
     }
@@ -95,7 +95,7 @@ struct GenericDialogCard: View {
             }
             // Without options to press, the keys are the way through.
             if numbers.isEmpty || showsKeys {
-                BlockedKeyPad(store: store, isCompact: isCompactLayout)
+                BlockedKeyPad(store: store, dialog: excerpt.fingerprint, isCompact: isCompactLayout)
             }
             // A step that stopped part way gives its reason as both.
             BlockedCardFooter(
@@ -112,7 +112,7 @@ struct GenericDialogCard: View {
                         label: "\(number). \(excerpt.numbered[number] ?? "")",
                         isCompact: isCompactLayout
                     ) {
-                        Task { await store.press(number: number) }
+                        Task { await store.press(number: number, on: excerpt.fingerprint) }
                     }
                     .divided(index > 0)
                 }
@@ -122,32 +122,122 @@ struct GenericDialogCard: View {
     }
 }
 
-/// herdr says Blocked, and the screen shows nothing Heeler recognizes. Where
-/// the program's prompt would act on the key pad's keys, the store's note
-/// says why it is Blocked in their place.
+/// herdr says Blocked, and the screen shows nothing Heeler recognizes. The
+/// calls the conversation still has open show here to read, without a button
+/// that answers them: only a dialog on screen can be answered.
 struct UnreadableDialogCard: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
+    @Environment(\.chatFonts) private var chatFonts
     let store: BlockedCardStore
+    let maxHeight: CGFloat
     let openTerminal: () -> Void
+    @State private var chromeHeight: CGFloat = 0
 
     private var isCompactLayout: Bool {
         verticalSizeClass == .compact || fitsAgentDetailToWindow
     }
+    private var spacing: CGFloat { isCompactLayout ? 8 : 10 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: isCompactLayout ? 8 : 10) {
+        let requests = store.unreadRequests
+        VStack(alignment: .leading, spacing: spacing) {
             BlockedCardHeader(
                 title: String(localized: "Waiting for Input"), detail: nil, isActing: store.progress == .acting,
                 collapse: { store.isCollapsed = true })
-            if let note = store.unreadableNote {
-                BlockedCardText(note)
-            } else {
+            if requests.isEmpty {
                 BlockedCardText(
-                    String(localized: "The Agent is waiting on something Kevin can't read. Answer with these keys or in the terminal."))
-                BlockedKeyPad(store: store, isCompact: isCompactLayout)
+                    store.unreadableNote
+                        ?? String(localized: "The Agent is waiting on something Kevin can't read."))
+            } else {
+                conversation(requests)
             }
-            BlockedCardFooter(notice: store.notice, isReady: store.progress == .ready, openTerminal: openTerminal)
+            Button {
+                store.readNow()
+            } label: {
+                Label("Check Again", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
+            .accessibilityIdentifier("chat.blocked.check-again")
+            BlockedCardFooter(notice: store.notice, isReady: store.takesAnswers, openTerminal: openTerminal)
+        }
+    }
+
+    @ViewBuilder
+    private func conversation(_ requests: [ChatPendingRequest]) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            Label("Read only, from the conversation", systemImage: "eye")
+                .font(chatFonts.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+            BlockedCardText(
+                store.unreadableNote
+                    ?? String(localized: "Kevin can't read the Agent's prompt right now. It may be waiting on one of these."))
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { chromeHeight = $0 }
+        BlockedScrollingContent(maxHeight: max(96, maxHeight - chromeHeight - Self.controlsHeight)) {
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(requests, id: \.entryID) { @Sendable request in
+                    MainActorContent {
+                        BlockedRequestSummary(request: request, isCompact: isCompactLayout)
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("chat.blocked.unread-requests")
+    }
+
+    /// The header, Check Again and the footer, around the calls.
+    private static let controlsHeight: CGFloat = 160
+}
+
+/// One open call in the conversation's words, whole: nothing here acts.
+private struct BlockedRequestSummary: View {
+    @Environment(\.chatFonts) private var chatFonts
+    let request: ChatPendingRequest
+    let isCompact: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if request.questions.isEmpty {
+                Text(verbatim: request.toolName)
+                    .font(chatFonts.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                call
+            } else {
+                ForEach(Array(request.questions.enumerated()), id: \.offset) { @Sendable _, question in
+                    MainActorContent { asked(question) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var call: some View {
+        if let detail = request.detail, !detail.isEmpty {
+            BlockedCardText(detail)
+        }
+        if ["ExitPlanMode", "exit_plan_mode", "ExitSpecMode"].contains(request.toolName) {
+            BlockedPlanBox(text: request.summary)
+        } else if !request.summary.isEmpty {
+            BlockedCodeBox(text: request.summary, isCommand: request.kind == .command, isCompact: isCompact)
+        }
+        if let changes = request.fileChanges {
+            let rows = BlockedRequestMatch.agyChangeRows(changes)
+            if !rows.isEmpty {
+                BlockedChangeBox(lines: rows, marksChanges: true, isCompact: isCompact)
+            }
+        }
+    }
+
+    private func asked(_ question: ChatQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            BlockedQuestionPrompt(question: question)
+            ForEach(Array(question.options.enumerated()), id: \.offset) { @Sendable _, option in
+                MainActorContent {
+                    BlockedCardText("• " + [option.label, option.detail].compactMap { $0 }.joined(separator: ": "))
+                }
+            }
         }
     }
 }
@@ -155,12 +245,14 @@ struct UnreadableDialogCard: View {
 /// The keys for a prompt Heeler can't read: the tools dock's Agent page.
 struct BlockedKeyPad: View {
     let store: BlockedCardStore
+    /// The one the card around the pad shows.
+    let dialog: DialogFingerprint
     var isCompact = false
 
     var body: some View {
-        AgentQuickKeyPad(isEnabled: store.progress != .acting, insets: EdgeInsets()) { key in
+        AgentQuickKeyPad(isEnabled: store.progress != .acting && !store.isDisarmed, insets: EdgeInsets()) { key in
             guard let name = key.herdrKeyName else { return }
-            Task { await store.sendKeys([name]) }
+            Task { await store.sendKeys([name], on: dialog) }
         }
         .frame(height: isCompact ? 96 : 124)
     }

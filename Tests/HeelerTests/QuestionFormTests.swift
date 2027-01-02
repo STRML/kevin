@@ -371,6 +371,179 @@ struct QuestionFormTests {
         #expect(store.progress == .ready)
     }
 
+    // MARK: Filled-in answers
+
+    private static func filled(_ draft: QuestionFormDraft) -> QuestionFormDraft {
+        var draft = draft
+        draft.toggle(0)
+        draft.toggle(2)
+        draft.go(to: 1)
+        draft.type("Medium")
+        return draft
+    }
+
+    private static func shownCard(_ store: BlockedCardStore) throws -> BlockedCard {
+        guard case .card(let card) = store.content else {
+            throw TransportError.channelFailed(detail: "no card: \(store.content)")
+        }
+        return card
+    }
+
+    @Test func tappingSubmitAgainWhileTheAnswersGoSendsThemOnce() async throws {
+        let tui = FakeQuestionTUI(.claude, Self.claudeQuestions)
+        let store = try await Self.store(tui, request: Self.claudeRequest)
+        let card = try Self.shownCard(store)
+        let draft = Self.filled(try #require(store.formDraft(for: card)))
+
+        async let first: Void = store.submit(draft, shownCard: card)
+        async let second: Void = store.submit(draft, shownCard: card)
+        await store.submit(draft, shownCard: card)
+        _ = await (first, second)
+
+        let colors = [["1"], ["3"], ["down"], ["down"], ["down"], ["down"], ["enter"]]
+        #expect(await tui.keys == colors + [["3"], ["enter"], ["1"]])
+        #expect(await tui.pastes == ["Medium"])
+        #expect(await tui.state == .submitted)
+    }
+
+    /// The card's view goes whenever a read shows something else, or Chat
+    /// closes; what the user filled in must not go with it.
+    @Test func answersOutliveTheCardAndARefusedSubmit() async throws {
+        let tui = FakeQuestionTUI(.claude, Self.claudeQuestions)
+        let store = try await Self.store(tui, request: Self.claudeRequest)
+        let card = try Self.shownCard(store)
+        let draft = Self.filled(try #require(store.formDraft(for: card)))
+        store.keep(draft, for: card)
+        await tui.draw(question: 0, as: "Which shapes?")
+
+        await store.submit(draft, shownCard: card)
+
+        #expect(await tui.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+        #expect(store.formDraft(for: try Self.shownCard(store)) == nil)
+        // Nothing was sent, so the second page is not Kevin's to go on from.
+        #expect(store.formDraft(for: try Self.card("claude-11-c4-q2", Self.claudeRequest)) == nil)
+        await tui.draw(question: 0, as: "Which colors?")
+        await store.refresh()
+        let again = try Self.shownCard(store)
+        #expect(store.formDraft(for: again) == draft)
+        await store.submit(draft, shownCard: again)
+        #expect(await tui.answers == ["Red, Blue", "Medium"])
+        #expect(await tui.state == .submitted)
+    }
+
+    /// The same questions from another call start empty, on a card of their own.
+    @Test func answersStayWithTheirCall() async throws {
+        let tui = FakeQuestionTUI(.claude, Self.claudeQuestions)
+        let store = try await Self.store(tui, request: Self.claudeRequest)
+        let card = try Self.shownCard(store)
+        store.keep(Self.filled(try #require(store.formDraft(for: card))), for: card)
+        let generation = store.dialogGeneration
+        await store.refresh()
+        #expect(store.dialogGeneration == generation)
+        store.update(transcript: Self.askedAgain)
+        await store.refresh()
+
+        #expect(store.dialogGeneration != generation)
+        #expect(store.formDraft(for: try Self.shownCard(store))?.answers == nil)
+    }
+
+    /// Whether the store has read the next call's form yet or not.
+    @Test(arguments: [false, true])
+    func answersNeverGoToAnotherCallsForm(storeHasReadIt: Bool) async throws {
+        let tui = FakeQuestionTUI(.claude, Self.claudeQuestions)
+        let store = try await Self.store(tui, request: Self.claudeRequest)
+        let card = try Self.shownCard(store)
+        let draft = Self.filled(try #require(store.formDraft(for: card)))
+        store.update(transcript: Self.askedAgain)
+        if storeHasReadIt { await store.refresh() }
+        let shown = try Self.shownCard(store)
+        var begun = try #require(store.formDraft(for: shown))
+        begun.toggle(1)
+        store.keep(begun, for: shown)
+
+        await store.submit(draft, shownCard: card)
+
+        #expect(await tui.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+        if storeHasReadIt { #expect(store.formDraft(for: shown) == begun) }
+    }
+
+    /// `claudeRequest` answered, and a call with the same questions open.
+    private static var askedAgain: ChatTranscript {
+        var next = claudeRequest
+        next.callID = "toolu_next"
+        next.entryID = ChatEntryID("tool:toolu_next")
+        return ChatTranscript(entries: [], pendingRequests: [next])
+    }
+
+    /// A later page is a form only after Kevin's own submit stopped there,
+    /// and never goes back over what the program already has.
+    @Test func aSubmitThatStoppedPartWayGoesOnFromThatQuestion() async throws {
+        let tui = FakeQuestionTUI(.claude, Self.claudeQuestions)
+        await tui.draw(question: 1, as: "Which shape?")
+        let store = try await Self.store(tui, request: Self.claudeRequest)
+        let card = try Self.shownCard(store)
+        let draft = Self.filled(try #require(store.formDraft(for: card)))
+        store.keep(draft, for: card)
+        let later = try Self.card("claude-11-c4-q2", Self.claudeRequest)
+        #expect(store.formDraft(for: later) == nil)
+        await store.submit(draft, shownCard: card)
+        #expect(await tui.answers == ["Red, Blue", nil])
+
+        await tui.draw(question: 1, as: "Which size?")
+        await store.refresh()
+        let stopped = try Self.shownCard(store)
+        var resumed = try #require(store.formDraft(for: stopped))
+        #expect(resumed.firstPage == 1)
+        #expect(resumed.answers == draft.answers)
+        resumed.go(to: 0)
+        #expect(resumed.page == 1)
+        await store.submit(resumed, shownCard: stopped)
+        #expect(await tui.answers == ["Red, Blue", "Medium"])
+        #expect(await tui.state == .submitted)
+    }
+
+    /// The Host refused the first page's keys, and the user answered that page
+    /// in the terminal: the form has nothing of its own to go on from.
+    @Test func aFormWhoseKeysNeverWentDoesNotGoOnFromTheNextPage() async throws {
+        let tui = FakeQuestionTUI(.codex, Self.codexQuestions)
+        let store = BlockedCardStore(
+            program: .codex,
+            io: BlockedScreenIO(
+                readScreen: { await tui.read() }, sendKeys: { await tui.send($0) }, paste: { await tui.paste($0) },
+                typeWhileShowing: { _, _ in throw HerdrCoreChatTyping.Refusal(message: "busy") }),
+            clock: ManualClock().clock)
+        store.update(transcript: ChatTranscript(entries: [], pendingRequests: [Self.codexRequest]))
+        store.update(activity: .blocked)
+        await store.refresh()
+        let card = try Self.shownCard(store)
+        var draft = try #require(store.formDraft(for: card))
+        draft.choose(0)
+        draft.choose(1)
+        await store.submit(draft, shownCard: card)
+        #expect(await tui.keys.isEmpty)
+        #expect(store.formDraft(for: try Self.shownCard(store)) == draft)
+
+        await tui.send(["2"])
+        await store.refresh()
+
+        let next = try Self.shownCard(store)
+        #expect(next.request?.callID == "call_q")
+        #expect(store.formDraft(for: next) == nil)
+    }
+
+    @Test func copyingAQuestionTakesItsOptionsAlong() throws {
+        let question = ChatQuestion(
+            header: "Size", text: "Which size?",
+            options: [.init(label: "Small", detail: "Fits a pocket"), .init(label: "Large")])
+        #expect(question.copiedMessage == "Size\nWhich size?\n\n- Small: Fits a pocket\n- Large")
+        #expect(ChatQuestion(text: "Why?").copiedMessage == "Why?")
+        let unrecorded = BlockedCard(dialog: try Self.dialog("claude-11-c4-q2"), request: nil)
+        #expect(unrecorded.fullQuestion.text == "Which size?")
+        #expect(unrecorded.fullQuestion.options.map(\.label) == ["Small", "Large"])
+    }
+
     // MARK: Helpers
 
     static let claudeQuestions = [

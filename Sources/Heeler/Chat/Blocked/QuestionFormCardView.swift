@@ -7,39 +7,28 @@ import SwiftUI
 /// page the card shows and goes out with the answers, since Esc in the
 /// terminal would skip the question on screen, the first.
 struct QuestionFormCard: View {
-    @Environment(\.chatFonts) private var chatFonts
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.fitsAgentDetailToWindow) private var fitsAgentDetailToWindow
     let card: BlockedCard
-    let form: QuestionForm
     let store: BlockedCardStore
     let maxHeight: CGFloat
     @State private var draft: QuestionFormDraft
+    @State private var isSubmitting = false
     @State private var headerHeight: CGFloat = 0
     @State private var bottomChromeHeight: CGFloat = 0
     @FocusState private var isTextFocused: Bool
 
-    init(card: BlockedCard, form: QuestionForm, store: BlockedCardStore, maxHeight: CGFloat) {
+    init(card: BlockedCard, draft: QuestionFormDraft, store: BlockedCardStore, maxHeight: CGFloat) {
         self.card = card
-        self.form = form
         self.store = store
         self.maxHeight = maxHeight
-        // Options already checked in the terminal stay checked.
-        let shown = card.dialog.options.filter { $0.role == .answer }
-        let checked = Set(
-            shown.enumerated().compactMap { idx, option -> Int? in
-                guard card.dialog.focus.checked.contains(option.ordinal) else { return nil }
-                if card.dialog.isScrolled, let number = option.number, number > 0 {
-                    return number - 1
-                }
-                return idx
-            })
-        _draft = State(initialValue: QuestionFormDraft(form: form, checked: checked))
+        _draft = State(initialValue: draft)
     }
 
+    private var form: QuestionForm { draft.form }
     private var question: ChatQuestion { draft.question }
     private var page: Int { draft.page }
-    private var isReady: Bool { store.progress == .ready }
+    private var isReady: Bool { store.takesAnswers }
     private var isCompactLayout: Bool {
         verticalSizeClass == .compact || fitsAgentDetailToWindow || maxHeight <= 360
     }
@@ -82,7 +71,7 @@ struct QuestionFormCard: View {
             }
             BlockedScrollingContent(maxHeight: scrollingMaxHeight, edgeFadeHeight: edgeFadeHeight) {
                 VStack(alignment: .leading, spacing: stackSpacing) {
-                    prompt
+                    BlockedQuestionPrompt(question: question)
                     options
                     if let preview {
                         BlockedOptionPreview(text: preview)
@@ -99,6 +88,13 @@ struct QuestionFormCard: View {
                 }
                 .padding(.top, bottomChromeHeight > 0 ? stackSpacing : 0)
         }
+        .onChange(of: draft) { _, draft in store.keep(draft, for: card) }
+    }
+
+    private var advanceTitle: String {
+        if isSubmitting { return String(localized: "Submitting…") }
+        if store.progress == .unconfirmed { return String(localized: "Confirming…") }
+        return draft.isLastPage ? String(localized: "Submit Answers") : String(localized: "Next")
     }
 
     private var bottomChrome: some View {
@@ -117,19 +113,6 @@ struct QuestionFormCard: View {
                     stop: stop,
                     asideTitle: chat?.label, aside: chatInstead)
             }
-        }
-    }
-
-    private var prompt: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let header = question.header, !header.isEmpty {
-                Text(verbatim: header)
-                    .font(chatFonts.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            Text(verbatim: question.text)
-                .font(chatFonts.body.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -190,7 +173,7 @@ struct QuestionFormCard: View {
                 .id(targetPage)
             }
             HStack(spacing: 8) {
-                if page > 0 {
+                if page > draft.firstPage {
                     Button {
                         go(to: page - 1)
                     } label: {
@@ -199,7 +182,7 @@ struct QuestionFormCard: View {
                     .buttonStyle(BlockedButtonStyle(isCompact: isCompactLayout))
                 }
                 BlockedPrimaryButton(
-                    title: draft.isLastPage ? String(localized: "Submit Answers") : String(localized: "Next"),
+                    title: advanceTitle,
                     isCompact: isCompactLayout,
                     action: advance
                 )
@@ -220,9 +203,12 @@ struct QuestionFormCard: View {
 
     private func advance() {
         if draft.isLastPage {
-            guard let answers = draft.answers else { return }
             isTextFocused = false
-            Task { await store.submit(answers, shownCard: card) }
+            isSubmitting = true
+            Task {
+                await store.submit(draft, shownCard: card)
+                isSubmitting = false
+            }
         } else {
             go(to: page + 1)
         }

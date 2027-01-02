@@ -23,7 +23,8 @@ struct BlockedCardStoreTests {
         init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false,
              readGate: ScriptedTransportCallGate? = nil, manuallyTimed: Bool = false,
              afterSequence: Int? = nil, loseReply: Bool = false, replyGate: ScriptedTransportCallGate? = nil,
-             prepareRetry: ScriptedTransportCallGate? = nil, terminalInputAfterFirstWrite: Bool = false) throws {
+             prepareRetry: ScriptedTransportCallGate? = nil, terminalInputAfterFirstWrite: Bool = false,
+             defaults: UserDefaults = .standard) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
             self.pane = pane
             let clock = self.clock
@@ -77,10 +78,7 @@ struct BlockedCardStoreTests {
                 program: .claude,
                 io: io,
                 timing: BlockedCardStore.Timing(deliveryPollInterval: .seconds(1)),
-                clock: .init(now: clock.clock.now, sleep: { duration in
-                    if manuallyTimed || duration >= .seconds(1) { try await clock.parkedSleep(for: duration) }
-                    else { try await clock.clock.sleep(duration) }
-                }))
+                clock: clock.parking(from: manuallyTimed ? .zero : .seconds(1)), defaults: defaults)
             let poll = self.poll
             store.captureSessionCheck = { ("script", { true }) }
             store.readRexRequests = { [poll] }
@@ -95,6 +93,16 @@ struct BlockedCardStoreTests {
             screen.cmuxFrame = .init(connection: stamp.holder.connectionID, pane: "pane", attachment: 1, sequence: sequence)
             screen.claudeRun = stamp.holder.connectionID
             return screen
+        }
+
+        static func reaches(_ condition: () -> Bool) async -> Bool {
+            var budget = PollBudget(.seconds(5))
+            while !condition() {
+                guard budget.hasTimeLeft else { return false }
+                try? await Task.sleep(for: .milliseconds(1))
+                budget.charge()
+            }
+            return true
         }
 
         static func entered(_ gate: ScriptedTransportCallGate) async -> Bool {
@@ -1038,7 +1046,8 @@ struct BlockedCardStoreTests {
                 await pane.send(keys)
                 throw TransportError.coreMutationOutcomeUnknown
             })
-        let store = BlockedCardStore(program: .claude, io: io, clock: ManualClock().clock)
+        let clock = ManualClock()
+        let store = BlockedCardStore(program: .claude, io: io, clock: clock.clock)
         var session = "first"
         store.captureSessionCheck = { (session, { true }) }
         store.readRexRequests = { [request] }
@@ -1076,6 +1085,15 @@ struct BlockedCardStoreTests {
         store.displayedInputSessionChanged()
         await store.refresh()
         #expect(store.content == .unreadable)
+        #expect(store.unreadRequests.isEmpty)
+        session = "second"
+        store.displayedInputSessionChanged()
+        await pane.show(ScreenFixture.synthetic(["", "redrawing", ""]))
+        clock.advance(.seconds(2))
+        await store.refresh()
+        #expect(store.content == .unreadable)
+        #expect(store.unreadRequests == [request])
+        await store.sendKeys(["enter"])
         #expect(await pane.keys == [["1"]])
     }
 
@@ -1582,9 +1600,9 @@ struct BlockedCardStoreTests {
     }
 
     /// Blocked with no dialog on screen, these programs' cards keep their
-    /// sentence and key pad, even after a failed turn.
+    /// sentence, even after a failed turn, and send no key.
     @Test(arguments: [ChatProgram.codex, .pi, .omp])
-    func otherProgramsKeepTheKeyPad(program: ChatProgram) async throws {
+    func otherProgramsSayNoReasonAndTakeNoKey(program: ChatProgram) async throws {
         let idle: [ChatProgram: String] = [
             .codex: "codex-00-ready", .pi: "pi-06-empty-editor-119",
             .omp: "omp-08-empty-120-after-first",
@@ -1598,9 +1616,9 @@ struct BlockedCardStoreTests {
 
         await store.refresh()
 
-        #expect(program.offersKeysWhenBlockedWithoutDialog)
         #expect(store.content == .unreadable)
         #expect(store.unreadableNote == nil)
+        await store.sendKeys(["enter"])
         #expect(await pane.keys.isEmpty)
     }
 
@@ -1770,6 +1788,65 @@ struct BlockedCardStoreTests {
         await pane.show(try ScreenFixture.screen("claude-31-par-second"))
         await store.refresh()
         #expect(!store.isCollapsed)
+    }
+
+    /// The dialog changed after the card read it, on a Host whose write
+    /// checks no screen itself.
+    @Test(arguments: ["Which theme?", nil])
+    func aKeyPadKeyPressesNothingOnceTheScreenMovedOn(next: String?) async throws {
+        let pane = FakePane(
+            ScreenFixture.synthetic(Self.genericClaudeRows(title: "Which database?", options: ["A", "B"])))
+        let store = Self.store(.claude, pane: pane)
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .generic = store.content else {
+            Issue.record("Expected the generic card, got \(store.content)")
+            return
+        }
+        if let next {
+            await pane.show(ScreenFixture.synthetic(Self.genericClaudeRows(title: next, options: ["A", "B"])))
+        } else {
+            await pane.show(try ScreenFixture.screen("claude-01-ready"))
+        }
+
+        await store.sendKeys(["enter"])
+
+        #expect(await pane.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+    }
+
+    /// The store has read the next prompt, and the user taps the generic
+    /// card still drawn for the last one.
+    @Test(arguments: [false, true], [false, true])
+    func aGenericCardsButtonsAndKeysAnswerOnlyItsPrompt(nextIsApproval: Bool, usesKeyPad: Bool) async throws {
+        let pane = FakePane(
+            ScreenFixture.synthetic(Self.genericClaudeRows(title: "Which database?", options: ["A", "B"])))
+        let store = Self.store(.claude, pane: pane)
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .generic(let drawn) = store.content else {
+            Issue.record("Expected the generic card, got \(store.content)")
+            return
+        }
+        func tap(on dialog: DialogFingerprint) async {
+            if usesKeyPad { await store.sendKeys(["enter"], on: dialog) } else { await store.press(number: 1, on: dialog) }
+        }
+        await pane.show(
+            nextIsApproval
+                ? try ScreenFixture.screen("claude-02-c1-bash-blocked")
+                : ScreenFixture.synthetic(Self.genericClaudeRows(title: "Which theme?", options: ["A", "B"])))
+        await store.refresh()
+
+        await tap(on: drawn.fingerprint)
+
+        #expect(await pane.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+        guard case .generic(let next) = store.content else {
+            #expect(nextIsApproval)
+            return
+        }
+        await tap(on: next.fingerprint)
+        #expect(await pane.keys == [usesKeyPad ? ["enter"] : ["1"]])
     }
 
     @Test func keyPadKeysGoAsTheyAre() async throws {
@@ -3391,6 +3468,32 @@ struct BlockedCardStoreTests {
         #expect(resolved.request?.callID == "agy:24:tool:1")
     }
 
+    /// Antigravity CLI numbers calls by step, so the next conversation's
+    /// call can have an answered one's id.
+    @Test func anotherConversationsAgyCallIsNotTheAnsweredOne() async throws {
+        let edit = try ScreenFixture.screen("agy-47-perm-file-edit-default-120x40")
+        let pane = FakePane(edit)
+        await pane.react(to: ["1"], with: try ScreenFixture.screen("agy-02-idle-empty-120x40"))
+        let store = Self.store(.agy, pane: pane)
+        let call = try BlockedRequestMatchTests.agyEditCall()
+        store.update(transcript: Self.agyTranscript(open: [call], status: .awaitingApproval))
+        store.update(activity: .idle)
+        await store.refresh()
+        await store.perform(.choose(ordinal: 1))
+        try #require(await pane.keys == [["1"]])
+
+        store.displayedInputSessionChanged()
+        store.update(transcript: Self.agyTranscript(open: [call], status: .awaitingApproval))
+        await pane.show(edit)
+        await store.refresh()
+
+        guard case .card(let card) = store.content else {
+            Issue.record("Expected a card, got \(store.content)")
+            return
+        }
+        #expect(card.request == call)
+    }
+
     /// A dialog answered in the terminal or another client leaves its call
     /// open too, until agy writes the result, and agy can draw the next
     /// dialog first: a second edit of the same file. That card takes its
@@ -4115,6 +4218,397 @@ struct BlockedCardStoreTests {
             clock: clock.clock)
     }
 
+    // MARK: A tap and the screen
+
+    private static func approval(
+        _ stem: String, call: String
+    ) async throws -> (store: BlockedCardStore, pane: FakePane, card: BlockedCard) {
+        let screen = try ScreenFixture.screen(stem)
+        let command = try #require(ClaudeDialogParser.parse(screen).dialog?.subject.command)
+        let pane = FakePane(screen)
+        let store = Self.store(.claude, pane: pane)
+        store.update(transcript: Self.transcript(pending: [Self.bash(call, command)]))
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .card(let card) = store.content else {
+            throw TransportError.channelFailed(detail: "\(stem) shows \(store.content)")
+        }
+        try #require(card.request?.callID == call)
+        return (store, pane, card)
+    }
+
+    /// The conversation still has call A open, and the card the user taps
+    /// shows it, while the Agent's screen asks about B. Whether the store
+    /// has read B yet or not, B gets no key.
+    @Test(arguments: [false, true])
+    func aTapOnCallAsCardNeverAnswersDialogB(storeHasReadB: Bool) async throws {
+        let (store, pane, tapped) = try await Self.approval("claude-30-par-first", call: "toolu_a")
+        await pane.show(try ScreenFixture.screen("claude-02-c1-bash-blocked"))
+        if storeHasReadB { await store.refresh() }
+
+        await store.perform(.choose(ordinal: 1), shownCard: tapped)
+
+        #expect(await pane.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+        guard case .card(let current) = store.content else {
+            Issue.record("Expected B's card, got \(store.content)")
+            return
+        }
+        #expect(!current.dialog.fingerprint.matches(tapped.dialog.fingerprint))
+        #expect(current.request == nil)
+        await store.perform(.choose(ordinal: 1), shownCard: current)
+        #expect(await pane.keys == [["1"]])
+    }
+
+    enum NextCommand: CaseIterable { case read, unread, asTheKeyGoes }
+
+    /// OpenCode shows a command or the rule `Always allow` would save for it,
+    /// so a read of one command can agree with a read of the next.
+    @Test(arguments: NextCommand.allCases, [false, true])
+    func aTapOnOneOpenCodeCommandNeverAnswersTheNext(next: NextCommand, usesKeyPad: Bool) async throws {
+        let rule = try ScreenFixture.screen("opencode-28-permission-shell-right1-180")
+        let command = try ScreenFixture.screen("opencode-29-permission-shell-next-180")
+        let pane = FakePane(rule)
+        var io = BlockedScreenIO(
+            readScreen: { try await pane.read() }, sendKeys: { await pane.send($0) }, paste: { await pane.paste($0) })
+        if next == .asTheKeyGoes {
+            let changedMessage = BlockedCardStore.changedMessage
+            io.typeWhileShowing = { typing, verify in
+                await pane.show(command)
+                guard try await verify(pane.read()), case .keys(let keys) = typing else {
+                    throw HerdrCoreChatTyping.Refusal(message: changedMessage)
+                }
+                await pane.send(keys)
+            }
+        }
+        let store = BlockedCardStore(program: .opencode, io: io, clock: ManualClock().clock)
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .card(let tapped) = store.content else {
+            Issue.record("Expected the rule's card, got \(store.content)")
+            return
+        }
+        let asked = try #require(BlockedDialogParser.parse(command, program: .opencode).dialog)
+        try #require(tapped.dialog.fingerprint.matches(asked.fingerprint))
+        if next != .asTheKeyGoes { await pane.show(command) }
+        if next == .read { await store.refresh() }
+
+        if usesKeyPad {
+            await store.sendKeys(["enter"], on: tapped.dialog.fingerprint)
+        } else {
+            await store.perform(.choose(ordinal: 1), shownCard: tapped)
+        }
+
+        #expect(await pane.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+    }
+
+    /// The next call can draw a dialog just like the last one's.
+    @Test func aTapOnOneCallsCardNeverAnswersTheSameDialogForTheNext() async throws {
+        let (store, pane, tapped) = try await Self.approval("claude-02-c1-bash-blocked", call: "toolu_a")
+        var next = try #require(tapped.request)
+        next.callID = "toolu_b"
+        next.entryID = ChatEntryID("toolu_b")
+        store.update(transcript: Self.transcript(pending: [next]))
+
+        await store.perform(.choose(ordinal: 1), shownCard: tapped)
+        await store.perform(.choose(ordinal: 1), shownCard: tapped)
+
+        #expect(await pane.keys.isEmpty)
+        #expect(store.notice == BlockedCardStore.changedMessage)
+        guard case .card(let current) = store.content else {
+            Issue.record("Expected the next call's card, got \(store.content)")
+            return
+        }
+        #expect(current.request?.callID == "toolu_b")
+        await store.perform(.choose(ordinal: 1), shownCard: current)
+        #expect(await pane.keys == [["1"]])
+    }
+
+    /// A failed read and a screen without a dialog both leave the open call
+    /// to read, and no way to send a key on its word.
+    @Test(arguments: [false, true])
+    func anUnreadableScreenShowsTheOpenCallsAndTakesNoKeys(readFails: Bool) async throws {
+        let (_, _, tapped) = try await Self.approval("claude-02-c1-bash-blocked", call: "toolu_a")
+        let call = try #require(tapped.request)
+        let pane = FakePane(ScreenFixture.synthetic(["", "redrawing", ""]))
+        await pane.failReads(readFails)
+        let clock = ManualClock()
+        let store = Self.store(.claude, pane: pane, clock: clock)
+        store.update(transcript: Self.transcript(pending: [call]))
+        store.update(activity: .blocked)
+        #expect(store.unreadRequests.isEmpty)
+        clock.advance(.seconds(2))
+        await store.refresh()
+
+        #expect(store.content == .unreadable)
+        #expect(store.unreadRequests == [call])
+        await store.perform(.choose(ordinal: 1), shownCard: tapped)
+        await store.perform(.choose(ordinal: 1))
+        await store.press(number: 1)
+        await store.sendKeys(["enter"])
+        #expect(await pane.keys.isEmpty)
+        #expect(store.notice == "Kevin couldn't read the Agent's screen, so nothing was sent.")
+
+        store.update(transcript: Self.transcript(resolved: [call]))
+        #expect(store.unreadRequests.isEmpty)
+        #expect(store.content == .unreadable)
+        await store.sendKeys(["enter"])
+        #expect(await pane.keys.isEmpty)
+
+        store.update(transcript: Self.transcript(pending: [call]))
+        await pane.failReads(false)
+        await pane.show(try ScreenFixture.screen("claude-02-c1-bash-blocked"))
+        await store.refresh()
+        #expect(store.unreadRequests.isEmpty)
+        guard case .card(let card) = store.content else {
+            Issue.record("Expected the card back, got \(store.content)")
+            return
+        }
+        #expect(card.request == call)
+    }
+
+    // MARK: After an answer
+
+    private static func defaults(
+        _ behavior: BlockedPostAnswerBehavior
+    ) throws -> (defaults: UserDefaults, suite: String) {
+        let suite = "blocked-jump-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(behavior.rawValue, forKey: BlockedPostAnswerBehavior.defaultsKey)
+        return (defaults, suite)
+    }
+
+    /// Two Blocked Agents. Sleeps as long as the disarmed time park, so a
+    /// test says when it has passed.
+    @MainActor
+    private struct JumpPair {
+        let suite: String
+        let firstPane: FakePane
+        let first: BlockedCardStore
+        let secondPane: FakePane
+        let second: BlockedCardStore
+        let secondClock = ManualClock()
+        let focused = Counter()
+
+        @MainActor final class Counter { var count = 0 }
+
+        init(
+            _ behavior: BlockedPostAnswerBehavior = .jumpToNextBlocked, second screen: ANSIScreen,
+            pending: [ChatPendingRequest] = []
+        ) async throws {
+            let defaults: UserDefaults
+            (defaults, suite) = try BlockedCardStoreTests.defaults(behavior)
+            firstPane = FakePane(try ScreenFixture.screen("claude-02-c1-bash-blocked"))
+            secondPane = FakePane(screen)
+            first = Self.store(firstPane, clock: ManualClock(), defaults: defaults)
+            second = Self.store(secondPane, clock: secondClock, defaults: defaults)
+            second.update(transcript: BlockedCardStoreTests.transcript(pending: pending))
+            for store in [first, second] { store.update(activity: .blocked) }
+            await first.refresh()
+            first.show()
+            first.nextBlocked = { [second, focused] in
+                BlockedJumpTarget(store: second) { focused.count += 1 }
+            }
+        }
+
+        private static func store(_ pane: FakePane, clock: ManualClock, defaults: UserDefaults) -> BlockedCardStore {
+            BlockedCardStore(
+                program: .claude,
+                io: BlockedScreenIO(
+                    readScreen: { try await pane.read() }, sendKeys: { await pane.send($0) },
+                    paste: { await pane.paste($0) }),
+                clock: clock.parking(from: .milliseconds(600)), defaults: defaults)
+        }
+
+        func card(of store: BlockedCardStore) throws -> BlockedCard {
+            guard case .card(let card) = store.content else {
+                throw TransportError.channelFailed(detail: "no card: \(store.content)")
+            }
+            return card
+        }
+
+        func end() {
+            first.end()
+            second.end()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+    }
+
+    enum JumpTarget: CaseIterable { case approval, form, generic }
+
+    @Test(arguments: JumpTarget.allCases)
+    func aDoubleTapAcrossAJumpSendsNothingToTheSecondAgent(target: JumpTarget) async throws {
+        let screen =
+            switch target {
+            case .approval: try ScreenFixture.screen("claude-31-par-second")
+            case .form: try ScreenFixture.screen("claude-08-c4-auq-q1")
+            case .generic:
+                ScreenFixture.synthetic(Self.genericClaudeRows(title: "Which database?", options: ["A", "B"]))
+            }
+        let pair = try await JumpPair(
+            second: screen, pending: target == .form ? [QuestionFormTests.claudeRequest] : [])
+        defer { pair.end() }
+        await pair.firstPane.react(to: ["1"], with: try ScreenFixture.screen("claude-29-c3-after-immediate"))
+        let second = pair.second
+        // Chat had read the second Agent before, so its card is there at once.
+        await second.refresh()
+        second.show()
+        try #require(await pair.secondClock.parks(for: .seconds(1)))
+
+        await pair.first.perform(.choose(ordinal: 1), shownCard: try pair.card(of: pair.first))
+
+        #expect(await pair.firstPane.keys == [["1"]])
+        #expect(pair.focused.count == 1)
+        #expect(second.isDisarmed && !second.takesAnswers && !second.canStop)
+        if case .card(let card) = second.content {
+            await second.perform(.choose(ordinal: 1), shownCard: card)
+            await second.perform(.dismiss, shownCard: card)
+            if var draft = second.formDraft(for: card) {
+                draft.toggle(0)
+                draft.go(to: 1)
+                draft.choose(0)
+                try #require(draft.answers != nil)
+                await second.submit(draft, shownCard: card)
+            }
+        }
+        await second.press(number: 1)
+        await second.sendKeys(["enter"])
+        #expect(await pair.secondPane.keys.isEmpty)
+
+        try #require(await pair.secondClock.pass(.milliseconds(600)))
+        try #require(await ScriptChat.reaches { !second.isDisarmed })
+        guard target == .approval else { return }
+        await second.perform(.choose(ordinal: 1), shownCard: try pair.card(of: second))
+        #expect(await pair.secondPane.keys == [["1"]])
+    }
+
+    enum LateCard: CaseIterable { case beforeChat, afterNothing, afterUnreadable }
+
+    /// The disarmed time is for a card the user can see: neither a card read
+    /// before Chat shows nor a Chat still without one spends any of it.
+    @Test(arguments: LateCard.allCases)
+    func aCardThatShowsLateAfterAJumpStillStartsDisarmed(card: LateCard) async throws {
+        let chatShowsFirst = card != .beforeChat
+        let pair = try await JumpPair(second: try ScreenFixture.screen("claude-31-par-second"))
+        defer { pair.end() }
+        let (second, clock) = (pair.second, pair.secondClock)
+        await pair.firstPane.react(to: ["1"], with: try ScreenFixture.screen("claude-29-c3-after-immediate"))
+        await pair.first.perform(.choose(ordinal: 1), shownCard: try pair.card(of: pair.first))
+
+        await pair.secondPane.failReads(chatShowsFirst)
+        if chatShowsFirst { second.show() } else { await second.refresh() }
+        if card == .afterUnreadable {
+            clock.advance(.seconds(3))
+            await second.refresh()
+            try #require(await ScriptChat.reaches { second.content == .unreadable })
+        }
+        #expect(await !clock.pass(.milliseconds(600), within: .milliseconds(200)))
+        #expect(second.isDisarmed)
+
+        await pair.secondPane.failReads(false)
+        if chatShowsFirst { await second.refresh() } else { second.show() }
+        try #require(await clock.parks(for: .milliseconds(600)))
+        await second.perform(.choose(ordinal: 1), shownCard: try pair.card(of: second))
+        #expect(await pair.secondPane.keys.isEmpty)
+    }
+
+    enum NoJump: CaseIterable { case stays, noShownCard, declines, left, asksAgain, unanswered }
+
+    @Test(arguments: NoJump.allCases)
+    func onlyATappedFinalAnswerJumps(reason: NoJump) async throws {
+        let pair = try await JumpPair(
+            reason == .stays ? .stay : .jumpToNextBlocked, second: try ScreenFixture.screen("claude-31-par-second"))
+        defer { pair.end() }
+        let card = try pair.card(of: pair.first)
+        let decline = try #require(card.dialog.options.first { $0.role == .decline }?.ordinal)
+        let ordinal = reason == .declines ? decline : 1
+        if reason != .unanswered {
+            let after = reason == .asksAgain ? "claude-31-par-second" : "claude-29-c3-after-immediate"
+            await pair.firstPane.react(to: ["\(ordinal)"], with: try ScreenFixture.screen(after))
+        }
+        if reason == .left { pair.first.hide() }
+
+        await pair.first.perform(.choose(ordinal: ordinal), shownCard: reason == .noShownCard ? nil : card)
+
+        #expect(await pair.firstPane.keys == [["\(ordinal)"]])
+        #expect(pair.focused.count == 0)
+        #expect(!pair.second.isDisarmed)
+    }
+
+    @Test(arguments: [ChatProgram.claude, .codex])
+    func aSubmittedFormJumpsOnce(program: ChatProgram) async throws {
+        let (defaults, suite) = try Self.defaults(.jumpToNextBlocked)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let isClaude = program == .claude
+        let tui = FakeQuestionTUI(program, isClaude ? QuestionFormTests.claudeQuestions : QuestionFormTests.codexQuestions)
+        let clock = ManualClock()
+        let store = BlockedCardStore(
+            program: program,
+            io: BlockedScreenIO(
+                readScreen: { await tui.read() }, sendKeys: { await tui.send($0) }, paste: { await tui.paste($0) }),
+            clock: clock.parking(from: .seconds(1)), defaults: defaults)
+        defer { store.end() }
+        store.update(transcript: Self.transcript(
+            pending: [isClaude ? QuestionFormTests.claudeRequest : QuestionFormTests.codexRequest]))
+        store.update(activity: .blocked)
+        await store.refresh()
+        store.show()
+        try #require(await clock.parks(for: .seconds(1)))
+        var asked = 0
+        store.nextBlocked = {
+            asked += 1
+            return nil
+        }
+        guard case .card(let card) = store.content else {
+            Issue.record("Expected a card, got \(store.content)")
+            return
+        }
+
+        await store.submit([isClaude ? .options([0]) : .option(0), .option(1)], shownCard: card)
+
+        #expect(await tui.state == .submitted)
+        #expect(asked == 1)
+    }
+
+    /// Where the Host gives a receipt, the answer took once a newer screen
+    /// shows it. An answer that took after the card gave up on it is no
+    /// moment to move the user.
+    @Test(arguments: [true, false])
+    func aReceiptedAnswerJumpsWhenTheScreenConfirmsIt(inTime: Bool) async throws {
+        let (defaults, suite) = try Self.defaults(.jumpToNextBlocked)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let chat = try ScriptChat("claude-14-c4-review", afterSequence: 10, defaults: defaults)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        guard case .card(let review) = store.content else {
+            Issue.record("Expected the review, got \(store.content)")
+            return
+        }
+        let submit = try #require(review.dialog.options.first { $0.role == .submit })
+        var asked = 0
+        store.nextBlocked = {
+            asked += 1
+            return nil
+        }
+        await store.perform(.choose(ordinal: submit.ordinal), shownCard: review)
+        let receipt = try #require(store.delivery)
+        #expect(receipt.phase == .sent)
+        #expect(asked == 0)
+        if !inTime {
+            chat.clock.advance(.seconds(5))
+            try #require(await ScriptChat.reaches { receipt.phase == .notDelivered })
+        }
+
+        await chat.pane.show(try ScriptChat.screen("claude-01-ready", stamp: chat.stamp, sequence: 12))
+        try await chat.tick()
+
+        #expect(store.delivery == nil)
+        #expect(asked == (inTime ? 1 : 0))
+    }
+
     @Test func answerKindClassifiesRecognizedAndGenericOptionsThreeWays() async throws {
         // 1. Recognized dialog: approve -> .answer, decline -> .decline, dismiss -> .decline,
         // unknown ordinal -> .unknown, intermediate page turn -> .unknown.
@@ -4821,6 +5315,24 @@ struct BlockedRequestMatchTests {
         #expect(BlockedRequestMatch.request(for: try dialog("claude-27-n1-narrow-bash"), in: requests)?.callID == "b")
     }
 
+    @Test func aQuestionCutToAPhonesHeightReadsWholeFromItsCall() throws {
+        let dialog = try #require(
+            ClaudeDialogParser.parse(ScreenFixture.cmuxQuestion("huge").chatScreen).dialog)
+        let part = try #require(dialog.subject.question).dropLast()
+        let asked = ChatQuestion(
+            text: "First, the plan. \(part)even checks. Go on?", options: ["Upload build 45", "Hold"])
+        func match(_ questions: [ChatQuestion]) -> ChatPendingRequest? {
+            let call = request("a", "AskUserQuestion", asked.text, kind: .question, questions: questions)
+            return BlockedRequestMatch.request(for: dialog, in: [call])
+        }
+
+        let call = try #require(match([asked]))
+        #expect(BlockedCard(dialog: dialog, request: call).fullQuestion == asked)
+        #expect(match([asked, asked]) == nil)
+        #expect(match([ChatQuestion(text: asked.text, options: ["Upload build 46", "Hold"])]) == nil)
+        #expect(match([ChatQuestion(text: "Ship it?", options: asked.options)]) == nil)
+    }
+
     @Test func aCutOffCommandMatchesTheCallItStarts() throws {
         let requests = [request("a", "Bash", "touch c1.txt && echo done")]
         #expect(BlockedRequestMatch.request(for: try dialog("claude-02-c1-bash-blocked"), in: requests)?.callID == "a")
@@ -5296,5 +5808,18 @@ struct BlockedRequestMatchTests {
         #expect(permissionSizing.defaultDetent == .standard)
         #expect(permissionSizing.toggledDetent(from: .standard) == .full)
         #expect(permissionSizing.toggledDetent(from: .full) == .standard)
+    }
+}
+
+extension ManualClock {
+    /// Parks sleeps of `shortest` or longer until time passes them, and lets
+    /// shorter ones return at once.
+    fileprivate func parking(from shortest: Duration) -> BlockedCardClock {
+        let clock = clock
+        return BlockedCardClock(
+            now: clock.now,
+            sleep: { [self] duration in
+                if duration >= shortest { try await parkedSleep(for: duration) } else { try await clock.sleep(duration) }
+            })
     }
 }
